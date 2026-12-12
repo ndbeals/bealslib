@@ -38,7 +38,7 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
       templates/<name>/template.toml  the template's variables and defaults
       templates/<name>/files/         the files it renders
 
-Templates are embedded into the binary at build time. Install: `mise run install` (cargo install --path crates/beals).
+Source files are named `<name>.jinja` and the suffix is stripped on render, so git and other tools never read a template's own `.gitignore` or `Cargo.toml` as real config. Templates are embedded into the binary at build time. Install: `mise run install` (cargo install --path crates/beals).
 
 ## Commands
 
@@ -90,6 +90,7 @@ In all cases:
 
 - update exits non-zero if anything conflicted. apply does not: differences are expected when adopting.
 - The base always advances to the new render, so a reported conflict is resolved once.
+- A template saves a base only for files it wrote or merged. A whole file skipped because another template owns it gets no base, so later updates leave it alone and only report it. Hand-written files in an adopted project do get a base.
 - Refuses to run if a file it would change has uncommitted changes. update also requires a git repo.
 - Refuses to run if the binary is older than the recorded version, which would undo newer changes.
 - Compares and merges with LF endings; writes back with the file's existing ending.
