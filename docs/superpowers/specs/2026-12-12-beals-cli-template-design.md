@@ -1,6 +1,6 @@
 # beals CLI and project template: design
 
-2026-12-12. Status: draft, waiting for approval.
+2026-12-12. Status: approved. The version number is raised by hand.
 
 ## Intent
 
