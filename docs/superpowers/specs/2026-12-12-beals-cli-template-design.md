@@ -26,9 +26,12 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 
 ## Approaches to the update step
 
-1. **Rebuild the base from bealslib's git history (chosen, as Copier does).** The project records only the template commit and variables, in one small file. The CLI renders the template at that commit to get the base. Cost: the CLI needs a bealslib clone, and that history must not be rewritten.
-2. **Base copy stored in the project.** Works without bealslib, but puts a second copy of every templated file in each project. Rejected for clutter.
-3. **Marked blocks that get overwritten.** No conflicts, but JSON has no comments, TOML tables cannot be split across blocks, and edits inside a block are lost.
+A 3-way merge needs a base: what the template produced last time. Without it the tool cannot tell an app's edit from a template change.
+
+1. **Lock file (chosen).** Templates are built into the binary. The project keeps the last render in one file, `.config/beals.lock`. No bealslib clone needed. Cost: large diffs when a template changes, as with Cargo.lock.
+2. **Copies in `.beals/base/`.** Same merge, but a second copy of every templated file. Rejected for clutter.
+3. **Rebuild the base from bealslib's git history.** Smallest footprint, but the CLI needs a clone, and rewriting that history breaks updates.
+4. **Every past template version built into the binary.** No clone to run, but needs a build script that reads git history.
 
 ## Layout
 
@@ -40,7 +43,7 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 
 Source files are named `<name>.jinja` and the suffix is stripped on render, so git and other tools never read a template's own `.gitignore` or `Cargo.toml` as real config.
 
-The CLI reads templates from the bealslib git repo, using committed content only. The repo path is the one the binary was built from, overridden by `BEALS_REPO`. Install: `mise run install` (cargo install --path crates/beals).
+Templates are built into the binary, so a template edit takes effect after reinstalling: `mise run install` (cargo install --path crates/beals).
 
 ## Commands
 
@@ -48,19 +51,33 @@ The CLI reads templates from the bealslib git repo, using committed content only
 
 | Command | Behaviour |
 |---|---|
-| `beals apply TEMPLATE [DIR] [--set name=value]...` | Creates DIR if needed. Adds what is missing and never changes what exists (see Merge rules). Saves state and base. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or variable. |
+| `beals apply TEMPLATE [DIR] [--set name=value]...` | Creates DIR if needed. Adds what is missing and never changes what exists (see Merge rules). Records the result in the lock file. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or variable. |
 | `beals diff [DIR] [--template NAME]` | Prints how the project differs from the applied templates, as plain text. |
 | `beals update [DIR] [--template NAME]` | Merges template changes since the saved base. All applied templates unless one is named. |
 
 ## State in the project (committed)
 
-One file, `.config/beals.toml`, with a section per applied template:
+One file, `.config/beals.lock`, written only by the CLI:
 
-- the bealslib commit it was last rendered from,
-- the variable values,
-- files skipped because another template owns them.
+    version = 1                  # lock file format
 
-The base for a template is its render at that commit with those values, minus the skipped files.
+    [template.rust]
+    beals = "0.1.0"              # CLI version that last wrote this section
+    skipped = []                 # files another template owns
+
+    [template.rust.vars]
+    gui = true
+    license = false
+    holder = "Your Name"
+    year = 2026
+
+    [template.rust.files]
+    "rust-toolchain.toml" = '''
+    [toolchain]
+    channel = "1.100.1"
+    '''
+
+`files` holds the exact text of the last render, keyed by path: the merge base. It holds template output only, never project edits.
 
 ## Merge rules
 
@@ -94,17 +111,23 @@ Arrays and arrays of tables count as one value.
 In all cases:
 
 - update exits non-zero if anything conflicted. apply does not: differences are expected when adopting.
-- The recorded commit always advances to HEAD, so a reported conflict is resolved once.
+- The base always advances to the new render, so a reported conflict is resolved once.
 - A whole file skipped because another template owns it is recorded as skipped: it has no base, and later updates only report it. Hand-written files in an adopted project do have a base.
 - Refuses to run if a file it would change has uncommitted changes. update also requires a git repo.
-- Refuses to run if the recorded commit is not an ancestor of HEAD, which would undo newer changes.
+- Refuses to run if the binary is older than the recorded `beals` version, which would undo newer changes.
 - Compares and merges with LF endings; writes back with the file's existing ending.
 
 ## Templating
 
-MiniJinja with its default syntax and undefined variables as errors. Files that contain their own braces (mise's `{{config_root}}`) use `{% raw %}`. Variables of the `rust` template: `gui` (default false), `holder` (default `git config user.name`), `year`, and `license`.
+MiniJinja (Jinja2 syntax, default delimiters), configured with:
 
-A license is added only to a brand-new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, state records `license = false`, and update never adds them.
+- undefined variables are errors (Strict),
+- `keep_trailing_newline` (without it every rendered file loses its final newline), `trim_blocks` and `lstrip_blocks`,
+- `set_debug(true)`, so errors name the problem in release builds.
+
+Text with its own braces (mise's `{{config_root}}`, GitHub's `${{ }}`) goes in `{% raw %}`. So does `{#`, which starts a comment. Variables of the `rust` template: `gui` (default false), `holder` (default `git config user.name`), `year`, and `license`.
+
+A license is added only to a brand-new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, the lock file records `license = false`, and update never adds them.
 
 ## Contents of the `rust` template
 
@@ -121,8 +144,6 @@ A license is added only to a brand-new project: DIR has no Cargo.toml and no LIC
 | CLAUDE.md | skeleton: what this is, toolchain, tasks, running safely, testing, docs and worktrees, git, graphify | common headings |
 | LICENSE | MIT, new projects only | new |
 
-A license is added only to a new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, state records `license = false`, and update never adds them.
-
 The graphify skill files are not templated; graphify's own installer adds them.
 
 ## bealslib itself
@@ -131,7 +152,7 @@ License MIT. LICENSE and the `license` line are written with the workspace by ha
 
 ## Testing
 
-Tests run the commands against temporary directories with real git: apply on empty and on existing files; every row of the merge tables; two templates sharing a mise.toml and a .gitignore; a dirty tree; a recorded commit that is not an ancestor; the gui variable. Each test builds its own temporary template repo, so it controls templates and versions.
+Tests run the commands against temporary directories with real git: apply on empty and on existing files; every row of the merge tables; two templates sharing a mise.toml and a .gitignore; a dirty tree; an older binary; each boolean variable both ways (Strict only checks branches that run). The merge code takes the template set as input, so tests supply their own templates and versions. Two more tests: the built-in file list matches `templates/` on disk, dotfiles included; and the lock file returns every file's text unchanged after a write and read.
 
 ## Done when
 
@@ -145,8 +166,8 @@ Module layout, error type, output wording, exact usage-rs and MiniJinja APIs (ch
 
 ## Known limits
 
-- Squashing or rebasing away a recorded bealslib commit stops update for the projects that used it.
-- A project can only be updated on a machine that has a bealslib clone.
+- The downgrade check only works if the crate version is bumped whenever templates/ changes.
+- The lock file diff is large and hard to read when a template changes.
 - A change to only a comment in a TOML template does not reach existing projects.
 - Two templates cannot both add entries to the same array, or share a file type other than those above.
 - The graphify hooks call bare `graphify`, so they need a mise-activated shell, as in the apps today.
