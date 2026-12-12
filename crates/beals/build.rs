@@ -8,7 +8,9 @@ fn main() -> io::Result<()> {
     let templates =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../templates");
 
-    let mut out = String::from("const BUILTIN: &[(&str, &str, &[(&str, &str)])] = &[\n");
+    let mut out = String::from(
+        "#[allow(clippy::type_complexity)]\nconst BUILTIN: &[(&str, &str, &[(&str, &str)])] = &[\n",
+    );
     for dir in sorted(&templates)? {
         let manifest = dir.join("template.toml");
         out += &format!("({:?}, include_str!({manifest:?}), &[\n", name(&dir));
