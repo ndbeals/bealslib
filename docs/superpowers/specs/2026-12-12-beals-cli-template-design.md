@@ -26,8 +26,8 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 
 ## Approaches to the update step
 
-1. **Base copy stored in the project (chosen).** The project keeps what the template rendered last time. Update is a 3-way merge of that base, the project's file, and the new render. Works offline from the installed binary. Cost: a second copy of about a dozen small files in each project.
-2. **Rebuild the base from bealslib's git history** (what Copier does). No duplicate files, but the CLI needs a bealslib checkout or remote and has to read old revisions.
+1. **Rebuild the base from bealslib's git history (chosen, as Copier does).** The project records only the template commit and variables, in one small file. The CLI renders the template at that commit to get the base. Cost: the CLI needs a bealslib clone, and that history must not be rewritten.
+2. **Base copy stored in the project.** Works without bealslib, but puts a second copy of every templated file in each project. Rejected for clutter.
 3. **Marked blocks that get overwritten.** No conflicts, but JSON has no comments, TOML tables cannot be split across blocks, and edits inside a block are lost.
 
 ## Layout
@@ -38,7 +38,9 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
       templates/<name>/template.toml  the template's variables and defaults
       templates/<name>/files/         the files it renders
 
-Source files are named `<name>.jinja` and the suffix is stripped on render, so git and other tools never read a template's own `.gitignore` or `Cargo.toml` as real config. Templates are embedded into the binary at build time. Install: `mise run install` (cargo install --path crates/beals).
+Source files are named `<name>.jinja` and the suffix is stripped on render, so git and other tools never read a template's own `.gitignore` or `Cargo.toml` as real config.
+
+The CLI reads templates from the bealslib git repo, using committed content only. The repo path is the one the binary was built from, overridden by `BEALS_REPO`. Install: `mise run install` (cargo install --path crates/beals).
 
 ## Commands
 
@@ -52,10 +54,13 @@ Source files are named `<name>.jinja` and the suffix is stripped on render, so g
 
 ## State in the project (committed)
 
-One directory per applied template:
+One file, `.config/beals.toml`, with a section per applied template:
 
-- `.beals/<template>/state.toml`: template version (the CLI's version) and variable values.
-- `.beals/<template>/base/<path>.base`: the last render of each file. The suffix stops cargo, mise and git from reading them as real config.
+- the bealslib commit it was last rendered from,
+- the variable values,
+- files skipped because another template owns them.
+
+The base for a template is its render at that commit with those values, minus the skipped files.
 
 ## Merge rules
 
@@ -89,10 +94,10 @@ Arrays and arrays of tables count as one value.
 In all cases:
 
 - update exits non-zero if anything conflicted. apply does not: differences are expected when adopting.
-- The base always advances to the new render, so a reported conflict is resolved once.
-- A template saves a base only for files it wrote or merged. A whole file skipped because another template owns it gets no base, so later updates leave it alone and only report it. Hand-written files in an adopted project do get a base.
+- The recorded commit always advances to HEAD, so a reported conflict is resolved once.
+- A whole file skipped because another template owns it is recorded as skipped: it has no base, and later updates only report it. Hand-written files in an adopted project do have a base.
 - Refuses to run if a file it would change has uncommitted changes. update also requires a git repo.
-- Refuses to run if the binary is older than the recorded version, which would undo newer changes.
+- Refuses to run if the recorded commit is not an ancestor of HEAD, which would undo newer changes.
 - Compares and merges with LF endings; writes back with the file's existing ending.
 
 ## Templating
@@ -126,7 +131,7 @@ License MIT. LICENSE and the `license` line are written with the workspace by ha
 
 ## Testing
 
-Tests run the commands against temporary directories with real git: apply on empty and on existing files; every row of the merge tables; two templates sharing a mise.toml and a .gitignore; a dirty tree; an older binary; the gui variable. A test-only hook supplies a second template and a second version. One test checks that the embedded file list matches `templates/` on disk, dotfiles included.
+Tests run the commands against temporary directories with real git: apply on empty and on existing files; every row of the merge tables; two templates sharing a mise.toml and a .gitignore; a dirty tree; a recorded commit that is not an ancestor; the gui variable. Each test builds its own temporary template repo, so it controls templates and versions.
 
 ## Done when
 
@@ -140,7 +145,8 @@ Module layout, error type, output wording, exact usage-rs and MiniJinja APIs (ch
 
 ## Known limits
 
-- The downgrade check only works if the crate version is bumped whenever templates/ changes.
+- Squashing or rebasing away a recorded bealslib commit stops update for the projects that used it.
+- A project can only be updated on a machine that has a bealslib clone.
 - A change to only a comment in a TOML template does not reach existing projects.
 - Two templates cannot both add entries to the same array, or share a file type other than those above.
 - The graphify hooks call bare `graphify`, so they need a mise-activated shell, as in the apps today.
