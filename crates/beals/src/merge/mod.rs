@@ -1,8 +1,10 @@
 //! Merging template changes into project files. Every input is LF.
 
 mod text;
+mod toml;
 
 pub use text::{merge_lines, merge_text};
+pub use toml::merge_toml;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteKind {
