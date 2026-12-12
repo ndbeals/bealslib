@@ -19,8 +19,9 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 
 - Changing alt-tab, PCPanel-rs or lghub-rs. Adopting them is a later, separate request.
 - Publishing to crates.io, a git remote, or CI.
+- A TUI. diff prints plain text.
+- Templates other than `rust` (the mechanism supports several; only one ships now).
 - CI, cargo-deny or release profiles in the template (no app has them today).
-- Key-level TOML merging, or a plugin system for more templates.
 - Packaging, diagnostics and app-specific mise tasks.
 
 ## Approaches to the update step
@@ -32,53 +33,74 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 ## Layout
 
     bealslib/
-      Cargo.toml          workspace
-      crates/beals/       the CLI
-      template/           template files, embedded into the binary at build time
+      Cargo.toml                    workspace
+      crates/beals/                 the CLI
+      templates/<name>/template.toml  the template's variables and defaults
+      templates/<name>/files/         the files it renders
 
-Install: `mise run install` (cargo install --path crates/beals).
+Templates are embedded into the binary at build time. Install: `mise run install` (cargo install --path crates/beals).
 
 ## Commands
 
-`DIR` defaults to the current directory.
+`DIR` defaults to the current directory. A project can have any number of templates applied.
 
 | Command | Behaviour |
 |---|---|
-| `beals apply [DIR] [--gui] [--holder NAME]` | Creates DIR if needed. Writes every template file that is missing. Never overwrites: files that already differ are left alone and listed. Saves state and base. Errors if DIR already has state (use update). |
-| `beals diff [DIR]` | Shows how the project's files differ from the current template. Used to reconcile by hand after adopting. |
-| `beals update [DIR]` | Merges template changes since the saved base into the project. |
-
-`--holder` defaults to `git config user.name`.
+| `beals apply TEMPLATE [DIR] [--set name=value]...` | Creates DIR if needed. Adds what is missing and never changes what exists (see Merge rules). Saves state and base. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or variable. |
+| `beals diff [DIR] [--template NAME]` | Prints how the project differs from the applied templates, as plain text. |
+| `beals update [DIR] [--template NAME]` | Merges template changes since the saved base. All applied templates unless one is named. |
 
 ## State in the project (committed)
 
-- `.beals/state.toml`: template version (the CLI's version), gui, license, holder, year.
-- `.beals/base/<path>.base`: the last render of each file. The suffix stops cargo, mise and git from reading them as real config.
+One directory per applied template:
 
-## Update rules
+- `.beals/<template>/state.toml`: template version (the CLI's version) and variable values.
+- `.beals/<template>/base/<path>.base`: the last render of each file. The suffix stops cargo, mise and git from reading them as real config.
 
-For each template file:
+## Merge rules
+
+Each template merges its own changes, against its own base. apply is the same operation with an empty base.
+
+**TOML files (`*.toml`), shared between templates, merged key by key:**
 
 | Situation | Result |
 |---|---|
-| Template unchanged since base | Nothing |
-| Template changed, project file exists | `git merge-file` with base, project file, new render |
+| New key in template, absent in project | Added, with its comment |
+| New key in template, project has another value | Yours kept, reported |
+| Template changed a value you had not changed | Updated |
+| Template changed a value you had also changed | Yours kept, reported |
+| You deleted a key | Stays deleted, reported if the template changed it |
+| Template removed a key | Left alone, reported |
+
+Arrays and arrays of tables count as one value.
+
+**`.gitignore` and `.gitattributes`, shared, merged line by line:** new template lines are appended; lines you deleted stay deleted; removed ones are reported.
+
+**All other files, owned by one template:**
+
+| Situation | Result |
+|---|---|
+| Absent, new in template | Written |
+| Exists, new to this template (including one another template owns) | Left alone, reported |
+| Template changed, project file exists | `git merge-file`; conflicts get standard markers |
 | Template changed, project file was deleted | Stays deleted, reported |
-| New in template, absent in project | Written |
-| New in template, project already has a different file | Left alone, reported |
 | Removed from template | Left alone, reported |
 
-- Conflicts are written as standard conflict markers, listed, and give a non-zero exit code.
-- The base always advances to the new render, as in Copier, so resolving a conflict is a one-time job.
-- Refuses to run if a file it would change has uncommitted changes, or if DIR is not a git repo.
+In all cases:
+
+- update exits non-zero if anything conflicted. apply does not: differences are expected when adopting.
+- The base always advances to the new render, so a reported conflict is resolved once.
+- Refuses to run if a file it would change has uncommitted changes. update also requires a git repo.
 - Refuses to run if the binary is older than the recorded version, which would undo newer changes.
 - Compares and merges with LF endings; writes back with the file's existing ending.
 
 ## Templating
 
-Two placeholders, `{holder}` and `{year}`, used in LICENSE. Two flags, `gui` and `license`: lines between `#:if <flag>` and `#:endif` are kept only when the flag is set. No template engine until a real need appears.
+MiniJinja with its default syntax and undefined variables as errors. Files that contain their own braces (mise's `{{config_root}}`) use `{% raw %}`. Variables of the `rust` template: `gui` (default false), `holder` (default `git config user.name`), `year`, and `license`.
 
-## Template contents
+A license is added only to a brand-new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, state records `license = false`, and update never adds them.
+
+## Contents of the `rust` template
 
 | File | Content | Source |
 |---|---|---|
@@ -99,24 +121,25 @@ The graphify skill files are not templated; graphify's own installer adds them.
 
 ## bealslib itself
 
-License MIT. LICENSE and the `license` line are written with the workspace by hand, because its Cargo.toml exists before apply runs. Its root is then set up with `beals apply`, then given its workspace members and an `install` task, so `beals diff` shows only those additions.
+License MIT. LICENSE and the `license` line are written with the workspace by hand, because its Cargo.toml exists before apply runs. It then runs `beals apply rust` and adds its workspace members and an `install` task, so `beals diff` shows only those additions.
 
 ## Testing
 
-Tests run the commands against temporary directories with real git:
-apply on empty and on existing files; update with a clean merge, a conflict, a deleted file, a new file, a dirty tree and an older binary; the gui filter. A test-only hook supplies a second template version. One test checks that the embedded file list matches `template/` on disk, dotfiles included.
+Tests run the commands against temporary directories with real git: apply on empty and on existing files; every row of the merge tables; two templates sharing a mise.toml and a .gitignore; a dirty tree; an older binary; the gui variable. A test-only hook supplies a second template and a second version. One test checks that the embedded file list matches `templates/` on disk, dotfiles included.
 
 ## Done when
 
-- `beals apply` into an empty directory gives a project where `mise run test` and `mise run lint` pass once a crate is added.
-- All update rules above have a passing test.
+- `beals apply rust` into an empty directory gives a project where `mise run test` and `mise run lint` pass once a crate is added.
+- All merge rules above have a passing test.
 - bealslib's root is set up with the tool.
 
 ## Left to the builder
 
-Module layout, error type, output wording, exact usage-rs API (check its docs), whether diff uses `git diff --no-index`, exact tool versions, and the CLAUDE.md prose.
+Module layout, error type, output wording, exact usage-rs and MiniJinja APIs (check their docs), how diff is produced, exact tool versions, and the CLAUDE.md prose.
 
 ## Known limits
 
-- The downgrade check only works if the crate version is bumped whenever template/ changes.
+- The downgrade check only works if the crate version is bumped whenever templates/ changes.
+- A change to only a comment in a TOML template does not reach existing projects.
+- Two templates cannot both add entries to the same array, or share a file type other than those above.
 - The graphify hooks call bare `graphify`, so they need a mise-activated shell, as in the apps today.
