@@ -99,12 +99,12 @@ The graphify skill files are not templated; graphify's own installer adds them.
 
 ## bealslib itself
 
-License MIT. Its root is set up with `beals apply`, then given its workspace members and an `install` task, so `beals diff` shows only those additions.
+License MIT. LICENSE and the `license` line are written with the workspace by hand, because its Cargo.toml exists before apply runs. Its root is then set up with `beals apply`, then given its workspace members and an `install` task, so `beals diff` shows only those additions.
 
 ## Testing
 
 Tests run the commands against temporary directories with real git:
-apply on empty and on existing files; update with a clean merge, a conflict, a deleted file, a new file, a dirty tree and an older binary; the gui filter. A test-only hook supplies a second template version.
+apply on empty and on existing files; update with a clean merge, a conflict, a deleted file, a new file, a dirty tree and an older binary; the gui filter. A test-only hook supplies a second template version. One test checks that the embedded file list matches `template/` on disk, dotfiles included.
 
 ## Done when
 
