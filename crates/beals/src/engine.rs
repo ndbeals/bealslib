@@ -60,17 +60,7 @@ impl Engine<'_> {
             "{} is not in a git work tree; update needs one",
             dir.display()
         );
-        let Some(lock) = self.load(dir)? else {
-            bail!("{} has no {LOCK_PATH}; use apply", dir.display());
-        };
-        let names: Vec<String> = match only {
-            Some(name) => {
-                self.find(name)?;
-                ensure!(lock.templates.contains_key(name), "{name} is not applied");
-                vec![name.to_owned()]
-            }
-            None => lock.templates.keys().cloned().collect(),
-        };
+        let (lock, names) = self.applied(dir, only)?;
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
@@ -80,15 +70,50 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let old = plan.lock.templates.remove(&name).expect("listed above");
-            let mut vars = t.defaults.clone();
-            vars.extend(
-                old.vars
-                    .into_iter()
-                    .filter(|(k, _)| t.defaults.contains_key(k)),
-            );
+            let vars = stored_vars(t, old.vars);
             self.plan_template(dir, t, vars, &old.files, &old.skipped, &mut plan)?;
         }
         Ok(plan)
+    }
+
+    /// How the project differs from the applied templates, as `git diff` text; empty if it does not.
+    pub fn diff(&self, dir: &Path, only: Option<&str>) -> Result<String> {
+        let (lock, names) = self.applied(dir, only)?;
+        let mut out = String::new();
+        for name in names {
+            let t = self.find(&name)?;
+            let applied = &lock.templates[&name];
+            for (path, new) in t.render(&stored_vars(t, applied.vars.clone()))? {
+                if applied.skipped.contains(&path) {
+                    continue;
+                }
+                check_path(&path)?;
+                // Compared as update compares: without BOM or CRLF.
+                let ours = current(dir, &BTreeMap::new(), &path)?.map(|bytes| {
+                    Text::decode(bytes.clone()).map_or(bytes, |text| text.body.into_bytes())
+                });
+                if ours.as_deref() != Some(new.as_bytes()) {
+                    out += &git::diff(&path, &new, ours.as_deref())?;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The lock, and the names of the applied templates that `only` selects.
+    fn applied(&self, dir: &Path, only: Option<&str>) -> Result<(Lock, Vec<String>)> {
+        let Some(lock) = self.load(dir)? else {
+            bail!("{} has no {LOCK_PATH}; use apply", dir.display());
+        };
+        let names = match only {
+            Some(name) => {
+                self.find(name)?;
+                ensure!(lock.templates.contains_key(name), "{name} is not applied");
+                vec![name.to_owned()]
+            }
+            None => lock.templates.keys().cloned().collect(),
+        };
+        Ok((lock, names))
     }
 
     fn find(&self, name: &str) -> Result<&Template> {
@@ -328,6 +353,17 @@ fn exists(dir: &Path, path: &str) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// The template's defaults, overridden by those stored values it still declares.
+fn stored_vars(t: &Template, stored: toml::Table) -> toml::Table {
+    let mut vars = t.defaults.clone();
+    vars.extend(
+        stored
+            .into_iter()
+            .filter(|(k, _)| t.defaults.contains_key(k)),
+    );
+    vars
 }
 
 /// Values beals works out itself, for the variables the template declares.
