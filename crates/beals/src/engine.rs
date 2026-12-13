@@ -1,4 +1,4 @@
-//! Planning: what apply and update would write, decided before anything touches the disk.
+//! Planning (what apply and update would write) and execution of that plan.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -259,6 +259,77 @@ impl Kind {
     }
 }
 
+/// Writes the plan, lock last. Refuses, before writing anything, if a target cannot be written
+/// or holds something git cannot restore.
+pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
+    let lock = plan.lock.to_toml()?;
+    let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+    let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
+    let mut lost = Vec::new();
+    for &(path, _) in &writes {
+        // A planned file where this path needs a directory would fail half way through.
+        for (end, _) in path.match_indices('/') {
+            let parent = &path[..end];
+            ensure!(
+                !writes.iter().any(|(p, _)| p.eq_ignore_ascii_case(parent)),
+                "{parent} is planned as both a file and a directory"
+            );
+        }
+        if !exists(dir, path)? {
+            continue;
+        }
+        // Read-only or locked files must fail now, not after other files are written.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(path))
+            .with_context(|| format!("{path}: cannot be written"))?;
+        if path != LOCK_PATH && !git::can_restore(dir, path)? {
+            lost.push(path);
+        }
+    }
+    ensure!(
+        lost.is_empty(),
+        "nothing written: git cannot restore {} (commit first)",
+        lost.join(", ")
+    );
+    for (path, text) in writes {
+        let full = dir.join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        std::fs::write(&full, text).with_context(|| format!("writing {path}"))?;
+    }
+    Ok(())
+}
+
+/// True if a file is at `path`, false if nothing is. Errors on anything that must not be written
+/// to or through: a link, a directory at `path`, a file where a parent directory goes.
+fn exists(dir: &Path, path: &str) -> Result<bool> {
+    let mut at = dir.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", at.display())),
+            Ok(meta) => {
+                ensure!(
+                    !meta.is_symlink(),
+                    "{path}: will not write through the link {}",
+                    at.display()
+                );
+                if parts.peek().is_some() {
+                    ensure!(meta.is_dir(), "{path}: {} is not a directory", at.display());
+                } else {
+                    ensure!(meta.is_file(), "{path} is not a file");
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Values beals works out itself, for the variables the template declares.
 fn computed(dir: &Path, declared: &toml::Table) -> Result<toml::Table> {
     let mut vars = toml::Table::new();
@@ -320,26 +391,14 @@ fn current(dir: &Path, writes: &BTreeMap<String, String>, path: &str) -> Result<
         .with_context(|| format!("reading {path}"))
 }
 
-/// Plans a write, refusing one that would go through a link out of the project.
+/// Plans a write, refusing one that execute could not carry out.
 fn write(
     dir: &Path,
     writes: &mut BTreeMap<String, String>,
     path: &str,
     text: String,
 ) -> Result<()> {
-    let mut at = dir.to_path_buf();
-    for part in path.split('/') {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Ok(meta) => ensure!(
-                !meta.is_symlink(),
-                "{path}: will not write through the link {}",
-                at.display()
-            ),
-            Err(e) if e.kind() == ErrorKind::NotFound => break,
-            Err(e) => return Err(e).with_context(|| format!("reading {}", at.display())),
-        }
-    }
+    exists(dir, path)?;
     writes.insert(path.to_owned(), text);
     Ok(())
 }

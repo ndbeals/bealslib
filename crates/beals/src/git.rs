@@ -28,6 +28,35 @@ pub fn user_name(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// True only if git can bring back the file at `path` (relative to `dir`) exactly as it is now.
+pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            // A fsmonitor can report a stale "clean".
+            .args(["--literal-pathspecs", "-c", "core.fsmonitor=false"])
+            .args(args)
+            .args(["--", path])
+            .output()
+            .context("running git")
+    };
+    // Empty status is not proof: it also covers assume-unchanged and skip-worktree files, submodule
+    // contents and another spelling of the name. So the index must hold this exact path as a plain
+    // file: tag `H`, mode 100..., stage 0.
+    let listed = run(&["ls-files", "-s", "-v", "-z"])?;
+    let entry = String::from_utf8_lossy(&listed.stdout);
+    let tracked = listed.status.success()
+        && entry.starts_with("H 100")
+        && entry.ends_with(&format!(" 0\t{path}\0"))
+        && entry.matches('\0').count() == 1;
+    if !tracked {
+        return Ok(false);
+    }
+    let status = run(&["status", "--porcelain", "--ignored"])?;
+    Ok(status.status.success() && status.stdout.is_empty())
+}
+
 /// 3-way merges the files `current`, `base` and `new` in `dir`; returns the text and conflict count.
 pub fn merge_file(dir: &Path) -> Result<(String, i32)> {
     let output = Command::new("git")
