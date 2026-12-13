@@ -23,6 +23,22 @@ fn lines_reports_removed_and_keeps_it() {
 }
 
 #[test]
+fn lines_never_override_project_rules_or_add_orphan_comments() {
+    let m = merge_lines(
+        "sub/.gitattributes",
+        "",
+        "*.cmd text eol=crlf\n*.png binary\n",
+        "# LF\n* text=auto eol=lf\n# Windows\n*.cmd text eol=crlf\n# Images\n*.png -text\n",
+    );
+    assert_eq!(
+        m.content,
+        "# LF\n* text=auto eol=lf\n*.cmd text eol=crlf\n*.png binary\n"
+    );
+    assert_eq!(m.notes.len(), 1);
+    assert!(matches!(m.notes[0].kind, NoteKind::Kept));
+}
+
+#[test]
 fn text_merges_separate_edits() {
     let m = merge_text(
         "f",

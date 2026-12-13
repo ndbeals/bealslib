@@ -96,7 +96,7 @@ Each template merges its own changes, against its own base. apply is the same op
 
 Arrays and arrays of tables count as one value.
 
-**`.gitignore` and `.gitattributes`, shared, merged line by line:** new template lines are appended; lines you deleted stay deleted; removed ones are reported.
+**`.gitignore` and `.gitattributes`, shared, merged line by line:** new template lines are appended, except that a new `*` line in `.gitattributes` and, when the project has `!` lines, new non-`!` lines in `.gitignore` go above the project's, and a `.gitattributes` pattern the project sets differently is only reported, because git uses the last match; lines you deleted stay deleted; removed ones are reported.
 
 **All other files, owned by one template:**
 
