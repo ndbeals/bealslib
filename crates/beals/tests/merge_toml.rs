@@ -125,6 +125,34 @@ fn inline_table_in_app() {
 }
 
 #[test]
+fn replacing_tables_keeps_comments() {
+    let r = m(
+        "[[bin]]\nname = \"a\"\npath = \"p\"\n",
+        "# main binary\n[[bin]]\n# keep this\nname = \"a\"\npath = \"p\"  # p\n",
+        "[[bin]]\nname = \"a\"\npath = \"q\"\n",
+    );
+    for text in ["# main binary", "# keep this", "path = \"q\"  # p"] {
+        assert!(
+            r.content.contains(text),
+            "{text:?} missing in:\n{}",
+            r.content
+        );
+    }
+    let r = m(
+        "[a]\nx = 1\n",
+        "# note about a\n[a]\nx = 1 # why one\n",
+        "a = { x = 2 }\n",
+    );
+    for text in ["# note about a", "# why one", "a = { x = 2 }"] {
+        assert!(
+            r.content.contains(text),
+            "{text:?} missing in:\n{}",
+            r.content
+        );
+    }
+}
+
+#[test]
 fn unparseable_current_is_an_error() {
     let err = merge_toml("x.toml", "", "a = ", "a = 1").unwrap_err();
     assert!(format!("{err:#}").contains("x.toml"), "{err:#}");

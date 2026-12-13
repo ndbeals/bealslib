@@ -2,7 +2,7 @@
 
 use ::toml::{Table, Value};
 use anyhow::{Context, Result};
-use toml_edit::{DocumentMut, Item, Key, TableLike};
+use toml_edit::{Decor, DocumentMut, Item, Key, KeyMut, TableLike};
 
 use super::{Merged, Note, NoteKind};
 
@@ -43,6 +43,7 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
             notes: merge.notes,
         });
     }
+    keep_trailing_last(&mut doc);
     let content = doc.to_string();
     // Never hand back a file that would not parse.
     parse(&content, "the merged file")?;
@@ -84,7 +85,8 @@ impl Merge<'_> {
                     }
                 }
                 Some(cv) => {
-                    let cur_item = cur.get_mut(k).expect("parsed the same text");
+                    let (mut cur_key, cur_item) =
+                        cur.get_key_value_mut(k).expect("parsed the same text");
                     match (cv, nv) {
                         // A table in both: merge inside it, whatever shape the project wrote it in.
                         (Value::Table(ct), Value::Table(nt))
@@ -98,7 +100,7 @@ impl Merge<'_> {
                         }
                         _ if cv == nv || bv == Some(nv) => {}
                         _ if bv == Some(cv) => {
-                            replace(cur_item, new_item);
+                            replace(&mut cur_key, cur_item, new_item);
                             self.changed = true;
                         }
                         _ if bv.is_none() => self.note(
@@ -157,18 +159,164 @@ impl Merge<'_> {
     }
 }
 
-/// Puts the template's item in place of the project's, keeping a value's decor (spacing, comment).
-fn replace(cur: &mut Item, new: &Item) {
+/// Puts the template's item in place of the project's, keeping the project's comments and spacing.
+fn replace(key: &mut KeyMut, cur: &mut Item, new: &Item) {
     let mut item = new.clone();
     unposition(&mut item);
-    if let Some(old) = cur.as_value() {
+    if cur.is_value() {
         // A value may sit in an inline table, so the replacement stays a value.
-        if let Ok(mut value) = item.into_value() {
-            *value.decor_mut() = old.decor().clone();
-            *cur = Item::Value(value);
+        let Ok(value) = item.into_value() else { return };
+        item = Item::Value(value);
+    }
+    let mut lost = String::new();
+    carry(cur, &mut item, &mut lost);
+    if !cur.is_value() && item.is_value() {
+        // A header key has no space before `=`.
+        key.leaf_decor_mut().set_suffix(" ");
+    }
+    // Comments with nowhere to go in the template's shape go above the item.
+    if !lost.is_empty() {
+        let decor = match &mut item {
+            Item::Table(t) => t.decor_mut(),
+            Item::ArrayOfTables(a) => match a.get_mut(0) {
+                Some(t) => t.decor_mut(),
+                None => key.leaf_decor_mut(),
+            },
+            _ => key.leaf_decor_mut(),
+        };
+        let before = decor.prefix().and_then(|p| p.as_str()).unwrap_or("");
+        decor.set_prefix(format!("{before}{lost}"));
+    }
+    *cur = item;
+}
+
+/// Copies decor (and table positions) from the project's item onto the template's where the
+/// shapes match; collects the comments of everything else into `lost`.
+fn carry(old: &Item, new: &mut Item, lost: &mut String) {
+    match (old, new) {
+        (Item::Value(o), Item::Value(n)) => *n.decor_mut() = o.decor().clone(),
+        (Item::Table(o), Item::Table(n)) => carry_table(o, n, lost),
+        (Item::ArrayOfTables(o), Item::ArrayOfTables(n)) => {
+            let mut news = n.iter_mut();
+            for o in o.iter() {
+                match news.next() {
+                    Some(n) => carry_table(o, n, lost),
+                    None => table_comments(o, lost),
+                }
+            }
         }
-    } else {
-        *cur = item;
+        (old, _) => comments(old, lost),
+    }
+}
+
+fn carry_table(o: &toml_edit::Table, n: &mut toml_edit::Table, lost: &mut String) {
+    *n.decor_mut() = o.decor().clone();
+    n.set_position(o.position());
+    for (k, old) in o.iter() {
+        let old_key = o.key(k).expect("key of an entry");
+        match n.get_key_value_mut(k) {
+            Some((mut key, new)) => {
+                *key.leaf_decor_mut() = old_key.leaf_decor().clone();
+                carry(old, new, lost);
+            }
+            None => {
+                decor_comments(old_key.leaf_decor(), lost);
+                comments(old, lost);
+            }
+        }
+    }
+}
+
+fn comments(item: &Item, lost: &mut String) {
+    match item {
+        Item::Value(v) => decor_comments(v.decor(), lost),
+        Item::Table(t) => table_comments(t, lost),
+        Item::ArrayOfTables(a) => a.iter().for_each(|t| table_comments(t, lost)),
+        Item::None => {}
+    }
+}
+
+fn table_comments(t: &toml_edit::Table, lost: &mut String) {
+    decor_comments(t.decor(), lost);
+    for (k, item) in t.iter() {
+        decor_comments(t.key(k).expect("key of an entry").leaf_decor(), lost);
+        comments(item, lost);
+    }
+}
+
+fn decor_comments(decor: &Decor, lost: &mut String) {
+    let text = [decor.prefix(), decor.suffix()]
+        .into_iter()
+        .flatten()
+        .filter_map(|raw| raw.as_str());
+    for line in text.flat_map(str::lines).map(str::trim) {
+        if line.starts_with('#') {
+            lost.push_str(line);
+            lost.push('\n');
+        }
+    }
+}
+
+/// Moves the file's closing comment above the first table added after all existing ones, so it
+/// does not end up under a new table.
+// shortcut: a comment closing a table mid-file belongs to the next header's decor, so a table
+// added after that table still lands above it; fix if it shows up in practice.
+fn keep_trailing_last(doc: &mut DocumentMut) {
+    let trailing = doc.trailing().as_str().unwrap_or("").trim_end().to_owned();
+    if trailing.is_empty() {
+        return;
+    }
+    let mut text = Some(trailing);
+    let last = max_position(doc.as_table());
+    // Same walk as toml_edit's renderer: an unpositioned table sorts with the table before it.
+    put_above_new(doc.as_table_mut(), &mut 0, last, &mut text);
+    if text.is_none() {
+        doc.set_trailing("");
+    }
+}
+
+fn child_tables(t: &mut toml_edit::Table) -> impl Iterator<Item = &mut toml_edit::Table> {
+    t.iter_mut().flat_map(|(_, item)| match item {
+        Item::Table(t) => vec![t],
+        Item::ArrayOfTables(a) => a.iter_mut().collect(),
+        _ => vec![],
+    })
+}
+
+fn max_position(t: &toml_edit::Table) -> isize {
+    let children = t.iter().flat_map(|(_, item)| match item {
+        Item::Table(t) => vec![t],
+        Item::ArrayOfTables(a) => a.iter().collect(),
+        _ => vec![],
+    });
+    children
+        .map(|c| max_position(c).max(c.position().unwrap_or(0)))
+        .max()
+        .unwrap_or(0)
+}
+
+fn put_above_new(
+    t: &mut toml_edit::Table,
+    last: &mut isize,
+    max: isize,
+    text: &mut Option<String>,
+) {
+    for t in child_tables(t) {
+        if !t.is_dotted() {
+            let visible = !(t.is_implicit() && t.get_values().is_empty());
+            match t.position() {
+                Some(p) => *last = p,
+                None if *last == max && visible => {
+                    if let Some(text) = text.take() {
+                        let before = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("");
+                        let before = before.trim_start_matches('\n').to_owned();
+                        t.decor_mut().set_prefix(format!("{text}\n\n{before}"));
+                    }
+                }
+                None => {}
+            }
+        }
+        put_above_new(t, last, max, text);
     }
 }
 
