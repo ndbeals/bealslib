@@ -1,0 +1,389 @@
+//! Planning: what apply and update would write, decided before anything touches the disk.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail, ensure};
+use semver::Version;
+use toml::Value;
+
+use crate::git;
+use crate::lock::{Applied, LOCK_PATH, Lock};
+use crate::merge::{Note, NoteKind, merge_lines, merge_text, merge_toml};
+use crate::template::{Template, parse_set};
+
+pub struct Engine<'a> {
+    pub templates: &'a [Template],
+    pub version: &'a str,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    /// Path to the file's final text.
+    pub writes: BTreeMap<String, String>,
+    pub notes: Vec<Note>,
+    pub lock: Lock,
+}
+
+impl Engine<'_> {
+    pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
+        ensure!(
+            !dir.exists() || dir.is_dir(),
+            "{} is not a directory",
+            dir.display()
+        );
+        let t = self.find(template)?;
+        let lock = self.load(dir)?.unwrap_or_default();
+        if lock.templates.contains_key(template) {
+            bail!("{template} is already applied; use update");
+        }
+        let mut vars = t.defaults.clone();
+        vars.extend(computed(dir, &t.defaults)?);
+        vars.extend(parse_set(&t.defaults, set)?);
+        let license = vars.get("license") == Some(&Value::Boolean(true));
+        if license && vars.get("holder").and_then(Value::as_str) == Some("") {
+            bail!("a new project gets a LICENSE, but git has no user.name: pass --set holder=NAME");
+        }
+        let mut plan = Plan {
+            writes: BTreeMap::new(),
+            notes: Vec::new(),
+            lock,
+        };
+        self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &mut plan)?;
+        Ok(plan)
+    }
+
+    pub fn plan_update(&self, dir: &Path, only: Option<&str>) -> Result<Plan> {
+        ensure!(
+            git::is_work_tree(dir),
+            "{} is not in a git work tree; update needs one",
+            dir.display()
+        );
+        let Some(lock) = self.load(dir)? else {
+            bail!("{} has no {LOCK_PATH}; use apply", dir.display());
+        };
+        let names: Vec<String> = match only {
+            Some(name) => {
+                self.find(name)?;
+                ensure!(lock.templates.contains_key(name), "{name} is not applied");
+                vec![name.to_owned()]
+            }
+            None => lock.templates.keys().cloned().collect(),
+        };
+        let mut plan = Plan {
+            writes: BTreeMap::new(),
+            notes: Vec::new(),
+            lock,
+        };
+        // Each template sees the writes planned by those before it.
+        for name in names {
+            let t = self.find(&name)?;
+            let old = plan.lock.templates.remove(&name).expect("listed above");
+            let mut vars = t.defaults.clone();
+            vars.extend(
+                old.vars
+                    .into_iter()
+                    .filter(|(k, _)| t.defaults.contains_key(k)),
+            );
+            self.plan_template(dir, t, vars, &old.files, &old.skipped, &mut plan)?;
+        }
+        Ok(plan)
+    }
+
+    fn find(&self, name: &str) -> Result<&Template> {
+        self.templates
+            .iter()
+            .find(|t| t.name == name)
+            .with_context(|| {
+                let known: Vec<&str> = self.templates.iter().map(|t| t.name.as_str()).collect();
+                format!("unknown template {name} (known: {})", known.join(", "))
+            })
+    }
+
+    /// Loads the lock, refusing one written by a newer beals or naming paths outside the project.
+    fn load(&self, dir: &Path) -> Result<Option<Lock>> {
+        let Some(lock) = Lock::load(dir)? else {
+            return Ok(None);
+        };
+        let ours = Version::parse(self.version)?;
+        for (name, applied) in &lock.templates {
+            let theirs = Version::parse(&applied.beals)
+                .with_context(|| format!("{LOCK_PATH}: template {name}: bad beals version"))?;
+            ensure!(
+                theirs <= ours,
+                "{name} was last written by beals {theirs}, newer than this beals {ours}; install the newer one"
+            );
+            for path in applied.files.keys().chain(&applied.skipped) {
+                check_path(path).with_context(|| format!("{LOCK_PATH}: template {name}"))?;
+            }
+        }
+        Ok(Some(lock))
+    }
+
+    /// Plans one template against `base`, its last render, and records it in `plan.lock`.
+    fn plan_template(
+        &self,
+        dir: &Path,
+        t: &Template,
+        vars: toml::Table,
+        base: &BTreeMap<String, String>,
+        old_skipped: &[String],
+        plan: &mut Plan,
+    ) -> Result<()> {
+        let rendered = t.render(&vars)?;
+        let mut files = BTreeMap::new();
+        let mut skipped = Vec::new();
+        let note = |plan: &mut Plan, kind, path: &str, detail: String| {
+            plan.notes.push(Note {
+                kind,
+                path: path.to_owned(),
+                detail,
+            })
+        };
+
+        let paths: BTreeSet<&String> = rendered.keys().chain(base.keys()).collect();
+        for path in paths {
+            check_path(path)?;
+            let Some(new) = rendered.get(path) else {
+                note(
+                    plan,
+                    NoteKind::Removed,
+                    path,
+                    "removed from the template, left in place".into(),
+                );
+                continue;
+            };
+            if old_skipped.contains(path) {
+                note(
+                    plan,
+                    NoteKind::Skipped,
+                    path,
+                    "skipped: another template owns it".into(),
+                );
+                skipped.push(path.clone());
+                continue;
+            }
+            let kind = Kind::of(path);
+            let old = base.get(path);
+            if old == Some(new) {
+                files.insert(path.clone(), new.clone());
+                continue;
+            }
+            if old.is_none() && kind == Kind::Owned {
+                // Owned by one template: never written or merged by a second, whatever the disk holds.
+                let owner = plan
+                    .lock
+                    .templates
+                    .iter()
+                    .find(|(name, a)| **name != t.name && a.files.contains_key(path));
+                if let Some((owner, _)) = owner {
+                    note(
+                        plan,
+                        NoteKind::Skipped,
+                        path,
+                        format!("skipped: template {owner} owns it"),
+                    );
+                    skipped.push(path.clone());
+                    continue;
+                }
+            }
+            files.insert(path.clone(), new.clone());
+
+            let Some(bytes) = current(dir, &plan.writes, path)? else {
+                if old.is_none() {
+                    write(dir, &mut plan.writes, path, new.clone())?;
+                } else {
+                    note(
+                        plan,
+                        NoteKind::Deleted,
+                        path,
+                        "the template changed it; stays deleted".into(),
+                    );
+                }
+                continue;
+            };
+            let text = Text::decode(bytes);
+            if text.as_ref().is_some_and(|text| text.body == *new) {
+                continue;
+            }
+            if old.is_none() && kind == Kind::Owned {
+                note(plan, NoteKind::Kept, path, "exists; left as it is".into());
+                continue;
+            }
+            let text =
+                text.with_context(|| format!("{path}: not UTF-8 text, so it cannot be merged"))?;
+            let old = old.map_or("", String::as_str);
+            let merged = match kind {
+                Kind::Toml => merge_toml(path, old, &text.body, new)?,
+                Kind::Lines => merge_lines(path, old, &text.body, new),
+                Kind::Owned => merge_text(path, old, &text.body, new)?,
+            };
+            plan.notes.extend(merged.notes);
+            if merged.content != text.body {
+                let out = text.encode(path, &merged.content)?;
+                write(dir, &mut plan.writes, path, out)?;
+            }
+        }
+
+        plan.lock.templates.insert(
+            t.name.clone(),
+            Applied {
+                beals: self.version.to_owned(),
+                skipped,
+                vars,
+                files,
+            },
+        );
+        Ok(())
+    }
+}
+
+#[derive(PartialEq)]
+enum Kind {
+    Toml,
+    Lines,
+    Owned,
+}
+
+impl Kind {
+    fn of(path: &str) -> Kind {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name.ends_with(".toml") {
+            Kind::Toml
+        } else if name == ".gitignore" || name == ".gitattributes" {
+            Kind::Lines
+        } else {
+            Kind::Owned
+        }
+    }
+}
+
+/// Values beals works out itself, for the variables the template declares.
+fn computed(dir: &Path, declared: &toml::Table) -> Result<toml::Table> {
+    let mut vars = toml::Table::new();
+    if declared.contains_key("holder") {
+        vars.insert("holder".into(), git::user_name(dir).into());
+    }
+    if declared.contains_key("year") {
+        let year = jiff::ZonedDateTime::now().year();
+        vars.insert("year".into(), i64::from(year).into());
+    }
+    if declared.contains_key("license") {
+        let mut license = !dir.join("Cargo.toml").exists();
+        if license && dir.is_dir() {
+            for entry in
+                std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?
+            {
+                let name = entry?.file_name();
+                if name
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("LICENSE")
+                {
+                    license = false;
+                }
+            }
+        }
+        vars.insert("license".into(), license.into());
+    }
+    Ok(vars)
+}
+
+/// A relative '/'-separated path that stays inside the project and is not the lock file.
+fn check_path(path: &str) -> Result<()> {
+    let plain = path.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && !part.contains(['\\', ':'])
+            && !part.eq_ignore_ascii_case(".git")
+    });
+    ensure!(
+        plain && !path.eq_ignore_ascii_case(LOCK_PATH),
+        "{path:?} is not a plain path inside the project"
+    );
+    Ok(())
+}
+
+/// The file as the plan would leave it: a planned write, else the disk. None if absent.
+fn current(dir: &Path, writes: &BTreeMap<String, String>, path: &str) -> Result<Option<Vec<u8>>> {
+    if let Some(text) = writes.get(path) {
+        return Ok(Some(text.clone().into_bytes()));
+    }
+    let full = dir.join(path);
+    match std::fs::metadata(&full) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {path}")),
+        Ok(meta) => ensure!(meta.is_file(), "{path} is not a file"),
+    }
+    std::fs::read(&full)
+        .map(Some)
+        .with_context(|| format!("reading {path}"))
+}
+
+/// Plans a write, refusing one that would go through a link out of the project.
+fn write(
+    dir: &Path,
+    writes: &mut BTreeMap<String, String>,
+    path: &str,
+    text: String,
+) -> Result<()> {
+    let mut at = dir.to_path_buf();
+    for part in path.split('/') {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) => ensure!(
+                !meta.is_symlink(),
+                "{path}: will not write through the link {}",
+                at.display()
+            ),
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", at.display())),
+        }
+    }
+    writes.insert(path.to_owned(), text);
+    Ok(())
+}
+
+/// A project file as merged: LF, no BOM, with what it takes to write it back the same way.
+struct Text {
+    body: String,
+    bom: bool,
+    crlf: bool,
+    mixed: bool,
+}
+
+impl Text {
+    fn decode(bytes: Vec<u8>) -> Option<Text> {
+        let text = String::from_utf8(bytes).ok()?;
+        let (bom, text) = match text.strip_prefix('\u{feff}') {
+            Some(rest) => (true, rest),
+            None => (false, text.as_str()),
+        };
+        let crlfs = text.matches("\r\n").count();
+        let lfs = text.matches('\n').count();
+        Some(Text {
+            body: text.replace("\r\n", "\n"),
+            bom,
+            crlf: crlfs > 0 && crlfs == lfs,
+            mixed: crlfs > 0 && crlfs < lfs,
+        })
+    }
+
+    fn encode(&self, path: &str, body: &str) -> Result<String> {
+        // Any choice of ending would rewrite lines the merge did not touch.
+        ensure!(
+            !self.mixed,
+            "{path} mixes CRLF and LF line endings; make them one kind and run again"
+        );
+        let body = if self.crlf {
+            body.replace('\n', "\r\n")
+        } else {
+            body.to_owned()
+        };
+        Ok(if self.bom {
+            format!("\u{feff}{body}")
+        } else {
+            body
+        })
+    }
+}

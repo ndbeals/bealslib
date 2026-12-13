@@ -1,0 +1,117 @@
+mod common;
+
+use beals::engine::Engine;
+use beals::merge::NoteKind;
+use common::{Proj, tpl};
+
+fn set() -> Vec<String> {
+    vec!["holder=Test".to_owned()]
+}
+
+#[test]
+fn apply_never_overwrites_owned_file() {
+    let p = Proj::new();
+    p.write("CLAUDE.md", "mine\n");
+    let templates = [tpl("a", &[("CLAUDE.md", "template\n")])];
+    let engine = Engine {
+        templates: &templates,
+        version: "0.1.0",
+    };
+
+    let plan = engine.plan_apply(p.path(), "a", &set()).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    let kinds: Vec<_> = plan
+        .notes
+        .iter()
+        .map(|n| (n.kind, n.path.as_str()))
+        .collect();
+    assert_eq!(kinds, [(NoteKind::Kept, "CLAUDE.md")]);
+    assert_eq!(plan.lock.templates["a"].files["CLAUDE.md"], "template\n");
+
+    p.put(&plan);
+    assert_eq!(p.read("CLAUDE.md"), "mine\n");
+}
+
+#[test]
+fn crlf_and_bom_survive_update() {
+    let p = Proj::new();
+    let v1 = [tpl(
+        "a",
+        &[
+            ("CLAUDE.md", "one\ntwo\nthree\nfour\nfive\n"),
+            ("mise.toml", "[env]\nA = \"1\"\nB = \"1\"\n"),
+        ],
+    )];
+    let plan = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    }
+    .plan_apply(p.path(), "a", &set())
+    .unwrap();
+    p.put(&plan);
+    // The project converts both files to BOM + CRLF and edits each.
+    let crlf = |s: &str| format!("\u{feff}{}", s.replace('\n', "\r\n"));
+    p.write("CLAUDE.md", &crlf("one (mine)\ntwo\nthree\nfour\nfive\n"));
+    p.write("mise.toml", &crlf("[env]\nA = \"mine\"\nB = \"1\"\n"));
+    p.git_init();
+    p.commit();
+
+    let v2 = [tpl(
+        "a",
+        &[
+            ("CLAUDE.md", "one\ntwo\nthree\nfour\nfive (template)\n"),
+            ("mise.toml", "[env]\nA = \"1\"\nB = \"2\"\n"),
+        ],
+    )];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+    assert!(
+        plan.notes.iter().all(|n| n.kind != NoteKind::Conflict),
+        "{:?}",
+        plan.notes
+    );
+    for (path, mine, theirs) in [
+        ("CLAUDE.md", "one (mine)", "five (template)"),
+        ("mise.toml", "A = \"mine\"", "B = \"2\""),
+    ] {
+        let out = &plan.writes[path];
+        assert!(out.starts_with('\u{feff}'), "{path}: {out:?}");
+        assert!(!out.replace("\r\n", "").contains('\n'), "{path}: {out:?}");
+        assert!(
+            out.contains(mine) && out.contains(theirs),
+            "{path}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn bad_toml_is_an_error() {
+    let p = Proj::new();
+    let v1 = [tpl("a", &[("mise.toml", "[env]\nA = \"1\"\n")])];
+    let plan = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    }
+    .plan_apply(p.path(), "a", &set())
+    .unwrap();
+    p.put(&plan);
+    p.write(
+        "mise.toml",
+        "[env]\n<<<<<<< yours\nA = \"2\"\n=======\nA = \"3\"\n>>>>>>> template\n",
+    );
+    p.git_init();
+    p.commit();
+
+    let v2 = [tpl("a", &[("mise.toml", "[env]\nA = \"1\"\nB = \"1\"\n")])];
+    let err = Engine {
+        templates: &v2,
+        version: "0.1.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("mise.toml"), "{err:#}");
+}

@@ -5,6 +5,29 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
+/// True if `dir` is inside a git work tree.
+pub fn is_work_tree(dir: &Path) -> bool {
+    Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(dir)
+        .output()
+        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"true")
+}
+
+/// `git config user.name` as seen from `dir` (or anywhere, if `dir` does not exist yet); empty if unset.
+pub fn user_name(dir: &Path) -> String {
+    let mut git = Command::new("git");
+    git.args(["config", "user.name"]);
+    if dir.is_dir() {
+        git.current_dir(dir);
+    }
+    git.output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
 /// 3-way merges the files `current`, `base` and `new` in `dir`; returns the text and conflict count.
 pub fn merge_file(dir: &Path) -> Result<(String, i32)> {
     let output = Command::new("git")

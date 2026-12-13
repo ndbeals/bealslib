@@ -1,3 +1,4 @@
+pub mod engine;
 pub mod git;
 pub mod lock;
 pub mod merge;
