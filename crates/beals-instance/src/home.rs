@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::dirs::{Bases, Os, base_folders};
-use crate::{App, Instance};
+use crate::{App, Instance, MacLayout};
 
 /// A Unix user and group that should own the files (Task 4 makes this real; unused elsewhere).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,18 @@ pub struct Home {
 
 impl Home {
     pub fn new(app: App) -> io::Result<Home> {
+        // On a native Mac layout the data folder is a sub-folder of the config folder.
+        if app.mac_layout == MacLayout::Native
+            && app
+                .protected
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("data"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a protected folder named `data` clashes with the native Mac data folder",
+            ));
+        }
         let no_home = || io::Error::new(io::ErrorKind::NotFound, "no home directory found");
         let dirs = directories::BaseDirs::new().ok_or_else(no_home)?;
         // On Unix, Task 4 replaces this home with the one `ActFor` picks.
