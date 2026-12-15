@@ -472,6 +472,60 @@ mod tests {
         assert!(got.custom);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn other_instances_refuse_symlinks_to_the_real_folders() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let default = root.join("real").join("config");
+        let other = Instance::new("test-1").unwrap();
+        let try_flag = |flag: &Path| {
+            choose(
+                &other,
+                root,
+                Some(&default),
+                None,
+                Some(flag),
+                &["profiles"],
+            )
+        };
+
+        // A link to the dangling real folder (it doesn't exist yet): followed by hand.
+        let dangling = root.join("dangling");
+        symlink(&default, &dangling).unwrap();
+        assert!(is_protected(&try_flag(&dangling)));
+        // A link to a link to it, and a link to its protected sub-folder.
+        let chained = root.join("chained");
+        symlink(&dangling, &chained).unwrap();
+        assert!(is_protected(&try_flag(&chained)));
+        let to_sub = root.join("to-sub");
+        symlink(default.join("profiles"), &to_sub).unwrap();
+        assert!(is_protected(&try_flag(&to_sub)));
+
+        // Once it exists, a link to it is refused too.
+        std::fs::create_dir_all(&default).unwrap();
+        assert!(is_protected(&try_flag(&dangling)));
+        assert!(is_protected(&try_flag(&chained)));
+        let to_real = root.join("to-real");
+        symlink(&default, &to_real).unwrap();
+        assert!(is_protected(&try_flag(&to_real)));
+        assert!(is_protected(&try_flag(&to_real.join("profiles"))));
+        // A link to somewhere else is fine.
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let fine = root.join("fine");
+        symlink(&elsewhere, &fine).unwrap();
+        assert!(try_flag(&fine).is_ok());
+
+        // A loop can't be resolved: an error, not a pass.
+        let (a, b) = (root.join("loop-a"), root.join("loop-b"));
+        symlink(&b, &a).unwrap();
+        symlink(&a, &b).unwrap();
+        let result = try_flag(&a);
+        assert!(matches!(result, Err(ConfigDirError::Io(_))), "{result:?}");
+    }
+
     #[test]
     fn native_mac_layout_refuses_a_protected_folder_named_data() {
         let mut app = App::new("t", "t", "T");
