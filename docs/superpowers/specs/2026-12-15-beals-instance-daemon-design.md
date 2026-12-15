@@ -1,0 +1,284 @@
+# beals-instance and beals-daemon: design
+
+2026-12-15. Status: draft, awaiting approval. Candidate #4 in [candidates.md](../../candidates.md).
+
+## Intent
+
+PCPanel-rs and lghub-rs each run as one background daemon per user, with clients (CLI, tray, GUI) that start, find and stop it. Both carry the same code for this:
+
+- instance names and per-instance folders
+- a single-instance lock
+- starting the daemon detached, and stopping it gracefully or by force
+- a shutdown that fits the few seconds Windows gives a process at logoff
+
+The copies are drifting (see Where the code comes from). alt-tab solves single-instance its own way, with a named mutex.
+
+Two crates in bealslib hold one copy. The apps switch to them later, as a separate request.
+
+## Goals
+
+- Two crates: `crates/beals-instance`, and `crates/beals-daemon`, which depends on it.
+- Every part builds and passes its tests on Windows, Linux and macOS, `force_stop` included.
+- The crates hold no app names. Each app passes in its own (see Parameters).
+- MIT, public repo, used through a git tag, not published to crates.io (as for beals-files).
+- A shutdown is described as stages, and its timing is checked at compile time with a readable error.
+
+## Non-goals
+
+- IPC (candidate #6): transport, pipe or socket binding, the client. beals-daemon reaches the daemon only through an interface the app implements.
+- Autostart (#10): the scheduled task and `run_elevated` (the UAC prompt). lghub-rs's scheduled-task start goes through the start hook.
+- Tray supervision (#11), raising an existing window (lghub-rs 6b, alt-tab's open-Settings), and Windows session events and `WM_ENDSESSION` (#8).
+- Changing PCPanel-rs, lghub-rs or alt-tab. alt-tab leaving its mutex is part of that later request.
+- Any CI beyond tests.
+
+## Anti-goals
+
+- **A switch-over that moves things.** Given the same app parameters, the crates must produce on Windows exactly the folders, lock and PID file names, and endpoint names that the apps produce today. Otherwise a new client would miss a daemon an old build started, and the config folder would move.
+- **A force-stop that kills the wrong process.** `force_stop` never kills a process it can't prove is the lock holder, on any OS.
+
+## Approaches
+
+### Crate split
+
+| | Shape | Why / why not |
+|---|---|---|
+| A | One crate with features | One dependency, as beals-files does. |
+| **B (chosen by the user)** | `beals-instance` (names, paths, lock) and `beals-daemon` (start, stop, shutdown) | The tray and GUI need the lock and paths without tokio. Lifecycle and shutdown belong to whatever runs or drives a daemon. |
+| C | Lifecycle inside #6 (IPC) | Rejected: #4 would wait on #6, which needs its own design choice first. |
+
+### Single-instance lock
+
+| | Shape | Why / why not |
+|---|---|---|
+| **1 (chosen)** | File lock plus a separate PID file plus a shared-lock probe (PCPanel-rs, lghub-rs) | std only, runs on all three OSes, and records the PID that `force_stop` needs. |
+| 2 | Named `Local\\` mutex (alt-tab) | Windows-only, so Unix would still need a file lock. No PID and no probe. |
+| 3 | Both | Double the code for per-session scope, which no app needs. |
+
+### Shutdown
+
+| | Shape | Why / why not |
+|---|---|---|
+| a | Small helpers. Each app keeps its own `stop_in_order` and its `const` budget asserts. | The developer has to keep the time arithmetic consistent by hand. |
+| b | A stage runner checked at startup | Removes the arithmetic, but a bad plan shows up only when the program runs or a test does. |
+| **c (chosen)** | Stages with a max time, soft (`after`) and hard (`needs`) ordering, declared in a `macro_rules!` macro. The macro computes the worst case and checks it at compile time. | The developer states only local facts. A bad plan fails `cargo build` with the numbers. A compile-time panic message built in a const buffer was verified on 1.100.1. |
+| c' | The same, as a derive macro | Better editor support, but a day more work, a macros crate, and one generic per stage. Recorded in the follow-ups. |
+| — | `tokio-graceful-shutdown` and similar | Rejected: one total timeout, no per-stage deadlines, no ordering, no stop reason. |
+
+### Customising the start
+
+| | Shape | Why / why not |
+|---|---|---|
+| **1 (chosen)** | One start hook. It gets the prepared command and returns a child, or "started elsewhere". | Covers both apps: PCPanel-rs adds its trace, lghub-rs runs `schtasks /run`. |
+| 2 | Two narrow hooks | Two things to learn, and the next app's need may fit neither. |
+| 3 | None; apps copy `connect_or_start` | Brings back the drift. |
+
+## Where the code comes from
+
+Read-only sources: `<app>-ipc/src/{instance,lock,lifecycle,win32}.rs`, `<app>-daemon/src/shutdown.rs` (PCPanel-rs only), `stop_in_order` in each daemon's `main.rs`, and `<app>-daemon/tests/lifecycle.rs`. A diff with app names normalised found the following (lines present in only one app, tests included):
+
+| File | PCPanel-rs / lghub-rs | Difference | Resolution |
+|---|---|---|---|
+| `instance.rs` | 0 / 12 | lghub-rs adds tray and GUI lock paths | Locks are named by a stem the app passes |
+| `lock.rs` | 22 / 66 | lghub-rs generalises to three named locks, plus 2 tests; PCPanel-rs has `acquire_within` for one test | Port lghub-rs's form, taking a stem |
+| `lifecycle.rs` | 69 / 170 | lghub-rs: `find_exe` ignores the override when elevated (a security fix), scheduled-task start, waits for the tray on stop, public `spawn_detached`. PCPanel-rs: telemetry trace, `start_tray`, public `wait_stopped` | Take lghub-rs's version. The trace and the task start move into the start hook. Keep `wait_stopped`. The tray wait is optional. |
+| `win32.rs` | 5 / 74 | lghub-rs adds `is_elevated` and `run_elevated` | Take `is_elevated`; `run_elevated` belongs to #10 |
+| `tests/lifecycle.rs` | 94 / 10 | PCPanel-rs also tests: the config folder (app-specific), a stop that tells subscribers why (IPC), `wait_stopped` | Port `wait_stopped`; the others stay in the app |
+| shutdown | — | `Shutdown` token with a first-wins reason exists only in PCPanel-rs. `stop_in_order` has 5 stages in PCPanel-rs and 2 in lghub-rs | Generic `Shutdown<R>`; stages become a plan (below) |
+
+alt-tab: a `Local\\alt-tab-switcher` and `-settings` mutex. It treats "access denied" as running, because an admin copy holds it. Its folders are `%APPDATA%\\alt-tab` and `%LOCALAPPDATA%\\alt-tab`, not the `directories` layout. Nothing of it is ported now (see the follow-ups).
+
+## Parameters the app supplies
+
+- **beals-instance**:
+  - The folder name given to `directories::ProjectDirs::from("", "", name)`: `pcpanel-rs`, `lghub-rs`.
+  - The endpoint prefix: `pcpanel`, `lghub`.
+  - The environment prefix: `PCPANEL`, `LGHUB`. It gives `<PREFIX>_INSTANCE` and `<PREFIX>_CONFIG_DIR`.
+  - The protected config sub-folders: `devices`, `profiles`.
+  - Lock stems per call: `pcpaneld`, `lghubd`, `lghub-tray`, `lghub-gui`.
+- **beals-daemon**:
+  - The daemon exe's base name (`.exe` is added on Windows) and the environment variable that overrides its path.
+  - The start hook.
+  - The daemon interface.
+  - The stop timeout (default 10 s) and the start timeout (default 5 s).
+  - Optionally, a tray lock stem and the tray wait (default 3 s).
+
+Exact types are the builder's to design.
+
+## beals-instance
+
+- **`Instance`**:
+  - A name of 1 to 32 characters from `[a-z0-9-]`, or `default`.
+  - `from_env` reads `<PREFIX>_INSTANCE`. `is_default` and `name` as today.
+- **`Paths`**:
+  - `instance_dir` is `data_local_dir` for the default instance, else `data_local_dir/instances/<name>`; it is created on first use.
+  - **macOS (my call, from review):** `directories` gives the same folder for `config_dir` and `data_local_dir` there. When the two are equal, the default config folder is `config_dir/config`, so logs, locks and `instances/` never sit inside the watched config folder. This matches the non-default layout (`instance_dir/config`). Windows and Linux are unchanged.
+  - `log_dir` is `instance_dir/logs`. `for_dir` is for tests.
+  - App-specific files (secrets, state, reports, backups) are the app's own joins on `instance_dir`.
+- **`config_dir`**:
+  - Choice as today: the flag, then `<PREFIX>_CONFIG_DIR` (empty counts as unset), then `ProjectDirs::config_dir` for the default instance.
+  - A non-default instance uses `instance_dir/config` and ignores the variable.
+  - It refuses an explicit folder that is a real config folder, or a protected sub-folder of one. Comparison is after resolving symlinks and `..` and ignores letter case, even when the last parts don't exist yet.
+- **Lock**:
+  - `acquire(paths, stem)` and `probe(paths, stem)` on `<stem>.lock` and `<stem>.pid`. Semantics as today:
+    - An exclusive lock fails at once against another holder, and is retried for 250 ms only against probes.
+    - A probe takes a shared lock for an instant.
+    - The PID is written after the lock is taken and removed on drop.
+- **User id**: the SID on Windows (cached; `user_sid` is public there), the uid on Unix.
+- **`endpoint_name`**:
+  - `<prefix>-<user id>-<instance>` on every OS.
+  - Turning it into a pipe or socket path is #6's job. Unix socket paths have a 104-byte limit (macOS), which #6 must respect.
+
+## beals-daemon
+
+### Starting and stopping (client side)
+
+- **Daemon interface**, implemented by the app:
+  - connect to an instance, with "not running" told apart from other errors
+  - the protocol version of a connected daemon
+  - ask it to shut down
+- **`find_exe`** (for siblings such as the tray and GUI):
+  - The override variable if set and not empty, else the name next to the current exe.
+  - An elevated process ignores the variable. On Unix, elevated means effective uid 0.
+- **Finding the daemon exe** (`daemon_exe`, my call, from review):
+  - Order as today: an explicit path in the start options, then the override variable, then next to the client, then the bare name on `PATH`.
+  - New: an elevated process also skips the variable and `PATH`, which closes the gap lghub-rs's fix left at the most sensitive start. An elevated client then needs the daemon next to it, or an explicit path.
+  - The explicit path stays. Tests use it, since `std::env::set_var` is `unsafe` in edition 2024.
+- **`spawn_detached`**:
+  - Windows: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, retried without breakaway on permission denied.
+  - Unix: a new session (`setsid`), or a new process group if the builder shows that is enough.
+- **Start hook**:
+  - It receives the prepared command: exe, `--instance <name>` always passed explicitly, stdio to null, and a working directory away from the caller's.
+  - It returns `Child` or `Elsewhere`. The default calls `spawn_detached`.
+  - With `Elsewhere` there is no early-exit detection; the start timeout still applies.
+- **`connect_or_start`**:
+  - Backoff with early-exit detection.
+  - `EXIT_ALREADY_RUNNING` = 3 (a `pub const` both sides read) means another start won, so keep connecting.
+- **`ensure_compatible` and `protocol_compatible`**: semver, where a 0.x minor version change is breaking.
+- **Stopping**:
+  - `stop_daemon` returns `Stopped`, `StoppedTrayOpen` or `NotRunning`.
+  - `wait_stopped(limit)` waits for the lock to come free.
+- **`force_stop`**:
+  - Proof that a process is ours, required on every OS:
+    - the lock is held
+    - the PID file names the process
+    - the process's exe file name matches
+    - the process started no later than the PID file's write time
+  - A stale PID is re-checked for 1 s, then refused.
+  - Per OS:
+    - **Windows:** as today. An open handle pins the process.
+    - **Linux:** `pidfd_open` first, then verify through `/proc/<pid>/exe` (strip a trailing ` (deleted)` left by an upgrade) and the start time in `/proc/<pid>/stat`, then send `SIGKILL` through the pidfd.
+    - **macOS:** verify with `libproc`, then `kill(SIGKILL)`. A small reuse race remains (no pidfd).
+
+### Shutdown (daemon side)
+
+- **`Shutdown<R>`**: a `CancellationToken` where the first recorded reason wins. `reason()` returns `Option<R>`.
+- **OS signals**: a helper requests shutdown with an app-given reason, through `tokio::signal`:
+  - Unix: Ctrl+C and SIGTERM.
+  - Windows: Ctrl+C, and console close, logoff and shutdown.
+- **`stop_plan!`**, with PCPanel-rs's stop as the example:
+
+```rust
+let stop = stop_plan! {
+    limit: SHUTDOWN_LIMIT;
+    ipc   (1500 ms)                        => server,
+    hid   (500 ms, after ipc)              => hid_off,
+    audio (300 ms, after ipc)              => audio_off,
+    store (2 s, after ipc, hid, audio)     => store.save(),
+};
+let report = stop.run().await;
+```
+
+The syntax is the builder's. Its semantics:
+
+- **Each stage has:**
+  - a name and a max time
+  - `after`: soft ordering. Run once those stages have ended in any way.
+  - `needs`: hard ordering. Run only if those stages succeeded; otherwise this stage is skipped and logged.
+  - a future returning `()` or `Result<(), E: Display>`.
+- **A stage fails** if it returns `Err`, panics, or runs past its max. Past the max its future is dropped and a warning logged. A panic does not stop the other stages.
+- **Stages with no ordering between them run concurrently.**
+- **Compile-time checks.** Each fails `cargo build` with a message naming the problem:
+  - The worst case, the longest chain of max times, is within `limit` and within `LOGOFF_LIMIT` (4.5 s, the same on every OS, so all three builds agree). The message gives both numbers and the chain.
+  - No cycles: the message names a stage in the cycle.
+  - No duplicate names.
+  - An unknown name in `after` or `needs` is reported by rustc at the typo, because the macro turns stage names into Rust names.
+  - Durations and `limit` must be constant expressions.
+- **`limit`** is a constant from the app: usually its stop timeout minus the runtime's own teardown.
+- **`run`** returns a report of what each stage did (ok, failed, timed out, skipped).
+
+## Libraries
+
+Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified by compiling).
+
+- **Kept:**
+  - `directories` 6 (the only crate with the Roaming/Local split and per-app subfolders; moved to Codeberg, last release 2025-01)
+  - std file locks
+  - `windows` 0.62
+  - `tokio`, `tokio-util` (`CancellationToken`) and `tracing`
+- **Added:**
+  - `rustix` (Unix: uid, effective uid, `setsid`, pidfd, kill)
+  - `libproc` (macOS: exe path and start time)
+- **Not adopted:**
+  - Lock crates (`fs4`, `fd-lock`, `fslock`, `named-lock`, `single-instance`): none has both a PID and a probe that doesn't take the lock.
+  - `sysinfo`: slow to compile, and start times only in whole seconds. Linux needs no crate (`/proc`).
+  - `process-wrap`, `daemonize`, `fork`: none handles leaving a Windows job.
+  - `tokio-graceful-shutdown`, `tokio-graceful`, `async-shutdown`: no per-stage deadlines or ordering.
+  - Task-graph runners (`dagrs`, `dagx`, `dag-flow`): no soft ordering and no per-stage deadlines. Not needed for the graph either: sorting the stages and finding the longest chain is about 30 lines.
+  - `ctrlc`, `signal-hook`: narrower than `tokio::signal`.
+  - `etcetera`, `dirs`: no per-app layout matching the apps' folders today.
+
+## Constraints
+
+- Layout follows `crates/beals` and beals-files: workspace lints, edition, `mise run test` and `mise run lint`. `unsafe_code` is denied workspace-wide and allowed only in per-OS platform files.
+- The build starts after beals-files is merged, so the shared `Cargo.lock`, `mise.toml` and root config are not edited by two sessions at once.
+- Light process: port the apps' tests and add only what the new parts need.
+
+## Testing and CI
+
+- **Ported unit tests:**
+  - instance names
+  - the config-folder guard, including symlinks and `..`
+  - the lock tests (8 plus lghub-rs's 2)
+  - `find_exe`, exit descriptions, `is_daemon_process`
+- **End-to-end, on all three OSes, with a small test daemon binary in the crate.** It takes the lock, writes its PID, and answers the daemon interface in some trivial way (the builder's choice). Covered:
+  - `connect_or_start`
+  - exit code 3 after losing a start race
+  - `stop_daemon`, `wait_stopped`
+  - `force_stop` refusing an unverified PID and killing a verified one
+- **Plan at runtime:**
+  - a soft stage runs after a failed one
+  - a hard stage is skipped
+  - a stage over its max is abandoned
+  - unordered stages overlap
+  - the total stays within the worst case
+- **Plan at compile time:** compile-fail tests for over-limit, cycle, duplicate and unknown name. The tool is the builder's (`trybuild` checks the message; a `compile_fail` doctest needs no dependency).
+- **CI:** the same workflow as beals-files.
+
+## Done when
+
+- Both crates build, and their tests pass on Windows, Linux and macOS in CI.
+- A test using lghub-rs's parameters, and another using PCPanel-rs's, produce the instance folders, config folder, lock and PID file names, and endpoint names that the apps' own tests expect.
+- PCPanel-rs's 5-stage stop, written as a plan, compiles in a test. Raising the ipc stage to 3 s fails the build with the numbers in the message.
+- Each crate has a short README showing how an app passes its parameters.
+
+## Known limits
+
+- macOS `force_stop` keeps a small PID-reuse race, and macOS is tested only by CI.
+- Lock files get their permissions from the folder they are in. An elevated process's lock file under `%LOCALAPPDATA%` should be openable by the same user unelevated. No failure has been seen, and nothing tests it, since CI runners are already elevated.
+- Start-time precision: about 1 s on Linux (the boot time in `/proc/stat` is in whole seconds; the builder may compare in boot-relative terms to do better), microseconds on macOS (unverified). A PID reused within that window would also need the same exe name to pass.
+- Folder comparison ignores case on every OS. On Linux it refuses a folder that differs from a real one only by case, which errs on the safe side.
+- `LOGOFF_LIMIT` bounds plans on Linux and macOS too.
+- Plan durations can't come from a config file (constants only).
+- On Unix, endpoint names are only strings until #6.
+
+## Left to the builder
+
+- module layout and error types
+- the exact parameter types and names
+- the daemon interface's shape
+- the macro's exact syntax and the report's shape
+- how a panic in a stage is caught
+- `setsid` or a process group
+- how the test daemon answers
+- the compile-fail test tool
+- the README text
