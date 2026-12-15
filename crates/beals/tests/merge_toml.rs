@@ -157,3 +157,37 @@ fn unparseable_current_is_an_error() {
     let err = merge_toml("x.toml", "", "a = ", "a = 1").unwrap_err();
     assert!(format!("{err:#}").contains("x.toml"), "{err:#}");
 }
+
+const RUN: &str = "[tasks.run]\nrun = \"x\"\n";
+const BUILD: &str = "\n[tasks.build]\nrun = \"y\"\n";
+
+#[test]
+fn closing_comment_stays_above_added_table() {
+    let current = "[tasks.run]\nrun = \"x\"\n# depends = [\"build\"]\n\n[env]\nA = \"1\"\n";
+    let r = m(RUN, current, &format!("{RUN}{BUILD}"));
+    assert_eq!(
+        r.content,
+        "[tasks.run]\nrun = \"x\"\n# depends = [\"build\"]\n\n[tasks.build]\nrun = \"y\"\n\n[env]\nA = \"1\"\n"
+    );
+}
+
+#[test]
+fn closing_comment_stays_above_added_array_table() {
+    let base = "[[bin]]\nname = \"a\"\n";
+    let current = "[[bin]]\nname = \"a\"\n# path = \"src/a.rs\"\n\n[env]\nA = \"1\"\n";
+    let r = m(base, current, &format!("{base}\n[[bin]]\nname = \"b\"\n"));
+    assert_eq!(
+        r.content,
+        "[[bin]]\nname = \"a\"\n# path = \"src/a.rs\"\n\n[[bin]]\nname = \"b\"\n\n[env]\nA = \"1\"\n"
+    );
+}
+
+#[test]
+fn comment_after_blank_line_stays_with_next_table() {
+    let current = "[tasks.run]\nrun = \"x\"\n\n# about env\n[env]\nA = \"1\"\n";
+    let r = m(RUN, current, &format!("{RUN}{BUILD}"));
+    assert_eq!(
+        r.content,
+        "[tasks.run]\nrun = \"x\"\n\n[tasks.build]\nrun = \"y\"\n\n# about env\n[env]\nA = \"1\"\n"
+    );
+}

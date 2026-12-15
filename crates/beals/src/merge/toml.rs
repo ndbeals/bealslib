@@ -43,7 +43,7 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
             notes: merge.notes,
         });
     }
-    keep_trailing_last(&mut doc);
+    keep_closing_comments(&mut doc);
     let content = doc.to_string();
     // Never hand back a file that would not parse.
     parse(&content, "the merged file")?;
@@ -257,67 +257,92 @@ fn decor_comments(decor: &Decor, lost: &mut String) {
     }
 }
 
-/// Moves the file's closing comment above the first table added after all existing ones, so it
-/// does not end up under a new table.
-// shortcut: a comment closing a table mid-file belongs to the next header's decor, so a table
-// added after that table still lands above it; fix if it shows up in practice.
-fn keep_trailing_last(doc: &mut DocumentMut) {
-    let trailing = doc.trailing().as_str().unwrap_or("").trim_end().to_owned();
-    if trailing.is_empty() {
-        return;
+/// Keeps a table's closing comment (the comment lines right under its last line, up to the first
+/// blank line) above the tables the template adds after it: toml_edit holds that comment in the
+/// next header's decor, or as the file's trailing text, so it would end up under the new tables.
+/// At the end of the file the whole trailing text stays above them.
+fn keep_closing_comments(doc: &mut DocumentMut) {
+    // (sort key, new, shown, prefix) of every table, in the renderer's visit order.
+    let mut tables = Vec::new();
+    let mut last = 0;
+    each_table(doc.as_table_mut(), &mut |t| {
+        // Same as toml_edit's renderer: an unpositioned table sorts with the table before it.
+        last = t.position().unwrap_or(last);
+        let shown = !(t.is_implicit() && t.get_values().is_empty());
+        tables.push((last, t.position().is_none(), shown, prefix(t).to_owned()));
+    });
+    let mut order: Vec<usize> = (0..tables.len()).filter(|&i| tables[i].2).collect();
+    order.sort_by_key(|&i| tables[i].0);
+
+    let mut prefixes: Vec<Option<String>> = vec![None; tables.len()];
+    let mut clear_trailing = false;
+    let mut prev_new = false;
+    for (at, &i) in order.iter().enumerate() {
+        let new = tables[i].1;
+        if new && !prev_new {
+            let moved = match order[at..].iter().find(|&&j| !tables[j].1) {
+                Some(&j) => {
+                    let p = &tables[j].3;
+                    let (block, rest) = p.split_at(attached(p));
+                    if !block.trim().is_empty() {
+                        prefixes[j] = Some(rest.to_owned());
+                    }
+                    block
+                }
+                None => {
+                    clear_trailing = true;
+                    doc.trailing().as_str().unwrap_or("")
+                }
+            };
+            let moved = moved.trim_end();
+            if !moved.is_empty() {
+                let before = tables[i].3.trim_start_matches('\n');
+                prefixes[i] = Some(format!("{moved}\n\n{before}"));
+            }
+        }
+        prev_new = new;
     }
-    let mut text = Some(trailing);
-    let last = max_position(doc.as_table());
-    // Same walk as toml_edit's renderer: an unpositioned table sorts with the table before it.
-    put_above_new(doc.as_table_mut(), &mut 0, last, &mut text);
-    if text.is_none() {
+
+    let mut i = 0;
+    each_table(doc.as_table_mut(), &mut |t| {
+        if let Some(p) = prefixes[i].take() {
+            t.decor_mut().set_prefix(p);
+        }
+        i += 1;
+    });
+    if clear_trailing {
         doc.set_trailing("");
     }
 }
 
-fn child_tables(t: &mut toml_edit::Table) -> impl Iterator<Item = &mut toml_edit::Table> {
-    t.iter_mut().flat_map(|(_, item)| match item {
-        Item::Table(t) => vec![t],
-        Item::ArrayOfTables(a) => a.iter_mut().collect(),
-        _ => vec![],
-    })
-}
-
-fn max_position(t: &toml_edit::Table) -> isize {
-    let children = t.iter().flat_map(|(_, item)| match item {
-        Item::Table(t) => vec![t],
-        Item::ArrayOfTables(a) => a.iter().collect(),
-        _ => vec![],
-    });
-    children
-        .map(|c| max_position(c).max(c.position().unwrap_or(0)))
-        .max()
-        .unwrap_or(0)
-}
-
-fn put_above_new(
-    t: &mut toml_edit::Table,
-    last: &mut isize,
-    max: isize,
-    text: &mut Option<String>,
-) {
-    for t in child_tables(t) {
-        if !t.is_dotted() {
-            let visible = !(t.is_implicit() && t.get_values().is_empty());
-            match t.position() {
-                Some(p) => *last = p,
-                None if *last == max && visible => {
-                    if let Some(text) = text.take() {
-                        let before = t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("");
-                        let before = before.trim_start_matches('\n').to_owned();
-                        t.decor_mut().set_prefix(format!("{text}\n\n{before}"));
-                    }
-                }
-                None => {}
+/// Calls `f` on every table that is not dotted, in the order toml_edit's renderer visits them.
+fn each_table(t: &mut toml_edit::Table, f: &mut impl FnMut(&mut toml_edit::Table)) {
+    for (_, item) in t.iter_mut() {
+        let children: Vec<&mut toml_edit::Table> = match item {
+            Item::Table(t) => vec![t],
+            Item::ArrayOfTables(a) => a.iter_mut().collect(),
+            _ => continue,
+        };
+        for c in children {
+            if !c.is_dotted() {
+                f(c);
             }
+            each_table(c, f);
         }
-        put_above_new(t, last, max, text);
     }
+}
+
+fn prefix(t: &toml_edit::Table) -> &str {
+    t.decor().prefix().and_then(|p| p.as_str()).unwrap_or("")
+}
+
+/// Length of the comment lines that start `prefix`, up to its first blank line.
+fn attached(prefix: &str) -> usize {
+    prefix
+        .split_inclusive('\n')
+        .take_while(|line| !line.trim().is_empty())
+        .map(str::len)
+        .sum()
 }
 
 /// Copied tables have positions from the template's text; clear them so they follow existing tables.
