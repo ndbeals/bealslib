@@ -10,6 +10,8 @@ mod history;
 mod platform;
 #[cfg(feature = "testing")]
 mod testing;
+#[cfg(feature = "watch")]
+mod watch;
 
 #[cfg(feature = "backup")]
 pub use backup::{BackupFolder, BackupName, BackupRules, Backups};
@@ -18,3 +20,5 @@ pub use fs::{Fs, RealFs, Replaced, is_temp_name};
 pub use history::{History, Step};
 #[cfg(feature = "testing")]
 pub use testing::{Op, TestFs};
+#[cfg(feature = "watch")]
+pub use watch::{Hints, LONGEST, Places, QUIET, Quiet, RESCAN_EVERY, Watching};

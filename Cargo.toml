@@ -4,7 +4,9 @@ resolver = "3"
 
 [workspace.dependencies]
 jiff = "1"
+notify = "9.0"
 tempfile = "3"
+tokio = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 windows = "0.62"
 
