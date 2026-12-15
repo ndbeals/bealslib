@@ -316,6 +316,40 @@ fn link_targets(places: &Places) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `path` with the links in the part that exists resolved; what doesn't exist yet stays as it is.
+fn resolved(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut head = path;
+    loop {
+        if let Ok(real) = std::fs::canonicalize(head) {
+            let mut out = plain(real);
+            out.extend(missing.iter().rev());
+            return out;
+        }
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                missing.push(name);
+                head = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+/// `places` with the links in the folders resolved. A file that is itself a link stays a link
+/// (see [`link_targets`]), so only its folder is resolved.
+fn resolve(places: &Places) -> Places {
+    let file = |path: &PathBuf| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolved(parent).join(name),
+        _ => path.clone(),
+    };
+    Places {
+        app: places.app,
+        files: places.files.iter().map(file).collect(),
+        folders: places.folders.iter().map(|dir| resolved(dir)).collect(),
+    }
+}
+
 /// The file watcher, and the watches it has.
 pub struct Watching {
     places: Places,
@@ -361,9 +395,10 @@ impl Watching {
     /// ([`Watching::reset_due_at`]). Blocks: it reads folders.
     pub fn refresh(&mut self, periodic: bool, reset: bool, now: Instant) {
         let from_scratch = self.resets.decide(periodic, reset, now);
-        let plan = plan(&self.places, &link_targets(&self.places), |dir| {
-            dir.is_dir()
-        });
+        // The watcher reports paths with their links resolved (macOS above all), so that's how
+        // the filter must know them.
+        let places = resolve(&self.places);
+        let plan = plan(&places, &link_targets(&places), |dir| dir.is_dir());
         *self.filter.lock().unwrap_or_else(PoisonError::into_inner) = plan.filter;
         if self.watcher.is_none() {
             self.watcher = self.start_watcher();
@@ -659,16 +694,48 @@ mod tests {
         );
     }
 
+    /// Takes the hints that are already waiting, so the next wait is for something new.
+    async fn drain(hints: &Hints) {
+        while tokio::time::timeout(Duration::from_millis(200), hints.arrived())
+            .await
+            .is_ok()
+        {}
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_folders_are_resolved_but_the_files_stay_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir_all(root.join("real").join("cfg")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let places = Places {
+            app: "test",
+            files: vec![root.join("link").join("cfg").join("settings.toml")],
+            folders: vec![root.join("link").join("cfg").join("profiles")],
+        };
+
+        let got = resolve(&places);
+        assert_eq!(
+            got.files,
+            [root.join("real").join("cfg").join("settings.toml")]
+        );
+        // Not made yet: the part that exists is resolved, the rest is kept.
+        assert_eq!(
+            got.folders,
+            [root.join("real").join("cfg").join("profiles")]
+        );
+        assert_eq!(got.app, "test");
+    }
+
     /// The real watcher, on a folder this test made: a hand edit is heard, and so is a folder
     /// that wasn't there at the start. Generous timeouts: CI runners, macOS above all, are slow.
     #[tokio::test]
     async fn a_real_change_is_heard() {
         const WAIT: Duration = Duration::from_secs(30);
         let tmp = tempfile::tempdir().unwrap();
-        // macOS reports paths with their links resolved (`/var` is `/private/var`).
-        #[cfg(not(windows))]
-        let root = std::fs::canonicalize(tmp.path()).unwrap();
-        #[cfg(windows)]
+        // Left as the system made it: on macOS `/var` is a link to `/private/var`, and the
+        // watcher reports the second.
         let root = tmp.path().to_path_buf();
         let config = root.join("cfg");
         let profiles = config.join("profiles");
@@ -691,12 +758,14 @@ mod tests {
         // `profiles` doesn't exist yet: its creation is heard through `cfg`, and once the watches
         // are made again, so is what's put in it.
         tokio::time::sleep(Duration::from_millis(500)).await;
+        drain(&hints).await;
         std::fs::create_dir(&profiles).unwrap();
         tokio::time::timeout(WAIT, hints.arrived())
             .await
             .expect("the new folder is heard");
         watching.refresh(false, false, Instant::now());
         tokio::time::sleep(Duration::from_millis(500)).await;
+        drain(&hints).await;
         std::fs::write(profiles.join("p.toml"), b"x").unwrap();
         tokio::time::timeout(WAIT, hints.arrived())
             .await

@@ -46,7 +46,9 @@ pub trait Fs: Send + 'static {
     ///   just appeared is never overwritten.
     /// - A `private` file is created with permissions that admit only the current user and
     ///   SYSTEM, and keeps them through the rename; replacing a file that has other permissions
-    ///   gives the new version these. Other files get their folder's normal permissions.
+    ///   gives the new version these. Other files get their folder's normal permissions. On Unix
+    ///   a new `private` file is `0600`, and a replace always keeps the old file's mode (a file
+    ///   the user made as `0644` stays so).
     /// - If `path` is a symlink, the file it points to is replaced and the link stays. A broken
     ///   link is an error. Deleting removes the link, not the file it points to.
     /// - A read-only file is refused (`PermissionDenied`). Other errors, including a file that
@@ -229,7 +231,10 @@ fn write_over(
     if expected.is_some() {
         refuse_read_only(target)?;
     }
-    let mut temp = TempFile::write(target, bytes, private, app)?;
+    // On Unix a file that exists gets its mode copied over the temp file's before the rename, so
+    // the temp file starts private: its bytes are never readable by others, even briefly.
+    let temp_private = private || (cfg!(unix) && expected.is_some());
+    let mut temp = TempFile::write(target, bytes, temp_private, app)?;
     match expected {
         None => match platform::rename_no_replace(temp.path(), target) {
             Ok(()) => {
@@ -245,11 +250,9 @@ fn write_over(
                 return Ok(Replaced::Changed);
             }
             refuse_read_only(target)?;
-            // A private file gets the private mode; any other keeps what the user chose.
+            // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
             #[cfg(unix)]
-            if !private {
-                platform::copy_mode(target, temp.path())?;
-            }
+            platform::copy_mode(target, temp.path())?;
             fs::rename(temp.path(), target)?;
             temp.moved();
             sync_folder(target);
@@ -605,6 +608,14 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"b");
         assert_eq!(mode_of(&path), 0o640);
 
+        // Whether or not the replace asks for private files, the user's mode stays.
+        let hand = tmp.path().join("hand.toml");
+        fs::write(&hand, b"a").unwrap();
+        fs::set_permissions(&hand, fs::Permissions::from_mode(0o640)).unwrap();
+        FS.replace(&hand, Some(b"a"), Some(b"b"), true).unwrap();
+        assert_eq!(fs::read(&hand).unwrap(), b"b");
+        assert_eq!(mode_of(&hand), 0o640);
+
         // A new private file is private, and keeps that through a replace.
         let private = tmp.path().join("private.toml");
         FS.replace(&private, None, Some(b"a"), true).unwrap();
@@ -632,5 +643,31 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(names(tmp.path()), ["link.toml", "real.toml"]);
+    }
+
+    /// The names the apps' own tests expect: `.<file>.<pid>-<n>.<app>-tmp`, next to the target.
+    #[test]
+    fn temp_files_are_named_as_the_apps_name_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("settings.toml");
+        for app in ["lghub", "pcpanel"] {
+            let temp = TempFile::write(&target, b"x", false, app).unwrap();
+            let name = temp
+                .path()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let rest = name
+                .strip_prefix(".settings.toml.")
+                .and_then(|rest| rest.strip_suffix(&format!(".{app}-tmp")))
+                .unwrap_or_else(|| panic!("{name}"));
+            let (pid, n) = rest.split_once('-').unwrap();
+            assert_eq!(pid, std::process::id().to_string());
+            assert!(n.bytes().all(|b| b.is_ascii_digit()), "{name}");
+            assert_eq!(temp.path().parent(), target.parent());
+            assert!(is_temp_name(&name, app));
+        }
     }
 }
