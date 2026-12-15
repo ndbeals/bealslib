@@ -25,11 +25,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-daemon"
+version = "0.1.0"
+dependencies = [
+ "beals-instance",
+ "rustix",
+ "tempfile",
+]
+
+[[package]]
 name = "beals-files"
 version = "0.1.0"
 dependencies = [
  "jiff",
  "notify",
+ "rustix",
  "tempfile",
  "tokio",
  "tracing",

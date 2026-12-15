@@ -6,10 +6,13 @@ resolver = "3"
 directories = "6"
 jiff = "1"
 libc = "0.2"
+libproc = "0.15"
 notify = "9.0"
 rustix = "1"
 tempfile = "3"
 tokio = "1"
+tokio-util = "0.7"
+trybuild = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 windows = "0.101"
 
