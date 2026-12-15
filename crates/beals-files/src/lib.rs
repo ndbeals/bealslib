@@ -3,10 +3,14 @@
 //! The always-on core is [`Fs`] and [`RealFs`]. Optional features (none on by default) add more.
 
 mod fs;
+#[cfg(feature = "history")]
+mod history;
 mod platform;
 #[cfg(feature = "testing")]
 mod testing;
 
 pub use fs::{Fs, RealFs, Replaced, is_temp_name};
+#[cfg(feature = "history")]
+pub use history::{History, Step};
 #[cfg(feature = "testing")]
 pub use testing::{Op, TestFs};

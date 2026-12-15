@@ -7,6 +7,7 @@ license.workspace = true
 description = "Safe config-file saves, watching, backups and undo history"
 
 [features]
+history = []
 testing = []
 
 [dependencies]
