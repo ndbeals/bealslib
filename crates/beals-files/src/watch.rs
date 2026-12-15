@@ -393,6 +393,9 @@ impl Watching {
     /// again from scratch, since a folder that was deleted and made again isn't watched any more.
     /// A reset asked for too soon is kept and made once that time has passed
     /// ([`Watching::reset_due_at`]). Blocks: it reads folders.
+    ///
+    /// The app must call this after each hint (and after a reset): a folder that has just
+    /// appeared only gets its own watch here.
     pub fn refresh(&mut self, periodic: bool, reset: bool, now: Instant) {
         let from_scratch = self.resets.decide(periodic, reset, now);
         // The watcher reports paths with their links resolved (macOS above all), so that's how

@@ -42,7 +42,7 @@ struct State {
 }
 
 /// Wraps [`RealFs`]. Clones share their failures, so a test can keep a handle after giving one
-/// away.
+/// away. The app name is always `test`, so leftover temporary files end in `.test-tmp`.
 #[derive(Clone, Default)]
 pub struct TestFs {
     state: Arc<Mutex<State>>,

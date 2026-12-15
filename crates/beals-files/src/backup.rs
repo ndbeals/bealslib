@@ -49,7 +49,8 @@ pub struct BackupFolder {
 #[derive(Debug, Clone, Default)]
 pub struct BackupRules {
     /// Files at the top of the config folder, such as `settings.toml`. Their backups are named
-    /// `<stem>-<time>.toml`.
+    /// `<stem>-<time>.toml`. Each entry must end in `.toml`: any other file is still backed up
+    /// when asked, but [`Backups::list`] and [`Backups::parse_name`] never show it.
     pub files: Vec<String>,
     /// Folders whose files are backed up as `<folder>-<stem>-<time>.toml`.
     pub folders: Vec<BackupFolder>,
@@ -65,7 +66,7 @@ pub struct Backups {
     last: HashMap<String, SystemTime>,
     /// A file isn't backed up again for this long (unless forced).
     pub interval: Duration,
-    /// Rolling backups kept per file.
+    /// Rolling backups kept per file. 0 behaves as 1: the newest backup always stays.
     pub keep: usize,
 }
 

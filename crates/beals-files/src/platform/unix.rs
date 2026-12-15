@@ -25,6 +25,7 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 // to renameat2(RENAME_NOREPLACE) / renamex_np(RENAME_EXCL) if that bites.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
+    // If this fails the caller gets `Err` although `to` now exists (carried over from the apps).
     fs::remove_file(from)
 }
 
