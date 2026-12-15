@@ -1,0 +1,7 @@
+# Tests that use the real desktop are named `live_*` and marked `#[ignore]`. They run one at a time.
+[test-groups]
+live = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/(^|::)live_/)'
+test-group = "live"

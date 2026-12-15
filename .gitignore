@@ -1,2 +1,40 @@
+# Cargo build output
 target
+
+# rustfmt backups
+**/*.rs.bk
+
+# Debug info from MSVC builds
+*.pdb
+
+# rustc writes these when it crashes
+rustc-ice-*.txt
+
+# Throwaway experiments and proofs of concept
+/scratch/
+
+# Packaging output
+/dist/
+
+# Logs and crash dumps, wherever they're saved
+*.log
+*.dmp
+
+# Secrets, certificates and keys
+.env
+.env.*
+*.pfx
+*.p12
+*.cer
+*.crt
+*.pem
+*.key
+
+# Personal settings and agent worktrees
 /.claude/settings.local.json
+/.claude/worktrees/
+/CLAUDE.local.md
+/graphify-out/
+/.vscode/
+*.code-workspace
+.superpowers/

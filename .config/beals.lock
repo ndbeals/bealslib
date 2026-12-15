@@ -1,0 +1,394 @@
+# Written by beals. Do not edit by hand.
+version = 1
+
+[template.rust]
+beals = "0.1.0"
+skipped = []
+
+[template.rust.vars]
+gui = false
+holder = "Nathan Beals"
+license = false
+year = 2026
+
+[template.rust.files]
+".cargo/config.toml" = """
+# sccache (pinned in mise.toml) caches compiled crates in one machine-wide cache (sccache's
+# default directory), shared by every checkout and worktree. Each worktree keeps its own target/,
+# so cargo's build-directory lock never makes parallel builds wait on each other; don't point
+# worktrees at a shared CARGO_TARGET_DIR.
+[build]
+rustc-wrapper = "sccache"
+
+[env]
+# Where sccache runs the compiles it can cache:
+# - 0 (server-side, sccache's default): through the shared sccache server. Its CPU-count job limit
+#   covers all builds using that server, so parallel builds can queue behind each other.
+# - 1 (client-side, which sccache recommends): in each build's own sccache processes; the server
+#   only handles the cache and stats. Builds don't share a job limit, so they don't queue behind
+#   each other, but together they can use more CPU and memory.
+# In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
+# own crates) skip the server's limit, and cargo's own job limit still applies to each build.
+SCCACHE_CLIENT_SIDE = "1"
+"""
+".claude/hooks/mise-path-pwsh.sh" = '''
+#!/usr/bin/env bash
+# The SessionStart env file only reaches the Bash tool, so prepend mise's full env (PATH included) to PowerShell commands.
+input=$(cat)
+cwd=$(jq -r '.cwd // empty' <<<"$input")
+pre=$(mise env -s pwsh ${cwd:+-C "$cwd"} 2>/dev/null | tr -d '\r')
+[[ -z "$pre" ]] && exit 0
+jq -c --arg pre "$pre" \
+  '{hookSpecificOutput: {hookEventName: "PreToolUse", updatedInput: (.tool_input + {command: ($pre + "\n" + .tool_input.command)})}}' \
+  <<<"$input"
+exit 0
+'''
+".claude/settings.json" = '''
+{
+  "env": {
+    "MCP_TOOL_TIMEOUT": "900000"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard search",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard read",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/mise-path-pwsh.sh"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard compact",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ],
+    "CwdChanged": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ],
+    "FileChanged": [
+      {
+        "matcher": "mise.toml|.mise.toml",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ]
+  }
+}
+'''
+".config/nextest.toml" = """
+# Tests that use the real desktop are named `live_*` and marked `#[ignore]`. They run one at a time.
+[test-groups]
+live = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/(^|::)live_/)'
+test-group = "live"
+"""
+".gitattributes" = """
+* text=auto eol=lf
+"""
+".gitignore" = """
+# Cargo build output
+target
+
+# rustfmt backups
+**/*.rs.bk
+
+# Debug info from MSVC builds
+*.pdb
+
+# rustc writes these when it crashes
+rustc-ice-*.txt
+
+# Throwaway experiments and proofs of concept
+/scratch/
+
+# Packaging output
+/dist/
+
+# Logs and crash dumps, wherever they're saved
+*.log
+*.dmp
+
+# Secrets, certificates and keys
+.env
+.env.*
+*.pfx
+*.p12
+*.cer
+*.crt
+*.pem
+*.key
+
+# Personal settings and agent worktrees
+/.claude/settings.local.json
+/.claude/worktrees/
+/CLAUDE.local.md
+/graphify-out/
+/.vscode/
+*.code-workspace
+.superpowers/
+"""
+"CLAUDE.md" = """
+# CLAUDE.md
+
+Guidance for Claude Code (and humans) working in this repo. This file is the shared source of
+truth: update it when conventions change or emerge, and prefer it over private memory.
+
+## What this is
+
+(Fill in: one line on what this project does and who it is for.)
+
+## Toolchain
+
+- **Rust** is pinned in `rust-toolchain.toml` (the single source of truth). `mise.toml` sets
+  `idiomatic_version_file_enable_tools = ["rust"]` so mise reads it; never add `rust` to
+  `mise.toml` `[tools]`. Check with `mise exec -- rustup show active-toolchain`.
+- **Claude Code's Bash tool** gets mise's PATH from the hooks in `.claude/settings.json` (needs
+  `mise trust` once per project, and jq). PowerShell commands get it from
+  `.claude/hooks/mise-path-pwsh.sh`.
+- **Every other Rust development tool** the project uses is pinned in `mise.toml`, even if it's
+  installed globally. After a fresh clone, the only other requirements are `mise trust`,
+  `mise install` and, on Windows, the Visual Studio C++ build tools (MSVC + a Windows SDK).
+- **sccache** (pinned in `mise.toml`, wired up in `.cargo/config.toml`) shares one machine-wide
+  compile cache across all checkouts and worktrees. Each worktree keeps its own `target/` so
+  parallel builds never wait on cargo's build lock; never share a `CARGO_TARGET_DIR` between
+  worktrees. `SCCACHE_CLIENT_SIDE` is set in both files, which must match; comments there explain
+  the choice. Check hits with `mise exec -- sccache --show-stats`.
+- Workspace-wide settings (edition 2024, resolver 3, lints) live in the root `Cargo.toml`. Crates
+  live in `crates/` and inherit them with `*.workspace = true`. **Each crate needs
+  `[lints] workspace = true`** in its `Cargo.toml`, or the lints don't apply to it. Put shared
+  dependencies in the root too, under `[workspace.dependencies]`. Add dependencies only when code
+  needs them.
+
+## Tasks
+
+| `mise run …` | does |
+|---|---|
+| `build` / `check` | build / type-check the workspace |
+| `test` | nextest (passes with zero tests) |
+| `fmt` / `lint` | rustfmt / clippy |
+| `dev` | bacon watch loop |
+| `graph` | update the graphify graph from changed code (code only, no LLM) |
+
+Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
+Machine-specific tweaks (linkers, env) go in uncommitted local config.
+
+## Running it safely
+
+(Add what this project can do to the PC it runs on, and which commands agents may run.)
+
+- **Agents ask before running anything that acts on the user's real system:** input hooks or
+  injected input, focus changes, hardware, the user's real config or data, or sending data over the
+  network.
+- **Agents never elevate, install software system-wide or change certificate stores.** Put those
+  steps in a script for the user to read and run.
+- **Keep secrets and personal details out of commits:** names, usernames, PC names, local user
+  paths and tokens.
+- Windows locks a running `.exe`, so stop the program before rebuilding it.
+
+## Testing
+
+Full builds and test runs slow down the user's machine. While working, run only the tests you need:
+`mise exec -- cargo nextest run -p <crate> <filter>`. Run one cargo command at a time, and rerun
+only failures. Save `mise run lint`, `test` and `build` for one check at the end.
+
+Tests that use the real desktop, devices or services are named `live_*` and marked `#[ignore]`;
+`.config/nextest.toml` runs them one at a time.
+
+- By default, they only read, or act on things the test created.
+- A test that changes anything else also needs an opt-in environment variable. Agents never set it.
+
+## Docs and worktrees
+
+Design docs and plans go in `docs/superpowers/{specs,plans}/` (create the folders when you need
+them). Before changing an area, check for a `plans/*-followups.md` file with its known issues. When
+brainstorming in the foreground, write them in the main checkout so they're visible in the editor; a
+worktree starts when implementation starts. Background jobs work in a worktree and commit locally,
+unless the user says otherwise; share local file paths to the docs.
+
+To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` with
+`action: "keep"`, or `cd` to the root checkout), then run the merge from the root checkout.
+`main` is checked out there, so it can't be checked out or merged into from inside a worktree.
+
+## Git
+
+Never push to a remote unless explicitly asked. Commit locally only.
+
+## graphify
+
+This project can have a knowledge graph at graphify-out/ (ignored by git) with god nodes, community
+structure, and cross-file relationships. The hooks in `.claude/settings.json` call bare
+`graphify`, so start Claude Code from a mise-activated shell.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+"""
+"Cargo.toml" = """
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+
+# `unsafe` is denied everywhere; a module that genuinely needs it opts in with
+# `#![allow(unsafe_code)]` and a `// SAFETY:` comment on every block.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Fast iteration: lean debug info for our crates; optimize third-party deps (but not our
+# code) so debug builds stay usable.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+"""
+"mise.toml" = """
+min_version = "2026.11.12"
+
+# Every tool this project uses is pinned here, even if it's also installed globally:
+# a fresh clone plus `mise install` must be enough.
+
+[settings]
+# Rust's version comes from rust-toolchain.toml (the single source of truth, also read by
+# rustup and IDEs). Without this, a global `rust` entry would override that file, because
+# mise sets RUSTUP_TOOLCHAIN.
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tools]
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
+# Compiler cache; wired up in .cargo/config.toml.
+sccache = "0.20.0"
+# Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
+# Python.
+uv = "0.9.25"
+# The PowerShell PATH hook (.claude/hooks/mise-path-pwsh.sh) parses its input with jq.
+jq = "1.8.2"
+"pipx:graphifyy" = "0.9.127"
+
+# bacon isn't in the mise registry, and its release zip holds one directory per target.
+# Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
+# another platform's binary. (Fallback if this breaks: "cargo:bacon", built from source.)
+[tools."github:Canop/bacon"]
+version = "3.26.0"
+
+[tools."github:Canop/bacon".platforms]
+linux-x64 = { bin_path = "x86_64-unknown-linux-musl" }
+linux-arm64 = { bin_path = "aarch64-unknown-linux-musl" }
+macos-x64 = { bin_path = "x86_64-apple-darwin" }
+macos-arm64 = { bin_path = "aarch64-apple-darwin" }
+windows-x64 = { bin_path = "x86_64-pc-windows-gnu" }
+
+# sccache settings, mirrored from .cargo/config.toml so they're set for anything run under mise,
+# not only cargo. A variable set here overrides cargo's [env], so keep the two in sync.
+[env]
+RUSTC_WRAPPER = "sccache"
+# Where sccache runs the compiles it can cache:
+# - 0 (server-side, sccache's default): through the shared sccache server. Its CPU-count job limit
+#   covers all builds using that server, so parallel builds can queue behind each other.
+# - 1 (client-side, which sccache recommends): in each build's own sccache processes; the server
+#   only handles the cache and stats. Builds don't share a job limit, so they don't queue behind
+#   each other, but together they can use more CPU and memory.
+# In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
+# own crates) skip the server's limit, and cargo's own job limit still applies to each build.
+SCCACHE_CLIENT_SIDE = "1"
+
+# Task bodies are plain cargo commands so they run the same in any shell on any OS.
+
+[tasks.build]
+description = "Build the whole workspace"
+run = "cargo build --workspace"
+
+[tasks.check]
+description = "Type-check the whole workspace, including tests"
+run = "cargo check --workspace --all-targets"
+
+[tasks.test]
+description = "Run all tests with nextest"
+run = "cargo nextest run --workspace --no-tests=pass"
+
+[tasks.fmt]
+description = "Format all crates"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Run clippy on the whole workspace"
+run = "cargo clippy --workspace --all-targets"
+
+[tasks.dev]
+description = "Watch and re-check on save (bacon)"
+run = "bacon"
+
+# The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
+# Claude Code.
+
+[tasks.graph]
+description = "Update the graph from changed code files"
+run = "graphify update ."
+"""
+"rust-toolchain.toml" = """
+[toolchain]
+channel = "1.100.1"
+# The default profile includes clippy and rustfmt (used by `mise run lint` / `mise run fmt`).
+profile = "default"
+"""
