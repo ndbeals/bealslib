@@ -28,9 +28,11 @@ dependencies = [
 name = "beals-daemon"
 version = "0.1.0"
 dependencies = [
+ "beals-files",
  "beals-instance",
  "rustix",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

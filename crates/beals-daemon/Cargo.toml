@@ -6,14 +6,29 @@ rust-version.workspace = true
 license.workspace = true
 description = "Finding, spawning and supervising a per-instance background daemon"
 
+[features]
+# The binary and tests that exercise the lifecycle against a real process.
+test-daemon = ["dep:beals-files"]
+
+[[bin]]
+name = "beals-test-daemon"
+required-features = ["test-daemon"]
+
+[[test]]
+name = "lifecycle"
+required-features = ["test-daemon"]
+
 [dependencies]
+beals-files = { path = "../beals-files", optional = true }
 beals-instance = { path = "../beals-instance" }
+tokio = { workspace = true, features = ["time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true
