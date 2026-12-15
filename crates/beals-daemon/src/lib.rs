@@ -2,6 +2,7 @@
 
 mod client;
 mod exe;
+mod force;
 mod platform;
 mod spawn;
 
@@ -11,6 +12,7 @@ pub use client::{
     connect_or_start, ensure_compatible, protocol_compatible, stop_daemon, wait_stopped,
 };
 pub use exe::{ExeError, ExeSpec, daemon_exe, find_exe};
+pub use force::force_stop;
 #[cfg(windows)]
 pub use spawn::start_via_task;
 pub use spawn::{Started, daemon_command, spawn_detached};

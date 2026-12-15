@@ -38,7 +38,7 @@ impl fmt::Display for ExeError {
 
 impl std::error::Error for ExeError {}
 
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
 }
 

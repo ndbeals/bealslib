@@ -239,6 +239,11 @@ pub enum StopError<E> {
     Shutdown(E),
     /// The lock was still held when the wait ran out.
     Timeout,
+    /// The lock is held but the PID file names no process.
+    UnknownPid,
+    /// The PID file's process is not provably the daemon (another program, or started after the
+    /// file was written), so it was not killed.
+    UnverifiedPid { pid: u32 },
     Io(io::Error),
 }
 
@@ -248,6 +253,12 @@ impl<E: fmt::Display> fmt::Display for StopError<E> {
             Self::Connect(e) => e.fmt(f),
             Self::Shutdown(e) => write!(f, "asking the daemon to shut down failed: {e}"),
             Self::Timeout => f.write_str("the daemon did not exit in time"),
+            Self::UnknownPid => f.write_str("the daemon holds the lock but its pid is unknown"),
+            Self::UnverifiedPid { pid } => write!(
+                f,
+                "the daemon holds the lock, but pid {pid} from the PID file is not provably it \
+                 (another program, or started after the file was written); not killing it"
+            ),
             Self::Io(e) => e.fmt(f),
         }
     }
@@ -258,7 +269,7 @@ impl<E: std::error::Error + 'static> std::error::Error for StopError<E> {
         match self {
             Self::Connect(e) | Self::Shutdown(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::Timeout => None,
+            Self::Timeout | Self::UnknownPid | Self::UnverifiedPid { .. } => None,
         }
     }
 }

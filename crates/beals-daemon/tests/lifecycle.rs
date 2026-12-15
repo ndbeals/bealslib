@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use beals_daemon::{
-    Connect, Daemon, ExeSpec, StartError, StartOptions, Started, StopOptions, StopOutcome,
-    connect_or_start, ensure_compatible, protocol_compatible, spawn_detached, stop_daemon,
-    wait_stopped,
+    Connect, Daemon, ExeSpec, StartError, StartOptions, Started, StopError, StopOptions,
+    StopOutcome, connect_or_start, ensure_compatible, force_stop, protocol_compatible,
+    spawn_detached, stop_daemon, wait_stopped,
 };
-use beals_instance::{App, Home, Instance, LockState, Paths, acquire, probe};
+use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
 
 const STEM: &str = "beals-test-daemon";
 const WAIT: Duration = Duration::from_secs(10);
@@ -209,6 +209,52 @@ async fn a_hook_returning_elsewhere_is_waited_on() {
     o.hook = Some(&hook);
     connect_or_start(&t.daemon, &home(), &t.instance, &o).await.unwrap();
     assert!(matches!(probe(&t.paths(), STEM).unwrap(), LockState::Held { .. }));
+}
+
+#[tokio::test]
+async fn force_stop_kills_the_verified_daemon() {
+    let t = TestInstance::new();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts()).await.unwrap();
+    let started = Instant::now();
+    assert_eq!(force_stop(&t.paths(), STEM, &SPEC).unwrap(), StopOutcome::Stopped);
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
+/// A long-running process that is not the daemon.
+fn sleeper() -> std::process::Child {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        c
+    };
+    cmd.stdout(std::process::Stdio::null()).spawn().unwrap()
+}
+
+#[test]
+fn force_stop_refuses_a_pid_that_is_not_the_daemon() {
+    let t = TestInstance::new();
+    let paths = t.paths();
+    let lock = acquire(&paths, STEM).unwrap();
+    let mut child = sleeper();
+    std::fs::write(pid_file(&paths, STEM), child.id().to_string()).unwrap();
+    let result = force_stop(&paths, STEM, &SPEC);
+    let alive = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(lock);
+    assert!(matches!(result, Err(StopError::UnverifiedPid { pid }) if pid == child.id()), "{result:?}");
+    assert!(alive, "force_stop killed a process that is not the daemon");
+}
+
+#[test]
+fn force_stop_when_free_is_not_running() {
+    let t = TestInstance::new();
+    assert_eq!(force_stop(&t.paths(), STEM, &SPEC).unwrap(), StopOutcome::NotRunning);
 }
 
 #[test]
