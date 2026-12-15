@@ -7,11 +7,11 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1"
-jiff = "1"
+jiff.workspace = true
 minijinja = { version = "3.1", features = ["serde"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
-tempfile = "3"
+tempfile.workspace = true
 toml = "1"
 toml_edit = "0.25"
 usage-rs = "7"

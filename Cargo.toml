@@ -2,6 +2,11 @@
 members = ["crates/*"]
 resolver = "3"
 
+[workspace.dependencies]
+jiff = "1"
+tempfile = "3"
+windows = "0.62"
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
