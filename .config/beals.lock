@@ -2,7 +2,7 @@
 version = 1
 
 [template.rust]
-beals = "0.1.1"
+beals = "0.1.2"
 skipped = []
 
 [template.rust.vars]
@@ -47,6 +47,9 @@ exit 0
 {
   "env": {
     "MCP_TOOL_TIMEOUT": "900000"
+  },
+  "worktree": {
+    "baseRef": "head"
   },
   "hooks": {
     "PreToolUse": [

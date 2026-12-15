@@ -2,6 +2,9 @@
   "env": {
     "MCP_TOOL_TIMEOUT": "900000"
   },
+  "worktree": {
+    "baseRef": "head"
+  },
   "hooks": {
     "PreToolUse": [
       {
