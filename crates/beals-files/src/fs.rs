@@ -234,6 +234,7 @@ fn write_over(
         None => match platform::rename_no_replace(temp.path(), target) {
             Ok(()) => {
                 temp.moved();
+                sync_folder(target);
                 Ok(Replaced::Done)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Replaced::Changed),
@@ -244,11 +245,28 @@ fn write_over(
                 return Ok(Replaced::Changed);
             }
             refuse_read_only(target)?;
+            // A private file gets the private mode; any other keeps what the user chose.
+            #[cfg(unix)]
+            if !private {
+                platform::copy_mode(target, temp.path())?;
+            }
             fs::rename(temp.path(), target)?;
             temp.moved();
+            sync_folder(target);
             Ok(Replaced::Done)
         }
     }
+}
+
+/// Flushes the folder after a rename into it (Unix only). The file is already in place, so a
+/// failure here is not reported as a failed save.
+fn sync_folder(target: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = platform::sync_dir(dir);
+    }
+    #[cfg(not(unix))]
+    let _ = target;
 }
 
 /// A temporary file beside its target, removed on drop unless [`TempFile::moved`] says it has
@@ -550,5 +568,69 @@ mod tests {
     fn is_temp_name_ignores_other_apps() {
         assert!(!is_temp_name(".a.toml.12-3.pcpanel-tmp", "lghub"));
         assert!(is_temp_name(".a.toml.12-3.lghub-tmp", "lghub"));
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_and_folders_are_0600_and_0700() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("backups");
+        FS.create_dir(&folder, true).unwrap();
+        assert_eq!(mode_of(&folder), 0o700);
+
+        let created = folder.join("private.toml");
+        FS.write_new(&created, b"x", true).unwrap();
+        assert_eq!(mode_of(&created), 0o600);
+        assert_eq!(names(&folder), ["private.toml"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_keeps_the_mode_of_a_hand_made_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        fs::write(&path, b"a").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let done = FS.replace(&path, Some(b"a"), Some(b"b"), false);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        assert_eq!(fs::read(&path).unwrap(), b"b");
+        assert_eq!(mode_of(&path), 0o640);
+
+        // A new private file is private, and keeps that through a replace.
+        let private = tmp.path().join("private.toml");
+        FS.replace(&private, None, Some(b"a"), true).unwrap();
+        assert_eq!(mode_of(&private), 0o600);
+        FS.replace(&private, Some(b"a"), Some(b"b"), false).unwrap();
+        assert_eq!(mode_of(&private), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_through_a_symlink_writes_the_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("real.toml");
+        let link = tmp.path().join("link.toml");
+        fs::write(&target, b"old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let done = FS.replace(&link, Some(b"old"), Some(b"new"), false);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(names(tmp.path()), ["link.toml", "real.toml"]);
     }
 }

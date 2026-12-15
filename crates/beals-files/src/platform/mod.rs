@@ -6,3 +6,10 @@ mod windows;
 pub(crate) use windows::{create_private_dir, create_private_file, rename_no_replace};
 #[cfg(all(windows, test))]
 pub(crate) use windows::{dacl_of, private_dacl};
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub(crate) use unix::{
+    copy_mode, create_private_dir, create_private_file, rename_no_replace, sync_dir,
+};
