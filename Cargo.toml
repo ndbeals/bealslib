@@ -3,8 +3,11 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.dependencies]
+directories = "6"
 jiff = "1"
+libc = "0.2"
 notify = "9.0"
+rustix = "1"
 tempfile = "3"
 tokio = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
