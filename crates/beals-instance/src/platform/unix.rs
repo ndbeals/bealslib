@@ -33,7 +33,13 @@ pub(crate) fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
         // SAFETY: `pwd`, `found` and `buf` are live locals; the buffer length passed is its real
         // length. On success the strings in `pwd` point into `buf`, which outlives their use below.
         let rc = unsafe {
-            libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr().cast(), buf.len(), &mut found)
+            libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut found,
+            )
         };
         if rc == libc::ERANGE && buf.len() < MAX_BUF {
             buf.resize(buf.len() * 2, 0);

@@ -37,7 +37,8 @@ pub(crate) struct Proof {
 #[cfg(target_os = "linux")]
 impl Proof {
     pub(crate) fn open(pid: u32) -> io::Result<Proof> {
-        let fd = rustix::process::pidfd_open(rustix_pid(pid)?, rustix::process::PidfdFlags::empty())?;
+        let fd =
+            rustix::process::pidfd_open(rustix_pid(pid)?, rustix::process::PidfdFlags::empty())?;
         Ok(Proof { pid, fd })
     }
 
@@ -50,8 +51,9 @@ impl Proof {
     pub(crate) fn started(&self) -> io::Result<SystemTime> {
         let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.pid))?;
         let system = std::fs::read_to_string("/proc/stat")?;
-        start_time(&stat, &system, rustix::param::clock_ticks_per_second())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable process start time"))
+        start_time(&stat, &system, rustix::param::clock_ticks_per_second()).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidData, "unreadable process start time")
+        })
     }
 
     pub(crate) fn kill(self) -> io::Result<()> {
@@ -69,8 +71,14 @@ fn start_time(stat: &str, system: &str, hz: u64) -> Option<SystemTime> {
     // The command name (field 2) is in parentheses and may itself hold spaces or parentheses.
     let after_comm = &stat[stat.rfind(')')? + 1..];
     let ticks: u64 = after_comm.split_whitespace().nth(22 - 3)?.parse().ok()?;
-    let btime: u64 = system.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
-    let after_boot = Duration::from_secs(ticks / hz) + Duration::from_nanos((ticks % hz) * 1_000_000_000 / hz);
+    let btime: u64 = system
+        .lines()
+        .find_map(|l| l.strip_prefix("btime "))?
+        .trim()
+        .parse()
+        .ok()?;
+    let after_boot =
+        Duration::from_secs(ticks / hz) + Duration::from_nanos((ticks % hz) * 1_000_000_000 / hz);
     Some(SystemTime::UNIX_EPOCH + Duration::from_secs(btime) + after_boot)
 }
 
@@ -86,7 +94,9 @@ impl Proof {
     }
 
     pub(crate) fn image(&self) -> io::Result<PathBuf> {
-        libproc::proc_pid::pidpath(self.0.as_raw_pid()).map(PathBuf::from).map_err(io::Error::other)
+        libproc::proc_pid::pidpath(self.0.as_raw_pid())
+            .map(PathBuf::from)
+            .map_err(io::Error::other)
     }
 
     pub(crate) fn started(&self) -> io::Result<SystemTime> {

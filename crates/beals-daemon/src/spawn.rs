@@ -42,7 +42,10 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     // Outlive a kill-on-close job the client may run in (e.g. under `cargo run`).
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-    match cmd.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+    match cmd
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+    {
         // The client's job forbids breakaway: start inside it.
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => cmd.creation_flags(flags).spawn(),
         spawned => spawned,
@@ -68,7 +71,9 @@ pub fn start_via_task(task: &str) -> io::Result<Started> {
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if !status.success() {
-        return Err(io::Error::other(format!("schtasks /run exited with {status}")));
+        return Err(io::Error::other(format!(
+            "schtasks /run exited with {status}"
+        )));
     }
     Ok(Started::Elsewhere)
 }

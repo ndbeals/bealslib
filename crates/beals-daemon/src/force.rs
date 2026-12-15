@@ -19,10 +19,17 @@ const FORCE_VERIFY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Whether a process is provably the daemon that wrote the PID file: its executable's file name
 /// is `exe_name` (ignoring case, and a ` (deleted)` Linux adds once the file was replaced), and
 /// it started no later than the PID file was written (one started afterwards got a reused PID).
-fn is_daemon_process(image: &Path, exe_name: &str, started: SystemTime, pid_written: SystemTime) -> bool {
+fn is_daemon_process(
+    image: &Path,
+    exe_name: &str,
+    started: SystemTime,
+    pid_written: SystemTime,
+) -> bool {
     let is_daemon_exe = image.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
-        name.strip_suffix(" (deleted)").unwrap_or(&name).eq_ignore_ascii_case(exe_name)
+        name.strip_suffix(" (deleted)")
+            .unwrap_or(&name)
+            .eq_ignore_ascii_case(exe_name)
     });
     is_daemon_exe && started <= pid_written
 }
@@ -30,7 +37,10 @@ fn is_daemon_process(image: &Path, exe_name: &str, started: SystemTime, pid_writ
 /// Opens `pid` if it is provably the lock holder's process (see [`is_daemon_process`]) and the
 /// PID file still names it.
 fn open_daemon_process(paths: &Paths, stem: &str, exe_name: &str, pid: u32) -> Option<Proof> {
-    let written = std::fs::metadata(pid_file(paths, stem)).ok()?.modified().ok()?;
+    let written = std::fs::metadata(pid_file(paths, stem))
+        .ok()?
+        .modified()
+        .ok()?;
     let proof = Proof::open(pid).ok()?;
     let image = proof.image().ok()?;
     let started = proof.started().ok()?;
@@ -44,7 +54,11 @@ fn open_daemon_process(paths: &Paths, stem: &str, exe_name: &str, pid: u32) -> O
 /// the PID file must belong to the daemon executable `exe` names, started before the file was
 /// written. A stale PID (left by a killed daemon, or read while a new daemon has the lock but
 /// hasn't written its PID yet) is re-checked for a moment and then refused rather than killed.
-pub fn force_stop(paths: &Paths, lock_stem: &str, exe: &ExeSpec) -> Result<StopOutcome, StopError<Infallible>> {
+pub fn force_stop(
+    paths: &Paths,
+    lock_stem: &str,
+    exe: &ExeSpec,
+) -> Result<StopOutcome, StopError<Infallible>> {
     let exe_name = crate::exe::file_name(exe.name);
     let verify_deadline = Instant::now() + FORCE_VERIFY_TIMEOUT;
     let proof = loop {
@@ -52,7 +66,9 @@ pub fn force_stop(paths: &Paths, lock_stem: &str, exe: &ExeSpec) -> Result<StopO
             LockState::Free => return Ok(StopOutcome::NotRunning),
             LockState::Held { pid } => pid,
         };
-        if let Some(proof) = pid.and_then(|pid| open_daemon_process(paths, lock_stem, &exe_name, pid)) {
+        if let Some(proof) =
+            pid.and_then(|pid| open_daemon_process(paths, lock_stem, &exe_name, pid))
+        {
             break proof;
         }
         if Instant::now() >= verify_deadline {
@@ -95,19 +111,44 @@ mod tests {
         let daemon = Path::new("/x/appd");
         assert!(is_daemon_process(daemon, "appd", T0, later()));
         assert!(is_daemon_process(daemon, "appd", T0, T0));
-        assert!(is_daemon_process(Path::new("/x/APPD.EXE"), "appd.exe", T0, later()));
-        assert!(!is_daemon_process(Path::new("/x/notepad.exe"), "appd.exe", T0, later()));
-        assert!(!is_daemon_process(Path::new("/x/appd-old"), "appd", T0, later()));
+        assert!(is_daemon_process(
+            Path::new("/x/APPD.EXE"),
+            "appd.exe",
+            T0,
+            later()
+        ));
+        assert!(!is_daemon_process(
+            Path::new("/x/notepad.exe"),
+            "appd.exe",
+            T0,
+            later()
+        ));
+        assert!(!is_daemon_process(
+            Path::new("/x/appd-old"),
+            "appd",
+            T0,
+            later()
+        ));
     }
 
     #[test]
     fn a_replaced_exe_still_matches() {
-        assert!(is_daemon_process(Path::new("/usr/bin/appd (deleted)"), "appd", T0, later()));
+        assert!(is_daemon_process(
+            Path::new("/usr/bin/appd (deleted)"),
+            "appd",
+            T0,
+            later()
+        ));
     }
 
     #[test]
     fn a_process_started_after_the_pid_file_is_refused() {
-        assert!(!is_daemon_process(Path::new("/usr/bin/appd"), "appd", later(), T0));
+        assert!(!is_daemon_process(
+            Path::new("/usr/bin/appd"),
+            "appd",
+            later(),
+            T0
+        ));
     }
 
     #[test]

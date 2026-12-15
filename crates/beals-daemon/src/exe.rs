@@ -39,7 +39,11 @@ impl fmt::Display for ExeError {
 impl std::error::Error for ExeError {}
 
 pub(crate) fn file_name(name: &str) -> String {
-    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
 }
 
 /// Finds a sibling program: `env_var`'s path when set and not empty, else `name` next to the
@@ -81,7 +85,9 @@ pub fn daemon_exe(spec: &ExeSpec, explicit: Option<&Path>) -> Result<PathBuf, Ex
         exe.as_deref().and_then(Path::parent),
         |file| {
             let paths = std::env::var_os("PATH")?;
-            std::env::split_paths(&paths).map(|d| d.join(file)).find(|p| p.is_file())
+            std::env::split_paths(&paths)
+                .map(|d| d.join(file))
+                .find(|p| p.is_file())
         },
     )
 }
@@ -130,7 +136,10 @@ fn daemon_exe_from(
 mod tests {
     use super::*;
 
-    const SPEC: ExeSpec = ExeSpec { name: "appd", env_var: "APPD_PATH" };
+    const SPEC: ExeSpec = ExeSpec {
+        name: "appd",
+        env_var: "APPD_PATH",
+    };
 
     fn touch(dir: &Path, name: &str) -> PathBuf {
         let p = dir.join(name);
@@ -145,10 +154,22 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         let via_env = touch(other.path(), "x");
         let env = Some(via_env.clone().into_os_string());
-        assert_eq!(find_exe_from(env.clone(), false, Some(dir.path()), "appd"), Some(via_env));
-        assert_eq!(find_exe_from(env, true, Some(dir.path()), "appd"), Some(sibling.clone()));
-        assert_eq!(find_exe_from(Some("".into()), false, Some(dir.path()), "appd"), Some(sibling));
-        assert_eq!(find_exe_from(None, false, Some(dir.path()), "missing"), None);
+        assert_eq!(
+            find_exe_from(env.clone(), false, Some(dir.path()), "appd"),
+            Some(via_env)
+        );
+        assert_eq!(
+            find_exe_from(env, true, Some(dir.path()), "appd"),
+            Some(sibling.clone())
+        );
+        assert_eq!(
+            find_exe_from(Some("".into()), false, Some(dir.path()), "appd"),
+            Some(sibling)
+        );
+        assert_eq!(
+            find_exe_from(None, false, Some(dir.path()), "missing"),
+            None
+        );
         assert_eq!(find_exe_from(None, false, None, "appd"), None);
     }
 
@@ -160,12 +181,28 @@ mod tests {
         let on_path = touch(bin.path(), "path");
         let file = file_name("appd");
         // Nothing next to the client: the variable and PATH hit would win if not elevated.
-        let err = daemon_exe_from(&SPEC, None, None, true, Some(dir.path()), |_| Some(on_path.clone()));
+        let err = daemon_exe_from(&SPEC, None, None, true, Some(dir.path()), |_| {
+            Some(on_path.clone())
+        });
         assert!(matches!(err, Err(ExeError::NotFound { .. })));
-        let ok = daemon_exe_from(&SPEC, None, Some(via_env.clone().into_os_string()), false, Some(dir.path()), |_| None);
+        let ok = daemon_exe_from(
+            &SPEC,
+            None,
+            Some(via_env.clone().into_os_string()),
+            false,
+            Some(dir.path()),
+            |_| None,
+        );
         assert_eq!(ok.unwrap(), via_env);
         let sibling = touch(dir.path(), &file);
-        let ok = daemon_exe_from(&SPEC, None, Some(via_env.into_os_string()), true, Some(dir.path()), |_| None);
+        let ok = daemon_exe_from(
+            &SPEC,
+            None,
+            Some(via_env.into_os_string()),
+            true,
+            Some(dir.path()),
+            |_| None,
+        );
         assert_eq!(ok.unwrap(), sibling);
         let ok = daemon_exe_from(&SPEC, None, None, false, None, |_| Some(on_path.clone()));
         assert_eq!(ok.unwrap(), on_path);
@@ -174,9 +211,23 @@ mod tests {
     #[test]
     fn elevated_with_the_variable_set_names_it_in_the_error() {
         let dir = tempfile::tempdir().unwrap();
-        let err = daemon_exe_from(&SPEC, None, Some("/x/appd".into()), true, Some(dir.path()), |_| None).unwrap_err();
-        assert!(matches!(err, ExeError::IgnoredWhileElevated { var: "APPD_PATH" }));
-        assert!(err.to_string().contains("APPD_PATH ignored because this process is elevated"));
+        let err = daemon_exe_from(
+            &SPEC,
+            None,
+            Some("/x/appd".into()),
+            true,
+            Some(dir.path()),
+            |_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ExeError::IgnoredWhileElevated { var: "APPD_PATH" }
+        ));
+        assert!(
+            err.to_string()
+                .contains("APPD_PATH ignored because this process is elevated")
+        );
     }
 
     #[test]

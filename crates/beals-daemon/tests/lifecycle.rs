@@ -16,7 +16,10 @@ use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, p
 
 const STEM: &str = "beals-test-daemon";
 const WAIT: Duration = Duration::from_secs(10);
-const SPEC: ExeSpec = ExeSpec { name: "beals-test-daemon", env_var: "BEALS_TEST_DAEMON_PATH" };
+const SPEC: ExeSpec = ExeSpec {
+    name: "beals-test-daemon",
+    env_var: "BEALS_TEST_DAEMON_PATH",
+};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -46,7 +49,10 @@ fn request(addr: SocketAddr, line: &str) -> io::Result<String> {
 
 fn port_addr(paths: &Paths) -> Option<SocketAddr> {
     let port = std::fs::read_to_string(paths.instance_dir.join("beals-test-daemon.port")).ok()?;
-    Some(SocketAddr::from(([127, 0, 0, 1], port.trim().parse().ok()?)))
+    Some(SocketAddr::from((
+        [127, 0, 0, 1],
+        port.trim().parse().ok()?,
+    )))
 }
 
 impl Daemon for TestDaemon {
@@ -83,7 +89,10 @@ impl TestInstance {
     fn new() -> TestInstance {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("t-{}-{n}", std::process::id());
-        TestInstance { instance: Instance::new(&name).unwrap(), daemon: TestDaemon { home: home() } }
+        TestInstance {
+            instance: Instance::new(&name).unwrap(),
+            daemon: TestDaemon { home: home() },
+        }
     }
 
     fn paths(&self) -> Paths {
@@ -103,7 +112,8 @@ impl Drop for TestInstance {
         }
         // A just-exited daemon may still hold a file for a moment.
         for _ in 0..50 {
-            if std::fs::remove_dir_all(&paths.instance_dir).is_ok() || !paths.instance_dir.exists() {
+            if std::fs::remove_dir_all(&paths.instance_dir).is_ok() || !paths.instance_dir.exists()
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -115,16 +125,26 @@ impl Drop for TestInstance {
 async fn connect_or_start_starts_then_reuses() {
     let t = TestInstance::new();
     let home = home();
-    let first = connect_or_start(&t.daemon, &home, &t.instance, &opts()).await.unwrap();
-    assert_eq!(ensure_compatible(&t.daemon, &first, "0.1.3").await.unwrap(), "0.1.0");
+    let first = connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    assert_eq!(
+        ensure_compatible(&t.daemon, &first, "0.1.3").await.unwrap(),
+        "0.1.0"
+    );
     assert!(ensure_compatible(&t.daemon, &first, "0.2.0").await.is_err());
     let LockState::Held { pid: Some(pid) } = probe(&t.paths(), STEM).unwrap() else {
         panic!("the daemon should hold the lock");
     };
     // A second call finds the running daemon and starts nothing.
-    let second = connect_or_start(&t.daemon, &home, &t.instance, &opts()).await.unwrap();
+    let second = connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
     assert_eq!(first, second);
-    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Held { pid: Some(pid) });
+    assert_eq!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { pid: Some(pid) }
+    );
 }
 
 #[tokio::test]
@@ -138,8 +158,13 @@ async fn a_lost_start_race_still_connects() {
     );
     // The loser exits with code 3; its start keeps connecting to the winner.
     assert_eq!(a.unwrap(), b.unwrap());
-    assert!(matches!(probe(&t.paths(), STEM).unwrap(), LockState::Held { .. }));
-    stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM)).await.unwrap();
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
@@ -153,8 +178,13 @@ async fn early_exit_is_reported_with_its_code() {
     let mut o = opts();
     o.hook = Some(&hook);
     let started = Instant::now();
-    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o).await.unwrap_err();
-    assert!(matches!(err, StartError::Exited { code: Some(0), .. }), "{err}");
+    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StartError::Exited { code: Some(0), .. }),
+        "{err}"
+    );
     assert!(started.elapsed() < o.timeout);
 }
 
@@ -162,8 +192,12 @@ async fn early_exit_is_reported_with_its_code() {
 async fn stop_daemon_stops_and_frees_the_lock() {
     let t = TestInstance::new();
     let home = home();
-    connect_or_start(&t.daemon, &home, &t.instance, &opts()).await.unwrap();
-    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM)).await.unwrap();
+    connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
     assert_eq!(outcome, StopOutcome::Stopped);
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
@@ -172,11 +206,15 @@ async fn stop_daemon_stops_and_frees_the_lock() {
 async fn stop_reports_a_tray_that_stays_open() {
     let t = TestInstance::new();
     let home = home();
-    connect_or_start(&t.daemon, &home, &t.instance, &opts()).await.unwrap();
+    connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
     let tray = acquire(&t.paths(), "beals-test-tray").unwrap();
     let mut stop = StopOptions::new(STEM);
     stop.tray = Some(("beals-test-tray", Duration::from_millis(300)));
-    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &stop).await.unwrap();
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &stop)
+        .await
+        .unwrap();
     assert_eq!(outcome, StopOutcome::StoppedTrayOpen);
     drop(tray);
 }
@@ -184,14 +222,18 @@ async fn stop_reports_a_tray_that_stays_open() {
 #[tokio::test]
 async fn stop_when_not_running_is_not_running() {
     let t = TestInstance::new();
-    let outcome = stop_daemon(&t.daemon, &home(), &t.instance, &StopOptions::new(STEM)).await.unwrap();
+    let outcome = stop_daemon(&t.daemon, &home(), &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
     assert_eq!(outcome, StopOutcome::NotRunning);
 }
 
 #[tokio::test]
 async fn wait_stopped_returns_once_the_daemon_has_exited() {
     let t = TestInstance::new();
-    let client = connect_or_start(&t.daemon, &home(), &t.instance, &opts()).await.unwrap();
+    let client = connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
     t.daemon.shutdown(&client).await.unwrap();
     wait_stopped(&t.paths(), STEM, WAIT).await.unwrap();
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
@@ -207,18 +249,32 @@ async fn a_hook_returning_elsewhere_is_waited_on() {
     };
     let mut o = opts();
     o.hook = Some(&hook);
-    connect_or_start(&t.daemon, &home(), &t.instance, &o).await.unwrap();
-    assert!(matches!(probe(&t.paths(), STEM).unwrap(), LockState::Held { .. }));
+    connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap();
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
 }
 
 #[tokio::test]
 async fn force_stop_kills_the_verified_daemon() {
     let t = TestInstance::new();
-    connect_or_start(&t.daemon, &home(), &t.instance, &opts()).await.unwrap();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
     let started = Instant::now();
-    assert_eq!(force_stop(&t.paths(), STEM, &SPEC).unwrap(), StopOutcome::Stopped);
+    assert_eq!(
+        force_stop(&t.paths(), STEM, &SPEC).unwrap(),
+        StopOutcome::Stopped
+    );
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
-    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 /// A long-running process that is not the daemon.
@@ -247,14 +303,20 @@ fn force_stop_refuses_a_pid_that_is_not_the_daemon() {
     let _ = child.kill();
     let _ = child.wait();
     drop(lock);
-    assert!(matches!(result, Err(StopError::UnverifiedPid { pid }) if pid == child.id()), "{result:?}");
+    assert!(
+        matches!(result, Err(StopError::UnverifiedPid { pid }) if pid == child.id()),
+        "{result:?}"
+    );
     assert!(alive, "force_stop killed a process that is not the daemon");
 }
 
 #[test]
 fn force_stop_when_free_is_not_running() {
     let t = TestInstance::new();
-    assert_eq!(force_stop(&t.paths(), STEM, &SPEC).unwrap(), StopOutcome::NotRunning);
+    assert_eq!(
+        force_stop(&t.paths(), STEM, &SPEC).unwrap(),
+        StopOutcome::NotRunning
+    );
 }
 
 #[test]

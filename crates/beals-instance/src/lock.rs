@@ -127,7 +127,10 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
         std::thread::sleep(Duration::from_millis(5));
     }
     std::fs::write(&pid_path, std::process::id().to_string())?;
-    if let Err(e) = paths.hand_over(&lock_path).and_then(|()| paths.hand_over(&pid_path)) {
+    if let Err(e) = paths
+        .hand_over(&lock_path)
+        .and_then(|()| paths.hand_over(&pid_path))
+    {
         // No stale PID for a lock nobody holds.
         let _ = std::fs::remove_file(&pid_path);
         return Err(e.into());

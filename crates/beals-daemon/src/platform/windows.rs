@@ -34,7 +34,11 @@ impl Proof {
         // SAFETY: OpenProcess takes plain values and returns an owned handle on success, which
         // `Proof` takes over.
         let handle = unsafe {
-            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid)
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                false,
+                pid,
+            )
         }?;
         Ok(Proof(handle))
     }
@@ -46,7 +50,12 @@ impl Proof {
         // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; `buf` is a live
         // writable buffer of `len` u16s, and the call writes the used length back to `len`.
         unsafe {
-            QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            QueryFullProcessImageNameW(
+                self.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
         }?;
         buf.truncate(len as usize);
         Ok(PathBuf::from(OsString::from_wide(&buf)))
@@ -63,7 +72,8 @@ impl Proof {
         const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
         let ft = times[0];
         let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
-        Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(ticks.saturating_sub(UNIX_EPOCH_AS_FILETIME) * 100))
+        Ok(SystemTime::UNIX_EPOCH
+            + Duration::from_nanos(ticks.saturating_sub(UNIX_EPOCH_AS_FILETIME) * 100))
     }
 
     /// Ends the process with exit code 1.

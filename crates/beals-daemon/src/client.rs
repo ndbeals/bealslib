@@ -59,7 +59,13 @@ pub struct StartOptions<'a> {
 
 impl StartOptions<'_> {
     pub fn new(exe: ExeSpec, lock_stem: &'static str) -> Self {
-        StartOptions { exe, explicit_exe: None, lock_stem, timeout: DEFAULT_START_TIMEOUT, hook: None }
+        StartOptions {
+            exe,
+            explicit_exe: None,
+            lock_stem,
+            timeout: DEFAULT_START_TIMEOUT,
+            hook: None,
+        }
     }
 }
 
@@ -79,11 +85,20 @@ impl<E: fmt::Display> fmt::Display for StartError<E> {
             Self::Exe(e) => e.fmt(f),
             Self::Spawn(e) => write!(f, "could not start the daemon: {e}"),
             Self::Timeout { log_dir } => {
-                write!(f, "the daemon did not come up in time; see the logs in {}", log_dir.display())
+                write!(
+                    f,
+                    "the daemon did not come up in time; see the logs in {}",
+                    log_dir.display()
+                )
             }
             Self::Exited { code, log_dir } => {
-                let code = code.map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
-                write!(f, "the daemon exited at startup ({code}); see the logs in {}", log_dir.display())
+                let code =
+                    code.map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
+                write!(
+                    f,
+                    "the daemon exited at startup ({code}); see the logs in {}",
+                    log_dir.display()
+                )
             }
             Self::Connect(e) => e.fmt(f),
         }
@@ -139,7 +154,10 @@ pub async fn connect_or_start<D: Daemon>(
         if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             child = None;
             if status.code() != Some(EXIT_ALREADY_RUNNING) {
-                return Err(StartError::Exited { code: status.code(), log_dir: log_dir() });
+                return Err(StartError::Exited {
+                    code: status.code(),
+                    log_dir: log_dir(),
+                });
             }
         }
         if Instant::now() >= deadline {
@@ -171,7 +189,10 @@ pub fn protocol_compatible(ours: &str, theirs: &str) -> bool {
 pub enum CompatError<E> {
     /// Asking the daemon for its protocol failed.
     Protocol(E),
-    Incompatible { daemon: String, ours: String },
+    Incompatible {
+        daemon: String,
+        ours: String,
+    },
 }
 
 impl<E: fmt::Display> fmt::Display for CompatError<E> {
@@ -205,7 +226,10 @@ pub async fn ensure_compatible<D: Daemon>(
     if protocol_compatible(ours, &theirs) {
         Ok(theirs)
     } else {
-        Err(CompatError::Incompatible { daemon: theirs, ours: ours.to_owned() })
+        Err(CompatError::Incompatible {
+            daemon: theirs,
+            ours: ours.to_owned(),
+        })
     }
 }
 
@@ -228,7 +252,11 @@ pub struct StopOptions {
 
 impl StopOptions {
     pub fn new(lock_stem: &'static str) -> Self {
-        StopOptions { lock_stem, timeout: DEFAULT_STOP_TIMEOUT, tray: None }
+        StopOptions {
+            lock_stem,
+            timeout: DEFAULT_STOP_TIMEOUT,
+            tray: None,
+        }
     }
 }
 
@@ -243,7 +271,9 @@ pub enum StopError<E> {
     UnknownPid,
     /// The PID file's process is not provably the daemon (another program, or started after the
     /// file was written), so it was not killed.
-    UnverifiedPid { pid: u32 },
+    UnverifiedPid {
+        pid: u32,
+    },
     Io(io::Error),
 }
 

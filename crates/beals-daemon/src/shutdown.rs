@@ -13,13 +13,19 @@ pub struct Shutdown<R> {
 // Not derived: that would require `R: Default`/`R: Clone`.
 impl<R> Clone for Shutdown<R> {
     fn clone(&self) -> Self {
-        Self { token: self.token.clone(), reason: self.reason.clone() }
+        Self {
+            token: self.token.clone(),
+            reason: self.reason.clone(),
+        }
     }
 }
 
 impl<R> Default for Shutdown<R> {
     fn default() -> Self {
-        Self { token: CancellationToken::new(), reason: Arc::new(OnceLock::new()) }
+        Self {
+            token: CancellationToken::new(),
+            reason: Arc::new(OnceLock::new()),
+        }
     }
 }
 

@@ -26,7 +26,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--instance" => instance = args.next(),
-            "--exit-after-lock" => exit_after_lock = Some(args.next().ok_or("missing ms")?.parse::<u64>()?),
+            "--exit-after-lock" => {
+                exit_after_lock = Some(args.next().ok_or("missing ms")?.parse::<u64>()?)
+            }
             "--act-for-invoker" => invoker = true,
             other => return Err(format!("unknown argument {other}").into()),
         }
@@ -40,7 +42,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let paths = home.paths(&instance)?;
     let lock = match acquire(&paths, STEM) {
         Ok(lock) => lock,
-        Err(LockError::AlreadyRunning { .. }) => return Ok(ExitCode::from(EXIT_ALREADY_RUNNING as u8)),
+        Err(LockError::AlreadyRunning { .. }) => {
+            return Ok(ExitCode::from(EXIT_ALREADY_RUNNING as u8));
+        }
         Err(e) => return Err(e.into()),
     };
     if let Some(ms) = exit_after_lock {
@@ -50,7 +54,12 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     if invoker {
         let fs = RealFs::new("test").with_owner(home.owner());
         fs.create_dir(home.config_base(), false)?;
-        fs.replace(&home.config_base().join("saved.toml"), None, Some(b"saved = true\n"), false)?;
+        fs.replace(
+            &home.config_base().join("saved.toml"),
+            None,
+            Some(b"saved = true\n"),
+            false,
+        )?;
     }
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port_file = paths.instance_dir.join(PORT_FILE);
