@@ -2,3 +2,6 @@
 channel = "1.100.1"
 # The default profile includes clippy and rustfmt (used by `mise run lint` / `mise run fmt`).
 profile = "default"
+# rust-src: compile-fail snapshots (beals-daemon tests/plan_fail) quote core's source, so
+# every machine must have it or rustc prints a different note.
+components = ["rust-src"]

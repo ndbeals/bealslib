@@ -1,0 +1,13 @@
+error[E0428]: the name `ipc` is defined multiple times
+ --> tests/plan_fail/duplicate.rs:5:17
+  |
+5 |       let _plan = stop_plan! {
+  |  _________________^
+6 | |         limit: secs(4);
+7 | |         ipc (ms(100))              => async {},
+8 | |         ipc (ms(100))              => async {},
+9 | |     };
+  | |_____^ `ipc` redefined here
+  |
+  = note: `ipc` must be defined only once in the type namespace of this enum
+  = note: this error originates in the macro `stop_plan` (in Nightly builds, run with -Z macro-backtrace for more info)

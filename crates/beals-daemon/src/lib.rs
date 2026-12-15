@@ -3,6 +3,7 @@
 mod client;
 mod exe;
 mod force;
+pub mod plan;
 mod platform;
 mod shutdown;
 mod spawn;
