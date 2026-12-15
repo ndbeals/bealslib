@@ -21,7 +21,8 @@ required-features = ["test-daemon"]
 [dependencies]
 beals-files = { path = "../beals-files", optional = true }
 beals-instance = { path = "../beals-instance" }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["rt", "signal", "time"] }
+tokio-util.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["param", "process"] }
