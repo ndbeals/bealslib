@@ -57,9 +57,24 @@ run = "cargo build --workspace"
 description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
+[tasks.features]
+description = "Check that each beals-files feature builds alone, tests included"
+run = [
+    "cargo check -p beals-files --no-default-features --all-targets",
+    "cargo check -p beals-files --no-default-features --features watch --all-targets",
+    "cargo check -p beals-files --no-default-features --features backup --all-targets",
+    "cargo check -p beals-files --no-default-features --features history --all-targets",
+    "cargo check -p beals-files --no-default-features --features testing --all-targets",
+]
+
+# nextest doesn't run doc tests, and the README's examples are doc tests.
 [tasks.test]
-description = "Run all tests with nextest"
-run = "cargo nextest run --workspace --no-tests=pass"
+description = "Run all tests with every feature on (nextest, then doc tests), after the features check"
+depends = ["features"]
+run = [
+    "cargo nextest run --workspace --all-features --no-tests=pass",
+    "cargo test --workspace --all-features --doc",
+]
 
 [tasks.fmt]
 description = "Format all crates"

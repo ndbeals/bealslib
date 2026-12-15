@@ -34,7 +34,8 @@ truth: update it when conventions change or emerge, and prefer it over private m
 | `mise run …` | does |
 |---|---|
 | `build` / `check` | build / type-check the workspace |
-| `test` | nextest (passes with zero tests) |
+| `test` | `features` check, then nextest with all features (passes with zero tests), then doc tests |
+| `features` | each `beals-files` feature builds alone |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
 | `graph` | update the graphify graph from changed code (code only, no LLM) |

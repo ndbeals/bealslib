@@ -1,0 +1,163 @@
+# beals-files
+
+Safe handling of an app's config files, in one crate. It holds what PCPanel-rs and lghub-rs each
+used to copy:
+
+- **A save that never overwrites a file someone else changed.** `Fs::replace` swaps a file only if
+  it still holds what the caller last saw, through a temporary file in the same folder.
+- **A watcher** that notices hand edits (feature `watch`).
+- **Rolling backups** and kept copies (feature `backup`).
+- **An undo history** (feature `history`).
+- **A fault-injecting file system** for your own tests (feature `testing`).
+
+The core (`Fs`, `RealFs`, `Replaced`, `is_temp_name`) is always on. The features are off by
+default, and each builds alone, so an app only pays for what it uses. The crate holds no app names:
+the app passes its own in, as below.
+
+Works on Windows, Linux and macOS. Not on crates.io: use a git dependency with a tag.
+
+```toml
+[dependencies]
+beals-files = { git = "https://github.com/OWNER/bealslib", tag = "v0.1.0", features = ["backup", "watch"] }
+```
+
+## Safe saves: `RealFs::new`
+
+The app name only shapes the temporary file's name, `.<file>.<pid>-<n>.<app>-tmp`, so one app never
+mistakes another's leftovers for its own (`is_temp_name(name, app)`).
+
+```rust
+use beals_files::{Fs, RealFs, Replaced, is_temp_name};
+
+# fn main() -> std::io::Result<()> {
+# let tmp = tempfile::tempdir()?;
+# let path = tmp.path().join("settings.toml");
+# std::fs::write(&path, b"a = 1")?;
+let fs = RealFs::new("myapp");
+
+// Replace only if the file still holds what we read. `private` makes a new file owner-only
+// (`0600` on Unix, user and SYSTEM on Windows); a replace keeps an existing file's mode on Unix.
+let seen = fs.read(&path)?;
+let done = fs.replace(&path, seen.as_deref(), Some(b"a = 2"), false)?;
+assert_eq!(done, Replaced::Done);
+
+// Somebody edited it in between: nothing is written.
+let stale = fs.replace(&path, Some(b"a = 1"), Some(b"a = 3"), false)?;
+assert_eq!(stale, Replaced::Changed);
+
+assert!(is_temp_name(".settings.toml.12-3.myapp-tmp", "myapp"));
+assert!(!is_temp_name(".settings.toml.12-3.otherapp-tmp", "myapp"));
+# Ok(())
+# }
+```
+
+## Backups: `BackupRules`
+
+Backups go in one folder, named `<stem>-<YYYYMMDD>-<HHMMSS>[-<n>][.<label>].toml`. The app says which
+files and folders it has, what a valid name inside a folder is, and what must never be backed up.
+These are the parameters lghub-rs (`profiles`) and PCPanel-rs (`devices`, `secrets.toml`) use today,
+and they give the names those apps already have on disk.
+
+```rust
+# #[cfg(feature = "backup")] {
+use std::time::SystemTime;
+use beals_files::{BackupFolder, BackupRules, Backups, RealFs};
+
+# let tmp = tempfile::tempdir().unwrap();
+let rules = BackupRules {
+    // Top-level files. They must end in `.toml`.
+    files: vec!["settings.toml".to_owned()],
+    // Folders whose files get the folder's name in theirs. `valid` checks the file name inside
+    // (decoded, without `.toml`); it must reject empty names, separators and dots.
+    folders: vec![BackupFolder {
+        name: "devices".to_owned(),
+        valid: |name| !name.is_empty() && !name.contains(['/', '\\', '.']),
+    }],
+    // Never backed up, whatever the case or folder: asking is an error.
+    never: vec!["secrets.toml".to_owned()],
+};
+let mut backups = Backups::new(tmp.path().join("backups"), rules);
+backups.interval = std::time::Duration::from_secs(600); // the default
+backups.keep = 10; // the default
+
+let fs = RealFs::new("myapp");
+// Before a change: `true` if a backup was made (not within the interval, not a repeat).
+let made = backups.rolling(&fs, "devices/F0E1D2C3B4A5.toml", b"old", SystemTime::now(), false).unwrap();
+assert!(made);
+assert!(backups.rolling(&fs, "secrets.toml", b"x", SystemTime::now(), false).is_err());
+# }
+```
+
+## Watching: `Places`
+
+`Places` lists the files that matter by name and the folders whose files all matter. The watcher
+treats events as hints only and rescans every 30 seconds; the app looks at the files themselves
+when `Hints::arrived` fires and the files have been quiet for `QUIET` (see `Quiet`). Call
+`Watching::refresh` after each hint so a folder that has just appeared gets its own watch.
+
+```rust
+# #[cfg(feature = "watch")] {
+use std::path::PathBuf;
+use beals_files::{Places, Watching};
+
+let config = PathBuf::from("config");
+let mut watching = Watching::new(Places {
+    app: "myapp",
+    files: vec![config.join("settings.toml"), PathBuf::from("data/secrets.toml")],
+    folders: vec![config.join("devices")],
+});
+let hints = watching.hints(); // `hints.arrived().await` in the app's loop
+watching.refresh(false, false, tokio::time::Instant::now());
+# let _ = hints;
+# }
+```
+
+## Undo: `History<T>`
+
+Steps hold the whole config before and after (`Arc<T>`), merge a continuous edit (a drag) into one
+step, and keep the newest 100.
+
+```rust
+# #[cfg(feature = "history")] {
+use std::sync::Arc;
+use beals_files::{History, Step};
+
+let mut history = History::<String>::default();
+history.push(Step {
+    label: "Edited settings.toml".to_owned(),
+    target: None, // `Some(..)` lets `record` merge a continuous change with the same target
+    before: Arc::new("a".to_owned()),
+    after: Arc::new("b".to_owned()),
+});
+assert_eq!(history.status(), (true, false)); // can undo, cannot redo
+history.undone(); // once the app has made and saved the change
+assert_eq!(history.status(), (false, true));
+# }
+```
+
+## Testing: `TestFs`
+
+`TestFs` wraps the real file system, never sleeps, and fails the calls you choose.
+
+```rust
+# #[cfg(feature = "testing")] {
+use beals_files::{Fs, Op, TestFs};
+
+# let tmp = tempfile::tempdir().unwrap();
+# let path = tmp.path().join("settings.toml");
+let fs = TestFs::new();
+fs.fail(Op::Replace, &path, 1); // the next replace of this path fails once
+assert!(fs.replace(&path, None, Some(b"x"), false).is_err());
+assert!(fs.replace(&path, None, Some(b"x"), false).is_ok());
+# }
+```
+
+## Known limits
+
+- Another program can change a file in the instant between the compare and the rename.
+- Windows: paths over 260 characters fail; read-only files are refused.
+- The no-clobber move uses a hard link on Unix, which needs a file system that has them (not FAT or
+  exFAT).
+- The watcher on macOS relies on FSEvents; it is tested only in CI.
+
+MIT licensed.

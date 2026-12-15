@@ -1,6 +1,18 @@
 //! Safe config-file handling: a save that never overwrites a file someone else changed.
 //!
 //! The always-on core is [`Fs`] and [`RealFs`]. Optional features (none on by default) add more.
+//!
+//! The README below is checked as doc tests when `watch`, `backup`, `history` and `testing` are
+//! all on (`mise run test`).
+#![cfg_attr(
+    all(
+        feature = "watch",
+        feature = "backup",
+        feature = "history",
+        feature = "testing"
+    ),
+    doc = include_str!("../README.md")
+)]
 
 #[cfg(feature = "backup")]
 mod backup;
