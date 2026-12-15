@@ -19,6 +19,21 @@ fn renders_both_ways() {
             }
         }
         serde_json::from_str::<serde_json::Value>(&files[".claude/settings.json"]).unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&files[".claude/settings.json"]).unwrap();
+        assert!(
+            settings["hooks"]["PreToolUse"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["matcher"] == "PowerShell")
+        );
+        assert_eq!(
+            files[".claude/hooks/mise-path-pwsh.sh"],
+            include_str!("../../../templates/rust/files/.claude/hooks/mise-path-pwsh.sh.jinja")
+                .replace("{% raw %}\n", "")
+                .replace("{% endraw %}\n", "")
+        );
         let all: String = files.values().map(|s| s.to_lowercase()).collect();
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);
