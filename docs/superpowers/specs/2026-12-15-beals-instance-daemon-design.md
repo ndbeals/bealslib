@@ -22,11 +22,13 @@ Two crates in bealslib hold one copy. The apps switch to them later, as a separa
 - The crates hold no app names. Each app passes in its own (see Parameters).
 - MIT, public repo, used through a git tag, not published to crates.io (as for beals-files).
 - A shutdown is described as stages, and its timing is checked at compile time with a readable error.
+- A daemon that must run elevated works without UAC prompts after a one-time setup (Windows), and an opt-in mode lets a root daemon serve one user's clients (Linux, macOS).
 
 ## Non-goals
 
 - IPC (candidate #6): transport, pipe or socket binding, the client. beals-daemon reaches the daemon only through an interface the app implements.
-- Autostart (#10): the scheduled task and `run_elevated` (the UAC prompt). lghub-rs's scheduled-task start goes through the start hook.
+- Autostart (#10): registering the scheduled task, and `run_elevated` (the UAC prompt). Triggering an already-registered task is in scope (see Starting and stopping).
+- Writing udev rules or other install-time setup. The docs point to them as the usual way to reach USB devices without root.
 - Tray supervision (#11), raising an existing window (lghub-rs 6b, alt-tab's open-Settings), and Windows session events and `WM_ENDSESSION` (#8).
 - Changing PCPanel-rs, lghub-rs or alt-tab. alt-tab leaving its mutex is part of that later request.
 - Any CI beyond tests.
@@ -64,6 +66,26 @@ Two crates in bealslib hold one copy. The apps switch to them later, as a separa
 | c' | The same, as a derive macro | Better editor support, but a day more work, a macros crate, and one generic per stage. Recorded in the follow-ups. |
 | — | `tokio-graceful-shutdown` and similar | Rejected: one total timeout, no per-stage deadlines, no ordering, no stop reason. |
 
+### Folder layout on macOS
+
+| | Config | `instance_dir` | Why / why not |
+|---|---|---|---|
+| **XDG (chosen, default)** | `~/.config/<app>` | `~/.local/share/<app>` | Same rule as Linux, where developers look for hand-edited TOML. |
+| **Native (chosen, opt-in)** | `~/Library/Application Support/<app>/` | `~/Library/Application Support/<app>/data/` | Apple's folder, for apps that want it. The app picks it in code. |
+| Config inside the data folder | `.../Application Support/<app>/config` | `.../Application Support/<app>` | Rejected by the user. |
+| `etcetera`'s Apple layout | `~/Library/Preferences/<bundle-id>/` | `.../Application Support/<bundle-id>/` | Rejected: that folder is meant for plists managed by the OS (checked in etcetera's docs). |
+
+No library gives the chosen layouts on macOS (`directories` and `etcetera` both give Apple's), so the crate computes them: a few lines.
+
+### Elevated daemons
+
+| | Shape | Why / why not |
+|---|---|---|
+| **Launcher registered once (chosen, Windows)** | A scheduled task with highest privileges, registered by #10 with one UAC prompt. Clients trigger it and never elevate. | No prompts after setup, and the exe path lives in the task, so no lookup runs elevated. lghub-rs works this way today. |
+| **udev rule (recommended, Linux)** | The daemon runs as the user, and a udev rule grants USB access | Right 99% of the time. Install-time setup, outside these crates. |
+| **Root daemon acting for one user (chosen, opt-in, Linux and macOS)** | Root, with folders, endpoint and file ownership taken from the invoking user | For the cases a udev rule can't cover. Turned on in code, never by default. |
+| Root daemon with root's own folders | — | Rejected: the user's clients would never find it. |
+
 ### Customising the start
 
 | | Shape | Why / why not |
@@ -94,6 +116,8 @@ alt-tab: a `Local\\alt-tab-switcher` and `-settings` mutex. It treats "access de
   - The endpoint prefix: `pcpanel`, `lghub`.
   - The environment prefix: `PCPANEL`, `LGHUB`. It gives `<PREFIX>_INSTANCE` and `<PREFIX>_CONFIG_DIR`.
   - The protected config sub-folders: `devices`, `profiles`.
+  - The macOS layout: XDG (default) or native.
+  - Whether "act for the invoking user" is allowed (off by default).
   - Lock stems per call: `pcpaneld`, `lghubd`, `lghub-tray`, `lghub-gui`.
 - **beals-daemon**:
   - The daemon exe's base name (`.exe` is added on Windows) and the environment variable that overrides its path.
@@ -109,9 +133,13 @@ Exact types are the builder's to design.
 - **`Instance`**:
   - A name of 1 to 32 characters from `[a-z0-9-]`, or `default`.
   - `from_env` reads `<PREFIX>_INSTANCE`. `is_default` and `name` as today.
+- **Base folders:**
+  - Windows: `directories`, as today: config `%APPDATA%\\<name>\\config`, data `%LOCALAPPDATA%\\<name>\\data`.
+  - Linux, and macOS with XDG: computed by the crate. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` when set and absolute, else `~/.config` and `~/.local/share`, plus `<name>`. On Linux this is the same result `directories` gives today.
+  - macOS native: config `~/Library/Application Support/<name>/`, data `.../<name>/data/`. A protected config sub-folder named `data` is refused.
+  - The computation takes the home folder and the environment as inputs, so every layout is tested on every OS.
 - **`Paths`**:
-  - `instance_dir` is `data_local_dir` for the default instance, else `data_local_dir/instances/<name>`; it is created on first use.
-  - **macOS (my call, from review):** `directories` gives the same folder for `config_dir` and `data_local_dir` there. When the two are equal, the default config folder is `config_dir/config`, so logs, locks and `instances/` never sit inside the watched config folder. This matches the non-default layout (`instance_dir/config`). Windows and Linux are unchanged.
+  - `instance_dir` is the data folder for the default instance, else `<data>/instances/<name>`; it is created on first use.
   - `log_dir` is `instance_dir/logs`. `for_dir` is for tests.
   - App-specific files (secrets, state, reports, backups) are the app's own joins on `instance_dir`.
 - **`config_dir`**:
@@ -121,9 +149,15 @@ Exact types are the builder's to design.
 - **Lock**:
   - `acquire(paths, stem)` and `probe(paths, stem)` on `<stem>.lock` and `<stem>.pid`. Semantics as today:
     - An exclusive lock fails at once against another holder, and is retried for 250 ms only against probes.
-    - A probe takes a shared lock for an instant.
+    - A probe opens the file **read-only** and takes a shared lock for an instant. (Today it opens for writing, which fails on a lock file owned by another user.)
     - The PID is written after the lock is taken and removed on drop.
 - **User id**: the SID on Windows (cached; `user_sid` is public there), the uid on Unix.
+- **Act for the invoking user** (Linux and macOS, opt-in in code):
+  - Applies only when the effective uid is 0. Windows needs no such mode, because an elevated process is the same user.
+  - The user is: an explicit uid the app passes (for example from a systemd unit's `--user-id`), else `SUDO_UID`, else `PKEXEC_UID`. Root with no identifiable user is refused, so it never falls back to root's own folders.
+  - That user's home folder, uid and primary group then drive the folders, the endpoint name, and ownership: every file and folder this crate creates is handed over to the user.
+  - It works the same for clients, so `sudo app status` finds the user's daemon.
+  - `hand_over(path)` is public, for files the app creates itself (log files from #7, for example). It does nothing when not acting for a user.
 - **`endpoint_name`**:
   - `<prefix>-<user id>-<instance>` on every OS.
   - Turning it into a pipe or socket path is #6's job. Unix socket paths have a 104-byte limit (macOS), which #6 must respect.
@@ -139,10 +173,12 @@ Exact types are the builder's to design.
 - **`find_exe`** (for siblings such as the tray and GUI):
   - The override variable if set and not empty, else the name next to the current exe.
   - An elevated process ignores the variable. On Unix, elevated means effective uid 0.
-- **Finding the daemon exe** (`daemon_exe`, my call, from review):
+- **Finding the daemon exe** (`daemon_exe`):
   - Order as today: an explicit path in the start options, then the override variable, then next to the client, then the bare name on `PATH`.
   - New: an elevated process also skips the variable and `PATH`, which closes the gap lghub-rs's fix left at the most sensitive start. An elevated client then needs the daemon next to it, or an explicit path.
+  - When an elevated process skips a set variable, the error says so: "`LGHUBD_PATH` ignored because this process is elevated; put the daemon next to the client or pass an explicit path".
   - The explicit path stays. Tests use it, since `std::env::set_var` is `unsafe` in edition 2024.
+- **Ready-made start through a scheduled task** (Windows): a start option that runs `schtasks /run /tn <name>` without a console and returns `Elsewhere`. The app turns it on when the task exists (lghub-rs: the default instance with its autostart task). Registering the task stays in #10. On Unix, starting a root daemon (`systemctl start`, `pkexec`) goes through the start hook.
 - **`spawn_detached`**:
   - Windows: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`, retried without breakaway on permission denied.
   - Unix: a new session (`setsid`), or a new process group if the builder shows that is enough.
@@ -206,6 +242,18 @@ The syntax is the builder's. Its semantics:
 - **`limit`** is a constant from the app: usually its stop timeout minus the runtime's own teardown.
 - **`run`** returns a report of what each stage did (ok, failed, timed out, skipped).
 
+## Change to beals-files
+
+A root daemon saving config through beals-files writes a temp file and renames it into place, so today the result would be owned by root and the user's client could no longer edit it. As a task in this design's plan, run after beals-files is merged:
+
+- `RealFs` gets an optional owner (uid and gid), on Unix only.
+- On replace, the temp file takes the old file's owner before the rename: the owner counterpart of the existing "keep the old mode" rule.
+- A new file or folder gets the given owner.
+- Ownership is only changed when running as root. Otherwise it is skipped, since a normal user can't change it.
+- beals-files stays independent of beals-instance. The app passes the acting user's uid and gid from beals-instance into `RealFs`.
+- Windows needs nothing: an elevated process is the same user, and files take the user's access from their folder.
+- Tests: the Linux root test below also saves a config file through `RealFs` and checks its owner.
+
 ## Libraries
 
 Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified by compiling).
@@ -216,7 +264,7 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
   - `windows` 0.62
   - `tokio`, `tokio-util` (`CancellationToken`) and `tracing`
 - **Added:**
-  - `rustix` (Unix: uid, effective uid, `setsid`, pidfd, kill)
+  - `rustix` (Unix: uid, effective uid, `setsid`, pidfd, kill, chown, looking up a uid's home folder and group). If `rustix` lacks the user lookup, the builder may read `getpwuid_r` through `libc` in a platform file.
   - `libproc` (macOS: exe path and start time)
 - **Not adopted:**
   - Lock crates (`fs4`, `fd-lock`, `fslock`, `named-lock`, `single-instance`): none has both a PID and a probe that doesn't take the lock.
@@ -225,7 +273,7 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
   - `tokio-graceful-shutdown`, `tokio-graceful`, `async-shutdown`: no per-stage deadlines or ordering.
   - Task-graph runners (`dagrs`, `dagx`, `dag-flow`): no soft ordering and no per-stage deadlines. Not needed for the graph either: sorting the stages and finding the longest chain is about 30 lines.
   - `ctrlc`, `signal-hook`: narrower than `tokio::signal`.
-  - `etcetera`, `dirs`: no per-app layout matching the apps' folders today.
+  - `etcetera`, `dirs`: no per-app layout matching the apps' folders today, and neither gives the chosen macOS layouts.
 
 ## Constraints
 
@@ -245,6 +293,13 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
   - exit code 3 after losing a start race
   - `stop_daemon`, `wait_stopped`
   - `force_stop` refusing an unverified PID and killing a verified one
+- **Folder layouts:** every layout (Windows, XDG, macOS native) is checked on every OS, by passing the home folder and environment in.
+- **Lock-file access, Windows:** the lock file's permission list gives the user's own SID read and write access, not only Administrators. CI runners are elevated, so this checks exactly the condition a normal client needs. The permission-reading code is borrowed from beals-files.
+- **Root daemon, Linux:** under passwordless `sudo` in CI:
+  - the test daemon runs as root in "act for user" mode
+  - the normal user probes it, finds it and stops it
+  - the lock, PID and a config file saved through `RealFs` end up owned by the user
+  - macOS too if its runners have passwordless `sudo`; otherwise Linux only
 - **Plan at runtime:**
   - a soft stage runs after a failed one
   - a hard stage is skipped
@@ -264,17 +319,19 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
 ## Known limits
 
 - macOS `force_stop` keeps a small PID-reuse race, and macOS is tested only by CI.
-- Lock files get their permissions from the folder they are in. An elevated process's lock file under `%LOCALAPPDATA%` should be openable by the same user unelevated. No failure has been seen, and nothing tests it, since CI runners are already elevated.
 - Start-time precision: about 1 s on Linux (the boot time in `/proc/stat` is in whole seconds; the builder may compare in boot-relative terms to do better), microseconds on macOS (unverified). A PID reused within that window would also need the same exe name to pass.
 - Folder comparison ignores case on every OS. On Linux it refuses a folder that differs from a real one only by case, which errs on the safe side.
 - `LOGOFF_LIMIT` bounds plans on Linux and macOS too.
 - Plan durations can't come from a config file (constants only).
-- On Unix, endpoint names are only strings until #6.
+- On Unix, endpoint names are only strings until #6. #6 must also let the acting user connect to a root daemon's socket.
+- "Act for the invoking user" trusts `SUDO_UID` and `PKEXEC_UID`. This is safe only because the mode applies at effective uid 0, where whoever set the environment was already root.
+- Files the app creates outside this crate and beals-files stay root-owned, unless the app calls `hand_over`.
 
 ## Left to the builder
 
 - module layout and error types
 - the exact parameter types and names
+- the user lookup on Unix (`rustix` or `libc`)
 - the daemon interface's shape
 - the macro's exact syntax and the report's shape
 - how a panic in a stage is caught
