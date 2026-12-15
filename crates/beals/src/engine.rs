@@ -1,6 +1,6 @@
 //! Planning (what apply and update would write) and execution of that plan.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -445,8 +445,8 @@ struct Text {
     bom: bool,
     /// The dominant ending (majority, tie LF), for lines the merge changed or added.
     crlf: bool,
-    /// Each original line's ending (true for CRLF), in file order, by line text.
-    endings: BTreeMap<String, VecDeque<bool>>,
+    /// Each original line's ending (true for CRLF), in file order.
+    endings: Vec<bool>,
 }
 
 impl Text {
@@ -456,49 +456,84 @@ impl Text {
             Some(rest) => (true, rest),
             None => (false, text.as_str()),
         };
-        let mut endings: BTreeMap<String, VecDeque<bool>> = BTreeMap::new();
-        let mut crlfs = 0;
-        let mut lfs = 0;
-        for line in text.split_inclusive('\n') {
-            let Some(line) = line.strip_suffix('\n') else {
-                continue;
-            };
-            let (line, crlf) = match line.strip_suffix('\r') {
-                Some(line) => (line, true),
-                None => (line, false),
-            };
-            if crlf {
-                crlfs += 1;
-            } else {
-                lfs += 1;
-            }
-            endings.entry(line.to_owned()).or_default().push_back(crlf);
-        }
+        let endings: Vec<bool> = text
+            .split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| line.ends_with("\r\n"))
+            .collect();
+        let crlfs = endings.iter().filter(|&&crlf| crlf).count();
         Some(Text {
             body: text.replace("\r\n", "\n"),
             bom,
-            crlf: crlfs > lfs,
+            crlf: crlfs > endings.len() - crlfs,
             endings,
         })
     }
 
-    /// Untouched lines keep their own ending: each line text takes the endings of its
-    /// original occurrences in order; new or changed lines take the dominant one.
-    fn encode(mut self, body: &str) -> String {
+    /// Lines the merge kept (by a line diff) keep their own ending; new or changed
+    /// lines take the dominant one.
+    fn encode(&self, body: &str) -> String {
+        let old: Vec<&str> = self.body.split_inclusive('\n').collect();
+        let new: Vec<&str> = body.split_inclusive('\n').collect();
+        let matched = line_matches(&old, &new);
         let mut out = String::from(if self.bom { "\u{feff}" } else { "" });
-        for line in body.split_inclusive('\n') {
+        for (line, was) in new.iter().zip(matched) {
             let Some(line) = line.strip_suffix('\n') else {
                 out += line;
                 continue;
             };
-            let crlf = self
-                .endings
-                .get_mut(line)
-                .and_then(VecDeque::pop_front)
-                .unwrap_or(self.crlf);
+            // A matched line ends with "\n" too, so it has an original ending.
+            let crlf = was.map_or(self.crlf, |i| self.endings[i]);
             out += line;
             out += if crlf { "\r\n" } else { "\n" };
         }
         out
     }
+}
+
+/// For each line of `new`, the line of `old` it is: common prefix and suffix, then a
+/// longest common subsequence of the rest.
+fn line_matches(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let suf = old[pre..]
+        .iter()
+        .rev()
+        .zip(new[pre..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut matched: Vec<Option<usize>> = (0..new.len()).map(|k| (k < pre).then_some(k)).collect();
+    for k in 1..=suf {
+        matched[new.len() - k] = Some(old.len() - k);
+    }
+    let a = &old[pre..old.len() - suf];
+    let b = &new[pre..new.len() - suf];
+    let (n, m) = (a.len(), b.len());
+    // shortcut: past this size the middle lines take the dominant ending, to bound memory (~100 MB) and time.
+    if n * m > 25_000_000 {
+        return matched;
+    }
+    let w = m + 1;
+    let mut lcs = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i * w + j] = if a[i] == b[j] {
+                lcs[(i + 1) * w + j + 1] + 1
+            } else {
+                lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            matched[pre + j] = Some(pre + i);
+            i += 1;
+            j += 1;
+        } else if lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    matched
 }

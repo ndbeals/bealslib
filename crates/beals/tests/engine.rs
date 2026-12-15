@@ -96,6 +96,7 @@ fn mixed_line_endings_survive_update() {
         &[
             ("CLAUDE.md", "one\ntwo\nthree\nfour\nfive\n"),
             (".gitignore", "a\nb\nc\nd\n"),
+            ("NOTES.md", "A\n\nB\n\nC\n\nD\n"),
         ],
     )];
     let plan = Engine {
@@ -108,6 +109,8 @@ fn mixed_line_endings_survive_update() {
     // Mostly CRLF, and mostly LF.
     p.write("CLAUDE.md", "one\r\ntwo\nthree\r\nfour\r\nfive\n");
     p.write(".gitignore", "a\nb\r\nc\nd\n");
+    // Repeated (blank) lines with different endings.
+    p.write("NOTES.md", "A\r\n\r\nB\r\n\r\nC\n\nD\n");
     p.git_init();
     p.commit();
 
@@ -116,6 +119,7 @@ fn mixed_line_endings_survive_update() {
         &[
             ("CLAUDE.md", "one\ntwo\nthree (template)\nfour\nfive\n"),
             (".gitignore", "a\nb\nc\nd\ne\n"),
+            ("NOTES.md", "NEW\n\nA\n\nB\n\nC\n\nD\n"),
         ],
     )];
     let plan = Engine {
@@ -134,6 +138,10 @@ fn mixed_line_endings_survive_update() {
         "one\r\ntwo\nthree (template)\r\nfour\r\nfive\n"
     );
     assert_eq!(plan.writes[".gitignore"], "a\nb\r\nc\nd\ne\n");
+    assert_eq!(
+        plan.writes["NOTES.md"],
+        "NEW\r\n\r\nA\r\n\r\nB\r\n\r\nC\n\nD\n"
+    );
 }
 
 #[test]
