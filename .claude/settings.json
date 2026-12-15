@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$(command -v mise)\")\" > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
@@ -62,7 +62,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$(command -v mise)\")\" > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
@@ -73,7 +73,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$(command -v mise)\")\" > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
