@@ -7,10 +7,13 @@ license.workspace = true
 description = "Safe config-file saves, watching, backups and undo history"
 
 [features]
+backup = ["dep:jiff", "dep:tracing"]
 history = []
 testing = []
 
 [dependencies]
+jiff = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.dependencies]
 jiff = "1"
 tempfile = "3"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 windows = "0.62"
 
 [workspace.package]
