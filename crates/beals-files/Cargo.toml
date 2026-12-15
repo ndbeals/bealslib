@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description = "Safe config-file saves, watching, backups and undo history"
 
+[features]
+testing = []
+
 [dependencies]
 
 [target.'cfg(windows)'.dependencies]

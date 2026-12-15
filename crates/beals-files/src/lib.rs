@@ -4,5 +4,9 @@
 
 mod fs;
 mod platform;
+#[cfg(feature = "testing")]
+mod testing;
 
 pub use fs::{Fs, RealFs, Replaced, is_temp_name};
+#[cfg(feature = "testing")]
+pub use testing::{Op, TestFs};
