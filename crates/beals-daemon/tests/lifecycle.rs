@@ -332,3 +332,79 @@ fn protocol_compatibility_follows_semver_with_0x_minors_breaking() {
         assert_eq!(protocol_compatible(ours, theirs), ok, "{ours} vs {theirs}");
     }
 }
+
+/// Real root, real `sudo`: the daemon runs as root with `--act-for-invoker` and everything it
+/// makes still belongs to us. Skips itself unless `BEALS_SUDO_TESTS=1` and `sudo -n` works. Its
+/// config folder is the real one for the test app (`beals-test-daemon`), and it removes
+/// `saved.toml` again.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "runs a daemon as root through sudo"]
+async fn live_root_daemon_acts_for_the_user() {
+    use beals_instance::lock_file;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::{Command, Stdio};
+
+    if std::env::var_os("BEALS_SUDO_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: BEALS_SUDO_TESTS=1 is not set");
+        return;
+    }
+    let sudo_ok = Command::new("sudo")
+        .args(["-n", "true"])
+        .stderr(Stdio::null())
+        .status();
+    if !sudo_ok.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: passwordless sudo is not available");
+        return;
+    }
+    let t = TestInstance::new();
+    let home = home();
+    let mut child = Command::new("sudo")
+        .args([
+            "-n",
+            env!("CARGO_BIN_EXE_beals-test-daemon"),
+            "--instance",
+            t.instance.name(),
+        ])
+        .arg("--act-for-invoker")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let paths = t.paths();
+    let deadline = Instant::now() + WAIT;
+    let client = loop {
+        if let Ok(client) = t.daemon.connect(&t.instance).await {
+            break client;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the root daemon never became reachable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(matches!(
+        probe(&paths, STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    assert_eq!(t.daemon.protocol(&client).await.unwrap(), "0.1.0");
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
+    assert_eq!(outcome, StopOutcome::Stopped);
+    child.wait().unwrap();
+
+    let uid = rustix::process::getuid().as_raw();
+    let saved = home.config_base().join("saved.toml");
+    for path in [
+        &paths.instance_dir,
+        &lock_file(&paths, STEM),
+        &pid_file(&paths, STEM),
+        &saved,
+    ] {
+        let owner = std::fs::metadata(path).unwrap().uid();
+        assert_eq!(owner, uid, "{} is owned by uid {owner}", path.display());
+    }
+    let _ = std::fs::remove_file(&saved);
+}
