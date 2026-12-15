@@ -2,7 +2,7 @@
 version = 1
 
 [template.rust]
-beals = "0.1.0"
+beals = "0.1.1"
 skipped = []
 
 [template.rust.vars]
@@ -95,7 +95,7 @@ exit 0
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
@@ -105,7 +105,7 @@ exit 0
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }

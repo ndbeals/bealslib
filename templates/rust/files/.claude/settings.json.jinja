@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
+            "command": "mise trust --quiet; echo 'eval \"$(mise env -s bash)\"' > \"$CLAUDE_ENV_FILE\""
           }
         ]
       }
