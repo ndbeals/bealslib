@@ -89,6 +89,54 @@ fn crlf_and_bom_survive_update() {
 }
 
 #[test]
+fn mixed_line_endings_survive_update() {
+    let p = Proj::new();
+    let v1 = [tpl(
+        "a",
+        &[
+            ("CLAUDE.md", "one\ntwo\nthree\nfour\nfive\n"),
+            (".gitignore", "a\nb\nc\nd\n"),
+        ],
+    )];
+    let plan = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    }
+    .plan_apply(p.path(), "a", &set())
+    .unwrap();
+    p.put(&plan);
+    // Mostly CRLF, and mostly LF.
+    p.write("CLAUDE.md", "one\r\ntwo\nthree\r\nfour\r\nfive\n");
+    p.write(".gitignore", "a\nb\r\nc\nd\n");
+    p.git_init();
+    p.commit();
+
+    let v2 = [tpl(
+        "a",
+        &[
+            ("CLAUDE.md", "one\ntwo\nthree (template)\nfour\nfive\n"),
+            (".gitignore", "a\nb\nc\nd\ne\n"),
+        ],
+    )];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+    assert!(
+        plan.notes.iter().all(|n| n.kind != NoteKind::Conflict),
+        "{:?}",
+        plan.notes
+    );
+    assert_eq!(
+        plan.writes["CLAUDE.md"],
+        "one\r\ntwo\nthree (template)\r\nfour\r\nfive\n"
+    );
+    assert_eq!(plan.writes[".gitignore"], "a\nb\r\nc\nd\ne\n");
+}
+
+#[test]
 fn bad_toml_is_an_error() {
     let p = Proj::new();
     let v1 = [tpl("a", &[("mise.toml", "[env]\nA = \"1\"\n")])];

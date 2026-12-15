@@ -1,6 +1,6 @@
 //! Planning (what apply and update would write) and execution of that plan.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::Path;
 
@@ -246,7 +246,7 @@ impl Engine<'_> {
             };
             plan.notes.extend(merged.notes);
             if merged.content != text.body {
-                let out = text.encode(path, &merged.content)?;
+                let out = text.encode(&merged.content);
                 write(dir, &mut plan.writes, path, out)?;
             }
         }
@@ -443,8 +443,10 @@ fn write(
 struct Text {
     body: String,
     bom: bool,
+    /// The dominant ending (majority, tie LF), for lines the merge changed or added.
     crlf: bool,
-    mixed: bool,
+    /// Each original line's ending (true for CRLF), in file order, by line text.
+    endings: BTreeMap<String, VecDeque<bool>>,
 }
 
 impl Text {
@@ -454,31 +456,49 @@ impl Text {
             Some(rest) => (true, rest),
             None => (false, text.as_str()),
         };
-        let crlfs = text.matches("\r\n").count();
-        let lfs = text.matches('\n').count();
+        let mut endings: BTreeMap<String, VecDeque<bool>> = BTreeMap::new();
+        let mut crlfs = 0;
+        let mut lfs = 0;
+        for line in text.split_inclusive('\n') {
+            let Some(line) = line.strip_suffix('\n') else {
+                continue;
+            };
+            let (line, crlf) = match line.strip_suffix('\r') {
+                Some(line) => (line, true),
+                None => (line, false),
+            };
+            if crlf {
+                crlfs += 1;
+            } else {
+                lfs += 1;
+            }
+            endings.entry(line.to_owned()).or_default().push_back(crlf);
+        }
         Some(Text {
             body: text.replace("\r\n", "\n"),
             bom,
-            crlf: crlfs > 0 && crlfs == lfs,
-            mixed: crlfs > 0 && crlfs < lfs,
+            crlf: crlfs > lfs,
+            endings,
         })
     }
 
-    fn encode(&self, path: &str, body: &str) -> Result<String> {
-        // Any choice of ending would rewrite lines the merge did not touch.
-        ensure!(
-            !self.mixed,
-            "{path} mixes CRLF and LF line endings; make them one kind and run again"
-        );
-        let body = if self.crlf {
-            body.replace('\n', "\r\n")
-        } else {
-            body.to_owned()
-        };
-        Ok(if self.bom {
-            format!("\u{feff}{body}")
-        } else {
-            body
-        })
+    /// Untouched lines keep their own ending: each line text takes the endings of its
+    /// original occurrences in order; new or changed lines take the dominant one.
+    fn encode(mut self, body: &str) -> String {
+        let mut out = String::from(if self.bom { "\u{feff}" } else { "" });
+        for line in body.split_inclusive('\n') {
+            let Some(line) = line.strip_suffix('\n') else {
+                out += line;
+                continue;
+            };
+            let crlf = self
+                .endings
+                .get_mut(line)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or(self.crlf);
+            out += line;
+            out += if crlf { "\r\n" } else { "\n" };
+        }
+        out
     }
 }
