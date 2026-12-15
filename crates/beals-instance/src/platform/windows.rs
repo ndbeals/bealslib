@@ -7,7 +7,9 @@ use std::io;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::PWSTR;
 
@@ -76,6 +78,29 @@ fn current_user_sid() -> io::Result<String> {
     // after this.
     let _ = unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
     sid.map_err(io::Error::other)
+}
+
+/// Whether this process runs with an elevated (administrator) token.
+pub fn is_elevated() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: as in current_user_sid: the pseudo-handle needs no closing, `token` is a live local.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let token = OwnedHandle(token);
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: `elevation` is a live writable TOKEN_ELEVATION and the size passed is its size.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    };
+    ok.is_ok() && elevation.TokenIsElevated != 0
 }
 
 /// The permissions a file or folder actually has, as SDDL text.

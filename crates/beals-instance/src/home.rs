@@ -1,16 +1,90 @@
 //! The account's base folders and per-instance paths.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::dirs::{Bases, Os, base_folders};
-use crate::{App, Instance, MacLayout};
+use crate::{ActFor, App, Instance, MacLayout};
 
-/// A Unix user and group that should own the files (Task 4 makes this real; unused elsewhere).
+/// A Unix user and group that should own the files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Owner {
     pub uid: u32,
     pub gid: u32,
+}
+
+/// The account whose files the process works on.
+#[derive(Debug)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) struct Account {
+    pub uid: u32,
+    pub gid: u32,
+    pub home: PathBuf,
+    /// Not the user the process runs as.
+    pub other: bool,
+}
+
+/// Picks the account for `act_for`. Only root (`euid` 0) acts for anyone else; for any other
+/// process `act_for` is ignored, so a user cannot talk their way into another's files. `lookup`
+/// gives an account's home folder and primary group.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn account(
+    act_for: ActFor,
+    euid: u32,
+    env: impl Fn(&str) -> Option<OsString>,
+    lookup: impl Fn(u32) -> io::Result<(PathBuf, u32)>,
+) -> io::Result<Account> {
+    let uid = match act_for {
+        ActFor::Uid(uid) if euid == 0 => uid,
+        ActFor::Invoker if euid == 0 => ["SUDO_UID", "PKEXEC_UID"]
+            .iter()
+            .find_map(|var| env(var)?.to_str()?.parse().ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "acting for the invoking user, but neither SUDO_UID nor PKEXEC_UID names one",
+                )
+            })?,
+        _ => euid,
+    };
+    let other = uid != euid;
+    let found = lookup(uid);
+    let (home, gid) = if other {
+        found? // never fall back to root's home for someone else
+    } else {
+        let home = env("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        match (home, found) {
+            (Some(home), Ok((_, gid))) => (home, gid),
+            (Some(home), Err(_)) => (home, uid),
+            (None, found) => found?,
+        }
+    };
+    Ok(Account {
+        uid,
+        gid,
+        home,
+        other,
+    })
+}
+
+/// The base folders of `account`. When acting for another user, the XDG variables are the
+/// invoker's (root's), not theirs, so they are ignored.
+#[cfg_attr(windows, allow(dead_code))]
+fn bases_for(
+    account: &Account,
+    os: &Os,
+    env: impl Fn(&str) -> Option<OsString>,
+    name: &str,
+) -> Bases {
+    let env = |var: &str| {
+        if account.other && var.starts_with("XDG_") {
+            None
+        } else {
+            env(var)
+        }
+    };
+    base_folders(os, &account.home, env, name)
 }
 
 /// An app and the account folders it uses, resolved once.
@@ -18,6 +92,8 @@ pub struct Owner {
 pub struct Home {
     app: App,
     bases: Bases,
+    user_id: String,
+    owner: Option<Owner>,
 }
 
 impl Home {
@@ -34,20 +110,38 @@ impl Home {
                 "a protected folder named `data` clashes with the native Mac data folder",
             ));
         }
-        let no_home = || io::Error::new(io::ErrorKind::NotFound, "no home directory found");
-        let dirs = directories::BaseDirs::new().ok_or_else(no_home)?;
-        // On Unix, Task 4 replaces this home with the one `ActFor` picks.
         #[cfg(windows)]
-        let os = Os::Windows {
-            roaming: dirs.config_dir().to_path_buf(),
-            local: dirs.data_local_dir().to_path_buf(),
+        let (bases, user_id, owner) = {
+            let no_home = || io::Error::new(io::ErrorKind::NotFound, "no home directory found");
+            let dirs = directories::BaseDirs::new().ok_or_else(no_home)?;
+            let os = Os::Windows {
+                roaming: dirs.config_dir().to_path_buf(),
+                local: dirs.data_local_dir().to_path_buf(),
+            };
+            let bases = base_folders(&os, dirs.home_dir(), |v| std::env::var_os(v), app.name);
+            (bases, crate::user_sid()?, None)
         };
-        #[cfg(target_os = "macos")]
-        let os = Os::Mac(app.mac_layout);
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let os = Os::Linux;
-        let bases = base_folders(&os, dirs.home_dir(), |v| std::env::var_os(v), app.name);
-        Ok(Home { app, bases })
+        #[cfg(unix)]
+        let (bases, user_id, owner) = {
+            use crate::platform::unix::{geteuid, lookup};
+            let account = account(app.act_for, geteuid(), |v| std::env::var_os(v), lookup)?;
+            #[cfg(target_os = "macos")]
+            let os = Os::Mac(app.mac_layout);
+            #[cfg(not(target_os = "macos"))]
+            let os = Os::Linux;
+            let bases = bases_for(&account, &os, |v| std::env::var_os(v), app.name);
+            let owner = account.other.then_some(Owner {
+                uid: account.uid,
+                gid: account.gid,
+            });
+            (bases, account.uid.to_string(), owner)
+        };
+        Ok(Home {
+            app,
+            bases,
+            user_id,
+            owner,
+        })
     }
 
     pub fn app(&self) -> &App {
@@ -58,15 +152,49 @@ impl Home {
         &self.bases.config
     }
 
-    /// The paths of `instance`, creating its folder.
+    /// The SID on Windows; the acting user's uid, in decimal, on Unix.
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    /// `(uid, gid)` when acting for another user, for `RealFs::with_owner`; else `None`
+    /// (always on Windows).
+    pub fn owner(&self) -> Option<(u32, u32)> {
+        self.owner.map(|o| (o.uid, o.gid))
+    }
+
+    /// `<endpoint_prefix>-<user_id>-<instance>`.
+    pub fn endpoint_name(&self, instance: &Instance) -> String {
+        format!(
+            "{}-{}-{}",
+            self.app.endpoint_prefix,
+            self.user_id,
+            instance.name()
+        )
+    }
+
+    /// The paths of `instance`, creating its folder (and any missing parents, which go to the
+    /// owner too).
     pub fn paths(&self, instance: &Instance) -> io::Result<Paths> {
         let dir = if instance.is_default() {
             self.bases.data.clone()
         } else {
             self.bases.data.join("instances").join(instance.name())
         };
-        std::fs::create_dir_all(&dir)?;
-        Ok(Paths::for_dir(dir))
+        let mut paths = Paths::for_dir(dir);
+        paths.owner = self.owner;
+        let missing: Vec<PathBuf> = paths
+            .instance_dir
+            .ancestors()
+            .take_while(|p| !p.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        std::fs::create_dir_all(&paths.instance_dir)?;
+        // Outermost first, so a failure leaves the parents handed over.
+        for created in missing.iter().rev() {
+            paths.hand_over(created)?;
+        }
+        Ok(paths)
     }
 }
 
@@ -75,9 +203,7 @@ impl Home {
 pub struct Paths {
     pub instance_dir: PathBuf,
     pub log_dir: PathBuf,
-    // Read by `hand_over` once Task 4 sets it.
-    #[allow(dead_code)]
-    owner: Option<Owner>,
+    pub(crate) owner: Option<Owner>,
 }
 
 impl Paths {
@@ -90,9 +216,16 @@ impl Paths {
         }
     }
 
-    /// Gives `path` to the owner. A no-op until Task 4.
-    pub fn hand_over(&self, _path: &Path) -> io::Result<()> {
-        Ok(())
+    /// Gives `path` to the owner when acting for another user; otherwise does nothing.
+    pub fn hand_over(&self, path: &Path) -> io::Result<()> {
+        match self.owner {
+            #[cfg(unix)]
+            Some(owner) => crate::platform::unix::chown(path, owner),
+            _ => {
+                let _ = path;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -100,16 +233,139 @@ impl Paths {
 mod tests {
     use super::*;
 
+    use std::ffi::OsString;
+
+    use crate::ActFor;
+
+    fn no_env(_: &str) -> Option<OsString> {
+        None
+    }
+
+    fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
+        Ok((PathBuf::from(format!("/home/u{uid}")), uid + 5000))
+    }
+
+    #[test]
+    fn me_is_the_current_user() {
+        let a = account(ActFor::Me, 1000, no_env, lookup).unwrap();
+        assert_eq!((a.uid, a.gid, a.other), (1000, 6000, false));
+        assert_eq!(a.home, PathBuf::from("/home/u1000"));
+        let a = account(ActFor::Me, 0, |_| Some("1000".into()), lookup).unwrap();
+        assert_eq!((a.uid, a.other), (0, false));
+    }
+
+    #[test]
+    fn invoker_uses_sudo_uid_then_pkexec_uid() {
+        let sudo = |v: &str| (v == "SUDO_UID").then(|| OsString::from("1000"));
+        let a = account(ActFor::Invoker, 0, sudo, lookup).unwrap();
+        assert_eq!((a.uid, a.gid, a.other), (1000, 6000, true));
+        assert_eq!(a.home, PathBuf::from("/home/u1000"));
+        let pkexec = |v: &str| (v == "PKEXEC_UID").then(|| OsString::from("1001"));
+        let a = account(ActFor::Invoker, 0, pkexec, lookup).unwrap();
+        assert_eq!((a.uid, a.other), (1001, true));
+    }
+
+    #[test]
+    fn explicit_uid_wins() {
+        let sudo = |v: &str| (v == "SUDO_UID").then(|| OsString::from("1000"));
+        let a = account(ActFor::Uid(42), 0, sudo, lookup).unwrap();
+        assert_eq!((a.uid, a.other), (42, true));
+    }
+
+    #[test]
+    fn invoker_without_a_user_is_refused() {
+        let e = account(ActFor::Invoker, 0, no_env, lookup).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+        let junk = |_: &str| Some(OsString::from("not-a-number"));
+        let e = account(ActFor::Invoker, 0, junk, lookup).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_missing_account_is_an_error_when_acting_for_another_user() {
+        let gone = |_| Err(io::Error::from(io::ErrorKind::NotFound));
+        let e = account(ActFor::Uid(42), 0, no_env, gone).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn not_root_ignores_act_for() {
+        let sudo = |v: &str| (v == "SUDO_UID").then(|| OsString::from("0"));
+        let a = account(ActFor::Invoker, 1000, sudo, lookup).unwrap();
+        assert_eq!((a.uid, a.other), (1000, false));
+        let a = account(ActFor::Uid(0), 1000, no_env, lookup).unwrap();
+        assert_eq!((a.uid, a.other), (1000, false));
+    }
+
+    #[test]
+    fn acting_for_a_user_ignores_roots_xdg_variables() {
+        let env = |v: &str| match v {
+            "XDG_CONFIG_HOME" => Some(OsString::from("/root/.config")),
+            "XDG_DATA_HOME" => Some(OsString::from("/root/.local/share")),
+            "SUDO_UID" => Some(OsString::from("1000")),
+            _ => None,
+        };
+        let a = account(ActFor::Invoker, 0, env, |_| {
+            Ok((PathBuf::from("/home/u"), 1000))
+        })
+        .unwrap();
+        let b = bases_for(&a, &Os::Linux, env, "app");
+        assert_eq!(b.config, PathBuf::from("/home/u/.config/app"));
+        assert_eq!(b.data, PathBuf::from("/home/u/.local/share/app"));
+        // Not acting for another user: the variables count.
+        let me = account(ActFor::Me, 0, env, |_| Ok((PathBuf::from("/root"), 0))).unwrap();
+        assert_eq!(
+            bases_for(&me, &Os::Linux, env, "app").config,
+            PathBuf::from("/root/.config/app")
+        );
+    }
+
+    fn test_home(tmp: &Path) -> Home {
+        Home {
+            app: App::new("t", "lghub", "T"),
+            bases: Bases {
+                config: tmp.join("c"),
+                data: tmp.join("d"),
+            },
+            user_id: "S-1".to_owned(),
+            owner: None,
+        }
+    }
+
+    #[test]
+    fn endpoint_name_shape() {
+        let home = test_home(Path::new("x"));
+        assert_eq!(
+            home.endpoint_name(&Instance::default_instance()),
+            "lghub-S-1-default"
+        );
+        assert_eq!(home.user_id(), "S-1");
+        assert_eq!(home.owner(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn endpoint_matches_lghub() {
+        let home = Home::new(App::new("lghub-rs", "lghub", "LGHUB")).unwrap();
+        assert_eq!(
+            home.endpoint_name(&Instance::default_instance()),
+            format!("lghub-{}-default", crate::user_sid().unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hand_over_is_a_noop_for_me() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::for_dir(tmp.path().to_path_buf());
+        assert!(paths.hand_over(tmp.path()).is_ok());
+        assert!(paths.hand_over(&tmp.path().join("missing")).is_ok());
+    }
+
     #[test]
     fn paths_for_a_named_instance() {
         let tmp = tempfile::tempdir().unwrap();
-        let home = Home {
-            app: App::new("t", "t", "T"),
-            bases: Bases {
-                config: tmp.path().join("c"),
-                data: tmp.path().join("d"),
-            },
-        };
+        let home = test_home(tmp.path());
         let p = home.paths(&Instance::new("test-1").unwrap()).unwrap();
         assert_eq!(
             p.instance_dir,

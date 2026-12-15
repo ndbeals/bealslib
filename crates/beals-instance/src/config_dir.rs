@@ -62,11 +62,11 @@ impl Home {
     /// Picks the config folder, without creating it.
     ///
     /// The default instance uses `flag`, else `<PREFIX>_CONFIG_DIR` (when not empty), else the
-    /// app's default config folder. Any other instance uses `config` inside its own instance
+    /// app's default config folder. When acting for another user the variable is ignored too: it
+    /// belongs to the invoker's (root's) environment. Any other instance uses `config` inside its own instance
     /// folder and ignores the variable, so a test daemon can't reach the real config through an
     /// inherited variable. It accepts an explicit `flag`, unless that's a real folder (see
     /// `choose_config_dir`). An explicit `flag` is made absolute.
-    // Task 4 skips the variable when acting for another user.
     pub fn config_dir(
         &self,
         instance: &Instance,
@@ -74,7 +74,10 @@ impl Home {
         flag: Option<&Path>,
     ) -> Result<ConfigDir, ConfigDirError> {
         let app = self.app();
-        let env = std::env::var_os(format!("{}_CONFIG_DIR", app.env_prefix));
+        let env = match self.owner() {
+            Some(_) => None,
+            None => std::env::var_os(format!("{}_CONFIG_DIR", app.env_prefix)),
+        };
         choose_config_dir(
             instance,
             &paths.instance_dir,

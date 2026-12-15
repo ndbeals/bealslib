@@ -127,8 +127,11 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
         std::thread::sleep(Duration::from_millis(5));
     }
     std::fs::write(&pid_path, std::process::id().to_string())?;
-    paths.hand_over(&lock_path)?;
-    paths.hand_over(&pid_path)?;
+    if let Err(e) = paths.hand_over(&lock_path).and_then(|()| paths.hand_over(&pid_path)) {
+        // No stale PID for a lock nobody holds.
+        let _ = std::fs::remove_file(&pid_path);
+        return Err(e.into());
+    }
     Ok(InstanceLock {
         _file: file,
         pid_file: pid_path,
@@ -189,6 +192,25 @@ mod tests {
             probe(&paths, "appd").unwrap(),
             LockState::Held { pid: Some(_) }
         ));
+    }
+
+    /// A failed hand-over must not leave a PID file behind for a lock nobody holds.
+    #[cfg(unix)]
+    #[test]
+    fn failed_hand_over_leaves_no_pid_file() {
+        if crate::is_elevated() {
+            return; // root can give files to anyone, so there is no failure to provoke
+        }
+        let (_t, mut paths) = temp_dir();
+        // An ordinary user cannot give files to another uid.
+        paths.owner = Some(crate::Owner {
+            uid: rustix::process::geteuid().as_raw() + 1,
+            gid: rustix::process::getegid().as_raw(),
+        });
+        assert!(matches!(acquire(&paths, "appd"), Err(LockError::Io(_))));
+        assert!(!pid_file(&paths, "appd").exists());
+        paths.owner = None;
+        assert!(acquire(&paths, "appd").is_ok());
     }
 
     #[test]
