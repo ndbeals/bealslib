@@ -1,6 +1,6 @@
 # beals-config: design
 
-2026-12-15. Status: draft, awaiting approval. Candidate #5 in [candidates.md](../../candidates.md).
+2026-12-15. Status: approved 2026-12-15. Candidate #5 in [candidates.md](../../candidates.md).
 
 ## Intent
 
