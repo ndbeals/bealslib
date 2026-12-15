@@ -5,13 +5,18 @@ use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 /// A shutdown token and the reason it was cancelled.
-#[derive(Clone)]
 pub struct Shutdown<R> {
     token: CancellationToken,
     reason: Arc<OnceLock<R>>,
 }
 
-// Not derived: that would require `R: Default`.
+// Not derived: that would require `R: Default`/`R: Clone`.
+impl<R> Clone for Shutdown<R> {
+    fn clone(&self) -> Self {
+        Self { token: self.token.clone(), reason: self.reason.clone() }
+    }
+}
+
 impl<R> Default for Shutdown<R> {
     fn default() -> Self {
         Self { token: CancellationToken::new(), reason: Arc::new(OnceLock::new()) }
@@ -115,6 +120,15 @@ mod tests {
         s.request("failed");
         assert!(s.token().is_cancelled());
         assert_eq!(s.reason(), Some("requested"));
+    }
+
+    #[test]
+    fn clone_needs_no_clone_reason() {
+        struct NotClone;
+        let a = Shutdown::<NotClone>::default();
+        let b = a.clone();
+        b.request(NotClone);
+        assert!(a.token().is_cancelled());
     }
 
     #[cfg(unix)]
