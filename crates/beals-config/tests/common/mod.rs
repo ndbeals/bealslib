@@ -1241,7 +1241,7 @@ pub enum DpiOnSwitch {
 }
 
 /// The settings as they're in the settings file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsFile(pub Settings);
 
 const GUI_DOC: &str = "How the window looks.";

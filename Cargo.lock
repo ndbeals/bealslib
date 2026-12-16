@@ -44,12 +44,14 @@ name = "beals-config"
 version = "0.1.0"
 dependencies = [
  "beals-config-derive",
+ "beals-files",
  "proptest",
  "regex",
  "regress",
  "schemars",
  "serde_json",
  "strsim",
+ "tempfile",
  "toml_edit",
 ]
 

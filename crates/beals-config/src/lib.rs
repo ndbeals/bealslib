@@ -9,6 +9,8 @@ mod check;
 mod diagnostic;
 mod file;
 mod file_type;
+#[cfg(feature = "files")]
+mod files;
 mod kinds;
 mod labels;
 mod merge;
@@ -24,6 +26,8 @@ pub use check::*;
 pub use diagnostic::*;
 pub use file::*;
 pub use file_type::*;
+#[cfg(feature = "files")]
+pub use files::{Loaded, SaveError, SavedFile, load, save};
 pub use kinds::*;
 pub use labels::*;
 pub use merge::*;

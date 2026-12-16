@@ -7,12 +7,14 @@ license.workspace = true
 description = "Comment-preserving TOML settings: shapes, reading, patching and merging"
 
 [features]
+files = ["dep:beals-files"]
 json-schema = ["dep:schemars", "dep:serde_json", "beals-config-derive/json-schema"]
 regex = ["dep:regex", "beals-config-derive/regex"]
 regress = ["dep:regress", "beals-config-derive/regress"]
 
 [dependencies]
 beals-config-derive = { path = "../beals-config-derive" }
+beals-files = { path = "../beals-files", optional = true }
 regex = { version = "1.13", optional = true }
 regress = { version = "0.12", optional = true }
 schemars = { workspace = true, optional = true }
@@ -21,6 +23,8 @@ strsim.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+beals-files = { path = "../beals-files", features = ["testing"] }
+tempfile.workspace = true
 proptest.workspace = true
 # The schema test serialises the schema.
 serde_json = "1"
