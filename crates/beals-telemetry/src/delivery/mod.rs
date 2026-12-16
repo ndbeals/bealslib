@@ -16,10 +16,10 @@ use opentelemetry::metrics::Meter;
 
 use crate::tee::SpoolSink;
 
-pub use install::{install_id, mark_notice_seen, notice_pending};
 pub(crate) use drain::{Drain, HttpSender};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
+pub use install::{install_id, mark_notice_seen, notice_pending};
 pub(crate) use spool::{Entry, Signal, Spool};
 
 /// Where this process sends its telemetry, and how.
@@ -74,7 +74,10 @@ pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
     let mut result = Ok(());
     for path in entries.flatten().map(|e| e.path()) {
         let ours = path.extension().is_some_and(|x| x == "json" || x == "tmp");
-        if ours && let Err(e) = fs::remove_file(&path) && e.kind() != io::ErrorKind::NotFound {
+        if ours
+            && let Err(e) = fs::remove_file(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
             result = result.and(Err(e));
         }
     }
@@ -123,13 +126,20 @@ impl Sending {
             Some(key) => match install_id(data_dir) {
                 Ok(id) => Some(KeyValue::new(key, id)),
                 Err(e) => {
-                    warn(&format!("cannot read the install ID, so nothing is sent: {e}"));
+                    warn(&format!(
+                        "cannot read the install ID, so nothing is sent: {e}"
+                    ));
                     return None;
                 }
             },
         };
         let (wake, woken) = mpsc::channel();
-        Some(Sending { spool, wake, woken, install_id })
+        Some(Sending {
+            spool,
+            wake,
+            woken,
+            install_id,
+        })
     }
 
     /// The resource attribute that carries the install ID.
@@ -146,7 +156,11 @@ impl Sending {
             "logs" => Signal::Logs,
             _ => return None,
         };
-        Some(SpoolSink::new(self.spool.clone(), signal, self.wake.clone()))
+        Some(SpoolSink::new(
+            self.spool.clone(),
+            signal,
+            self.wake.clone(),
+        ))
     }
 
     /// Registers the spool's gauges, and starts the drain if this process sends.
@@ -156,7 +170,9 @@ impl Sending {
     /// it goes on sending what the spool holds until the process ends, and then the files wait for
     /// the next run.
     pub(crate) fn start(self, delivery: &Delivery, meter: &Meter) {
-        let Sending { spool, wake, woken, .. } = self;
+        let Sending {
+            spool, wake, woken, ..
+        } = self;
         // Only the sinks keep the drain alive.
         drop(wake);
         let bytes = spool.clone();
@@ -174,7 +190,9 @@ impl Sending {
         }
         let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
         if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
-            warn(&format!("cannot start the drain, so nothing is sent by this process: {e}"));
+            warn(&format!(
+                "cannot start the drain, so nothing is sent by this process: {e}"
+            ));
         }
     }
 }
@@ -196,7 +214,10 @@ mod tests {
     fn debug_shows_only_drain() {
         let shown = format!("{:?}", Delivery::new("https://e.example", "tok-123", true));
         assert!(shown.contains("drain: true"), "{shown}");
-        assert!(!shown.contains("tok-123") && !shown.contains("e.example"), "{shown}");
+        assert!(
+            !shown.contains("tok-123") && !shown.contains("e.example"),
+            "{shown}"
+        );
     }
 
     #[test]

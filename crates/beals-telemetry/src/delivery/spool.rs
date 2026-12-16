@@ -191,7 +191,11 @@ impl Spool {
 
     pub(crate) fn done(&self, e: &Entry) -> io::Result<()> {
         #[cfg(test)]
-        if self.fail_done.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        if self
+            .fail_done
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+        {
             return Err(io::Error::other("test fault"));
         }
         let len = fs::metadata(&e.path).map_or(0, |m| m.len());
@@ -256,7 +260,11 @@ impl Spool {
 
     /// Adds up the pending files and `rejected/`, from disk.
     fn count(&self) -> u64 {
-        let pending = self.pending().unwrap_or_default().into_iter().map(|e| e.path);
+        let pending = self
+            .pending()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| e.path);
         let rejected = fs::read_dir(self.dir.join("rejected"))
             .into_iter()
             .flatten()
@@ -326,10 +334,18 @@ mod tests {
         let name = name.file_name().unwrap().to_str().unwrap();
         let parts: Vec<_> = name.split(['-', '.']).collect();
         assert_eq!(parts.len(), 5, "{name}");
-        assert!(parts[..3].iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
+        assert!(
+            parts[..3]
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        );
         assert_eq!(parts[3..], ["traces", "json"]);
         // No temp file is left behind.
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "the file and rejected/");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            2,
+            "the file and rejected/"
+        );
     }
 
     #[test]
@@ -338,7 +354,12 @@ mod tests {
         let spool = open(&dir);
         spool.put(Signal::Logs, b"x").unwrap();
         spool.put(Signal::Metrics, b"y").unwrap();
-        let signals: Vec<_> = spool.pending().unwrap().iter().map(|e| e.signal.path()).collect();
+        let signals: Vec<_> = spool
+            .pending()
+            .unwrap()
+            .iter()
+            .map(|e| e.signal.path())
+            .collect();
         assert_eq!(signals, ["/v1/logs", "/v1/metrics"]);
     }
 
@@ -350,7 +371,10 @@ mod tests {
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
         assert!(spool.pending().unwrap().is_empty());
-        let moved = dir.path().join("rejected").join(entry.path.file_name().unwrap());
+        let moved = dir
+            .path()
+            .join("rejected")
+            .join(entry.path.file_name().unwrap());
         assert_eq!(fs::read(moved).unwrap(), b"bad");
     }
 
@@ -363,7 +387,12 @@ mod tests {
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
         assert!(spool.pending().unwrap().is_empty());
-        assert!(dir.path().join("rejected").join(entry.path.file_name().unwrap()).exists());
+        assert!(
+            dir.path()
+                .join("rejected")
+                .join(entry.path.file_name().unwrap())
+                .exists()
+        );
     }
 
     #[test]
@@ -401,7 +430,8 @@ mod tests {
         let fresh = dir.path().join("fresh.tmp");
         fs::write(&fresh, b"x").unwrap();
         let f = fs::File::create(&old).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(11 * 60)).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(11 * 60))
+            .unwrap();
         drop(f);
         open(&dir);
         assert!(!old.exists());
@@ -415,7 +445,10 @@ mod tests {
         let body = [b'x'; 400];
         spool.put(Signal::Logs, &body).unwrap();
         spool.put(Signal::Logs, &body).unwrap();
-        assert!(matches!(spool.put(Signal::Logs, &body), Err(PutError::Full)));
+        assert!(matches!(
+            spool.put(Signal::Logs, &body),
+            Err(PutError::Full)
+        ));
         assert_eq!((spool.refused(), spool.pending().unwrap().len()), (1, 2));
         // Room is made by sending one.
         let first = spool.pending().unwrap().remove(0);
@@ -428,7 +461,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         open(&dir).put(Signal::Logs, &[b'x'; 600]).unwrap();
         let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
-        assert!(matches!(spool.put(Signal::Logs, &[b'x'; 600]), Err(PutError::Full)));
+        assert!(matches!(
+            spool.put(Signal::Logs, &[b'x'; 600]),
+            Err(PutError::Full)
+        ));
     }
 
     #[test]
@@ -439,9 +475,17 @@ mod tests {
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
         assert_eq!(spool.bytes(), 600);
-        assert!(matches!(spool.put(Signal::Logs, &[b'x'; 600]), Err(PutError::Full)));
+        assert!(matches!(
+            spool.put(Signal::Logs, &[b'x'; 600]),
+            Err(PutError::Full)
+        ));
         // A new spool on the folder counts it from disk.
-        assert_eq!(Spool::open(dir.path().to_path_buf(), 1_000).unwrap().bytes(), 600);
+        assert_eq!(
+            Spool::open(dir.path().to_path_buf(), 1_000)
+                .unwrap()
+                .bytes(),
+            600
+        );
     }
 
     #[test]
@@ -451,7 +495,10 @@ mod tests {
         spool.put(Signal::Logs, b"bad").unwrap();
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
-        let moved = dir.path().join("rejected").join(entry.path.file_name().unwrap());
+        let moved = dir
+            .path()
+            .join("rejected")
+            .join(entry.path.file_name().unwrap());
         let day = Duration::from_secs(24 * 60 * 60);
         spool.prune_rejected(SystemTime::now() + 13 * day);
         assert!(moved.exists());
@@ -469,6 +516,9 @@ mod tests {
         let spool = open(&dir);
         spool.put(Signal::Logs, b"x").unwrap();
         let entry = spool.pending().unwrap().remove(0);
-        assert_eq!(fs::metadata(entry.path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(entry.path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

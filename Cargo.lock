@@ -142,6 +142,7 @@ dependencies = [
 name = "beals-telemetry"
 version = "0.1.0"
 dependencies = [
+ "beals-daemon",
  "beals-otlp-file",
  "jiff",
  "opentelemetry",
@@ -151,6 +152,7 @@ dependencies = [
  "temp-env",
  "tempfile",
  "thiserror",
+ "tokio",
  "tracing",
  "tracing-appender",
  "tracing-opentelemetry",

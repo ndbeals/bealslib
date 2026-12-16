@@ -68,6 +68,10 @@ run = [
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
     "cargo check -p beals-instance --lib",
     "cargo check -p beals-daemon --lib",
+    "cargo check -p beals-otlp-file --lib",
+    "cargo check -p beals-telemetry --lib",
+    "cargo check -p beals-telemetry --no-default-features --features delivery --all-targets",
+    "cargo check -p beals-telemetry --no-default-features --features testing --all-targets",
 ]
 
 # nextest doesn't run doc tests, and the README's examples are doc tests.
@@ -76,7 +80,8 @@ description = "Run all tests with every feature on (nextest, then doc tests), af
 depends = ["features", "hooks-test"]
 run = [
     "cargo nextest run --workspace --all-features --no-tests=pass",
-    "cargo test --workspace --all-features --doc",
+    # beals-otlp-file is upstream's code, whose docs import upstream's crate name (see its Cargo.toml).
+    "cargo test --workspace --all-features --doc --exclude beals-otlp-file",
 ]
 
 # Git hooks that keep machine paths and personal emails out of commits (.githooks/).

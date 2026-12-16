@@ -58,7 +58,12 @@ mod tests {
         let line = line!() + 1;
         let _ = std::panic::catch_unwind(|| panic!("secret-123"));
         let _ = std::panic::take_hook();
-        let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        let file = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let text = std::fs::read_to_string(file).unwrap();
         assert!(text.contains(&format!("panic.rs:{line}:")), "{text}");
         assert!(!text.contains("secret-123"), "{text}");
@@ -77,7 +82,10 @@ mod tests {
         });
         let _ = std::panic::take_hook();
         let logs = recorded.logs();
-        let bodies: Vec<_> = logs.iter().map(|l| format!("{:?}", l.record.body())).collect();
+        let bodies: Vec<_> = logs
+            .iter()
+            .map(|l| format!("{:?}", l.record.body()))
+            .collect();
         assert_eq!(bodies.len(), 1, "{bodies:?}");
         assert!(bodies[0].contains("panic: boom-1"), "{bodies:?}");
     }

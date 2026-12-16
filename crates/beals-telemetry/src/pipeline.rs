@@ -201,7 +201,11 @@ pub(crate) fn start_with(
         return Ok(Telemetry::on(providers.clone(), &options));
     }
     #[cfg(feature = "delivery")]
-    let sending = match options.delivery.as_ref().filter(|d| d.endpoint.starts_with("https://")) {
+    let sending = match options
+        .delivery
+        .as_ref()
+        .filter(|d| d.endpoint.starts_with("https://"))
+    {
         Some(delivery) => Sending::open(delivery, &options.data_dir),
         None => {
             purge_spool(&options);
@@ -225,7 +229,10 @@ pub(crate) fn start_with(
             .then(|| daily(&options.log_dir, service, signal))
             .transpose()?;
         #[cfg(feature = "delivery")]
-        return Ok(Tee::new(file, sending.as_ref().and_then(|s| s.sink(signal))));
+        return Ok(Tee::new(
+            file,
+            sending.as_ref().and_then(|s| s.sink(signal)),
+        ));
         #[cfg(not(feature = "delivery"))]
         Ok(Tee::new(file))
     };
@@ -629,7 +636,12 @@ mod tests {
             tracing::info!(target: "app::console", "from-console");
         });
         let logs = recorded.logs();
-        assert_eq!(logs.len(), 1, "{:?}", logs.iter().map(|l| l.record.body()).collect::<Vec<_>>());
+        assert_eq!(
+            logs.len(),
+            1,
+            "{:?}",
+            logs.iter().map(|l| l.record.body()).collect::<Vec<_>>()
+        );
         assert!(format!("{:?}", logs[0].record.body()).contains("from-x"));
     }
 
@@ -643,10 +655,14 @@ mod tests {
             tracing::info!(target: "app::x", "ready");
         });
         shutdown();
-        let name = jsonl_files(dir.path()).into_iter().find(|n| n.contains("-logs-"));
+        let name = jsonl_files(dir.path())
+            .into_iter()
+            .find(|n| n.contains("-logs-"));
         let text = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
         let value: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
-        let attributes = value["resourceLogs"][0]["resource"]["attributes"].as_array().unwrap();
+        let attributes = value["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
         let get = |key: &str| {
             attributes
                 .iter()
@@ -722,7 +738,11 @@ mod tests {
         });
         // A second start gives the first one's pipeline, and makes no files of its own.
         let other = tempfile::tempdir().unwrap();
-        assert!(start_with(self::options(other.path()), |_| None).unwrap().is_on());
+        assert!(
+            start_with(self::options(other.path()), |_| None)
+                .unwrap()
+                .is_on()
+        );
         shutdown();
         assert!(
             jsonl_files(dir.path())
@@ -735,7 +755,9 @@ mod tests {
     #[test]
     fn off_switch_is_read_from_the_env_prefix() {
         let dir = tempfile::tempdir().unwrap();
-        let env = |value: &'static str| move |name: &str| (name == "APP_TELEMETRY").then(|| value.to_owned());
+        let env = |value: &'static str| {
+            move |name: &str| (name == "APP_TELEMETRY").then(|| value.to_owned())
+        };
         let telemetry = start_with(options(dir.path()), env("OFF")).unwrap();
         assert!(!telemetry.is_on());
         tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
@@ -758,7 +780,9 @@ mod tests {
         };
         assert!(start_with(options, |_| None).unwrap().is_on());
         shutdown();
-        let name = jsonl_files(dir.path()).into_iter().find(|n| n.contains("-metrics-"));
+        let name = jsonl_files(dir.path())
+            .into_iter()
+            .find(|n| n.contains("-metrics-"));
         let metrics = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
         assert!(metrics.contains("process.memory.working_set"), "{metrics}");
     }
@@ -819,7 +843,11 @@ mod tests {
         let file = dir.path().join("a file");
         std::fs::write(&file, "").unwrap();
         let result = start(options(&file));
-        assert!(matches!(result, Err(TelemetryError::Dir(_))), "{:?}", result.err());
+        assert!(
+            matches!(result, Err(TelemetryError::Dir(_))),
+            "{:?}",
+            result.err()
+        );
         // And below a file, as when a parent isn't a folder.
         let result = start_with(options(&file.join("logs")), |_| None);
         assert!(matches!(result, Err(TelemetryError::Dir(_))));
@@ -862,7 +890,8 @@ mod tests {
             assert_eq!(files(dir), 3); // And `rejected/`.
         }
 
-        struct Fake(Arc<Mutex<Vec<(Signal, Vec<u8>)>>>);
+        type Posts = Vec<(Signal, Vec<u8>)>;
+        struct Fake(Arc<Mutex<Posts>>);
 
         impl Sender for Fake {
             fn post(&self, signal: Signal, body: &[u8]) -> Outcome {
@@ -872,7 +901,10 @@ mod tests {
         }
 
         fn only_line(dir: &Path, signal: &str) -> String {
-            let name = jsonl_files(dir).into_iter().find(|n| n.contains(signal)).unwrap();
+            let name = jsonl_files(dir)
+                .into_iter()
+                .find(|n| n.contains(signal))
+                .unwrap();
             let text = std::fs::read_to_string(dir.join(name)).unwrap();
             assert_eq!(text.lines().count(), 1, "{text}");
             text.lines().next().unwrap().to_owned()
@@ -908,7 +940,10 @@ mod tests {
                 tracing::info!(target: "app::x", "ready");
                 tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
             });
-            assert_eq!(crate::flush(Duration::from_secs(5)), crate::FlushReport::Flushed);
+            assert_eq!(
+                crate::flush(Duration::from_secs(5)),
+                crate::FlushReport::Flushed
+            );
 
             let spool = open(dir.path());
             let sent = Arc::new(Mutex::new(Vec::new()));
@@ -926,7 +961,10 @@ mod tests {
                 assert_eq!(found.unwrap()["value"]["stringValue"], id.as_str(), "{key}");
                 if key == "resourceMetrics" {
                     let text = String::from_utf8_lossy(body);
-                    assert!(text.contains("spool.bytes") && text.contains("spool.refused"), "{text}");
+                    assert!(
+                        text.contains("spool.bytes") && text.contains("spool.refused"),
+                        "{text}"
+                    );
                 }
             }
             keys.sort();

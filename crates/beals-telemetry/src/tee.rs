@@ -21,7 +21,12 @@ pub(crate) struct SpoolSink {
 #[cfg(feature = "delivery")]
 impl SpoolSink {
     pub(crate) fn new(spool: Arc<Spool>, signal: Signal, wake: mpsc::Sender<()>) -> SpoolSink {
-        SpoolSink { spool, signal, wake, reported: false }
+        SpoolSink {
+            spool,
+            signal,
+            wake,
+            reported: false,
+        }
     }
 
     /// Stores `line` without its `\n` and wakes the drain. Warns on the first failure of a
@@ -133,7 +138,12 @@ mod tests {
     }
 
     fn read(dir: &std::path::Path) -> String {
-        let path = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+        let path = std::fs::read_dir(dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         std::fs::read_to_string(path).unwrap()
     }
 
@@ -169,7 +179,12 @@ mod tests {
         }
 
         fn bodies(spool: &Spool) -> Vec<Vec<u8>> {
-            spool.pending().unwrap().iter().map(|e| spool.read(e).unwrap()).collect()
+            spool
+                .pending()
+                .unwrap()
+                .iter()
+                .map(|e| spool.read(e).unwrap())
+                .collect()
         }
 
         #[test]
@@ -183,7 +198,10 @@ mod tests {
             let mut tee = Tee::new(Some(file), Some(sink));
             tee.write_all(b"{\"a\":1}\n{\"b\"").unwrap();
             tee.write_all(b":2}\n").unwrap();
-            assert_eq!(bodies(&spool), [b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]);
+            assert_eq!(
+                bodies(&spool),
+                [b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]
+            );
             assert_eq!(spool.pending().unwrap()[0].signal, Signal::Logs);
             assert_eq!(woken.try_iter().count(), 2);
             assert_eq!(read(dir.path()), "{\"a\":1}\n{\"b\":2}\n");

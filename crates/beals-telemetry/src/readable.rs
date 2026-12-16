@@ -267,7 +267,13 @@ where
         .with(not_hidden)
         .with(telemetry.layer())
         .with(text_layer(&mut levels, None, file, false, file_keep)?)
-        .with(text_layer(&mut levels, directives, console, true, not_metrics)?);
+        .with(text_layer(
+            &mut levels,
+            directives,
+            console,
+            true,
+            not_metrics,
+        )?);
     let resets = levels.resets;
     parts.set_level = (!chosen).then(|| -> SetLevel {
         Box::new(move |level| resets.iter().for_each(|reset| reset(level)))
@@ -320,14 +326,24 @@ mod tests {
     }
 
     /// Runs `log` under the subscriber `readable` makes, and returns the file's text and stderr's.
-    fn run(telemetry: &Telemetry, dir: &Path, readable: Readable, log: impl FnOnce()) -> (String, String) {
+    fn run(
+        telemetry: &Telemetry,
+        dir: &Path,
+        readable: Readable,
+        log: impl FnOnce(),
+    ) -> (String, String) {
         let prefix = readable.file_prefix.clone();
         let stderr = Buffer::default();
         let writer = stderr.clone();
-        let (subscriber, parts) = subscriber(telemetry, readable, dir, move || writer.clone()).unwrap();
+        let (subscriber, parts) =
+            subscriber(telemetry, readable, dir, move || writer.clone()).unwrap();
         tracing::subscriber::with_default(subscriber, log);
         drop(parts);
-        let file = if dir.is_dir() { file_text(dir, &prefix) } else { String::new() };
+        let file = if dir.is_dir() {
+            file_text(dir, &prefix)
+        } else {
+            String::new()
+        };
         (file, stderr.text())
     }
 
@@ -341,7 +357,9 @@ mod tests {
 
     #[test]
     fn readable_file_name_matches_tavo_and_pcpanel() {
-        let today = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date();
+        let today = jiff::tz::TimeZone::UTC
+            .to_datetime(jiff::Timestamp::now())
+            .date();
         for prefix in ["tavod.log", "pcpaneld.log"] {
             let dir = tempfile::tempdir().unwrap();
             run(&off(dir.path()), dir.path(), Readable::new(prefix), events);
@@ -374,7 +392,10 @@ mod tests {
         for stderr in [Stderr::Directives("warn".into()), Stderr::SameAsFile] {
             let dir = tempfile::tempdir().unwrap();
             let warn = matches!(stderr, Stderr::Directives(_));
-            let readable = Readable { stderr, ..Readable::new("app.log") };
+            let readable = Readable {
+                stderr,
+                ..Readable::new("app.log")
+            };
             let (file, shown) = run(&off(dir.path()), dir.path(), readable, || {
                 events();
                 tracing::warn!(target: "app::console", "warn-console");
@@ -426,7 +447,10 @@ mod tests {
             tracing::debug!(target: "jsonrpsee-client", "visible-debug");
         });
         for text in [&file, &shown] {
-            assert!(text.contains("shown") && text.contains("visible-debug"), "{text}");
+            assert!(
+                text.contains("shown") && text.contains("visible-debug"),
+                "{text}"
+            );
             assert!(!text.contains("hidden"), "{text}");
         }
         let logs = recorded.logs();
@@ -439,7 +463,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = off(dir.path());
         let build = |level: Option<&str>| {
-            let readable = Readable { level: level.map(Into::into), ..Readable::new("app.log") };
+            let readable = Readable {
+                level: level.map(Into::into),
+                ..Readable::new("app.log")
+            };
             subscriber(&telemetry, readable, dir.path(), io::sink).unwrap()
         };
         temp_env::with_var("RUST_LOG", Some("warn"), || {
@@ -468,11 +495,19 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         let dir = file.join("logs");
         let (telemetry, recorded) = in_memory("appd");
-        let readable = Readable { stderr: Stderr::SameAsFile, ..Readable::new("app.log") };
+        let readable = Readable {
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
         let stderr = Buffer::default();
         let writer = stderr.clone();
-        let (subscriber, parts) = subscriber(&telemetry, readable, &dir, move || writer.clone()).unwrap();
-        assert!(matches!(parts.lost, Some(LogError::Dir { .. })), "{:?}", parts.lost);
+        let (subscriber, parts) =
+            subscriber(&telemetry, readable, &dir, move || writer.clone()).unwrap();
+        assert!(
+            matches!(parts.lost, Some(LogError::Dir { .. })),
+            "{:?}",
+            parts.lost
+        );
         tracing::subscriber::with_default(subscriber, events);
         assert!(stderr.text().contains("from-x"), "{}", stderr.text());
         assert_eq!(recorded.logs().len(), 1);
@@ -481,14 +516,22 @@ mod tests {
         // subscriber is this test's own: nextest runs each test in a process.)
         let telemetry = off(&dir);
         assert!(init_logging(&telemetry, Readable::new("app.log")).is_ok());
-        assert!(matches!(init_logging(&telemetry, Readable::new("app.log")), Err(LogError::Init(_))));
+        assert!(matches!(
+            init_logging(&telemetry, Readable::new("app.log")),
+            Err(LogError::Init(_))
+        ));
     }
 
     #[test]
     fn off_thread_lines_reach_the_file_after_flush() {
         let dir = tempfile::tempdir().unwrap();
-        let readable = Readable { off_thread: true, stderr: Stderr::SameAsFile, ..Readable::new("app.log") };
-        let (subscriber, parts) = subscriber(&off(dir.path()), readable, dir.path(), io::sink).unwrap();
+        let readable = Readable {
+            off_thread: true,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (subscriber, parts) =
+            subscriber(&off(dir.path()), readable, dir.path(), io::sink).unwrap();
         assert_eq!(parts.dropped.len(), 2);
         let _ = parts.keep();
         tracing::subscriber::with_default(subscriber, || {
@@ -505,9 +548,19 @@ mod tests {
     #[test]
     fn dropped_lines_are_a_metric() {
         let dir = tempfile::tempdir().unwrap();
-        let options = Options::new("appd", "app", "APP", "1.2.3", dir.path(), dir.path().join("data"));
+        let options = Options::new(
+            "appd",
+            "app",
+            "APP",
+            "1.2.3",
+            dir.path(),
+            dir.path().join("data"),
+        );
         let telemetry = crate::pipeline::start_with(options, |_| None).unwrap();
-        let readable = Readable { off_thread: true, ..Readable::new("app.log") };
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
         let (_subscriber, parts) = subscriber(&telemetry, readable, dir.path(), io::sink).unwrap();
         let _ = parts.keep();
         let providers = crate::pipeline::PROVIDERS.get().unwrap();

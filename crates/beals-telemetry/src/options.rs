@@ -24,7 +24,8 @@ pub struct Options {
     pub metrics: bool,
     /// Whether to record this process's memory, handles, threads and CPU time.
     pub process_gauges: bool,
-    /// Whether to write the OTLP files and the readable log to `log_dir`.
+    /// Whether to write the OTLP `.jsonl` files to `log_dir`. The readable log is set up by
+    /// [`init_logging`](crate::init_logging) and is not covered.
     pub local_files: bool,
     /// Where to send telemetry, or `None` to send none.
     #[cfg(feature = "delivery")]

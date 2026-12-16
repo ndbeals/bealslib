@@ -28,11 +28,12 @@ pub(crate) struct Daily {
 
 impl Daily {
     /// Opens today's file in `dir`, which must exist.
+    #[cfg(test)]
     pub(crate) fn new(dir: &Path, stem: String) -> io::Result<Daily> {
         Self::with_clock(dir, stem, Box::new(|| jiff::ZonedDateTime::now().date()))
     }
 
-    /// As [`Daily::new`], with the local date read from `today`.
+    /// As `Daily::new`, with the local date read from `today`.
     pub(crate) fn with_clock(dir: &Path, stem: String, mut today: Clock) -> io::Result<Daily> {
         let day = today();
         let file = open(dir, &stem, day)?;
@@ -296,7 +297,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let stem = format!("{service}-traces");
             Daily::with_clock(dir.path(), stem, Box::new(|| date(2026, 12, 15))).unwrap();
-            assert!(dir.path().join(format!("{service}-traces-2026-12-15.jsonl")).exists());
+            assert!(
+                dir.path()
+                    .join(format!("{service}-traces-2026-12-15.jsonl"))
+                    .exists()
+            );
         }
     }
 

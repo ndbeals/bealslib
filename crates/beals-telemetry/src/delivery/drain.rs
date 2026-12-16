@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ureq::Agent;
 
-use super::{Entry, Signal, Spool};
+use super::{Entry, Signal, Spool, warn};
 
 /// How long to wait before the next round when nothing went wrong.
 const IDLE: Duration = Duration::from_secs(5);
@@ -40,13 +40,6 @@ pub(crate) fn classify(status: u16) -> Outcome {
 
 pub(crate) trait Sender: Send + 'static {
     fn post(&self, signal: Signal, body: &[u8]) -> Outcome;
-}
-
-/// Goes to stderr and the readable log. Telemetry never takes the `beals_telemetry` target, so
-/// this can't loop back into the spool.
-fn warn(message: &str) {
-    eprintln!("telemetry: {message}");
-    tracing::warn!(target: "beals_telemetry", "telemetry: {message}");
 }
 
 pub(crate) struct HttpSender {
@@ -144,7 +137,8 @@ impl Drainer {
     /// last. A `Retry` followed by another `Retry` ends the round with `Backoff`; so does a
     /// `Retry` at the end of a round where nothing got through.
     pub(crate) fn drain_once(&mut self, spool: &Spool, sender: &dyn Sender) -> Round {
-        self.settled.retain(|(entry, outcome)| settle(spool, entry, *outcome).is_err());
+        self.settled
+            .retain(|(entry, outcome)| settle(spool, entry, *outcome).is_err());
         let Ok(mut pending) = spool.pending() else {
             return Round::Empty;
         };
@@ -310,7 +304,12 @@ mod tests {
     }
 
     fn left(spool: &Spool) -> Vec<Vec<u8>> {
-        spool.pending().unwrap().iter().map(|e| spool.read(e).unwrap()).collect()
+        spool
+            .pending()
+            .unwrap()
+            .iter()
+            .map(|e| spool.read(e).unwrap())
+            .collect()
     }
 
     fn rejected(dir: &Path) -> usize {
@@ -341,7 +340,10 @@ mod tests {
         let (sender, bodies) = scripted(&[], Outcome::Sent);
         let mut drainer = drainer();
         assert!(matches!(drainer.drain_once(&spool, &sender), Round::Done));
-        assert_eq!(*bodies.lock().unwrap(), [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]);
+        assert_eq!(
+            *bodies.lock().unwrap(),
+            [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
         assert!(spool.pending().unwrap().is_empty());
         assert_eq!(rejected(dir.path()), 0);
         assert!(matches!(drainer.drain_once(&spool, &sender), Round::Empty));
@@ -352,7 +354,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let spool = spool_with(dir.path(), &[b"one", b"two", b"three"]);
         let (sender, bodies) = fake(|_| classify(500));
-        assert!(matches!(drainer().drain_once(&spool, &sender), Round::Backoff));
+        assert!(matches!(
+            drainer().drain_once(&spool, &sender),
+            Round::Backoff
+        ));
         assert_eq!(bodies.lock().unwrap().len(), 2);
         assert_eq!(spool.pending().unwrap().len(), 3);
     }
@@ -379,9 +384,15 @@ mod tests {
         // In later rounds it waits behind newer files. Alone, it backs off.
         spool.put(Signal::Traces, b"four").unwrap();
         assert!(matches!(drainer.drain_once(&spool, &sender), Round::Done));
-        assert!(matches!(drainer.drain_once(&spool, &sender), Round::Backoff));
+        assert!(matches!(
+            drainer.drain_once(&spool, &sender),
+            Round::Backoff
+        ));
         let bodies = bodies.lock().unwrap();
-        assert_eq!(bodies[3..], [b"four".to_vec(), b"one".to_vec(), b"one".to_vec()]);
+        assert_eq!(
+            bodies[3..],
+            [b"four".to_vec(), b"one".to_vec(), b"one".to_vec()]
+        );
     }
 
     #[test]
@@ -390,7 +401,10 @@ mod tests {
         let spool = spool_with(dir.path(), &[b"bad", b"bad", b"good"]);
         let (sender, bodies) = fake(|b| classify(if b == b"bad" { 503 } else { 200 }));
         let mut drainer = drainer();
-        assert!(matches!(drainer.drain_once(&spool, &sender), Round::Backoff));
+        assert!(matches!(
+            drainer.drain_once(&spool, &sender),
+            Round::Backoff
+        ));
         assert_eq!(spool.pending().unwrap().len(), 3);
         // Both went to the back, so the good one goes first.
         drainer.drain_once(&spool, &sender);
@@ -405,7 +419,10 @@ mod tests {
         let (sender, _) = fake(|_| classify(401));
         let mut drainer = drainer();
         for _ in 0..3 {
-            assert!(matches!(drainer.drain_once(&spool, &sender), Round::Backoff));
+            assert!(matches!(
+                drainer.drain_once(&spool, &sender),
+                Round::Backoff
+            ));
         }
         assert_eq!(rejected(dir.path()), 0);
         assert_eq!(left(&spool), [b"one".to_vec()]);
@@ -447,7 +464,11 @@ mod tests {
     fn warnings_during(f: impl FnOnce()) -> usize {
         struct Count(Arc<AtomicUsize>);
         impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Count {
-            fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
                 let meta = event.metadata();
                 if *meta.level() == tracing::Level::WARN && meta.target() == "beals_telemetry" {
                     self.0.fetch_add(1, Ordering::Relaxed);
@@ -537,14 +558,23 @@ mod tests {
         assert!(format!("{:?}", "tok-123").contains("tok-123"));
         for shown in [
             format!("{:?}", HttpSender::new("https://e.example", "tok-123")),
-            format!("{:?}", super::super::Delivery::new("https://e.example", "tok-123", true)),
+            format!(
+                "{:?}",
+                super::super::Delivery::new("https://e.example", "tok-123", true)
+            ),
         ] {
-            assert!(!shown.contains("tok-123") && !shown.contains("e.example"), "{shown}");
+            assert!(
+                !shown.contains("tok-123") && !shown.contains("e.example"),
+                "{shown}"
+            );
         }
     }
 
+    /// What a test server was sent: (head, body) per request.
+    type Seen = Vec<(String, Vec<u8>)>;
+
     /// Serves `replies` on 127.0.0.1, one connection each; returns what it was sent (head, body).
-    fn serve(replies: &'static [&'static str]) -> (String, thread::JoinHandle<Vec<(String, Vec<u8>)>>) {
+    fn serve(replies: &'static [&'static str]) -> (String, thread::JoinHandle<Seen>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
@@ -588,11 +618,18 @@ mod tests {
             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         ]);
         let sender = HttpSender::new(&url, "secret-token");
-        assert!(matches!(sender.post(Signal::Traces, b"{\"a\":1}"), Outcome::Sent));
+        assert!(matches!(
+            sender.post(Signal::Traces, b"{\"a\":1}"),
+            Outcome::Sent
+        ));
         assert!(matches!(sender.post(Signal::Logs, b"{}"), Outcome::Retry));
         let seen = server.join().unwrap();
         let head = seen[0].0.to_ascii_lowercase();
-        assert!(seen[0].0.starts_with("POST /v1/traces HTTP/1.1"), "{}", seen[0].0);
+        assert!(
+            seen[0].0.starts_with("POST /v1/traces HTTP/1.1"),
+            "{}",
+            seen[0].0
+        );
         assert!(head.contains("authorization: bearer secret-token"));
         assert!(head.contains("content-type: application/json"));
         assert_eq!(seen[0].1, b"{\"a\":1}");
@@ -616,7 +653,11 @@ mod tests {
 
     #[test]
     fn http_sender_treats_a_closed_port_as_retry() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         let sender = HttpSender::new(&format!("http://127.0.0.1:{port}"), "t");
         assert!(matches!(sender.post(Signal::Traces, b"{}"), Outcome::Retry));
     }

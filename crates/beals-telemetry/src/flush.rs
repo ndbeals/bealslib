@@ -84,8 +84,8 @@ mod tests {
     use tracing_subscriber::registry;
 
     use super::*;
-    use crate::{Options, Readable, init_logging};
     use crate::pipeline::{Telemetry, slow::SLOW_METRICS, start_with};
+    use crate::{Options, Readable, init_logging};
 
     fn start(dir: &Path) -> Telemetry {
         let options = Options::new("appd", "app", "APP", "1.2.3", dir, dir.join("data"));
@@ -127,14 +127,22 @@ mod tests {
     fn flush_before_start_drains_the_off_thread_log() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = Telemetry::off(dir.path().to_owned(), "app", vec![]);
-        let readable = Readable { off_thread: true, ..Readable::new("app.log") };
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
         init_logging(&telemetry, readable).unwrap();
         for n in 0..100 {
             tracing::info!(target: "app::x", "line {n}");
         }
         assert_eq!(flush(Duration::from_secs(2)), FlushReport::NotStarted);
         assert!(GUARDS.lock().unwrap().is_empty());
-        let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        let file = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let text = std::fs::read_to_string(file).unwrap();
         assert_eq!(text.lines().count(), 100, "{text}");
     }

@@ -106,7 +106,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let ids: Vec<String> = thread::scope(|s| {
-            let racers: Vec<_> = (0..8).map(|_| s.spawn(|| install_id(&data).unwrap())).collect();
+            let racers: Vec<_> = (0..8)
+                .map(|_| s.spawn(|| install_id(&data).unwrap()))
+                .collect();
             racers.into_iter().map(|r| r.join().unwrap()).collect()
         });
         assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
