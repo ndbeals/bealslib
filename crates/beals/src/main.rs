@@ -12,7 +12,7 @@ use usage_rs::{Args, Cli, Subcommands};
 
 /// Apply project templates and keep them up to date.
 #[derive(Cli)]
-#[usage(bin = "beals")]
+#[usage(bin = "beals", version)]
 struct Cli {
     #[usage(subcommand)]
     command: Commands,

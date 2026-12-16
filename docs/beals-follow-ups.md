@@ -23,11 +23,11 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 
 ## Minor
 
-- [ ] bealslib prints "unused field `version`" on every cargo command (`crates/beals` sets its own version).
+- [x] bealslib prints "unused field `version`" on every cargo command (`crates/beals` sets its own version). Gone since `crates/beals-files` inherits the workspace version.
 - [ ] The `.gitignore` line merge drops the template's blank lines between groups.
 - [ ] The hook script is written without an execute bit; harmless on Windows, a harmless error elsewhere (run it as `bash <path>` to avoid it).
 - [ ] `cargo new --lib crates/x` creates a nested `.git` when `crates/` does not exist yet.
-- [ ] `beals --version` is not implemented.
+- [x] `beals --version` is not implemented. Added (`--version` and `-V`).
 - [ ] Builds run out of memory (sccache crash, "paging file too small") unless `-j 2` or `CARGO_BUILD_JOBS=2` is set; the mise tasks do not set it.
 - [ ] A target tracked under a different case (`Mise.toml` vs `mise.toml`) is refused with a misleading "commit first".
 - [ ] Hard links to files outside the project are written through; a disk error mid-write can leave a partial apply.
