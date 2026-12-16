@@ -1,4 +1,4 @@
-//! Console output for a GUI-subsystem daemon. `lghubd` is built with
+//! Console output for a GUI-subsystem daemon. The daemon is built with
 //! `windows_subsystem = "windows"` so starting it never flashes a console window; run from a
 //! terminal, it attaches to that terminal's console so logs, help and errors show and Ctrl+C
 //! reaches it.
@@ -14,7 +14,7 @@ use windows::Win32::System::Console::{
 /// file). Failure (no parent console) is ignored: output then goes nowhere, as for any GUI
 /// program.
 ///
-/// Stderr redirected to a pipe, file or `NUL` (e.g. the detached start from `connect_or_start`)
+/// Stderr redirected to a pipe, file or `NUL` (e.g. the client starting the daemon detached)
 /// means nobody is watching a console: attaching would only tie the daemon's life to it, since
 /// closing a console ends every process attached to it.
 pub fn attach_parent_console() {

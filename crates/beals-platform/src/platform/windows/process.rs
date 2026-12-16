@@ -9,8 +9,9 @@ use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
+    GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    TerminateProcess,
 };
 use windows::core::PWSTR;
 
@@ -25,17 +26,23 @@ const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 pub(crate) struct Process(OwnedHandle);
 
 impl Process {
+    /// Opens `pid` to query it and, when allowed, to end it.
     pub(crate) fn open(pid: u32) -> io::Result<Process> {
-        let open = |access| {
-            // SAFETY: OpenProcess takes plain values and returns an owned handle on success, which
-            // `OwnedHandle` takes over.
-            unsafe { OpenProcess(access, false, pid) }.map_err(io_error)
-        };
-        let query = PROCESS_QUERY_LIMITED_INFORMATION;
-        let handle = match open(query | PROCESS_TERMINATE) {
-            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => open(query)?,
-            other => other?,
-        };
+        match Process::open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE) {
+            Err(e) if e.raw_os_error() == Some(ERROR_ACCESS_DENIED) => Process::query(pid),
+            other => other,
+        }
+    }
+
+    /// Opens `pid` only to query it (path, start time), as the apps do to name a process.
+    pub(crate) fn query(pid: u32) -> io::Result<Process> {
+        Process::open_with(pid, PROCESS_QUERY_LIMITED_INFORMATION)
+    }
+
+    fn open_with(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Process> {
+        // SAFETY: OpenProcess takes plain values and returns an owned handle on success, which
+        // `OwnedHandle` takes over.
+        let handle = unsafe { OpenProcess(access, false, pid) }.map_err(io_error)?;
         Ok(Process(OwnedHandle(handle)))
     }
 
@@ -157,7 +164,7 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
     )
 )]
 pub(crate) fn app_of_pid(pid: u32) -> crate::App {
-    let exe = Process::open(pid).and_then(|p| p.exe()).ok();
+    let exe = Process::query(pid).and_then(|p| p.exe()).ok();
     let name = exe
         .as_deref()
         .and_then(Path::file_name)
@@ -222,6 +229,17 @@ mod tests {
         assert!(p.end_if_same(&exe).unwrap());
         let status = ping.0.wait().unwrap();
         assert_eq!(status.code(), Some(1));
+    }
+
+    /// `app_of_pid` and the window list open with `query`: such a handle can't end the process.
+    #[test]
+    fn a_query_handle_cannot_end_the_process() {
+        let mut ping = Ping::start();
+        let p = Process::query(ping.0.id()).unwrap();
+        let exe = p.exe().unwrap();
+        let denied = p.end_if_same(&exe).unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+        assert!(ping.0.try_wait().unwrap().is_none(), "the child was ended");
     }
 
     #[cfg(feature = "processes")]

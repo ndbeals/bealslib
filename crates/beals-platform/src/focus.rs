@@ -38,7 +38,10 @@ pub fn watch_focus(
 }
 
 /// The window `filter` reports for a change to `window`, or `None` to drop the change.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows focus watch filters")
+)]
 pub(crate) fn apply_filter(
     filter: FocusFilter,
     window: WindowId,

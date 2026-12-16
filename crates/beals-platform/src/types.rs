@@ -18,7 +18,7 @@ pub struct App {
 /// A window, by the OS's own number. Compared, hashed, sent between threads; no meaning to the
 /// app. Only the platform module can make one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct WindowId(#[cfg_attr(not(windows), allow(dead_code))] pub(crate) u64);
+pub struct WindowId(pub(crate) u64);
 
 /// No backend could do the call: each one tried, and why it failed.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -83,14 +83,22 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 
 impl Flash {
     fn flashed(&mut self, window: HWND) {
-        let mut pid = 0;
-        // SAFETY: `pid` is a live local; a window closed since leaves it 0.
-        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+        let pid_of = || {
+            let mut pid = 0;
+            // SAFETY: `pid` is a live local; a window closed since leaves it 0.
+            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            pid
+        };
         let Some(on) = &mut self.on else { return };
+        let pid = pid_of();
         if pid == 0 {
             return;
         }
         let app = app_of_pid(pid);
+        // The window outlived the read, so its process did too: the pid wasn't reused meanwhile.
+        if pid_of() != pid {
+            return;
+        }
         if guarded(|| on(app)).is_none() {
             self.on = None;
             // SAFETY: plain call; sets this thread's quit flag.

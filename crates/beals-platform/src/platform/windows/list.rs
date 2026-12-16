@@ -138,7 +138,7 @@ pub(crate) fn app_of_window(window: WindowId) -> Option<App> {
 fn read_app(window: WindowId) -> Option<(App, Option<SystemTime>)> {
     let pid = pid_of(window)?;
     let mut app = app_of_pid(pid);
-    let started = Process::open(pid).and_then(|p| p.started()).ok();
+    let started = Process::query(pid).and_then(|p| p.started()).ok();
     if pid_of(window) != Some(pid) {
         return None;
     }

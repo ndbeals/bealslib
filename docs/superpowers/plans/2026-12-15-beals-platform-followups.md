@@ -42,7 +42,8 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
   - The `Watch` drop test doesn't assert the thread ended; the `guarded` test prints the panic text.
   - No unit test for the hook's `on_event` filter; the poll backend is only chosen when the hook probe fails, so it is tested directly, not through `watch_focus`.
   - `user_sid` (re-export in `beals-instance`) shows `user_id`'s docs.
-  - Comments in `console.rs` still name `lghubd` and `connect_or_start`; `unix.rs` and `user.rs` say "moved" until the originals are gone; `beals_platform::platform::windows` is re-exported at the crate root.
+  - `beals_platform::platform::windows` is re-exported at the crate root.
+  - The panic paths of the hook watches (`hook.rs`) and the poll watch (`focus.rs`) have no end-to-end test; `Locked(false)` can come twice after a wake (the recheck after the resume's own read, ported from PCPanel-rs).
 
 ## windows 0.101 differences
 
