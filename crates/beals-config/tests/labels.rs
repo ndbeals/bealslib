@@ -118,7 +118,7 @@ fn labels_read_back_from_the_shape() {
     assert_eq!(labels.icon, Some("timer"));
     assert_eq!(labels.custom, Some("slider"));
     assert_eq!(labels.wants, Some("a small number"));
-    assert_eq!(enabled.labels, Default::default());
+    assert_eq!(enabled.labels, beals_config::Labels::default());
     assert_eq!(target.labels.group, Some("Output"));
     assert_eq!(target.labels.title, None);
     // Labels don't change what the field is.

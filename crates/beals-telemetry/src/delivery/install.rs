@@ -22,6 +22,10 @@ const WAITS: u32 = 20;
 /// A file that stays invalid for about 200 ms is replaced (the id is read once more just before it
 /// is removed, so one filled in the meantime is kept; a process that stalls between that read and
 /// the removal can still lose it, which plain files can't prevent).
+///
+/// # Errors
+///
+/// Fails if the folder can't be created, or the file can't be written, read or replaced.
 pub fn install_id(dir: &Path) -> io::Result<String> {
     install_id_with(dir, WAITS, WAIT, || {})
 }
@@ -77,11 +81,16 @@ fn install_id_with(
 }
 
 /// Whether the first-run telemetry notice is still to be shown.
+#[must_use]
 pub fn notice_pending(dir: &Path) -> bool {
     !dir.join(NOTICE).exists()
 }
 
 /// Remembers that the notice was shown. If the write fails, it shows again next time.
+///
+/// # Errors
+///
+/// Fails if the folder can't be created or the marker file can't be written.
 pub fn mark_notice_seen(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     fs::write(dir.join(NOTICE), "")

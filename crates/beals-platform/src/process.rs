@@ -17,6 +17,9 @@ pub struct ProcessEntry {
 }
 
 /// Every running process.
+///
+/// # Errors
+/// `Unsupported` off Windows.
 #[cfg(feature = "processes")]
 pub fn processes() -> Result<Vec<ProcessEntry>, Unsupported> {
     platform::entries()
@@ -28,16 +31,27 @@ pub struct Process(platform::Process);
 
 impl Process {
     /// Opens `pid` to query and end it; if the OS denies ending it, to query only.
+    ///
+    /// # Errors
+    /// The OS error when the process can't be opened at all (it is gone, or access is denied
+    /// even for querying); `Unsupported` off Windows.
     pub fn open(pid: u32) -> io::Result<Process> {
         platform::Process::open(pid).map(Process)
     }
 
     /// The full path of the process's program.
+    ///
+    /// # Errors
+    /// The OS error when the path can't be read (the process has ended, or access is denied).
     pub fn exe(&self) -> io::Result<PathBuf> {
         self.0.exe()
     }
 
     /// When the process started.
+    ///
+    /// # Errors
+    /// The OS error when the start time can't be read (the process has ended, or access is
+    /// denied).
     pub fn started(&self) -> io::Result<SystemTime> {
         self.0.started()
     }
@@ -45,6 +59,10 @@ impl Process {
     /// Ends the process (exit code 1) only if its program is `exe`. The path is read through this
     /// handle, so a pid reused since the listing ends nothing else. Windows compares ignoring case.
     /// True if it ended the process.
+    ///
+    /// # Errors
+    /// The OS error when the path can't be read, or when ending the process fails (such as access
+    /// denied).
     pub fn end_if_same(&self, exe: &Path) -> io::Result<bool> {
         self.0.end_if_same(exe)
     }

@@ -52,6 +52,10 @@ impl From<io::Error> for SaveError {
 
 /// Reads the file at `path`. A missing one reads as an empty file (just its `version`, if it has
 /// one), so the type's own defaults apply; if it has required keys, `read` is an error.
+///
+/// # Errors
+///
+/// An I/O error from reading the file. What's wrong with its content is in [`Loaded::read`].
 pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result<Loaded<T>> {
     let bytes = fs.read(path)?;
     let read = match &bytes {
@@ -69,6 +73,11 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
 /// loaded and `seen` its bytes ([`Loaded::bytes`]). If the file changed since, the draft's changes
 /// are merged into what's there now and the save is tried again, up to three times. A file that
 /// was deleted meanwhile is recreated with the draft.
+///
+/// # Errors
+///
+/// [`SaveError`]: the file can't be read or written, the draft can't be patched into it, the
+/// changes can't be merged, or the file kept changing.
 pub fn save<T: ConfigFile>(
     fs: &impl Fs,
     path: &Path,

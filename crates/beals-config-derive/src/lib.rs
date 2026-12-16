@@ -366,9 +366,10 @@ fn labels(opts: &LabelOpts, doc_title: Option<String>) -> Option<TokenStream> {
 }
 
 fn option(value: Option<TokenStream>) -> TokenStream {
-    match value {
-        Some(value) => quote!(::std::option::Option::Some(#value)),
-        None => quote!(::std::option::Option::None),
+    if let Some(value) = value {
+        quote!(::std::option::Option::Some(#value))
+    } else {
+        quote!(::std::option::Option::None)
     }
 }
 
@@ -465,6 +466,10 @@ enum DefaultFrom {
     Type,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear codegen pass; splitting adds indirection, not clarity"
+)]
 fn plan_field(
     field: &FieldOpts,
     index: usize,
@@ -778,6 +783,10 @@ fn keys(opts: &TypeOpts, kind_key: Option<&LitStr>) -> TokenStream {
     quote!(#id #kind)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear codegen pass; splitting adds indirection, not clarity"
+)]
 fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStream> {
     let mut errors = Error::accumulator();
     if let Some(tag) = &opts.tag {
@@ -813,9 +822,10 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         .as_ref()
         .map(|_| quote!(__table.set_unknown(#unknown);));
     let keys = keys(opts, None);
-    let default = match &opts.default {
-        Some(Code(default)) => quote!(#default),
-        None => quote!(<Self as ::core::default::Default>::default()),
+    let default = if let Some(Code(default)) = &opts.default {
+        quote!(#default)
+    } else {
+        quote!(<Self as ::core::default::Default>::default())
     };
     let uses_default = plans
         .iter()
@@ -845,8 +855,8 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
             None,
             None,
         ),
-        Some((plan, (values, value_ty, is_option))) => {
-            let key = &plan.key;
+        Some((short, (values, value_ty, is_option))) => {
+            let key = &short.key;
             let shape = quote!({
                 let __fields = <Self as ::beals_config::FileFields>::fields();
                 let __short = __fields.iter().find(|field| field.name == #key);
@@ -989,6 +999,10 @@ fn not_for_enum(opts: &TypeOpts, what: &str, errors: &mut darling::error::Accumu
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear codegen pass; splitting adds indirection, not clarity"
+)]
 fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream> {
     let mut errors = Error::accumulator();
     if variants.is_empty() {

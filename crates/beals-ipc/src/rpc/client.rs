@@ -41,7 +41,7 @@ type Noted = Arc<Mutex<HashMap<Id<'static>, Vec<(&'static str, String)>>>>;
 #[derive(Clone)]
 pub struct Members {
     inner: RpcService,
-    members: Option<MembersFn>,
+    ask: Option<MembersFn>,
     noted: Noted,
 }
 
@@ -53,8 +53,8 @@ impl fmt::Debug for Members {
 
 impl Members {
     fn note(&self, id: &Id<'_>) {
-        if let Some(members) = &self.members {
-            let members = members();
+        if let Some(ask) = &self.ask {
+            let members = ask();
             if !members.is_empty() {
                 let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
                 noted.insert(id.clone().into_owned(), members);
@@ -230,6 +230,10 @@ impl TransportReceiverT for LineReceiver {
 
 /// Connects to the server at `endpoint`; `timeout` is [`connect_async`]'s. `members`, if given, is
 /// called for each request to add string members to it. Must be called inside a tokio runtime.
+///
+/// # Errors
+///
+/// As [`connect_async`].
 pub async fn connect(
     endpoint: &Endpoint,
     timeout: Duration,
@@ -269,7 +273,7 @@ fn build(
         .rpc_logger(1024)
         .layer_fn(move |inner| Members {
             inner,
-            members: members.clone(),
+            ask: members.clone(),
             noted: noted.clone(),
         });
     ClientBuilder::default()
@@ -424,7 +428,9 @@ mod tests {
         let members: MembersFn = Arc::new(|| {
             vec![(
                 "client",
-                CALLER.try_with(|c| c.to_string()).unwrap_or_default(),
+                CALLER
+                    .try_with(std::string::ToString::to_string)
+                    .unwrap_or_default(),
             )]
         });
         let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))

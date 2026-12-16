@@ -5,6 +5,7 @@ use std::io;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
@@ -23,7 +24,7 @@ pub(crate) fn spawn_loop<T>(
         let mut msg = MSG::default();
         // SAFETY: `msg` is a live local the call fills in. Peeking creates this thread's message
         // queue, so a `quit` posted as soon as the caller has the id is not lost.
-        let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+        let _ = unsafe { PeekMessageW(&raw mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
         let kept = match setup() {
             Ok(kept) => kept,
             Err(e) => {
@@ -61,18 +62,18 @@ pub(crate) fn spawn_loop<T>(
 )]
 pub(crate) fn quit(id: u32) {
     // SAFETY: plain call; posting to a thread that has ended just fails.
-    let _ = unsafe { PostThreadMessageW(id, WM_QUIT, Default::default(), Default::default()) };
+    let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM::default(), LPARAM::default()) };
 }
 
 fn pump_messages() {
     let mut msg = MSG::default();
     // SAFETY: `msg` is a live local the call fills in; a null window means every message of
     // this thread. It returns 0 on WM_QUIT and -1 on error, which both end the loop.
-    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+    while unsafe { GetMessageW(&raw mut msg, None, 0, 0) }.0 > 0 {
         // SAFETY: `msg` was just filled in by GetMessageW.
-        let _ = unsafe { TranslateMessage(&msg) };
+        let _ = unsafe { TranslateMessage(&raw const msg) };
         // SAFETY: as above.
-        unsafe { DispatchMessageW(&msg) };
+        unsafe { DispatchMessageW(&raw const msg) };
     }
 }
 

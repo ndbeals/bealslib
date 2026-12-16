@@ -56,6 +56,7 @@ struct TooDeep(Range<usize>);
 /// A `\r` that isn't part of a CRLF pair stays, and TOML rejects it. `\r\r\n` and a final `\r`
 /// also stay as they are: changing them would create a new CRLF pair, so normalising twice would
 /// give a different result.
+#[must_use]
 pub fn normalize(text: &str) -> Cow<'_, str> {
     let mut normalized = String::new();
     let mut copied = 0;
@@ -80,6 +81,10 @@ pub fn normalize(text: &str) -> Cow<'_, str> {
 impl Node {
     /// Parses a whole file, as a table. For broken TOML, there's only ever one error, because
     /// `toml_edit` reports only the first.
+    ///
+    /// # Errors
+    ///
+    /// The diagnostics, if `text` isn't TOML or nests tables too deeply.
     pub fn parse(text: &str) -> Result<Node, Vec<Diagnostic>> {
         let text = &*normalize(text);
         let document = Document::parse(text).map_err(|e| vec![syntax_error(text, &e)])?;
@@ -112,6 +117,7 @@ impl Node {
 
 impl NodeKind {
     /// What kind of value this is, for messages.
+    #[must_use]
     pub fn type_name(&self) -> &'static str {
         match self {
             NodeKind::Bool(_) => "a boolean",
@@ -267,7 +273,7 @@ fn from_toml_value(value: &toml_edit::Value, depth: usize) -> Result<Node, TooDe
 fn entries(table: &dyn TableLike, depth: usize) -> Result<NodeKind, TooDeep> {
     let entries = table.iter().map(|(name, item)| {
         let key = table.get_key_value(name).map(|(key, _)| key);
-        let span = key.and_then(|key| key.span()).or_else(|| item.span());
+        let span = key.and_then(toml_edit::Key::span).or_else(|| item.span());
         let key = NodeKey {
             name: name.into(),
             span: span.unwrap_or_default(),

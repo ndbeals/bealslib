@@ -59,6 +59,7 @@ impl Quiet {
     }
 
     /// When the look is due, if an event is waiting for one.
+    #[must_use]
     pub fn due_at(&self) -> Option<Instant> {
         let (first, last) = (self.first?, self.last?);
         Some((last + QUIET).min(first + LONGEST))
@@ -277,16 +278,15 @@ fn link_target(path: &Path) -> Option<PathBuf> {
     if !meta.file_type().is_symlink() {
         return None;
     }
-    match std::fs::canonicalize(path) {
-        Ok(real) => Some(plain(real)),
-        Err(_) => {
-            let to = std::fs::read_link(path).ok()?;
-            Some(if to.is_absolute() {
-                to
-            } else {
-                path.parent()?.join(to)
-            })
-        }
+    if let Ok(real) = std::fs::canonicalize(path) {
+        Some(plain(real))
+    } else {
+        let to = std::fs::read_link(path).ok()?;
+        Some(if to.is_absolute() {
+            to
+        } else {
+            path.parent()?.join(to)
+        })
     }
 }
 
@@ -365,6 +365,7 @@ pub struct Watching {
 
 impl Watching {
     /// Nothing is watched until [`Watching::refresh`].
+    #[must_use]
     pub fn new(places: Places) -> Watching {
         Watching {
             places,
@@ -377,12 +378,14 @@ impl Watching {
         }
     }
 
+    #[must_use]
     pub fn hints(&self) -> Arc<Hints> {
         Arc::clone(&self.hints)
     }
 
     /// When a reset that was asked for too soon after the last can be made (see
     /// [`Watching::refresh`]), so the store looks again then.
+    #[must_use]
     pub fn reset_due_at(&self) -> Option<Instant> {
         self.resets.due_at()
     }
@@ -401,7 +404,7 @@ impl Watching {
         // The watcher reports paths with their links resolved (macOS above all), so that's how
         // the filter must know them.
         let places = resolve(&self.places);
-        let plan = plan(&places, &link_targets(&places), |dir| dir.is_dir());
+        let plan = plan(&places, &link_targets(&places), std::path::Path::is_dir);
         *self.filter.lock().unwrap_or_else(PoisonError::into_inner) = plan.filter;
         if self.watcher.is_none() {
             self.watcher = self.start_watcher();

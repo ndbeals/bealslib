@@ -49,9 +49,9 @@ impl Process {
     pub(crate) fn exe(&self) -> io::Result<PathBuf> {
         // Most paths fit in the first size; the second is the longest Windows allows.
         let mut result = Err(io::Error::other("no buffer tried"));
-        for size in [1024, 32_768] {
-            let mut buf = vec![0u16; size];
-            let mut len = size as u32;
+        for size in [1024u16, 32_768] {
+            let mut buf = vec![0u16; usize::from(size)];
+            let mut len = u32::from(size);
             // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; `buf` is a live
             // writable buffer of `len` u16s, and the call writes the used length back to `len`.
             let queried = unsafe {
@@ -59,7 +59,7 @@ impl Process {
                     self.0.0,
                     PROCESS_NAME_WIN32,
                     PWSTR(buf.as_mut_ptr()),
-                    &mut len,
+                    &raw mut len,
                 )
             };
             result = queried
@@ -116,10 +116,11 @@ impl Drop for Snapshot {
     }
 }
 
-/// Each running process's id and file name, from a ToolHelp snapshot, which needs no access to
+/// Each running process's id and file name, from a `ToolHelp` snapshot, which needs no access to
 /// the processes.
 #[cfg(feature = "processes")]
 pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> {
+    use super::size_u32;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
@@ -133,13 +134,13 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
     })?;
     let snapshot = Snapshot(handle);
     let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        dwSize: size_u32::<PROCESSENTRY32W>(),
         ..Default::default()
     };
     let mut entries = Vec::new();
     // SAFETY: the snapshot is open, and `entry` is a live PROCESSENTRY32W with `dwSize` set,
     // which the call fills in.
-    let mut more = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    let mut more = unsafe { Process32FirstW(snapshot.0, &raw mut entry) }.is_ok();
     while more {
         let exe = &entry.szExeFile;
         let len = exe.iter().position(|&c| c == 0).unwrap_or(exe.len());
@@ -148,7 +149,7 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
             name: String::from_utf16_lossy(&exe[..len]),
         });
         // SAFETY: as for Process32FirstW.
-        more = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+        more = unsafe { Process32NextW(snapshot.0, &raw mut entry) }.is_ok();
     }
     Ok(entries)
 }
@@ -216,7 +217,7 @@ mod tests {
         let p = Process::open(std::process::id()).unwrap();
         assert_eq!(p.exe().unwrap(), std::env::current_exe().unwrap());
         let s = p.started().unwrap();
-        assert!(s <= SystemTime::now() && s > SystemTime::now() - Duration::from_secs(24 * 3600));
+        assert!(s <= SystemTime::now() && s > SystemTime::now() - Duration::from_hours(24));
     }
 
     #[test]

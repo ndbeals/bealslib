@@ -25,7 +25,7 @@ use tracing::warn;
 use crate::fs::Fs;
 
 /// The default of [`Backups::interval`].
-const BACKUP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const BACKUP_INTERVAL: Duration = Duration::from_mins(10);
 /// The default of [`Backups::keep`].
 const KEEP_ROLLING: usize = 10;
 /// Names tried (`-2`, `-3`, …) when several backups of a file share a second.
@@ -72,6 +72,7 @@ pub struct Backups {
 
 impl Backups {
     /// Backups go in `dir`, which is created (private) when the first one is made.
+    #[must_use]
     pub fn new(dir: PathBuf, rules: BackupRules) -> Self {
         Backups {
             dir,
@@ -85,6 +86,11 @@ impl Backups {
     /// The backups in the folder, newest first (by time, then number), with their sizes. Only
     /// names [`Backups::parse_name`] reads are listed, so a folder or a stray file never is. A file that
     /// can't be read is left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error from listing the backup folder; a folder that doesn't exist is an empty
+    /// list, not an error.
     pub fn list(&self, fs: &impl Fs) -> io::Result<Vec<(String, BackupName, u64)>> {
         let Some(names) = fs.list(&self.dir)? else {
             return Ok(Vec::new());
@@ -102,6 +108,7 @@ impl Backups {
     }
 
     /// Where the backup called `name` is. `name` must come from [`Backups::list`].
+    #[must_use]
     pub fn path_of(&self, name: &str) -> PathBuf {
         self.dir.join(name)
     }
@@ -124,6 +131,11 @@ impl Backups {
     /// If `now` is earlier than the last backup (the clock moved back), the backup is still made
     /// and counts as the latest, and cleanup never removes it. Backups dated after `now` count as
     /// older than the rest.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `file` is on the never-back-up list or has no usable name, or if the backup
+    /// can't be written.
     pub fn rolling(
         &mut self,
         fs: &impl Fs,
@@ -155,6 +167,11 @@ impl Backups {
 
     /// Saves `bytes`, a copy of `file`, under a name that says why (`label`), and returns where.
     /// Never replaces or removes anything.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `file` is on the never-back-up list or has no usable name, or if the copy can't
+    /// be written.
     pub fn keep(
         &self,
         fs: &impl Fs,
@@ -430,11 +447,20 @@ pub struct BackupName {
     pub label: Option<String>,
 }
 
+/// Splits `s` into the text before a trailing `-<stamp>` and the stamp.
+fn ends_in_stamp(s: &str) -> Option<(&str, &str)> {
+    let at = s.len().checked_sub(STAMP_LEN)?;
+    let tail = s.get(at..)?;
+    let stem = s[..at].strip_suffix('-')?;
+    is_stamp(tail.as_bytes()).then_some((stem, tail))
+}
+
 impl Backups {
     /// Reads a name [`Naming`] made, using the rules: `settings-…toml` gives `settings.toml` and
     /// `profiles-<enc>-…toml` gives `profiles/<decoded>.toml` if `settings.toml` is a file and
     /// `profiles` a folder whose check accepts the name. Anything else, and anything on the
     /// never-back-up list, gives `None`.
+    #[must_use]
     pub fn parse_name(&self, name: &str) -> Option<BackupName> {
         // The stem, the label and the extension never hold a dot (they're percent-encoded).
         let parts: Vec<&str> = name.split('.').collect();
@@ -443,12 +469,6 @@ impl Backups {
             [head, label, ext] if ext.eq_ignore_ascii_case("toml") => (head, Some(decode(label)?)),
             _ => return None,
         };
-        fn ends_in_stamp(s: &str) -> Option<(&str, &str)> {
-            let at = s.len().checked_sub(STAMP_LEN)?;
-            let tail = s.get(at..)?;
-            let stem = s[..at].strip_suffix('-')?;
-            is_stamp(tail.as_bytes()).then_some((stem, tail))
-        }
         let (stem, stamp, n) = if let Some((stem, stamp)) = ends_in_stamp(head) {
             (stem, stamp, 1)
         } else {
@@ -921,7 +941,7 @@ mod tests {
         assert_eq!(std::fs::read(&one).unwrap(), b"a");
         assert_eq!(std::fs::read(&two).unwrap(), b"b");
         // Not mistaken for a rolling backup of a file called `f0e1-deleted…`.
-        assert!(rolling_of(&dir, file).is_empty());
+        assert_eq!(rolling_of(&dir, file), [] as [std::string::String; 0]);
 
         assert_eq!(names(&dir).len(), 2);
     }
@@ -941,7 +961,7 @@ mod tests {
                 .rolling(&fs, "settings.toml", b"x0", at(T0), false)
                 .is_err()
         );
-        assert!(names(&dir).is_empty());
+        assert_eq!(names(&dir), [] as [std::string::String; 0]);
         backups
             .rolling(&fs, "settings.toml", b"x0", at(T0 + 1), false)
             .unwrap();
@@ -1060,7 +1080,7 @@ mod tests {
                 "{file}"
             );
         }
-        assert!(names(&dir).is_empty());
+        assert_eq!(names(&dir), [] as [std::string::String; 0]);
         // Nor does one listed in the folder count as a backup.
         assert_eq!(backups.parse_name("secrets-20261130-142501.toml"), None);
     }

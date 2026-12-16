@@ -36,6 +36,11 @@ impl Default for Lock {
 
 impl Lock {
     /// Reads the lock file of the project in `dir`, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read or parsed, or its format version is not the one this beals
+    /// writes.
     pub fn load(dir: &Path) -> Result<Option<Lock>> {
         let path = dir.join(LOCK_PATH);
         let text = match std::fs::read_to_string(&path) {
@@ -59,6 +64,11 @@ impl Lock {
         Ok(Some(lock))
     }
 
+    /// The lock as the TOML text written to disk.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lock cannot be serialised to TOML.
     pub fn to_toml(&self) -> Result<String> {
         let body = toml::to_string(self)?;
         Ok(format!("# Written by beals. Do not edit by hand.\n{body}"))

@@ -23,13 +23,26 @@ pub enum FocusFilter {
 }
 
 /// What is in front now: `None` when no window is.
+///
+/// # Errors
+/// `Unsupported` off Windows.
 pub fn focused() -> Result<Option<Focused>, Unsupported> {
-    platform::focused()
+    #[cfg(windows)]
+    {
+        Ok(platform::focused())
+    }
+    #[cfg(not(windows))]
+    {
+        platform::focused()
+    }
 }
 
 /// Calls `on` with what comes to the front (`None`: no window is), on the watch's own thread,
 /// until the `Watch` is dropped. Windows listens for the change, or asks once a second when it
 /// can't, and then only reports changes. This process's own windows count.
+///
+/// # Errors
+/// `Unsupported` off Windows.
 pub fn watch_focus(
     filter: FocusFilter,
     on: impl FnMut(Option<Focused>) + Send + 'static,

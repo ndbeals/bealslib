@@ -43,6 +43,13 @@ struct Folder {
 }
 
 impl Folder {
+    #[cfg_attr(
+        not(unix),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "opening the folder can fail on Unix"
+        )
+    )]
     fn new(paths: &Paths) -> io::Result<Folder> {
         Ok(Folder {
             paths: paths.clone(),
@@ -86,6 +93,10 @@ impl Folder {
     }
 
     /// Gives the open `file` to the owner when acting for another user.
+    #[cfg_attr(
+        not(unix),
+        allow(clippy::unnecessary_wraps, reason = "handing over can fail on Unix")
+    )]
     fn hand_over(&self, file: &File) -> io::Result<()> {
         match self.paths.owner {
             #[cfg(unix)]
@@ -155,11 +166,13 @@ pub enum LockState {
 }
 
 /// `<instance_dir>/<stem>.lock`.
+#[must_use]
 pub fn lock_file(paths: &Paths, stem: &str) -> PathBuf {
     paths.instance_dir.join(lock_name(stem))
 }
 
 /// `<instance_dir>/<stem>.pid`.
+#[must_use]
 pub fn pid_file(paths: &Paths, stem: &str) -> PathBuf {
     paths.instance_dir.join(pid_name(stem))
 }
@@ -173,6 +186,7 @@ fn pid_name(stem: &str) -> String {
 }
 
 /// The PID the lock's holder recorded, if the file exists and parses.
+#[must_use]
 pub fn read_pid(paths: &Paths, stem: &str) -> Option<u32> {
     Folder::new(paths).ok()?.read_pid(&pid_name(stem))
 }
@@ -197,6 +211,11 @@ const ACQUIRE_RETRY: Duration = Duration::from_millis(250);
 /// Another holder's (exclusive) lock fails at once. A lock held only by [`probe`]s (shared, for
 /// an instant) is retried for up to [`ACQUIRE_RETRY`]. Retrying a holder's lock instead would
 /// let a losing process of a start race take over as soon as the winner is stopped.
+///
+/// # Errors
+///
+/// [`LockError::AlreadyRunning`] if another process holds the lock; [`LockError::Io`] if the lock
+/// or PID file can't be opened, locked, written or handed over to the owner.
 pub fn acquire(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
     acquire_within(paths, stem, ACQUIRE_RETRY)
 }
@@ -258,6 +277,11 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
 /// only an exclusive lock counts. Opens the file read-only and never creates it, so it works
 /// for a user who cannot write the lock file (a missing file is free). A symlinked lock file is
 /// an error on Unix.
+///
+/// # Errors
+///
+/// Returns the I/O error if the lock file exists but can't be opened or locked (a missing file is
+/// not an error).
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
     let folder = Folder::new(paths);
     let file = match folder.and_then(|f| f.open(&lock_name(stem), Access::Read)) {

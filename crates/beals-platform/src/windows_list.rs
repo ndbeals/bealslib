@@ -51,11 +51,17 @@ impl fmt::Debug for Window {
 
 /// The windows a task switcher would show, in z-order (front first). A window that closes while
 /// it is read is left out.
+///
+/// # Errors
+/// `Unsupported` off Windows.
 pub fn app_windows() -> Result<Vec<Window>, Unsupported> {
     platform::app_windows()
 }
 
 /// Calls `on` with each window event, on the watch's own thread, until the `Watch` is dropped.
+///
+/// # Errors
+/// `Unsupported` off Windows, or when the event hook can't be installed.
 pub fn watch_windows(on: impl FnMut(WindowEvent) + Send + 'static) -> Result<Watch, Unsupported> {
     platform::watch_windows(on)
 }

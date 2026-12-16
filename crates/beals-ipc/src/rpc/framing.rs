@@ -8,12 +8,14 @@ pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
 
 /// The server's codec: lines of at most [`MAX_MESSAGE_BYTES`], so a client can't make it buffer
 /// without end.
+#[must_use]
 pub fn line_codec() -> LinesCodec {
     LinesCodec::new_with_max_length(MAX_MESSAGE_BYTES)
 }
 
 /// The client's codec: no limit, because the server is trusted and a response can be one line
 /// that grows with its data (a limit here would drop the connection).
+#[must_use]
 pub fn client_line_codec() -> LinesCodec {
     LinesCodec::new()
 }

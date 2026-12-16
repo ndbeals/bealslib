@@ -18,6 +18,7 @@ pub use lock::{InstanceLock, LockError, LockState, acquire, lock_file, pid_file,
 
 /// Whether this process is elevated (administrator on Windows, root on Unix). A failed check
 /// counts as not elevated.
+#[must_use]
 pub fn is_elevated() -> bool {
     beals_platform::is_elevated().unwrap_or(false)
 }

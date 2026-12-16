@@ -38,6 +38,7 @@ struct Finding {
 }
 
 impl ReadCx {
+    #[must_use]
     pub fn new() -> ReadCx {
         ReadCx::default()
     }
@@ -52,6 +53,7 @@ impl ReadCx {
     }
 
     /// Whether a bad value falls back to its default, as in [`Mode::Lenient`](crate::Mode::Lenient).
+    #[must_use]
     pub fn is_lenient(&self) -> bool {
         self.lenient
     }
@@ -62,6 +64,7 @@ impl ReadCx {
     }
 
     /// Where in the file the value being read is.
+    #[must_use]
     pub fn path(&self) -> &KeyPath {
         &self.path
     }
@@ -156,6 +159,7 @@ impl ReadCx {
     }
 
     /// Everything reported, in file order. `text` is the text that was read.
+    #[must_use]
     pub fn into_diagnostics(mut self, text: &str) -> Vec<Diagnostic> {
         let text = &*normalize(text);
         self.findings.sort_by_key(|finding| finding.offset);
@@ -649,9 +653,10 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
         table: &mut TableReader<'_>,
         cx: &mut ReadCx,
     ) -> Option<T> {
-        let read = |cx: &mut ReadCx| match table.get(key) {
-            Some(node) => cx.within(Seg::Key(key.to_owned()), |cx| self.0.read(node, cx)),
-            None => {
+        let read = |cx: &mut ReadCx| {
+            if let Some(node) = table.get(key) {
+                cx.within(Seg::Key(key.to_owned()), |cx| self.0.read(node, cx))
+            } else {
                 let kind = NodeKind::Table(Vec::new());
                 self.0.read(&Node { span: 0..0, kind }, cx)
             }
@@ -1102,6 +1107,11 @@ impl Number for f32 {
         Shape::Float(shortest_f64(min)..=shortest_f64(max))
     }
 
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "an integer in a config file is far below 2^52, and the range is checked before the f32 rounding"
+    )]
     fn from_node_in(node: &Node, range: RangeInclusive<f32>, cx: &mut ReadCx) -> Option<Self> {
         let value = match node.kind {
             NodeKind::Float(value) => value,
@@ -1127,6 +1137,11 @@ impl Number for f32 {
 
 /// The `f64` with the fewest digits that's still `value` as an `f32`, so 0.1 stays 0.1 and
 /// doesn't become 0.10000000149011612.
+#[allow(
+    clippy::float_cmp,
+    clippy::cast_possible_truncation,
+    reason = "the round trip through f32 must be exact to count"
+)]
 fn shortest_f64(value: f32) -> f64 {
     let shortest = value.to_string().parse().ok();
     shortest

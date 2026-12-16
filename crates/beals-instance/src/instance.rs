@@ -26,6 +26,10 @@ impl std::error::Error for InvalidInstance {}
 
 impl Instance {
     /// Validates and wraps an instance name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidInstance`] unless `name` is 1-32 characters of `[a-z0-9-]`.
     pub fn new(name: &str) -> Result<Instance, InvalidInstance> {
         let ok = (1..=32).contains(&name.len())
             && name
@@ -39,11 +43,16 @@ impl Instance {
     }
 
     /// The default instance (name `default`).
+    #[must_use]
     pub fn default_instance() -> Instance {
         Instance("default".to_owned())
     }
 
     /// `{env_prefix}_INSTANCE` if set, else the default instance.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidInstance`] if the variable is set to an invalid name.
     pub fn from_env(app: &App) -> Result<Instance, InvalidInstance> {
         let var = std::env::var(format!("{}_INSTANCE", app.env_prefix)).ok();
         Self::from_env_value(var.as_deref())
@@ -53,10 +62,12 @@ impl Instance {
         value.map_or_else(|| Ok(Self::default_instance()), Instance::new)
     }
 
+    #[must_use]
     pub fn is_default(&self) -> bool {
         self.0 == "default"
     }
 
+    #[must_use]
     pub fn name(&self) -> &str {
         &self.0
     }

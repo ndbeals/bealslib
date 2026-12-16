@@ -17,7 +17,7 @@ use super::{Entry, Signal, Spool, warn};
 const IDLE: Duration = Duration::from_secs(5);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(300);
-const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+const PRUNE_EVERY: Duration = Duration::from_hours(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -157,7 +157,7 @@ impl Drainer {
         let (mut retried, mut answered) = (false, false);
         for entry in pending {
             // A file purged by another process is gone; any other read error leaves it pending.
-            let Ok(body) = spool.read(&entry) else {
+            let Ok(body) = Spool::read(&entry) else {
                 continue;
             };
             if let Some(at) = self.last_post {
@@ -210,7 +210,7 @@ fn sleep(wake: &mpsc::Receiver<()>, wait: Duration, early: bool) -> bool {
     loop {
         match wake.recv_timeout(end.saturating_duration_since(Instant::now())) {
             Ok(()) if early => {
-                for _ in wake.try_iter() {}
+                for () in wake.try_iter() {}
                 return true;
             }
             Ok(()) => {}
@@ -232,10 +232,10 @@ impl Drain {
         wake: mpsc::Receiver<()>,
         pace: Duration,
     ) -> io::Result<Drain> {
-        let _thread = thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("telemetry-drain".into())
             .spawn(move || run(&spool, &sender, &wake, Drainer::new(pace)))?;
-        Ok(Drain { _thread })
+        Ok(Drain { _thread: thread })
     }
 }
 
@@ -317,7 +317,7 @@ mod tests {
             .pending()
             .unwrap()
             .iter()
-            .map(|e| spool.read(e).unwrap())
+            .map(|e| Spool::read(e).unwrap())
             .collect()
     }
 
@@ -539,7 +539,7 @@ mod tests {
         assert!(matches!(drainer.drain_once(&spool, &sender), Round::Done));
         let times = times.lock().unwrap();
         assert_eq!(times.len(), 2);
-        assert!(times[1] - times[0] >= pace - Duration::from_millis(5));
+        assert!(times[1] - times[0] >= pace.checked_sub(Duration::from_millis(5)).unwrap());
     }
 
     #[test]

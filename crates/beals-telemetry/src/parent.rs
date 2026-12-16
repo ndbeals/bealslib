@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The environment variable a parent process passes its trace in (the OTel environment carrier).
+/// The environment variable a parent process passes its trace in (the `OTel` environment carrier).
 pub const TRACEPARENT: &str = "TRACEPARENT";
 
 /// The trace the process was started in, if its parent passed one.
@@ -10,11 +10,13 @@ pub struct Parent(Option<String>);
 
 impl Parent {
     /// No parent: the process starts its own trace.
+    #[must_use]
     pub const fn none() -> Parent {
         Parent(None)
     }
 
     /// The W3C `traceparent` the parent passed.
+    #[must_use]
     pub fn traceparent(&self) -> Option<&str> {
         self.0.as_deref()
     }
@@ -43,6 +45,7 @@ pub fn take_traceparent() -> Option<String> {
 
 /// For [`main!`](crate::main).
 #[doc(hidden)]
+#[must_use]
 pub fn __take_parent() -> Parent {
     Parent(take_traceparent())
 }

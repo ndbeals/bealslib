@@ -18,6 +18,12 @@ pub struct Template {
 }
 
 impl Template {
+    /// Builds a template from its `template.toml` text and its `.jinja` sources (path, text).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the manifest is not valid TOML or has no `[vars]` table, or a source path does not
+    /// end in `.jinja`.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
@@ -42,6 +48,10 @@ impl Template {
     }
 
     /// Renders every file with `vars`, leaving out those that come out blank.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file does not render: a syntax error, or a variable `vars` does not define.
     pub fn render(&self, vars: &toml::Table) -> Result<BTreeMap<String, String>> {
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::Strict);
@@ -70,6 +80,10 @@ impl Template {
 }
 
 /// The templates under `templates/`, as built into this binary.
+///
+/// # Errors
+///
+/// Fails if a built-in template's manifest or file names are invalid.
 pub fn builtin() -> Result<Vec<Template>> {
     BUILTIN
         .iter()
@@ -78,6 +92,11 @@ pub fn builtin() -> Result<Vec<Template>> {
 }
 
 /// Parses `name=value` pairs, typing each value like its default. Returns only the given keys.
+///
+/// # Errors
+///
+/// Fails if a pair has no `=`, names an unknown variable, or has a value that does not parse as
+/// the variable's type.
 pub fn parse_set(defaults: &toml::Table, pairs: &[String]) -> Result<toml::Table> {
     let mut set = toml::Table::new();
     for pair in pairs {

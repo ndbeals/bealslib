@@ -13,7 +13,10 @@ fn renders_both_ways() {
         let files = t.render(&vars).unwrap();
 
         for (path, text) in &files {
-            if path.ends_with(".toml") {
+            if std::path::Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+            {
                 text.parse::<toml::Table>()
                     .unwrap_or_else(|e| panic!("{path}: {e}"));
             }

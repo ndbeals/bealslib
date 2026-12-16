@@ -35,9 +35,9 @@ fn private_sddl(dir: bool) -> io::Result<String> {
 /// can tell a sharing violation or an existing name from other failures. (The crate's own
 /// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
 fn io_error(e: windows::core::Error) -> io::Error {
-    let code = e.code().0 as u32;
+    let code = e.code().0.cast_unsigned();
     if code >> 16 == 0x8007 {
-        io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+        io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())
     } else {
         io::Error::other(e)
     }
@@ -69,7 +69,7 @@ impl Descriptor {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 PCWSTR(wide.as_ptr()),
                 SDDL_REVISION_1,
-                &mut descriptor,
+                &raw mut descriptor,
                 None,
             )
         }
@@ -81,7 +81,8 @@ impl Descriptor {
     /// must not outlive it.
     fn attributes(&self) -> SECURITY_ATTRIBUTES {
         SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
+                .expect("SECURITY_ATTRIBUTES is a few bytes"),
             lpSecurityDescriptor: self.0.0,
             bInheritHandle: BOOL::from(false),
         }
@@ -102,7 +103,7 @@ impl Descriptor {
                 self.0,
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
-                &mut text,
+                &raw mut text,
                 None,
             )
         }
@@ -202,11 +203,11 @@ pub(crate) fn dacl_of(path: &Path) -> io::Result<String> {
             None,
             None,
             None,
-            &mut descriptor,
+            &raw mut descriptor,
         )
     };
     if status.0 != 0 {
-        return Err(io::Error::from_raw_os_error(status.0 as i32));
+        return Err(io::Error::from_raw_os_error(status.0.cast_signed()));
     }
     Descriptor(descriptor).dacl_string()
 }

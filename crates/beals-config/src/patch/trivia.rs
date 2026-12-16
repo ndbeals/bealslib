@@ -81,7 +81,7 @@ pub(super) struct Entries<T> {
     open_line_end: String,
     /// One for each entry.
     gaps: Vec<Gap>,
-    entries: Vec<Entry<T>>,
+    items: Vec<Entry<T>>,
     /// Everything between the last entry's line and the closing bracket.
     close: String,
     trailing_comma: bool,
@@ -157,18 +157,18 @@ impl<T: Decorated> Entries<T> {
         let mut taken = Self {
             open_line_end: String::new(),
             gaps: Vec::new(),
-            entries: Vec::new(),
+            items: Vec::new(),
             close: String::new(),
             trailing_comma,
         };
         for mut value in values {
             let prefix = text(value.before().prefix());
             let (line_end, rest) = split_line_end(&prefix);
-            *taken.last_line_end() = line_end.to_owned();
+            line_end.clone_into(taken.last_line_end());
             let (gap, comments_above) = split_gap(rest);
             let before_comma = text(value.after().suffix());
             taken.gaps.push(gap);
-            taken.entries.push(Entry {
+            taken.items.push(Entry {
                 comments_above,
                 value,
                 before_comma,
@@ -178,12 +178,12 @@ impl<T: Decorated> Entries<T> {
 
         // Without a trailing comma, the text up to the closing bracket is the last entry's suffix.
         let mut end = text(Some(trailing));
-        if !trailing_comma && let Some(last) = taken.entries.last_mut() {
+        if !trailing_comma && let Some(last) = taken.items.last_mut() {
             end.insert_str(0, &std::mem::take(&mut last.before_comma));
         }
         let (line_end, close) = split_line_end(&end);
-        *taken.last_line_end() = line_end.to_owned();
-        taken.close = close.to_owned();
+        line_end.clone_into(taken.last_line_end());
+        close.clone_into(&mut taken.close);
         taken
     }
 
@@ -194,7 +194,7 @@ impl<T: Decorated> Entries<T> {
 
         let mut values = Vec::new();
         let mut line_end = self.open_line_end;
-        for (gap, entry) in self.gaps.into_iter().zip(self.entries) {
+        for (gap, entry) in self.gaps.into_iter().zip(self.items) {
             let mut value = entry.value;
             let prefix = line_end + &gap.lines + &entry.comments_above + &gap.indent;
             value.before().set_prefix(prefix);
@@ -213,7 +213,7 @@ impl<T: Decorated> Entries<T> {
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.items.len()
     }
 
     /// Whether an entry added at `index` gets its own line. If it would go between two entries on
@@ -221,7 +221,7 @@ impl<T: Decorated> Entries<T> {
     pub fn starts_line(&self, index: usize) -> bool {
         match self.gaps.get(index) {
             Some(next) => !next.lines.is_empty(),
-            None if self.entries.is_empty() => self.close.contains('\n'),
+            None if self.items.is_empty() => self.close.contains('\n'),
             None => self.gaps.iter().any(|gap| !gap.lines.is_empty()),
         }
     }
@@ -238,16 +238,16 @@ impl<T: Decorated> Entries<T> {
         } else {
             Gap {
                 lines: String::new(),
-                indent: if self.entries.is_empty() { "" } else { " " }.to_owned(),
+                indent: if self.items.is_empty() { "" } else { " " }.to_owned(),
             }
         };
 
-        if own_line && index == self.entries.len() {
+        if own_line && index == self.items.len() {
             self.trailing_comma = true;
         }
         // A new first entry takes over the old one's gap, so the text after the bracket stays.
         self.gaps.insert(index.max(1).min(self.gaps.len()), gap);
-        self.entries.insert(
+        self.items.insert(
             index,
             Entry {
                 comments_above: String::new(),
@@ -262,7 +262,7 @@ impl<T: Decorated> Entries<T> {
     /// entry and started its own line, the entry before it keeps its comma. If it was the only
     /// entry and there are no other comments, only the brackets are left.
     pub fn remove(&mut self, index: usize) {
-        self.entries.remove(index);
+        self.items.remove(index);
         let removed = self.gaps.remove(index);
 
         if let Some(next) = self.gaps.get_mut(index) {
@@ -275,14 +275,14 @@ impl<T: Decorated> Entries<T> {
                 next.lines = join_lines(&removed.lines, &next.lines);
             }
         } else {
-            if !removed.lines.is_empty() && !self.entries.is_empty() {
+            if !removed.lines.is_empty() && !self.items.is_empty() {
                 self.trailing_comma = true;
             }
             self.close = join_lines(&removed.lines, &self.close);
         }
 
         let has_comments = self.open_line_end.contains('#') || self.close.contains('#');
-        if self.entries.is_empty() && !has_comments {
+        if self.items.is_empty() && !has_comments {
             self.open_line_end.clear();
             self.close.clear();
         }
@@ -291,14 +291,14 @@ impl<T: Decorated> Entries<T> {
     /// Puts the entries in a new order, along with their comments. `order` has each one's current
     /// index once.
     pub fn reorder(&mut self, order: &[usize]) {
-        self.entries = reordered(std::mem::take(&mut self.entries), order);
+        self.items = reordered(std::mem::take(&mut self.items), order);
     }
 
     /// Gives each entry of a one-line container its own line. `indent` is the indentation of the
     /// line the container is on.
     pub fn one_per_line(&mut self, indent: &str) {
         for gap in &mut self.gaps {
-            gap.lines = "\n".to_owned();
+            "\n".clone_into(&mut gap.lines);
             gap.indent = format!("{indent}  ");
         }
         self.close = format!("\n{indent}");
@@ -308,7 +308,7 @@ impl<T: Decorated> Entries<T> {
     /// Whether a comment comes before a comma, as when commas start the lines. There's no telling
     /// which entry that comment belongs to.
     pub fn has_comment_before_comma(&self) -> bool {
-        let mut entries = self.entries.iter();
+        let mut entries = self.items.iter();
         entries.any(|entry| entry.before_comma.contains('#'))
     }
 
@@ -321,7 +321,7 @@ impl<T: Decorated> Entries<T> {
 
     /// The end of the last entry's line, or of the opening bracket's line if there are no entries.
     fn last_line_end(&mut self) -> &mut String {
-        match self.entries.last_mut() {
+        match self.items.last_mut() {
             Some(last) => &mut last.line_end,
             None => &mut self.open_line_end,
         }
@@ -329,12 +329,11 @@ impl<T: Decorated> Entries<T> {
 
     /// The indentation for an entry on its own line.
     pub fn line_indent(&self) -> String {
-        match self.gaps.iter().find(|gap| !gap.lines.is_empty()) {
-            Some(gap) => gap.indent.clone(),
-            None => {
-                let closing = self.close.rsplit_once('\n').map_or("", |(_, last)| last);
-                format!("{closing}  ")
-            }
+        if let Some(gap) = self.gaps.iter().find(|gap| !gap.lines.is_empty()) {
+            gap.indent.clone()
+        } else {
+            let closing = self.close.rsplit_once('\n').map_or("", |(_, last)| last);
+            format!("{closing}  ")
         }
     }
 
@@ -342,11 +341,11 @@ impl<T: Decorated> Entries<T> {
     fn break_lines_at_comments(&mut self) {
         let indent = self.line_indent();
         let mut line_end = &self.open_line_end;
-        for (gap, entry) in self.gaps.iter_mut().zip(&self.entries) {
+        for (gap, entry) in self.gaps.iter_mut().zip(&self.items) {
             let needs_break = line_end.contains('#') || !entry.comments_above.is_empty();
             if needs_break && gap.lines.is_empty() {
-                gap.lines = "\n".to_owned();
-                gap.indent = indent.clone();
+                "\n".clone_into(&mut gap.lines);
+                gap.indent.clone_from(&indent);
             }
             line_end = &entry.line_end;
         }
@@ -358,7 +357,7 @@ impl<T: Decorated> Entries<T> {
 
 impl Entries<(Key, Value)> {
     pub fn index_of(&self, key: &str) -> Option<usize> {
-        let mut entries = self.entries.iter();
+        let mut entries = self.items.iter();
         entries.position(|entry| entry.value.0.get() == key)
     }
 }
@@ -711,7 +710,7 @@ impl Doc {
                 at = line_end(start);
                 let gap = section.take_ending(between).to_owned();
                 let mut section = Section::new(start, gap, text[start..at].to_owned());
-                section.above = above.to_owned();
+                above.clone_into(&mut section.above);
                 doc.sections.push(section);
             }
         }
@@ -804,8 +803,8 @@ impl Doc {
         let id = self.new_id();
         let mut line = Line::new(id, head, value);
         if let Some(from) = from {
-            line.above = from.above.clone();
-            line.end = from.end.clone();
+            line.above.clone_from(&from.above);
+            line.end.clone_from(&from.end);
         }
         let lines = &mut self.sections[section].lines;
         if let LinePlace::Before(_) = place {
@@ -990,7 +989,7 @@ impl Section {
             return text;
         }
         let (ending, rest) = split_comments_below(text);
-        self.ending = ending.to_owned();
+        ending.clone_into(&mut self.ending);
         rest
     }
 
@@ -1217,7 +1216,7 @@ after = 1 # untouched
         let edited = edit_dial(TABLE, |keys| keys.remove(0));
         assert_eq!(
             edited,
-            r#"# the dial
+            r"# the dial
 dial = {
   # how far to turn
   steps_per_turn = 10, # one per detent
@@ -1225,7 +1224,7 @@ dial = {
   invert = true, # upside down
 }
 after = 1 # untouched
-"#
+"
         );
     }
 

@@ -1,5 +1,6 @@
 //! Embeds `templates/` into the binary as `$OUT_DIR/builtin.rs`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -13,7 +14,12 @@ fn main() -> io::Result<()> {
     );
     for dir in sorted(&templates)? {
         let manifest = dir.join("template.toml");
-        out += &format!("({:?}, include_str!({manifest:?}), &[\n", name(&dir));
+        let _ = writeln!(
+            out,
+            "({:?}, include_str!({}), &[",
+            name(&dir),
+            literal(&manifest)
+        );
         embed(&dir.join("files"), "", &mut out)?;
         out += "]),\n";
     }
@@ -31,14 +37,21 @@ fn embed(dir: &Path, prefix: &str, out: &mut String) -> io::Result<()> {
             embed(&path, &format!("{key}/"), out)?;
         } else {
             assert!(
-                key.ends_with(".jinja"),
+                Path::new(&key)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jinja")),
                 "{} must end in .jinja",
                 path.display()
             );
-            *out += &format!("({key:?}, include_str!({path:?})),\n");
+            let _ = writeln!(out, "({key:?}, include_str!({})),", literal(&path));
         }
     }
     Ok(())
+}
+
+/// `path` as a Rust string literal, escaped (a Windows path has backslashes).
+fn literal(path: &Path) -> String {
+    format!("{:?}", path.to_str().expect("UTF-8 path"))
 }
 
 fn sorted(dir: &Path) -> io::Result<Vec<PathBuf>> {

@@ -1,5 +1,7 @@
 //! Lays out new text, and leaves out values that are the same as missing ones.
 
+use std::fmt::Write as _;
+
 use toml_edit::{Key, Value as TomlValue};
 
 use super::trivia::{NewSection, leading_space};
@@ -447,19 +449,20 @@ fn table_sections(
             let (entry_shape, entry_layout) = found.unwrap_or((Shape::Bool, Layout::Auto));
             let key = key_text(key);
             let entry_name = format!("{name}.{key}");
-            match new_sections(&entry_name, entry, &entry_shape, entry_layout, form, inside) {
-                Some(sections) => inner.extend(sections),
-                None => {
-                    let (key, entry, entry_shape) = match dotted(entry, &entry_shape) {
-                        Some((inner, entry, shape)) => {
-                            (format!("{key}.{}", key_text(inner)), entry, shape)
-                        }
-                        None => (key, entry, entry_shape),
-                    };
-                    let head = format!("{key} = ");
-                    let text = value_text(entry, &entry_shape, &Spot::after_head(&head, 0));
-                    lines.push((head, text));
-                }
+            if let Some(sections) =
+                new_sections(&entry_name, entry, &entry_shape, entry_layout, form, inside)
+            {
+                inner.extend(sections);
+            } else {
+                let (key, entry, entry_shape) = match dotted(entry, &entry_shape) {
+                    Some((inner, entry, shape)) => {
+                        (format!("{key}.{}", key_text(inner)), entry, shape)
+                    }
+                    None => (key, entry, entry_shape),
+                };
+                let head = format!("{key} = ");
+                let text = value_text(entry, &entry_shape, &Spot::after_head(&head, 0));
+                lines.push((head, text));
             }
         }
     }
@@ -486,6 +489,10 @@ pub(super) fn dotted<'a>(value: &'a Value, shape: &Shape) -> Option<(&'a str, &'
 
 /// The text of a new string, number or date. Anything else is empty. A whole number that's a
 /// [`Shape::Float`] is written without a fraction, as in `48`.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "a whole `f64` below 9e15 is exact as an `i64`"
+)]
 fn scalar_text(value: &Value, shape: &Shape) -> String {
     match value {
         Value::Bool(value) => value.to_string(),
@@ -556,7 +563,9 @@ fn escape(text: &str, line_breaks: bool) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_ascii_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c if c.is_ascii_control() => {
+                let _ = write!(out, "\\u{:04X}", u32::from(c));
+            }
             c => out.push(c),
         }
     }

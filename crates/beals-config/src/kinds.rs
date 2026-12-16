@@ -106,6 +106,10 @@ impl FileType for Sides {
 }
 
 /// Reads a number or a table of them. `keys` are the sides allowed, or `None` for any.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "an integer in a config file is far below 2^52"
+)]
 fn read_sides(
     node: &Node,
     cx: &mut ReadCx,
@@ -135,7 +139,7 @@ fn read_sides(
     let mut ok = true;
     for (key, value) in entries {
         let seg = Seg::Key(key.name.clone());
-        let side = cx.within(seg, |cx| {
+        let got = cx.within(seg, |cx| {
             if keys.is_some_and(|keys| !keys.contains(&key.name.as_str())) {
                 let keys = keys.unwrap_or_default().join("`, `");
                 cx.error(&key.span, format!("not a side: use `{keys}`"));
@@ -143,7 +147,7 @@ fn read_sides(
             }
             number(value, cx)
         });
-        match side {
+        match got {
             Some(size) => sides.push((key.name.clone(), size)),
             None => ok = false,
         }

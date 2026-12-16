@@ -98,10 +98,6 @@ fn check_region_with(path: &Path, start: &str, end: &str, fresh: &str, var: &str
     let (start, end, fresh) = (lf(start), lf(end), lf(fresh));
     let (start, end) = (start.as_str(), end.as_str());
     let old = read_lf(path);
-    #[track_caller]
-    fn missing(path: &Path, what: &str, marker: &str) -> ! {
-        panic!("{}: {what} marker {marker:?} not found", path.display())
-    }
     let Some(from) = old.find(start).map(|i| i + start.len()) else {
         missing(path, "start", start)
     };
@@ -110,6 +106,11 @@ fn check_region_with(path: &Path, start: &str, end: &str, fresh: &str, var: &str
     };
     let wanted = format!("{}{fresh}{}", &old[..from], &old[to..]);
     check_text(path, &old, &wanted, var, update);
+}
+
+#[track_caller]
+fn missing(path: &Path, what: &str, marker: &str) -> ! {
+    panic!("{}: {what} marker {marker:?} not found", path.display())
 }
 
 /// `text` with CRLF turned into LF. Applied to the file and to everything the caller passes in,

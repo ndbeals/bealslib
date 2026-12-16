@@ -42,7 +42,10 @@ fn position_of(text: &str, offset: usize) -> (u32, u32) {
     let before = &text[..offset];
     let line = before.matches('\n').count() + 1;
     let column = before.chars().rev().take_while(|&c| c != '\n').count() + 1;
-    (line as u32, column as u32)
+    (
+        u32::try_from(line).unwrap_or(u32::MAX),
+        u32::try_from(column).unwrap_or(u32::MAX),
+    )
 }
 
 fn position(diagnostic: &Diagnostic) -> (u32, u32) {
@@ -137,7 +140,7 @@ fn a_changed_value_changes_nothing_else() {
         |profile| {
             profile.lighting.solid = "#ff0000".into();
             presses(profile)[0] = Button::Run(r"C:\tv.exe".into());
-            steps(profile).steps_per_turn = 12;
+            steps(profile).per_turn = 12;
             steps(profile).up.actions[0] = media(MediaKey::Stop);
             control(profile, "k2").trim.0 = 96;
         },
@@ -159,7 +162,7 @@ fn defaults_keep_their_lines_but_dont_get_new_ones() {
     // `up`'s only action, `trim` and `steps_per_turn` all go back to their defaults.
     assert_device_change(
         |profile| {
-            steps(profile).steps_per_turn = 20;
+            steps(profile).per_turn = 20;
             steps(profile).up.actions[0] = media(MediaKey::default());
             control(profile, "k2").trim.1 = 100;
             control(profile, "k3");
@@ -530,7 +533,7 @@ fn lists_change_form_only_when_they_have_to() {
 
 // ---- Layout hints ----
 
-const LOOKS: &str = r##"version = 1
+const LOOKS: &str = r#"version = 1
 
 [overlay]
 enabled = true # on
@@ -556,7 +559,7 @@ set = { "bar.fill" = "$muted" }
 # Kept for later.
 [overlay.looks.old]
 extends = "toast"
-"##;
+"#;
 
 fn pill2(file: &mut SettingsFile) -> &mut Look {
     file.overlay.looks.0.get_mut("pill2").unwrap()

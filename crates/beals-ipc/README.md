@@ -13,7 +13,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
   per `\n`-terminated line.
 - **`rpc::RpcDaemon`**: [beals-daemon](../beals-daemon)'s `Daemon` over that client, so
   `connect_or_start` works with no glue.
-- **An API table** (feature `schema`): one declaration that feeds the OpenRPC document and the JSON
+- **An API table** (feature `schema`): one declaration that feeds the `OpenRPC` document and the JSON
   Schema bundle.
 - **Test helpers** (feature `testing`): a fresh endpoint and server per test.
 

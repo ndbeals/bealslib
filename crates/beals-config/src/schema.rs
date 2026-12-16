@@ -16,11 +16,13 @@ use crate::{
 
 /// The JSON Schema of a whole file of type `T`, with its definitions in `$defs`. A `version`
 /// isn't in it: use [`schema_for_file`] for a [`ConfigFile`] that has one.
+#[must_use]
 pub fn schema_for<T: FileType>() -> Schema {
     root(&T::shape())
 }
 
 /// Like [`schema_for`], with the required `version` field first if `T::VERSION` has one.
+#[must_use]
 pub fn schema_for_file<T: ConfigFile>() -> Schema {
     root(&crate::file::file_shape::<T>())
 }
@@ -48,12 +50,14 @@ pub fn schema_in<T: FileType>(generator: &mut SchemaGenerator) -> Schema {
 /// Whether `T` is a [`Shape::Named`], which is a reference already, so an entry of its own in the
 /// definitions would only repeat the one the shape makes.
 #[doc(hidden)]
+#[must_use]
 pub fn is_named<T: FileType>() -> bool {
     matches!(T::shape(), Shape::Named(..))
 }
 
 /// The last name in a path, from the text of a type.
 #[doc(hidden)]
+#[must_use]
 pub fn short_name(ty: &str) -> String {
     ty.rsplit("::").next().unwrap_or(ty).trim().to_owned()
 }
@@ -103,7 +107,7 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
         Shape::Float(range) => {
             schema.insert("type".into(), json!("number"));
             for (key, end) in [("minimum", range.start()), ("maximum", range.end())] {
-                if end.is_finite() && end.abs() != f64::MAX {
+                if end.is_finite() && end.abs() < f64::MAX {
                     schema.insert(key.into(), json!(end));
                 }
             }

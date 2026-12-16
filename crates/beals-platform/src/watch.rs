@@ -45,11 +45,13 @@ impl Watch {
 
 impl Watch {
     /// The backend this watch runs on ("winevent", "poll", ...), for logs.
+    #[must_use]
     pub fn backend(&self) -> &'static str {
         self.backend
     }
 
     /// The kinds of event this watch can't deliver here.
+    #[must_use]
     pub fn missing(&self) -> &[EventKind] {
         &self.missing
     }

@@ -1,5 +1,5 @@
 //! Taskbar flashes from the shell hook, on a hidden window on thread `beals-flash` (PCPanel-rs
-//! `system_win.rs`). The WinEvent hook has no flash event.
+//! `system_win.rs`). The `WinEvent` hook has no flash event.
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
@@ -72,7 +72,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     let handled = FLASH.with(|cell| {
         let mut flash = cell.try_borrow_mut().ok()?;
         let flash = flash.as_mut().filter(|f| f.shell_message == msg)?;
-        if wparam.0 as u32 == HSHELL_FLASH {
+        if u32::try_from(wparam.0) == Ok(HSHELL_FLASH) {
             flash.flashed(HWND(lparam.0 as _));
         }
         Some(LRESULT(0))
@@ -86,7 +86,7 @@ impl Flash {
         let pid_of = || {
             let mut pid = 0;
             // SAFETY: `pid` is a live local; a window closed since leaves it 0.
-            unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+            unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
             pid
         };
         let Some(on) = &mut self.on else { return };
@@ -109,6 +109,10 @@ impl Flash {
 
 /// Calls `on` with the app whose taskbar button flashes, on thread `beals-flash`, until the
 /// `Watch` is dropped. It uses Explorer's shell hook, so it needs Explorer running.
+///
+/// # Errors
+/// `Unsupported` when the hidden window, the shell hook or the thread can't be created, such as
+/// when Explorer isn't running.
 pub fn watch_flash(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
     let failed = |e: io::Error| Unsupported {
         tried: vec![("shellhook", e.to_string())],

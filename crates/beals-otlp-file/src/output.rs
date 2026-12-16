@@ -149,13 +149,13 @@ impl JsonLinesWriter {
     /// opened by the exporter. The writer is dropped even if the flush fails.
     pub(crate) fn shutdown(&self) -> OTelSdkResult {
         let mut state = self.lock()?.take().ok_or(OTelSdkError::AlreadyShutdown)?;
-        state.flush().map_err(|err| self.io_error(err))
+        state.flush().map_err(|err| self.io_error(&err))
     }
 
     fn with_state(&self, f: impl FnOnce(&mut State) -> io::Result<()>) -> OTelSdkResult {
         let mut guard = self.lock()?;
         let state = guard.as_mut().ok_or(OTelSdkError::AlreadyShutdown)?;
-        f(state).map_err(|err| self.io_error(err))
+        f(state).map_err(|err| self.io_error(&err))
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Option<State>>, OTelSdkError> {
@@ -164,7 +164,7 @@ impl JsonLinesWriter {
         })
     }
 
-    fn io_error(&self, err: io::Error) -> OTelSdkError {
+    fn io_error(&self, err: &io::Error) -> OTelSdkError {
         OTelSdkError::InternalFailure(format!("failed to write OTLP JSON to {}: {err}", self.name))
     }
 }
@@ -372,7 +372,7 @@ pub(crate) mod tests {
             let value: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(
                 value["padding"].as_str().unwrap().len(),
-                value["i"].as_u64().unwrap() as usize * 3
+                usize::try_from(value["i"].as_u64().unwrap()).unwrap() * 3
             );
         }
     }

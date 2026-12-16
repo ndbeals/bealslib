@@ -16,10 +16,12 @@ pub use check::{Shape, check};
 /// every OS, so all builds agree).
 pub const LOGOFF_LIMIT: Duration = Duration::from_millis(4500);
 
+#[must_use]
 pub const fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
+#[must_use]
 pub const fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
@@ -29,6 +31,11 @@ pub type StageResult = Result<(), String>;
 
 /// A stage's output: `()` or `Result<(), E: Display>`.
 pub trait IntoStageResult {
+    /// Converts the output into a [`StageResult`].
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` with the error's text when the output is an `Err`; `()` never fails.
     fn into_stage_result(self) -> StageResult;
 }
 
@@ -87,6 +94,7 @@ enum State<'a> {
 
 impl<'a> Plan<'a> {
     #[doc(hidden)]
+    #[must_use]
     pub fn new(shapes: &'static [Shape], futures: Vec<StageFuture<'a>>) -> Self {
         assert_eq!(shapes.len(), futures.len());
         Self { shapes, futures }
@@ -275,9 +283,7 @@ mod tests {
         let report = stop_plan! {
             limit: secs(4);
             bad (ms(100)) => async {
-                if true {
-                    panic!("stage panic")
-                }
+                assert!(!std::hint::black_box(true), "stage panic");
             },
             good (ms(100)) => async {},
             next (ms(100), after [bad]) => async {},
@@ -309,11 +315,10 @@ mod tests {
         const SHUTDOWN_LIMIT: Duration = secs(4);
         struct Store;
         impl Store {
-            async fn save(&self) -> Result<(), std::io::Error> {
-                Ok(())
+            fn save() -> impl Future<Output = Result<(), std::io::Error>> {
+                std::future::ready(Ok(()))
             }
         }
-        let store = Store;
         let server = sleep(ms(50));
         let hid_off = async {};
         let audio_off = async {};
@@ -322,7 +327,7 @@ mod tests {
             ipc   (ms(1500))                         => server,
             hid   (ms(500), after [ipc])             => hid_off,
             audio (ms(300), after [ipc])             => audio_off,
-            store (secs(2), after [ipc, hid, audio]) => store.save(),
+            store (secs(2), after [ipc, hid, audio]) => Store::save(),
         };
         let report = stop.run().await;
         assert_eq!(names(&report), ["ipc", "hid", "audio", "store"]);

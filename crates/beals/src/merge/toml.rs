@@ -7,6 +7,10 @@ use toml_edit::{Decor, DocumentMut, Item, Key, KeyMut, TableLike};
 use super::{Merged, Note, NoteKind};
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's text.
+///
+/// # Errors
+///
+/// Fails if `base`, `current` or `new` is not valid TOML.
 pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
     let parse = |text: &str, what: &str| -> Result<Table> {
         ::toml::from_str(text).with_context(|| format!("{path}: {what} is not valid TOML"))
@@ -81,7 +85,10 @@ impl Merge<'_> {
                     if bv.is_none() {
                         self.insert(cur, inline, tmpl.key(k).expect("key of an entry"), new_item);
                     } else if bv != Some(nv) {
-                        self.note(NoteKind::Deleted, format!("stays deleted (template: {nv})"));
+                        self.note(
+                            NoteKind::Deleted,
+                            &format!("stays deleted (template: {nv})"),
+                        );
                     }
                 }
                 Some(cv) => {
@@ -105,11 +112,11 @@ impl Merge<'_> {
                         }
                         _ if bv.is_none() => self.note(
                             NoteKind::Conflict,
-                            format!("kept {cv} (template adds {nv})"),
+                            &format!("kept {cv} (template adds {nv})"),
                         ),
                         _ => self.note(
                             NoteKind::Conflict,
-                            format!("kept {cv} (template changed it to {nv})"),
+                            &format!("kept {cv} (template changed it to {nv})"),
                         ),
                     }
                 }
@@ -121,7 +128,7 @@ impl Merge<'_> {
                 self.keys.push(k.to_owned());
                 self.note(
                     NoteKind::Removed,
-                    "removed from the template, left in place".into(),
+                    "removed from the template, left in place",
                 );
                 self.keys.pop();
             }
@@ -144,7 +151,7 @@ impl Merge<'_> {
         self.changed = true;
     }
 
-    fn note(&mut self, kind: NoteKind, what: String) {
+    fn note(&mut self, kind: NoteKind, what: &str) {
         let key = self
             .keys
             .iter()
@@ -198,7 +205,7 @@ fn carry(old: &Item, new: &mut Item, lost: &mut String) {
         (Item::Table(o), Item::Table(n)) => carry_table(o, n, lost),
         (Item::ArrayOfTables(o), Item::ArrayOfTables(n)) => {
             let mut news = n.iter_mut();
-            for o in o.iter() {
+            for o in o {
                 match news.next() {
                     Some(n) => carry_table(o, n, lost),
                     None => table_comments(o, lost),
@@ -212,17 +219,14 @@ fn carry(old: &Item, new: &mut Item, lost: &mut String) {
 fn carry_table(o: &toml_edit::Table, n: &mut toml_edit::Table, lost: &mut String) {
     *n.decor_mut() = o.decor().clone();
     n.set_position(o.position());
-    for (k, old) in o.iter() {
+    for (k, old) in o {
         let old_key = o.key(k).expect("key of an entry");
-        match n.get_key_value_mut(k) {
-            Some((mut key, new)) => {
-                *key.leaf_decor_mut() = old_key.leaf_decor().clone();
-                carry(old, new, lost);
-            }
-            None => {
-                decor_comments(old_key.leaf_decor(), lost);
-                comments(old, lost);
-            }
+        if let Some((mut key, new)) = n.get_key_value_mut(k) {
+            *key.leaf_decor_mut() = old_key.leaf_decor().clone();
+            carry(old, new, lost);
+        } else {
+            decor_comments(old_key.leaf_decor(), lost);
+            comments(old, lost);
         }
     }
 }
@@ -238,7 +242,7 @@ fn comments(item: &Item, lost: &mut String) {
 
 fn table_comments(t: &toml_edit::Table, lost: &mut String) {
     decor_comments(t.decor(), lost);
-    for (k, item) in t.iter() {
+    for (k, item) in t {
         decor_comments(t.key(k).expect("key of an entry").leaf_decor(), lost);
         comments(item, lost);
     }
@@ -258,7 +262,7 @@ fn decor_comments(decor: &Decor, lost: &mut String) {
 }
 
 /// Keeps a table's closing comment (the comment lines right under its last line, up to the first
-/// blank line) above the tables the template adds after it: toml_edit holds that comment in the
+/// blank line) above the tables the template adds after it: `toml_edit` holds that comment in the
 /// next header's decor, or as the file's trailing text, so it would end up under the new tables.
 /// At the end of the file the whole trailing text stays above them.
 fn keep_closing_comments(doc: &mut DocumentMut) {
@@ -280,19 +284,16 @@ fn keep_closing_comments(doc: &mut DocumentMut) {
     for (at, &i) in order.iter().enumerate() {
         let new = tables[i].1;
         if new && !prev_new {
-            let moved = match order[at..].iter().find(|&&j| !tables[j].1) {
-                Some(&j) => {
-                    let p = &tables[j].3;
-                    let (block, rest) = p.split_at(attached(p));
-                    if !block.trim().is_empty() {
-                        prefixes[j] = Some(rest.to_owned());
-                    }
-                    block
+            let moved = if let Some(&j) = order[at..].iter().find(|&&j| !tables[j].1) {
+                let p = &tables[j].3;
+                let (block, rest) = p.split_at(attached(p));
+                if !block.trim().is_empty() {
+                    prefixes[j] = Some(rest.to_owned());
                 }
-                None => {
-                    clear_trailing = true;
-                    doc.trailing().as_str().unwrap_or("")
-                }
+                block
+            } else {
+                clear_trailing = true;
+                doc.trailing().as_str().unwrap_or("")
             };
             let moved = moved.trim_end();
             if !moved.is_empty() {
@@ -315,7 +316,7 @@ fn keep_closing_comments(doc: &mut DocumentMut) {
     }
 }
 
-/// Calls `f` on every table that is not dotted, in the order toml_edit's renderer visits them.
+/// Calls `f` on every table that is not dotted, in the order `toml_edit`'s renderer visits them.
 fn each_table(t: &mut toml_edit::Table, f: &mut impl FnMut(&mut toml_edit::Table)) {
     for (_, item) in t.iter_mut() {
         let children: Vec<&mut toml_edit::Table> = match item {

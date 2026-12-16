@@ -457,7 +457,7 @@ mod tests {
         let closed = Arc::new(AtomicBool::new(false));
         let mut module = RpcModule::new(());
         module
-            .register_method("echo", |params, _, _| params.one::<String>())
+            .register_method("echo", |params, (), _| params.one::<String>())
             .unwrap();
         module
             .register_async_method("slow", |_, _, _| async {
@@ -466,7 +466,7 @@ mod tests {
             })
             .unwrap();
         module
-            .register_method("fail", |_, _, _| {
+            .register_method("fail", |_, (), _| {
                 Err::<(), _>(ErrorObjectOwned::owned(-32000, "failed", None::<()>))
             })
             .unwrap();
@@ -483,8 +483,8 @@ mod tests {
                         let mut n = 0u64;
                         loop {
                             tokio::select! {
-                                _ = sink.closed() => break,
-                                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                                () = sink.closed() => break,
+                                () = tokio::time::sleep(Duration::from_millis(20)) => {
                                     n += 1;
                                     let msg = jsonrpsee::core::to_json_raw_value(&n)?;
                                     if sink.send(msg).await.is_err() {
@@ -780,7 +780,7 @@ mod tests {
         let (closed_tx, mut closed_rx) = mpsc::unbounded_channel();
         let mut module = RpcModule::new(());
         module
-            .register_method("peer", move |_, _, ext| {
+            .register_method("peer", move |_, (), ext| {
                 let peer = ext.get::<Peer>().expect("serve puts a Peer in").clone();
                 let closed_tx = closed_tx.clone();
                 tokio::spawn(async move {
@@ -860,7 +860,8 @@ mod tests {
             struct Fields(String);
             impl tracing::field::Visit for Fields {
                 fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
-                    self.0 += &format!("{}={value:?}", field.name());
+                    use std::fmt::Write as _;
+                    let _ = write!(self.0, "{}={value:?}", field.name());
                 }
             }
             let mut fields = Fields(String::new());
@@ -935,7 +936,11 @@ mod tests {
             .iter()
             .filter(|s| matches!(s, Seen::Span { .. }))
             .count();
-        assert_eq!(log.0.lock().unwrap().0 as usize, spans, "spans are real");
+        assert_eq!(
+            log.0.lock().unwrap().0,
+            u64::try_from(spans).unwrap(),
+            "spans are real"
+        );
         ((response, seen), log)
     }
 

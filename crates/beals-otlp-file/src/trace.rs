@@ -6,12 +6,12 @@ use std::time::Duration;
 use opentelemetry_proto::tonic::trace::v1::TracesData;
 use opentelemetry_proto::transform::common::tonic::ResourceAttributesWithSchema;
 use opentelemetry_proto::transform::trace::tonic::group_spans_by_resource_and_scope;
+use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::SpanData;
-use opentelemetry_sdk::Resource;
 
-use crate::output::{JsonLinesWriter, OutputStream};
 use crate::ExporterBuildError;
+use crate::output::{JsonLinesWriter, OutputStream};
 
 /// Builder for [`SpanExporter`].
 #[derive(Debug, Default)]
@@ -21,6 +21,7 @@ pub struct SpanExporterBuilder {
 
 impl SpanExporterBuilder {
     /// Write spans to the standard output of the process. This is the default.
+    #[must_use]
     pub fn with_stdout(mut self) -> Self {
         self.output_stream = OutputStream::Stdout;
         self
@@ -30,6 +31,7 @@ impl SpanExporterBuilder {
     ///
     /// The file is opened by [`build`](Self::build). The preferred extension is `.jsonl`. Unless
     /// it is a pipe or a device, the file is synced to disk by `force_flush` and `shutdown`.
+    #[must_use]
     pub fn with_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.output_stream = OutputStream::File(path.into());
         self
@@ -39,6 +41,7 @@ impl SpanExporterBuilder {
     ///
     /// Every batch is written as one line, followed by a `flush`. The writer is dropped when the
     /// exporter is shut down.
+    #[must_use]
     pub fn with_writer(mut self, writer: impl Write + Send + 'static) -> Self {
         self.output_stream = OutputStream::Writer(Box::new(writer));
         self
@@ -66,6 +69,7 @@ pub struct SpanExporter {
 
 impl SpanExporter {
     /// Create a builder to configure a [`SpanExporter`].
+    #[must_use]
     pub fn builder() -> SpanExporterBuilder {
         SpanExporterBuilder::default()
     }
@@ -94,12 +98,12 @@ impl fmt::Debug for SpanExporter {
 }
 
 impl opentelemetry_sdk::trace::SpanExporter for SpanExporter {
-    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+    fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> {
         if batch.is_empty() {
-            return self.output.ensure_open();
+            return std::future::ready(self.output.ensure_open());
         }
         let resource_spans = group_spans_by_resource_and_scope(batch, &self.resource);
-        self.output.write(&TracesData { resource_spans })
+        std::future::ready(self.output.write(&TracesData { resource_spans }))
     }
 
     fn shutdown_with_timeout(&self, _timeout: Duration) -> OTelSdkResult {
@@ -118,7 +122,7 @@ impl opentelemetry_sdk::trace::SpanExporter for SpanExporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::tests::{read_lines, SharedBuffer};
+    use crate::output::tests::{SharedBuffer, read_lines};
     use futures_executor::block_on;
     use opentelemetry::trace::{
         SpanContext, SpanId, SpanKind, Status, TraceContextExt as _, TraceFlags, TraceId,
@@ -128,7 +132,7 @@ mod tests {
     use opentelemetry_proto::tonic::common::v1::any_value;
     use opentelemetry_sdk::error::OTelSdkError;
     use opentelemetry_sdk::trace::{SdkTracerProvider, SpanEvents, SpanExporter as _, SpanLinks};
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::borrow::Cow;
     use std::time::{Duration, SystemTime};
 
@@ -313,7 +317,7 @@ mod tests {
         );
         assert_eq!(child.parent_span_id, parent.span_id);
         assert_eq!(child.trace_id, parent.trace_id);
-        assert!(parent.parent_span_id.is_empty());
+        assert_eq!(parent.parent_span_id, [] as [u8; 0]);
     }
 
     #[test]

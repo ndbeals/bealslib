@@ -126,7 +126,7 @@ fn reads_a_minimal_profile_with_defaults() {
     assert_eq!(profile.name, "Work");
     assert_eq!(profile.parent, None);
     assert!(profile.auto_switch);
-    assert!(profile.apps.is_empty());
+    assert_eq!(profile.apps, [] as [std::string::String; 0]);
     assert!(profile.mice.is_empty());
 }
 

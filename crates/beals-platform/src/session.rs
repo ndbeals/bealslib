@@ -21,6 +21,9 @@ pub enum SessionEvent {
 /// Calls `on` with each session event, on the watch's own thread, until the `Watch` is dropped.
 /// The end of the session is never blocked. `missing()` names `Display` when Windows refuses
 /// display events.
+///
+/// # Errors
+/// `Unsupported` off Windows, or when the watch's window or thread can't be created.
 pub fn watch_session(on: impl FnMut(SessionEvent) + Send + 'static) -> Result<Watch, Unsupported> {
     platform::watch_session(on)
 }

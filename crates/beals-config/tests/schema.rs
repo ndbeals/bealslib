@@ -82,12 +82,11 @@ impl FileType for Plain {
     }
 
     fn from_node(node: &beals_config::Node, cx: &mut beals_config::ReadCx) -> Option<Self> {
-        match node.kind {
-            beals_config::NodeKind::Bool(value) => Some(Plain(value)),
-            _ => {
-                cx.wrong_type(node, "true or false");
-                None
-            }
+        if let beals_config::NodeKind::Bool(value) = node.kind {
+            Some(Plain(value))
+        } else {
+            cx.wrong_type(node, "true or false");
+            None
         }
     }
 }

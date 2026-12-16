@@ -82,6 +82,7 @@ pub struct Telemetry {
 
 impl Telemetry {
     /// Records nothing.
+    #[must_use]
     pub fn off(
         log_dir: PathBuf,
         target_prefix: &'static str,
@@ -106,6 +107,7 @@ impl Telemetry {
         }
     }
 
+    #[must_use]
     pub fn is_on(&self) -> bool {
         self.providers.is_some()
     }
@@ -129,6 +131,7 @@ impl Telemetry {
     /// For that to hold whatever the readable log's filter says, the binary's `EnvFilter` must
     /// filter its readable layer (`.with_filter`), not the registry, and that layer also takes
     /// [`not_metrics`].
+    #[must_use]
     pub fn layer<S>(&self) -> impl Layer<S> + use<S>
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
@@ -150,6 +153,7 @@ impl Telemetry {
 }
 
 /// False for the events that only feed metrics, which a readable log leaves out.
+#[must_use]
 pub fn not_metrics(meta: &Metadata<'_>) -> bool {
     meta.target() != METRICS
 }
@@ -184,6 +188,10 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 /// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
 /// when it is off, the spool's unsent files are deleted. A spool that can't be opened is warned
 /// about, and the process goes on with local files only.
+///
+/// # Errors
+///
+/// Fails if the log folder can't be created, or an exporter can't be started.
 pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
     start_with(options, |name| std::env::var(name).ok())
 }
@@ -191,6 +199,10 @@ pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
 /// Held for the whole of `start_with`, so two threads' first calls can't both start a pipeline.
 static STARTING: Mutex<()> = Mutex::new(());
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear setup sequence; splitting would only pass the same locals around"
+)]
 pub(crate) fn start_with(
     options: Options,
     env: impl Fn(&str) -> Option<String>,
@@ -222,13 +234,13 @@ pub(crate) fn start_with(
         std::fs::create_dir_all(&options.log_dir)?;
     }
     #[cfg(feature = "delivery")]
-    let sending = match options.delivery.as_ref().filter(|d| is_https(&d.endpoint)) {
-        Some(delivery) => Sending::open(delivery, &options.data_dir),
-        None => {
+    let sending =
+        if let Some(delivery) = options.delivery.as_ref().filter(|d| is_https(&d.endpoint)) {
+            Sending::open(delivery, &options.data_dir)
+        } else {
             purge_spool(&options);
             None
-        }
-    };
+        };
     let service = options.service;
     #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
     let mut attributes = options.attributes.clone();
@@ -332,6 +344,7 @@ fn purge_spool(options: &Options) {
 }
 
 /// The meter for observable instruments. Does nothing before [`start`].
+#[must_use]
 pub fn meter() -> opentelemetry::metrics::Meter {
     opentelemetry::global::meter(SCOPE)
 }
@@ -358,7 +371,7 @@ fn resource(service: &'static str, version: &'static str, attributes: &[KeyValue
         "release"
     };
     // Empty: `builder` also reads `OTEL_RESOURCE_ATTRIBUTES`, which could add a host name.
-    Resource::builder_empty()
+    let builder = Resource::builder_empty()
         .with_service_name(service)
         .with_attributes([
             KeyValue::new("service.version", version),
@@ -369,26 +382,22 @@ fn resource(service: &'static str, version: &'static str, attributes: &[KeyValue
             ),
             KeyValue::new("build.profile", profile),
         ])
-        .with_attributes(attributes.iter().cloned())
-        .with_attributes(os_build())
-        .build()
+        .with_attributes(attributes.iter().cloned());
+    #[cfg(windows)]
+    let builder = builder.with_attributes([os_build()]);
+    builder.build()
 }
 
-/// The Windows build number as `os.build` (0 when unreadable). Other systems have none.
+/// The Windows build number as `os.build` (0 when unreadable). Only Windows has one.
 #[cfg(windows)]
-fn os_build() -> Option<KeyValue> {
+fn os_build() -> KeyValue {
     let build = windows_registry::LOCAL_MACHINE
         .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
         .and_then(|key| key.get_string("CurrentBuildNumber"))
         .ok()
         .and_then(|build| build.parse::<i64>().ok())
         .unwrap_or(0);
-    Some(KeyValue::new("os.build", build))
-}
-
-#[cfg(not(windows))]
-fn os_build() -> Option<KeyValue> {
-    None
+    KeyValue::new("os.build", build)
 }
 
 /// Every span is kept, whatever `OTEL_TRACES_SAMPLER` or a caller's trace flags say.
@@ -478,25 +487,31 @@ mod recorded {
     }
 
     impl Recorded {
+        #[must_use]
         pub fn spans(&self) -> Vec<SpanData> {
             let _ = self.providers.tracer.force_flush();
             self.spans.get_finished_spans().unwrap_or_default()
         }
 
+        #[must_use]
         pub fn logs(&self) -> Vec<LogDataWithResource> {
             let _ = self.providers.logger.force_flush();
             self.logs.get_emitted_logs().unwrap_or_default()
         }
 
         /// The names of the metrics recorded so far.
+        #[must_use]
         pub fn metric_names(&self) -> Vec<String> {
             let collections = self.metrics();
-            let scopes = collections.iter().flat_map(|c| c.scope_metrics());
-            let metrics = scopes.flat_map(|s| s.metrics());
+            let scopes = collections
+                .iter()
+                .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics);
+            let metrics = scopes.flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics);
             metrics.map(|m| m.name().to_owned()).collect()
         }
 
         /// The latest collection.
+        #[must_use]
         pub fn metrics(&self) -> Vec<ResourceMetrics> {
             // Cumulative, so only the newest collection counts.
             self.metrics.reset();
@@ -580,8 +595,8 @@ mod tests {
     fn metric<'a>(metrics: &'a [ResourceMetrics], name: &str) -> &'a Metric {
         metrics
             .iter()
-            .flat_map(|r| r.scope_metrics())
-            .flat_map(|s| s.metrics())
+            .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
+            .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
             .find(|m| m.name() == name)
             .unwrap_or_else(|| panic!("no metric {name}"))
     }
@@ -597,7 +612,11 @@ mod tests {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.ends_with(".jsonl"))
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+            })
             .collect();
         names.sort();
         names
@@ -989,7 +1008,7 @@ mod tests {
                 .collect();
             assert_eq!(traces.len(), 1);
             assert!(traces[0].path.to_string_lossy().ends_with(".traces.json"));
-            assert_eq!(spool.read(&traces[0]).unwrap(), line.as_bytes());
+            assert_eq!(Spool::read(&traces[0]).unwrap(), line.as_bytes());
         }
 
         #[test]

@@ -27,7 +27,7 @@ pub fn attach_parent_console() {
             // SAFETY: `handle` is our own standard handle, valid for the duration of the call,
             // and `mode` is a live local the call writes one value to. It fails for anything
             // that isn't a console.
-            unsafe { GetConsoleMode(handle, &mut mode) }.is_ok()
+            unsafe { GetConsoleMode(handle, &raw mut mode) }.is_ok()
         }
     };
     if !wants_console {

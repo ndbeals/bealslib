@@ -71,7 +71,7 @@ fn note(key: &str, kind: NoteKind) -> MergeNote {
 fn a_new_key_in_the_template_is_added_with_its_comment() {
     let (text, notes) = m("a = 1", "a = 1", "a = 1\nb = 2");
     assert!(text.contains("b = 2"), "{text}");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 
     // The CLI's `brings_comments_and_nested_tables`.
     let (text, notes) = m(
@@ -85,7 +85,7 @@ fn a_new_key_in_the_template_is_added_with_its_comment() {
         "{text}"
     );
     value(&text);
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 
     // So do `[[…]]` blocks, and a list that isn't of tables stays a line.
     let (text, _) = m(
@@ -116,7 +116,7 @@ fn a_new_key_in_the_template_is_added_with_its_comment() {
             .unwrap_or_else(|| panic!("{line:?} missing or out of order in:\n{text}"));
         rest = &rest[at + line.len()..];
     }
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 }
 
 const RUN: &str = "[tasks.run]\nrun = \"x\"\n";
@@ -154,7 +154,7 @@ fn a_value_only_the_template_changed_is_updated() {
     // The CLI's `updates_untouched`.
     let (text, notes) = m("a = 1", "a = 1", "a = 2");
     assert_eq!(text.trim_end(), "a = 2");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 
     // The `[[bin]]` half of the CLI's `replacing_tables_keeps_comments`.
     let (text, _) = m(
@@ -191,10 +191,10 @@ fn a_value_both_changed_keeps_the_projects_and_is_reported() {
     // The CLI's `same_change_is_quiet` and `keeps_user_edit`.
     let (text, notes) = m("a = 1", "a = 2", "a = 2");
     assert_eq!(text, "a = 2");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
     let (text, notes) = m("a = 1", "a = 3", "a = 1");
     assert_eq!(text, "a = 3");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn a_key_the_project_deleted_stays_deleted_and_is_reported_if_the_template_chang
 
     let (text, notes) = m("a = 1\nb = 2\n", "b = 2\n", "a = 1\nb = 2\n");
     assert_eq!(text, "b = 2\n");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn by_default_the_drafts_deletions_happen() {
         &MergeRules::default(),
     );
     assert_eq!(merged.value, value("a = 1\n"));
-    assert!(merged.notes.is_empty());
+    assert_eq!(merged.notes, [] as [beals_config::MergeNote; 0]);
 }
 
 // ---- Dates ----
@@ -274,7 +274,7 @@ fn a_file_with_dates_keeps_their_text() {
     let new = DATES.replace("a = 1", "a = 2");
     let (text, notes) = m(DATES, DATES, &new);
     assert_eq!(text, new);
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn a_date_the_template_changed_is_updated() {
         "d = 1980-01-01  # day
 "
     );
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 
     // Dates are compared by value, not by how they're spelled.
     let current = "d = 1979-05-27 07:32:00Z
@@ -305,7 +305,7 @@ fn a_date_the_template_changed_is_updated() {
 ",
     );
     assert_eq!(text, current);
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn dates_in_a_list_the_template_changed_are_kept() {
     let base = "l = [1979-05-27 07:32:00Z, 1]\n";
     let (text, notes) = m(base, base, "l = [1979-05-27 07:32:00Z, 2]\n");
     assert_eq!(text, "l = [1979-05-27 07:32:00Z, 2]\n");
-    assert!(notes.is_empty());
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
 
     // A whole list replaced by the template, as a list both changed is one value.
     let merged = merge(

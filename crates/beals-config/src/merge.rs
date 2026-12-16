@@ -99,6 +99,7 @@ pub fn rebase<T: FileType>(base: &T, draft: &T, current: &T) -> Option<(T, Vec<M
 
 /// Merges what changed from `base` to `draft` into `current`, as the module docs and `rules`
 /// say. Nothing checks the result against `shape`.
+#[must_use]
 pub fn merge(
     base: &Value,
     draft: &Value,
@@ -111,10 +112,10 @@ pub fn merge(
         path: KeyPath::default(),
         notes: Vec::new(),
     };
-    let merged = merger.slot(shape, Some(base), Some(draft), Some(current));
+    let result = merger.slot(shape, Some(base), Some(draft), Some(current));
     Merged {
         // Each side has the whole value, so the result does too.
-        value: merged.unwrap_or_else(|| current.clone()),
+        value: result.unwrap_or_else(|| current.clone()),
         notes: merger.notes,
     }
 }

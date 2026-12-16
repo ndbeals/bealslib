@@ -8,12 +8,12 @@ use opentelemetry::otel_warn;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::metrics::v1::MetricsData;
 use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
-use opentelemetry_sdk::metrics::Temporality;
 
-use crate::output::{JsonLinesWriter, OutputStream};
 use crate::ExporterBuildError;
+use crate::output::{JsonLinesWriter, OutputStream};
 
 const OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: &str =
     "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE";
@@ -27,6 +27,7 @@ pub struct MetricExporterBuilder {
 
 impl MetricExporterBuilder {
     /// Write metrics to the standard output of the process. This is the default.
+    #[must_use]
     pub fn with_stdout(mut self) -> Self {
         self.output_stream = OutputStream::Stdout;
         self
@@ -36,6 +37,7 @@ impl MetricExporterBuilder {
     ///
     /// The file is opened by [`build`](Self::build). The preferred extension is `.jsonl`. Unless
     /// it is a pipe or a device, the file is synced to disk by `force_flush` and `shutdown`.
+    #[must_use]
     pub fn with_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.output_stream = OutputStream::File(path.into());
         self
@@ -45,6 +47,7 @@ impl MetricExporterBuilder {
     ///
     /// Every export is written as one line, followed by a `flush`. The writer is dropped when the
     /// exporter is shut down.
+    #[must_use]
     pub fn with_writer(mut self, writer: impl Write + Send + 'static) -> Self {
         self.output_stream = OutputStream::Writer(Box::new(writer));
         self
@@ -54,6 +57,7 @@ impl MetricExporterBuilder {
     ///
     /// This takes precedence over the `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`
     /// environment variable. The default is [`Temporality::Cumulative`].
+    #[must_use]
     pub fn with_temporality(mut self, temporality: Temporality) -> Self {
         self.temporality = Some(temporality);
         self
@@ -116,6 +120,7 @@ pub struct MetricExporter {
 
 impl MetricExporter {
     /// Create a builder to configure a [`MetricExporter`].
+    #[must_use]
     pub fn builder() -> MetricExporterBuilder {
         MetricExporterBuilder::default()
     }
@@ -144,12 +149,12 @@ impl fmt::Debug for MetricExporter {
 }
 
 impl PushMetricExporter for MetricExporter {
-    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+    fn export(&self, metrics: &ResourceMetrics) -> impl Future<Output = OTelSdkResult> {
         if metrics.scope_metrics().next().is_none() {
-            return self.output.ensure_open();
+            return std::future::ready(self.output.ensure_open());
         }
         let ExportMetricsServiceRequest { resource_metrics } = metrics.into();
-        self.output.write(&MetricsData { resource_metrics })
+        std::future::ready(self.output.write(&MetricsData { resource_metrics }))
     }
 
     fn force_flush(&self) -> OTelSdkResult {
@@ -168,15 +173,15 @@ impl PushMetricExporter for MetricExporter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::tests::{read_lines, SharedBuffer};
+    use crate::output::tests::{SharedBuffer, read_lines};
     use futures_executor::block_on;
-    use opentelemetry::metrics::MeterProvider as _;
     use opentelemetry::KeyValue;
+    use opentelemetry::metrics::MeterProvider as _;
     use opentelemetry_proto::tonic::metrics::v1::{metric, number_data_point};
+    use opentelemetry_sdk::Resource;
     use opentelemetry_sdk::error::OTelSdkError;
     use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
-    use opentelemetry_sdk::Resource;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     fn resolve_with_env(value: Option<&str>, configured: Option<Temporality>) -> Temporality {
         temp_env::with_var(
@@ -238,7 +243,7 @@ mod tests {
     /// and `shutdown`, whatever `OTEL_METRIC_EXPORT_INTERVAL` is set to.
     fn manual_reader(exporter: MetricExporter) -> PeriodicReader<MetricExporter> {
         PeriodicReader::builder(exporter)
-            .with_interval(Duration::from_secs(60 * 60))
+            .with_interval(Duration::from_hours(1))
             .build()
     }
 
@@ -315,11 +320,13 @@ mod tests {
         let order_value = &metric(&line, "order.value")["histogram"]["dataPoints"][0];
         assert_eq!(order_value["count"], "1");
         assert_eq!(order_value["sum"], 12.5);
-        assert!(order_value["bucketCounts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(Value::is_string));
+        assert!(
+            order_value["bucketCounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(Value::is_string)
+        );
     }
 
     #[test]

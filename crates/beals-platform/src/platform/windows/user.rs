@@ -13,7 +13,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::PWSTR;
 
-use super::io_error;
+use super::{io_error, size_u32};
 
 /// An owned kernel handle, closed on drop.
 pub(super) struct OwnedHandle(pub(super) HANDLE);
@@ -41,7 +41,8 @@ fn current_user_sid() -> io::Result<String> {
     let mut token = HANDLE::default();
     // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `token` is a live
     // local the call writes one handle to, which `OwnedHandle` then owns.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(io_error)?;
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
+        .map_err(io_error)?;
     let token = OwnedHandle(token);
 
     // TOKEN_USER is followed by the SID it points into, so ask for the size first. u64 storage
@@ -49,7 +50,7 @@ fn current_user_sid() -> io::Result<String> {
     let mut len = 0u32;
     // SAFETY: a null buffer of length 0 is the documented way to query the required size; `len`
     // is a live local. The call "fails" with ERROR_INSUFFICIENT_BUFFER, which is expected.
-    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut len) };
+    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &raw mut len) };
     if (len as usize) < size_of::<TOKEN_USER>() {
         return Err(io::Error::last_os_error());
     }
@@ -62,7 +63,7 @@ fn current_user_sid() -> io::Result<String> {
             TokenUser,
             Some(buf.as_mut_ptr().cast()),
             len,
-            &mut len,
+            &raw mut len,
         )
     }
     .map_err(io_error)?;
@@ -73,7 +74,7 @@ fn current_user_sid() -> io::Result<String> {
     let mut text = PWSTR::null();
     // SAFETY: `user.User.Sid` points to a valid SID inside `buf`; `text` is a live local the
     // call writes a LocalAlloc'd string pointer to, freed below.
-    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) }.map_err(io_error)?;
+    unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) }.map_err(io_error)?;
     // SAFETY: on success `text` is a valid NUL-terminated wide string.
     let sid = unsafe { text.to_string() };
     // SAFETY: `text` was allocated by ConvertSidToStringSidW with LocalAlloc and is not used
@@ -86,7 +87,8 @@ fn current_user_sid() -> io::Result<String> {
 pub(crate) fn is_elevated() -> io::Result<bool> {
     let mut token = HANDLE::default();
     // SAFETY: as in current_user_sid: the pseudo-handle needs no closing, `token` is a live local.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(io_error)?;
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) }
+        .map_err(io_error)?;
     let token = OwnedHandle(token);
     let mut elevation = TOKEN_ELEVATION::default();
     let mut len = 0u32;
@@ -95,9 +97,9 @@ pub(crate) fn is_elevated() -> io::Result<bool> {
         GetTokenInformation(
             token.0,
             TokenElevation,
-            Some((&mut elevation as *mut TOKEN_ELEVATION).cast()),
-            size_of::<TOKEN_ELEVATION>() as u32,
-            &mut len,
+            Some((&raw mut elevation).cast()),
+            size_u32::<TOKEN_ELEVATION>(),
+            &raw mut len,
         )
     }
     .map_err(io_error)?;

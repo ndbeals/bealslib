@@ -15,6 +15,7 @@ fn run(parent: Parent) -> ExitCode {
     if std::env::var_os(CHILD).is_some() {
         assert_eq!(parent.traceparent(), Some(VALUE));
         assert_eq!(std::env::var_os(TRACEPARENT), None);
+        drop(parent); // `main!` passes it by value
         return ExitCode::SUCCESS;
     }
     // What nextest and `cargo test` ask of a harness: list the tests, or run them.

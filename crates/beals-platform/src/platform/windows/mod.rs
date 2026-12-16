@@ -45,22 +45,32 @@ pub(crate) use session::watch_session;
 pub(crate) use user::{is_elevated, user_id};
 
 /// The raw window handle of `id`, for the app's own `windows` crate version's `HWND`.
+#[must_use]
 pub fn hwnd(id: WindowId) -> isize {
-    id.0 as isize
+    // Sign-extended by `window_id`, so it narrows back exactly; anything else isn't a handle here
+    // and reads as the null window.
+    isize::try_from(id.0.cast_signed()).unwrap_or(0)
 }
 
 /// The `WindowId` of the raw window handle `raw`.
+#[must_use]
 pub fn window_id(raw: isize) -> WindowId {
-    WindowId(raw as u64)
+    // `isize` is at most 64 bits wide, so the conversion always succeeds.
+    WindowId(i64::try_from(raw).unwrap_or_default().cast_unsigned())
+}
+
+/// The size of `T` for the `u32` size fields of Win32 structs and calls.
+pub(crate) fn size_u32<T>() -> u32 {
+    u32::try_from(size_of::<T>()).expect("a Win32 struct is under 4 GiB")
 }
 
 /// Turns what the `windows` crate reports into an `io::Error` with the Win32 code, so callers
 /// can tell a sharing violation or an existing name from other failures. (The crate's own
 /// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
 pub(crate) fn io_error(e: ::windows::core::Error) -> io::Error {
-    let code = e.code().0 as u32;
+    let code = e.code().0.cast_unsigned();
     if code >> 16 == 0x8007 {
-        io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+        io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())
     } else {
         io::Error::other(e)
     }

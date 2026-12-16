@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 
 use super::process::{Process, app_of_pid};
-use super::window_id;
+use super::{size_u32, window_id};
 use crate::{App, Unsupported, Window, WindowId};
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
@@ -34,7 +34,7 @@ pub struct Facts {
     pub style: u32,
     pub ex_style: u32,
     pub visible: bool,
-    /// DWMWA_CLOAKED's value: 0, or DWM_CLOAKED_APP (1) / SHELL (2) / INHERITED (4) bits.
+    /// `DWMWA_CLOAKED`'s value: 0, or `DWM_CLOAKED_APP` (1) / SHELL (2) / INHERITED (4) bits.
     pub cloaked: u32,
     pub owner_class: Option<String>,
     pub minimized: bool,
@@ -43,8 +43,9 @@ pub struct Facts {
     pub own_process: bool,
 }
 
-/// The listing rule: visible, (WS_EX_APPWINDOW, or not owned and not WS_EX_TOOLWINDOW), not this
+/// The listing rule: visible, (`WS_EX_APPWINDOW`, or not owned and not `WS_EX_TOOLWINDOW`), not this
 /// process, and not cloaked, except cloaked only by the shell (2) for another desktop.
+#[must_use]
 pub fn listed(facts: &Facts) -> bool {
     let shown = facts.cloaked == 0
         || (facts.cloaked == CLOAKED_SHELL && facts.desktop_current == Some(false));
@@ -55,6 +56,7 @@ pub fn listed(facts: &Facts) -> bool {
 
 /// What the listing rule looks at for `window`. A closed window reads as invisible, with no owner.
 /// The desktop is read only with COM on the calling thread.
+#[must_use]
 pub fn facts(window: WindowId) -> Facts {
     facts_on(window, &Desktops::new())
 }
@@ -66,8 +68,8 @@ fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
     // SAFETY: plain queries. A closed window reads as invisible, with no owner.
     let (style, ex_style, visible, minimized, owner) = unsafe {
         (
-            GetWindowLongW(hwnd, GWL_STYLE) as u32,
-            GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+            GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned(),
+            GetWindowLongW(hwnd, GWL_EXSTYLE).cast_unsigned(),
             IsWindowVisible(hwnd).as_bool(),
             IsIconic(hwnd).as_bool(),
             GetWindow(hwnd, GW_OWNER)
@@ -147,14 +149,14 @@ fn read_app(window: WindowId) -> Option<(App, Option<SystemTime>)> {
 }
 
 fn raw(window: WindowId) -> HWND {
-    HWND(window.0 as usize as *mut c_void)
+    HWND(super::hwnd(window) as *mut c_void)
 }
 
 /// `None` once the window has closed.
 fn pid_of(window: WindowId) -> Option<u32> {
     let mut pid = 0;
     // SAFETY: `pid` is a live local; a closed window leaves it 0.
-    unsafe { GetWindowThreadProcessId(raw(window), Some(&mut pid)) };
+    unsafe { GetWindowThreadProcessId(raw(window), Some(&raw mut pid)) };
     (pid != 0).then_some(pid)
 }
 
@@ -162,7 +164,7 @@ fn pid_of(window: WindowId) -> Option<u32> {
 fn com_ready() -> bool {
     let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
     // SAFETY: both pointers are live locals the call writes to.
-    unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.is_ok()
+    unsafe { CoGetApartmentType(&raw mut kind, &raw mut qualifier) }.is_ok()
 }
 
 /// Every top-level window, in z-order.
@@ -185,10 +187,10 @@ fn class(window: HWND) -> String {
     let mut buffer = [0; 256];
     // SAFETY: the buffer is live; a closed window gives 0.
     let len = unsafe { GetClassNameW(window, &mut buffer) };
-    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+    String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
 }
 
-/// DWMWA_CLOAKED's value: 0 if the window isn't cloaked, or if it can't be read.
+/// `DWMWA_CLOAKED`'s value: 0 if the window isn't cloaked, or if it can't be read.
 fn cloaked(window: HWND) -> u32 {
     let mut cloaked = 0u32;
     // SAFETY: the buffer has the right size for this attribute.
@@ -197,7 +199,7 @@ fn cloaked(window: HWND) -> u32 {
             window,
             DWMWA_CLOAKED,
             (&raw mut cloaked).cast(),
-            size_of::<u32>() as u32,
+            size_u32::<u32>(),
         )
     };
     if result.is_ok() { cloaked } else { 0 }
@@ -209,7 +211,7 @@ fn title(window: WindowId) -> String {
     // SAFETY: the buffer is live. For other apps' windows this reads a saved copy of the title, so
     // it doesn't wait for a hung app.
     let len = unsafe { GetWindowTextW(raw(window), &mut buffer) };
-    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+    String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
 }
 
 /// The window's AUMID, if it has one.

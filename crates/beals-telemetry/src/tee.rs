@@ -183,7 +183,7 @@ mod tests {
                 .pending()
                 .unwrap()
                 .iter()
-                .map(|e| spool.read(e).unwrap())
+                .map(|e| Spool::read(e).unwrap())
                 .collect()
         }
 
@@ -216,7 +216,7 @@ mod tests {
             let mut tee = Tee::new(Some(file), Some(sink(&spool)));
             tee.write_all(b"{\"a\":1}\n").unwrap();
             assert_eq!(read(dir.path()), "{\"a\":1}\n");
-            assert!(bodies(&spool).is_empty());
+            assert_eq!(bodies(&spool), [] as [std::vec::Vec<u8>; 0]);
             assert_eq!(spool.refused(), 1);
         }
 

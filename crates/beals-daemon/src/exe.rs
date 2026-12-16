@@ -75,6 +75,11 @@ fn find_exe_from(
 /// Resolves the daemon executable: `explicit`, then the environment variable, then next to the
 /// current executable, then the bare name on `PATH`. When elevated, the variable and `PATH`
 /// are skipped: a user can write both, and the daemon would run as admin.
+///
+/// # Errors
+///
+/// Fails with `ExeError::NotFound` (listing the paths tried) when no executable is found, or
+/// with `ExeError::IgnoredWhileElevated` when only the ignored variable named one.
 pub fn daemon_exe(spec: &ExeSpec, explicit: Option<&Path>) -> Result<PathBuf, ExeError> {
     let exe = std::env::current_exe().ok();
     daemon_exe_from(

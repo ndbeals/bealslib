@@ -45,8 +45,8 @@ impl Proof {
 
     /// Full path of the process's executable.
     pub(crate) fn image(&self) -> io::Result<PathBuf> {
-        let mut buf = vec![0u16; 32 * 1024];
-        let mut len = buf.len() as u32;
+        let mut len = 32 * 1024u32;
+        let mut buf = vec![0u16; len as usize];
         // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; `buf` is a live
         // writable buffer of `len` u16s, and the call writes the used length back to `len`.
         unsafe {
@@ -54,7 +54,7 @@ impl Proof {
                 self.0,
                 PROCESS_NAME_WIN32,
                 PWSTR(buf.as_mut_ptr()),
-                &mut len,
+                &raw mut len,
             )
         }?;
         buf.truncate(len as usize);
@@ -63,13 +63,13 @@ impl Proof {
 
     /// When the process was created.
     pub(crate) fn started(&self) -> io::Result<SystemTime> {
+        // FILETIME counts 100 ns intervals since 1601-01-01 (UTC).
+        const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
         let mut times = [FILETIME::default(); 4];
         let [created, exited, kernel, user] = &mut times;
         // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; the four pointers
         // are distinct live locals the call writes one FILETIME each to.
         unsafe { GetProcessTimes(self.0, created, exited, kernel, user) }?;
-        // FILETIME counts 100 ns intervals since 1601-01-01 (UTC).
-        const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
         let ft = times[0];
         let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
         Ok(SystemTime::UNIX_EPOCH

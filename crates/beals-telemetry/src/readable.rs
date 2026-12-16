@@ -92,6 +92,10 @@ pub(crate) static GUARDS: Mutex<Vec<WorkerGuard>> = Mutex::new(Vec::new());
 /// missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
 /// the rest goes on, and the loss is a warning on stderr. Returns how to change the level later,
 /// but only when `level` and `RUST_LOG` were both absent.
+///
+/// # Errors
+///
+/// Fails if the filter directives in `readable` don't parse, or a global subscriber is already set.
 pub fn init_logging(
     telemetry: &Telemetry,
     readable: Readable,
@@ -144,13 +148,13 @@ fn rust_log_is_set() -> bool {
 }
 
 /// Makes the level filters, and the reload handles when the level may change later.
-struct Levels<'a> {
-    readable: &'a Readable,
+struct Levels {
+    readable: Readable,
     reloadable: bool,
     resets: Vec<SetLevel>,
 }
 
-impl Levels<'_> {
+impl Levels {
     fn filter<S>(&mut self) -> Result<Level<S>, ParseError>
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
@@ -177,7 +181,7 @@ impl Levels<'_> {
 /// One output's layer, or none when it has no writer. `directives` give it a level of its own;
 /// otherwise it takes the file's.
 fn text_layer<S>(
-    levels: &mut Levels<'_>,
+    levels: &mut Levels,
     directives: Option<&str>,
     writer: Option<BoxMakeWriter>,
     ansi: bool,
@@ -266,13 +270,13 @@ where
     let hide = readable.hide;
     let not_hidden = filter_fn(move |meta: &Metadata<'_>| !hide.is_some_and(|hide| hide(meta)));
     let directives = match &readable.stderr {
-        Stderr::Directives(directives) => Some(directives.as_str()),
+        Stderr::Directives(directives) => Some(directives.clone()),
         _ => None,
     };
 
     let chosen = readable.level.is_some() || rust_log_is_set();
     let mut levels = Levels {
-        readable: &readable,
+        readable,
         reloadable: !chosen,
         resets: Vec::new(),
     };
@@ -283,7 +287,7 @@ where
         .with(text_layer(&mut levels, None, file, false, file_keep)?)
         .with(text_layer(
             &mut levels,
-            directives,
+            directives.as_deref(),
             console,
             true,
             not_metrics,

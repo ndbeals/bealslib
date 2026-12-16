@@ -67,6 +67,12 @@ impl Home {
     /// folder and ignores the variable, so a test daemon can't reach the real config through an
     /// inherited variable. It accepts an explicit `flag`, unless that's a real folder (see
     /// `choose_config_dir`). An explicit `flag` is made absolute.
+    ///
+    /// # Errors
+    ///
+    /// Fails with [`ConfigDirError::NoHome`] if the default instance has no folder to use,
+    /// [`ConfigDirError::ProtectedDir`] if a non-default instance is pointed at a real config
+    /// folder, and [`ConfigDirError::Io`] if `flag` is empty or a folder can't be resolved.
     pub fn config_dir(
         &self,
         instance: &Instance,
@@ -348,6 +354,10 @@ mod tests {
         )));
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one table of cases; splitting it would be arbitrary"
+    )]
     fn refuses_the_real_folders(sub: &str) {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();

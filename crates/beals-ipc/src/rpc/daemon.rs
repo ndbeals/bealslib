@@ -1,4 +1,4 @@
-//! [RpcDaemon]: beals-daemon's [Daemon] over this crate's client.
+//! [`RpcDaemon`]: beals-daemon's [Daemon] over this crate's client.
 
 use super::{Client, MembersFn, connect};
 use crate::{CONNECT_TIMEOUT, ConnectError, Endpoint};
@@ -16,7 +16,7 @@ pub const INFO_METHOD: &str = "daemon.info";
 /// The method that asks a daemon to shut down.
 pub const SHUTDOWN_METHOD: &str = "daemon.shutdown";
 
-/// The [Daemon] of an app whose daemon serves [INFO_METHOD] and [SHUTDOWN_METHOD] on the
+/// The [Daemon] of an app whose daemon serves [`INFO_METHOD`] and [`SHUTDOWN_METHOD`] on the
 /// instance's endpoint.
 #[derive(Clone)]
 pub struct RpcDaemon<'a> {
@@ -30,7 +30,8 @@ pub struct RpcDaemon<'a> {
 }
 
 impl<'a> RpcDaemon<'a> {
-    /// A daemon at `home`'s instance endpoints, with [CONNECT_TIMEOUT] and no members.
+    /// A daemon at `home`'s instance endpoints, with [`CONNECT_TIMEOUT`] and no members.
+    #[must_use]
     pub fn new(home: &'a Home) -> Self {
         RpcDaemon {
             home,
@@ -40,7 +41,7 @@ impl<'a> RpcDaemon<'a> {
         }
     }
 
-    /// Like [RpcDaemon::new], but every instance connects to `endpoint`.
+    /// Like [`RpcDaemon::new`], but every instance connects to `endpoint`.
     #[cfg(test)]
     fn at(home: &'a Home, endpoint: Endpoint) -> Self {
         RpcDaemon {
@@ -49,7 +50,7 @@ impl<'a> RpcDaemon<'a> {
         }
     }
 
-    /// The one path both [RpcDaemon::new] and [RpcDaemon::at] connect through.
+    /// The one path both [`RpcDaemon::new`] and [`RpcDaemon::at`] connect through.
     async fn open(&self, instance: &Instance) -> Result<Client, ConnectError> {
         let endpoint = match &self.fixed {
             Some(endpoint) => endpoint.clone(),
@@ -59,7 +60,7 @@ impl<'a> RpcDaemon<'a> {
     }
 }
 
-/// Why a [RpcDaemon] call failed.
+/// Why a [`RpcDaemon`] call failed.
 #[derive(Debug)]
 pub enum RpcDaemonError {
     Connect(ConnectError),
@@ -136,7 +137,7 @@ mod tests {
     fn info_module(info: serde_json::Value) -> RpcModule<()> {
         let mut module = RpcModule::new(());
         module
-            .register_method(INFO_METHOD, move |_, _, _| info.clone())
+            .register_method(INFO_METHOD, move |_, (), _| info.clone())
             .unwrap();
         module
     }
@@ -170,7 +171,7 @@ mod tests {
         let mut module = RpcModule::new(());
         let seen = called.clone();
         module
-            .register_method(SHUTDOWN_METHOD, move |_, _, _| {
+            .register_method(SHUTDOWN_METHOD, move |_, (), _| {
                 seen.store(true, Ordering::SeqCst);
                 json!(null)
             })

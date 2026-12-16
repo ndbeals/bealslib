@@ -97,6 +97,13 @@ pub struct Home {
 }
 
 impl Home {
+    /// Finds the user's folders for `app`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `app` protects a folder named `data` on a native Mac layout, if the home
+    /// directory or user can't be found, or (acting for another user) if that user can't be
+    /// looked up.
     pub fn new(app: App) -> io::Result<Home> {
         // On a native Mac layout the data folder is a sub-folder of the config folder.
         if app.mac_layout == MacLayout::Native
@@ -144,26 +151,31 @@ impl Home {
         })
     }
 
+    #[must_use]
     pub fn app(&self) -> &App {
         &self.app
     }
 
+    #[must_use]
     pub fn config_base(&self) -> &Path {
         &self.bases.config
     }
 
     /// The SID on Windows; the acting user's uid, in decimal, on Unix.
+    #[must_use]
     pub fn user_id(&self) -> &str {
         &self.user_id
     }
 
     /// `(uid, gid)` when acting for another user, for `RealFs::with_owner`; else `None`
     /// (always on Windows).
+    #[must_use]
     pub fn owner(&self) -> Option<(u32, u32)> {
         self.owner.map(|o| (o.uid, o.gid))
     }
 
     /// `<endpoint_prefix>-<user_id>-<instance>`.
+    #[must_use]
     pub fn endpoint_name(&self, instance: &Instance) -> String {
         format!(
             "{}-{}-{}",
@@ -175,6 +187,10 @@ impl Home {
 
     /// The paths of `instance`, creating its folder (and any missing parents, which go to the
     /// owner too).
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if the folder can't be created or handed over to the owner.
     pub fn paths(&self, instance: &Instance) -> io::Result<Paths> {
         let dir = if instance.is_default() {
             self.bases.data.clone()
@@ -217,6 +233,7 @@ pub struct Paths {
 
 impl Paths {
     /// Paths rooted at an explicit directory (tests).
+    #[must_use]
     pub fn for_dir(instance_dir: PathBuf) -> Paths {
         Paths {
             log_dir: instance_dir.join("logs"),
@@ -229,6 +246,11 @@ impl Paths {
     /// Gives `path` to the owner when acting for another user; otherwise does nothing. It is
     /// reached without following a symlink the user could have planted, and must be a folder or a
     /// plain file with one name (Unix; see `platform::nofollow`).
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if `path` is a symlink, is not a folder or single-name file, or can't
+    /// be given to the owner (Unix only; elsewhere this never fails).
     pub fn hand_over(&self, path: &Path) -> io::Result<()> {
         match self.owner {
             #[cfg(unix)]
@@ -271,6 +293,10 @@ mod tests {
         None
     }
 
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "must match the lookup signature `account` takes"
+    )]
     fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
         Ok((PathBuf::from(format!("/home/u{uid}")), uid + 5000))
     }

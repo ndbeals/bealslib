@@ -24,16 +24,28 @@ pub enum Replaced {
 /// The file system, as the config store sees it.
 pub trait Fs: Send + 'static {
     /// The file's bytes, or `None` if it doesn't exist (or its folder doesn't). Follows symlinks.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error other than the file not existing.
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
 
     /// The names of the files (not folders) in `dir`, sorted, or `None` if `dir` doesn't exist.
     /// Names that aren't valid Unicode are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error other than `dir` not existing.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
 
     /// Creates `dir` and any missing parents (they go to the owner too, see
     /// [`RealFs::with_owner`]). Does nothing if `dir` exists, whatever its
     /// permissions. A `private` folder is created with permissions that admit only the current
     /// user and SYSTEM, and what's created inside inherits them; parents are made normally.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if `dir` or a missing parent can't be created.
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()>;
 
     /// Replaces the file at `path` with `new`, or deletes it if `new` is `None`, but only if it
@@ -57,6 +69,11 @@ pub trait Fs: Send + 'static {
     ///   another program holds locked, are returned as they are and leave the original untouched.
     /// - Nothing is left behind on failure, unless the temporary file can't be removed. Folders
     ///   are not created.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if the file can't be read, the temporary file can't be written, or
+    /// the rename or delete fails; a read-only target is `PermissionDenied`.
     fn replace(
         &self,
         path: &Path,
@@ -67,11 +84,19 @@ pub trait Fs: Send + 'static {
 
     /// Creates a file that must not exist yet (`AlreadyExists` if it does), for backups and kept
     /// copies. It's complete or absent: the bytes go to a temporary file that is then moved in.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` if `path` exists; otherwise the I/O error from writing or moving the file.
     fn write_new(&self, path: &Path, bytes: &[u8], private: bool) -> io::Result<()>;
 
     /// Deletes a file the daemon made itself, like a leftover temporary file (see
     /// [`is_temp_name`]). A file that's already gone is fine. Never use it on the user's files:
     /// that's [`Fs::replace`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if the file exists but can't be deleted.
     fn remove(&self, path: &Path) -> io::Result<()>;
 
     /// Waits between retries. Tests replace it with something that doesn't sleep.
@@ -91,6 +116,7 @@ pub struct RealFs {
 }
 
 impl RealFs {
+    #[must_use]
     pub const fn new(app: &'static str) -> RealFs {
         RealFs {
             app,
@@ -116,6 +142,7 @@ impl RealFs {
     /// `/home -> /usr/home`. Anything else is refused with `PermissionDenied`, so a user whose
     /// config folder is a symlink they made (a dotfile manager, say) can't be served this way.
     /// Paths must be absolute. Every call then works through handles on the folder it checked.
+    #[must_use]
     pub const fn with_owner(self, owner: Option<(u32, u32)>) -> RealFs {
         RealFs { owner, ..self }
     }
@@ -359,6 +386,13 @@ fn write_over(
 }
 
 /// Gives a new file its owner (Unix, root only).
+#[cfg_attr(
+    not(unix),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "setting the owner can fail on Unix"
+    )
+)]
 fn give_owner(path: &Path, owner: Option<(u32, u32)>) -> io::Result<()> {
     #[cfg(unix)]
     if let Some(owner) = owner {
@@ -453,6 +487,7 @@ impl Drop for TempFile {
 
 /// Whether `name` looks like a temporary file left by [`Fs::replace`]:
 /// `.<file>.<pid>-<n>.<app>-tmp`. Startup deletes these, and only these.
+#[must_use]
 pub fn is_temp_name(name: &str, app: &str) -> bool {
     let Some(rest) = name
         .strip_prefix('.')
@@ -544,7 +579,7 @@ mod tests {
 
         let done = FS.replace(&path, Some(b"old"), None, false);
         assert_eq!(done.unwrap(), Replaced::Done);
-        assert!(names(tmp.path()).is_empty());
+        assert_eq!(names(tmp.path()), [] as [std::string::String; 0]);
         // Already gone, as expected: nothing to do.
         let done = FS.replace(&path, None, None, false);
         assert_eq!(done.unwrap(), Replaced::Done);
@@ -950,8 +985,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("settings.toml");
         for app in ["lghub", "pcpanel"] {
-            let temp = TempFile::write(&target, b"x", false, app).unwrap();
-            let name = temp
+            let file = TempFile::write(&target, b"x", false, app).unwrap();
+            let name = file
                 .path()
                 .file_name()
                 .unwrap()
@@ -965,7 +1000,7 @@ mod tests {
             let (pid, n) = rest.split_once('-').unwrap();
             assert_eq!(pid, std::process::id().to_string());
             assert!(n.bytes().all(|b| b.is_ascii_digit()), "{name}");
-            assert_eq!(temp.path().parent(), target.parent());
+            assert_eq!(file.path().parent(), target.parent());
             assert!(is_temp_name(&name, app));
         }
     }

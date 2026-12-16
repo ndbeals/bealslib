@@ -5,6 +5,10 @@ use crate::{Node, NodeKind, ReadCx, Shape, Values};
 /// The derive's `fixed`, `missing_is_default`, `order`, `exactly_one` and `ignore_case`: a
 /// field's values with these set in its own copy of their shape. Reading checks `exactly_one`,
 /// and takes a choice in any ASCII case with `ignore_case`. Not part of the API.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one bool per derive attribute, built field by field by the derive"
+)]
 pub struct Tuned<V> {
     pub values: V,
     pub fixed: bool,

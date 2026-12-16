@@ -185,11 +185,19 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
 
     /// Reads `text` (normalised first). `Err` has every diagnostic, errors and warnings, if
     /// there's any error.
+    ///
+    /// # Errors
+    ///
+    /// Every diagnostic, if `text` isn't valid TOML or has any error as this type.
     fn read(text: &str) -> Result<Parsed<Self>, Vec<Diagnostic>> {
         Self::read_with(text, &Mode::Strict)
     }
 
     /// Like [`ConfigFile::read`], in either [`Mode`].
+    ///
+    /// # Errors
+    ///
+    /// Every diagnostic, if `text` has any error in `mode`.
     fn read_with(text: &str, mode: &Mode) -> Result<Parsed<Self>, Vec<Diagnostic>> {
         read_text(text, mode).map(|(parsed, _)| parsed)
     }
@@ -200,6 +208,11 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     ///
     /// The result is always read back, so it's an error if it wouldn't load as `self` (except for
     /// what [`ConfigFile::as_loaded`] leaves out).
+    ///
+    /// # Errors
+    ///
+    /// A [`PatchError`] if `text` has errors, its layout can't be kept, or the result wouldn't load
+    /// as `self`.
     fn patch(&self, text: &str) -> Result<String, PatchError> {
         self.patch_with(text, &Mode::Strict).map(|saved| saved.text)
     }
@@ -208,6 +221,10 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     /// Lenient mode patches from what a lenient read of `text` gives, with each raw item as its
     /// [`Raw::value`], so the parts that can't be read are left as they are. Its result must read
     /// back (leniently) as `self`, with no problem that `text` didn't have.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`ConfigFile::patch`].
     fn patch_with(&self, text: &str, mode: &Mode) -> Result<Saved, PatchError> {
         let original = text;
         let text = normalize(text);
@@ -253,6 +270,10 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
 
     /// What [`ConfigFile::patch`] changes from and to. `old` is what's in `file`. Each list in the
     /// first value must have an item for each one in the file, in the same order.
+    ///
+    /// # Errors
+    ///
+    /// A [`PatchError`] if the values can't be made. The default never fails.
     fn values_to_patch(&self, old: &Self, file: &Node) -> Result<(Value, Value), PatchError> {
         let _ = file;
         Ok((old.to_value(), self.to_value()))
@@ -260,6 +281,10 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
 
     /// Whether `self` can be written and read back as it is, with exactly the rules used for
     /// loading. Positions mean nothing here, so only the paths and messages do.
+    ///
+    /// # Errors
+    ///
+    /// Every diagnostic, if reading `self` back would fail or give something different.
     fn check(&self) -> Result<(), Vec<Diagnostic>> {
         let node = Node::from_value(&self.to_value());
         let mut cx = ReadCx::new();
@@ -283,12 +308,14 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
 
     /// What reading this config's file gives back, when that isn't `self` itself. Only what the
     /// loader treats as the same as missing differs: see each file's docs.
+    #[must_use]
     fn as_loaded(&self) -> Self {
         self.clone()
     }
 
     /// Every diagnostic of this file's goes through here before anyone sees it. `broken_toml` is
     /// for the one that says the text isn't TOML. It's for a file that mustn't show what's in it.
+    #[must_use]
     fn clean_diagnostics(diagnostics: Vec<Diagnostic>, broken_toml: bool) -> Vec<Diagnostic> {
         let _ = broken_toml;
         diagnostics
@@ -473,7 +500,7 @@ fn read_version(node: &Node, cx: &mut ReadCx, supported: i64) -> Option<()> {
     let Some((_, version)) = version else {
         let message = format!("missing `version`: add `version = {supported}`");
         cx.within(Seg::Key("version".into()), |cx| {
-            cx.error(&node.span, message)
+            cx.error(&node.span, message);
         });
         return None;
     };

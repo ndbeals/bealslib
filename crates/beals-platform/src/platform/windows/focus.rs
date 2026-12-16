@@ -35,18 +35,32 @@ fn focused_window(window: WindowId) -> Focused {
     }
 }
 
-pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
-    Ok(foreground().map(focused_window))
+pub(crate) fn focused() -> Option<Focused> {
+    foreground().map(focused_window)
 }
 
-/// What `filter` reports for a change to `window` (`None`: no window in front): the outer
-/// `None` drops the change.
-fn report(filter: FocusFilter, window: Option<WindowId>) -> Option<Option<Focused>> {
+/// What a focus watch does with a change.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    /// The filter drops the change.
+    Skip,
+    /// Report this: `None` when no window is in front.
+    To(Option<Focused>),
+}
+
+/// What `filter` reports for a change to `window` (`None`: no window in front).
+fn report(filter: FocusFilter, window: Option<WindowId>) -> Change {
     let Some(window) = window else {
-        return (filter == FocusFilter::All).then_some(None);
+        return if filter == FocusFilter::All {
+            Change::To(None)
+        } else {
+            Change::Skip
+        };
     };
-    let window = apply_filter(filter, window, |w| listed(&facts(w)), root_owner)?;
-    Some(Some(focused_window(window)))
+    match apply_filter(filter, window, |w| listed(&facts(w)), root_owner) {
+        Some(window) => Change::To(Some(focused_window(window))),
+        None => Change::Skip,
+    }
 }
 
 /// Whether the hook can be installed here, tried on a thread that ends at once.
@@ -69,7 +83,7 @@ fn hook(
     )
 }
 
-/// Foreground changes from the WinEvent hook, on thread `beals-focus`, which runs urgent.
+/// Foreground changes from the `WinEvent` hook, on thread `beals-focus`, which runs urgent.
 fn start_hook(
     filter: FocusFilter,
     mut on: impl FnMut(Option<Focused>) + Send + 'static,
@@ -80,7 +94,7 @@ fn start_hook(
         hook(Box::new(move |_, window| {
             // A null id is a change to no window.
             let window = (window.0 != 0).then_some(window);
-            if let Some(change) = report(filter, window) {
+            if let Change::To(change) = report(filter, window) {
                 on(change);
             }
         }))
@@ -106,7 +120,7 @@ fn start_poll(
         .spawn(move || {
             let mut last = None;
             loop {
-                if let Some(change) = report(filter, foreground())
+                if let Change::To(change) = report(filter, foreground())
                     && last.as_ref() != Some(&change)
                 {
                     last = Some(change.clone());
@@ -168,8 +182,8 @@ mod tests {
 
     #[test]
     fn a_change_to_no_window_follows_the_filter() {
-        assert_eq!(report(FocusFilter::All, None), Some(None));
-        assert_eq!(report(FocusFilter::AppWindows, None), None);
+        assert_eq!(report(FocusFilter::All, None), Change::To(None));
+        assert_eq!(report(FocusFilter::AppWindows, None), Change::Skip);
     }
 
     #[test]

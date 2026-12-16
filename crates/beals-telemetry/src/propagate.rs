@@ -19,6 +19,7 @@ const LEN: usize = 55;
 
 /// The innermost entered span that telemetry records, as a `traceparent`. `None` outside one, or
 /// with telemetry off.
+#[must_use]
 pub fn current_traceparent() -> Option<String> {
     // The context rather than `Span::current`: that can be another crate's span, which telemetry
     // doesn't record.
@@ -34,6 +35,7 @@ pub fn current_traceparent() -> Option<String> {
 /// Makes `span` a child of the span `traceparent` names. Only works before `span` is first
 /// entered. False, changing nothing, if the value isn't a version 00 `traceparent`, the span has
 /// started, or telemetry is off. (A span telemetry doesn't take can give true: nothing records it.)
+#[must_use]
 pub fn set_parent(span: &Span, traceparent: &str) -> bool {
     if !well_formed(traceparent) {
         return false;
@@ -66,7 +68,7 @@ impl Parent {
     /// Makes `span`, not yet entered, a child of the parent process's span, if it passed one.
     pub fn set_on(&self, span: &Span) {
         if let Some(traceparent) = self.traceparent() {
-            set_parent(span, traceparent);
+            let _ = set_parent(span, traceparent);
         }
     }
 }
@@ -111,25 +113,27 @@ mod tests {
     #[test]
     fn traceparent_round_trips() {
         let mut sent = None;
-        let mut set = false;
+        let mut parented = false;
         let recorded = record(|| {
             let first = tracing::info_span!(target: "app::x", "first");
             sent = first.in_scope(|| {
                 // Another crate's span in between, filtered from telemetry, doesn't hide ours.
                 tracing::trace_span!(target: "jsonrpsee::x", "call").in_scope(|| {
-                    let between = tracing::Span::current().metadata().map(|m| m.target());
+                    let between = tracing::Span::current()
+                        .metadata()
+                        .map(tracing::Metadata::target);
                     assert_eq!(between, Some("jsonrpsee::x"));
                     current_traceparent()
                 })
             });
             let second = tracing::info_span!(target: "app::x", "second");
-            set = set_parent(&second, sent.as_deref().unwrap());
+            parented = set_parent(&second, sent.as_deref().unwrap());
             second.in_scope(|| {});
         });
         let spans = recorded.spans();
         let first = &only_span(&spans, "first").span_context;
         let second = only_span(&spans, "second");
-        assert!(set);
+        assert!(parented);
         // Flags 01: sampled. (The crates.io SDK lacks the random-trace-ID flag.)
         assert_eq!(
             sent.unwrap(),

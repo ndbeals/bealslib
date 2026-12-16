@@ -162,6 +162,6 @@ assert!(fs.replace(&path, None, Some(b"x"), false).is_ok());
 - Windows: paths over 260 characters fail; read-only files are refused.
 - The no-clobber move uses a hard link on Unix, which needs a file system that has them (not FAT or
   exFAT).
-- The watcher on macOS relies on FSEvents; it is tested only in CI.
+- The watcher on macOS relies on `FSEvents`; it is tested only in CI.
 
 MIT licensed.

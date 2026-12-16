@@ -6,6 +6,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail, ensure};
 
 /// True if `dir` is inside a git work tree.
+#[must_use]
 pub fn is_work_tree(dir: &Path) -> bool {
     Command::new("git")
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -15,6 +16,7 @@ pub fn is_work_tree(dir: &Path) -> bool {
 }
 
 /// `git config user.name` as seen from `dir` (or anywhere, if `dir` does not exist yet); empty if unset.
+#[must_use]
 pub fn user_name(dir: &Path) -> String {
     let mut git = Command::new("git");
     git.args(["config", "user.name"]);
@@ -24,11 +26,14 @@ pub fn user_name(dir: &Path) -> String {
     git.output()
         .ok()
         .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_default()
+        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
 }
 
 /// True only if git can bring back the file at `path` (relative to `dir`) exactly as it is now.
+///
+/// # Errors
+///
+/// Fails if git cannot be run or `git ls-files` fails.
 pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
     let run = |args: &[&str]| {
         Command::new("git")
@@ -62,6 +67,14 @@ pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
 }
 
 /// `git diff` from `old` to `new` (None: no file), both named `path`, whatever the user's git config.
+///
+/// # Errors
+///
+/// Fails if a temporary copy cannot be written, git cannot be run, or `git diff` fails.
+///
+/// # Panics
+///
+/// Panics if a temporary copy's path has no parent, which the `a/` or `b/` prefix rules out.
 pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
     let tmp = tempfile::tempdir()?;
     let put = |side: &str, text: &[u8]| -> Result<String> {
@@ -110,6 +123,10 @@ pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
 }
 
 /// 3-way merges the files `current`, `base` and `new` in `dir`; returns the text and conflict count.
+///
+/// # Errors
+///
+/// Fails if git cannot be run, `git merge-file` fails (not just conflicts), or its output is not UTF-8.
 pub fn merge_file(dir: &Path) -> Result<(String, i32)> {
     let output = Command::new("git")
         // The user's conflictStyle must not change the markers.

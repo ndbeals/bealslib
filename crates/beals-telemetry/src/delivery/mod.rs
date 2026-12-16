@@ -40,6 +40,7 @@ pub struct Delivery {
 
 impl Delivery {
     /// Delivery with a request every 667 ms (1.5 a second), a 1 GiB cap and no install ID.
+    #[must_use]
     pub fn new(endpoint: &str, token: &str, drain: bool) -> Delivery {
         Delivery {
             endpoint: endpoint.to_owned(),

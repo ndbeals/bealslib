@@ -32,11 +32,11 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
             None,
             None,
             None,
-            &mut descriptor,
+            &raw mut descriptor,
         )
     };
     if status.0 != 0 {
-        return Err(io::Error::from_raw_os_error(status.0 as i32));
+        return Err(io::Error::from_raw_os_error(status.0.cast_signed()));
     }
     let mut text = PWSTR::null();
     // SAFETY: `descriptor` is the valid descriptor returned above; `text` is a live local the
@@ -46,7 +46,7 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
             descriptor,
             SDDL_REVISION_1,
             DACL_SECURITY_INFORMATION,
-            &mut text,
+            &raw mut text,
             None,
         )
     }
@@ -66,9 +66,9 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
 /// can tell a sharing violation or an existing name from other failures. (The crate's own
 /// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
 fn io_error(e: windows::core::Error) -> io::Error {
-    let code = e.code().0 as u32;
+    let code = e.code().0.cast_unsigned();
     if code >> 16 == 0x8007 {
-        io::Error::from_raw_os_error((code & 0xFFFF) as i32)
+        io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())
     } else {
         io::Error::other(e)
     }

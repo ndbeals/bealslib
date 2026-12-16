@@ -11,9 +11,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::create_new;
 
 /// A half-written file older than this was left by a run that died.
-const STALE_TMP: Duration = Duration::from_secs(10 * 60);
+const STALE_TMP: Duration = Duration::from_mins(10);
 /// A file in `rejected/` older than this is deleted.
-const KEEP_REJECTED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const KEEP_REJECTED: Duration = Duration::from_hours(336);
 /// How long the counted size is trusted: other processes add and remove files too.
 const RECOUNT: Duration = Duration::from_secs(60);
 
@@ -185,7 +185,7 @@ impl Spool {
         Ok(out.into_iter().map(|(_, e)| e).collect())
     }
 
-    pub(crate) fn read(&self, e: &Entry) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(e: &Entry) -> io::Result<Vec<u8>> {
         fs::read(&e.path)
     }
 
@@ -315,7 +315,7 @@ mod tests {
             spool.put(Signal::Traces, body).unwrap();
         }
         let pending = spool.pending().unwrap();
-        let bodies: Vec<_> = pending.iter().map(|e| spool.read(e).unwrap()).collect();
+        let bodies: Vec<_> = pending.iter().map(|e| Spool::read(e).unwrap()).collect();
         assert_eq!(
             bodies,
             [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
@@ -438,7 +438,7 @@ mod tests {
         let fresh = dir.path().join("fresh.tmp");
         fs::write(&fresh, b"x").unwrap();
         let f = fs::File::create(&old).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_secs(11 * 60))
+        f.set_modified(SystemTime::now() - Duration::from_mins(11))
             .unwrap();
         drop(f);
         open(&dir);
@@ -503,7 +503,7 @@ mod tests {
         spool.put(Signal::Logs, b"bad").unwrap();
         let entry = spool.pending().unwrap().remove(0);
         // Queued for a month before the server refused it: the 14 days start at the rejection.
-        let day = Duration::from_secs(24 * 60 * 60);
+        let day = Duration::from_hours(24);
         let queued = fs::File::options().write(true).open(&entry.path).unwrap();
         queued.set_modified(SystemTime::now() - 30 * day).unwrap();
         drop(queued);

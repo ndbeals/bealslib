@@ -27,7 +27,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         match arg.as_str() {
             "--instance" => instance = args.next(),
             "--exit-after-lock" => {
-                exit_after_lock = Some(args.next().ok_or("missing ms")?.parse::<u64>()?)
+                exit_after_lock = Some(args.next().ok_or("missing ms")?.parse::<u64>()?);
             }
             "--act-for-invoker" => invoker = true,
             other => return Err(format!("unknown argument {other}").into()),
@@ -43,7 +43,7 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     let lock = match acquire(&paths, STEM) {
         Ok(lock) => lock,
         Err(LockError::AlreadyRunning { .. }) => {
-            return Ok(ExitCode::from(EXIT_ALREADY_RUNNING as u8));
+            return Ok(ExitCode::from(u8::try_from(EXIT_ALREADY_RUNNING)?));
         }
         Err(e) => return Err(e.into()),
     };

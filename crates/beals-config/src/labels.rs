@@ -9,6 +9,7 @@ use crate::{Diagnostic, Field, KeyPath, Seg, Severity, Shape, StrRule, TableShap
 impl TableShape {
     /// The group of the field at `index`: its own, or else that of the nearest field before it
     /// that has one.
+    #[must_use]
     pub fn group(&self, index: usize) -> Option<&'static str> {
         let before = self.fields.get(..=index)?;
         before.iter().rev().find_map(|field| field.labels.group)
@@ -23,6 +24,10 @@ impl TableShape {
 ///
 /// Unknown keys are errors here, and so is a map without the one entry that
 /// [`MapOptions::exactly_one`](crate::MapOptions::exactly_one) asks for.
+///
+/// # Errors
+///
+/// Every diagnostic, if `value` doesn't fit `shape`.
 pub fn check_field(shape: &Shape, path: &KeyPath, value: &Value) -> Result<(), Vec<Diagnostic>> {
     let mut found = Vec::new();
     check(shape, &mut path.clone(), value, &mut found);
@@ -39,6 +44,10 @@ fn error(out: &mut Vec<Diagnostic>, path: &KeyPath, message: impl Into<String>) 
     });
 }
 
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "an integer in a config file is far below 2^52"
+)]
 fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Float(f) => Some(*f),
@@ -50,7 +59,6 @@ fn number(value: &Value) -> Option<f64> {
 fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnostic>) {
     let shape = resolve(shape, value);
     match (&shape, value) {
-        (Shape::Bool, Value::Bool(_)) => {}
         (Shape::Int(range), Value::Int(n)) => {
             if !range.contains(n) {
                 let message = format!("must be {} to {}", range.start(), range.end());
@@ -89,14 +97,15 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
         (Shape::Table(table), Value::Table(entries)) => {
             check_table(&table.fields, entries, path, out);
         }
-        (Shape::Tagged { tag, .. }, Value::Table(entries)) => match fields(&shape, value) {
-            Some(fields) => check_table(fields, entries, path, out),
-            None => {
+        (Shape::Tagged { tag, .. }, Value::Table(entries)) => {
+            if let Some(fields) = fields(&shape, value) {
+                check_table(fields, entries, path, out);
+            } else {
                 path.0.push(Seg::Key((*tag).to_owned()));
                 error(out, path, "missing or not one of the variants");
                 path.0.pop();
             }
-        },
+        }
         (Shape::Map { keys, options, .. }, Value::Table(entries)) => {
             for (key, value) in entries {
                 path.0.push(Seg::Key(key.clone()));
@@ -110,7 +119,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 error(out, path, NOT_EXACTLY_ONE);
             }
         }
-        (Shape::Any, _) => {}
+        (Shape::Bool, Value::Bool(_)) | (Shape::Any, _) => {}
         // Nothing fits the value's form.
         (Shape::OneOf(_), _) => error(out, path, "not a form this field allows"),
         _ => {
@@ -174,6 +183,7 @@ fn check_table(
 /// (a changed or added item is at its index in `new`, a removed one at its index in `old`). Any
 /// other list is one value, and so is a list with ids whose shared items changed order, or a
 /// tagged table that changed variant.
+#[must_use]
 pub fn changed_paths(old: &Value, new: &Value, shape: &Shape) -> Vec<KeyPath> {
     let mut out = Vec::new();
     walk(old, new, shape, &mut KeyPath::default(), &mut out);

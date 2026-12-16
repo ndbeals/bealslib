@@ -9,6 +9,7 @@ use crate::git;
 
 /// Adds the template's new lines where they don't override the project's rules (git uses the last
 /// matching line); lines it removed are only reported.
+#[must_use]
 pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
     let in_new: HashSet<&str> = new.lines().collect();
     let in_current: HashSet<&str> = current.lines().collect();
@@ -102,6 +103,10 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
 }
 
 /// 3-way merge of a whole file, with conflict markers where both sides changed.
+///
+/// # Errors
+///
+/// Fails if the temporary files cannot be written or `git merge-file` fails.
 pub fn merge_text(path: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
     let dir = tempfile::tempdir()?;
     for (name, text) in [("base", base), ("current", current), ("new", new)] {

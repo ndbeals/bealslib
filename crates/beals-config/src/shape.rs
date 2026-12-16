@@ -111,6 +111,7 @@ impl Pattern {
         not(any(feature = "regex", feature = "regress")),
         allow(unused_variables)
     )]
+    #[must_use]
     pub fn is_match(&self, text: &str) -> bool {
         match compiled(self) {
             #[cfg(feature = "regex")]
@@ -160,6 +161,7 @@ impl StrRule {
     };
 
     /// Text that passes `check`.
+    #[must_use]
     pub const fn checked(check: StrCheck) -> StrRule {
         StrRule {
             min_len: 0,
@@ -170,6 +172,7 @@ impl StrRule {
 
     /// What's wrong with `text`, in words that never include it, or `None` if it's allowed. It
     /// must have `min_len` characters, pass `check` and match `pattern`, whichever are set.
+    #[must_use]
     pub fn problem(&self, text: &str) -> Option<String> {
         if text.trim().chars().count() < self.min_len {
             Some(format!("must have at least {} characters", self.min_len))
@@ -240,6 +243,7 @@ pub struct MapOptions {
 pub const ID_RULE: &str = "not a valid id: use 1 to 64 of a-z, 0-9, _ and -";
 
 /// 1 to 64 of `a-z 0-9 _ -`.
+#[must_use]
 pub fn is_valid_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
         && s.bytes()
@@ -328,6 +332,7 @@ impl Shape {
     /// The value of an empty table, if that's allowed: every default, without the optional
     /// fields. `None` for anything that isn't a table or map, or that has a required field. Those
     /// have a default only as a field, in its [`Presence`].
+    #[must_use]
     pub fn default_value(&self) -> Option<Value> {
         match self {
             Shape::Table(table) => {
@@ -362,6 +367,7 @@ impl Shape {
     /// For a [`Shape::Map`]: the shape of the entry under `key`, or `None` if the key isn't spelled
     /// like one of the map's keys (or this isn't a map). It sees through [`Shape::Named`], and
     /// [`Shape::Any`] has any key.
+    #[must_use]
     pub fn map_value(&self, key: &str) -> Option<Shape> {
         match self {
             Shape::Map { keys, value, .. } => (keys.value_for)(key, value),
@@ -375,6 +381,7 @@ impl Shape {
 impl TableShape {
     /// A variant for [`Shape::Tagged`]: its required `tag` field, described by `doc`, then
     /// `fields`.
+    #[must_use]
     pub fn variant(
         tag: &'static str,
         name: &'static str,
@@ -414,6 +421,7 @@ pub struct Docs {
 impl Docs {
     /// Works out each type's schema only once.
     #[cfg(feature = "json-schema")]
+    #[must_use]
     pub fn of<T: JsonSchema + 'static>() -> &'static Docs {
         cached::<T>(|| Docs {
             type_name: T::schema_name(),
@@ -430,24 +438,28 @@ impl Docs {
     }
 
     /// The type's own description, or empty if it has none.
+    #[must_use]
     pub fn type_doc(&self) -> &str {
         self.own_doc().unwrap_or_default()
     }
 
     /// A struct's field.
     #[track_caller]
+    #[must_use]
     pub fn field(&self, field: &str) -> &str {
         self.found(self.field_doc(field), field)
     }
 
     /// An enum's variant, with or without data.
     #[track_caller]
+    #[must_use]
     pub fn variant(&self, variant: &str) -> &str {
         self.found(self.variant_doc(variant, None), variant)
     }
 
     /// A field written directly in an enum's variant, such as `bands` in `Ranges { bands }`.
     #[track_caller]
+    #[must_use]
     pub fn variant_field(&self, variant: &str, field: &str) -> &str {
         let doc = self.variant_doc(variant, Some(field));
         self.found(doc, &format!("{variant}::{field}"))
@@ -455,7 +467,12 @@ impl Docs {
 
     /// The [`Shape::Choice`] entry for a variant without data. Panics unless `value` matches the
     /// variant's name, because these enums use the same text in files and elsewhere.
+    ///
+    /// # Panics
+    ///
+    /// If `value` isn't `variant` in snake case.
     #[track_caller]
+    #[must_use]
     pub fn choice(&self, variant: &str, value: &'static str) -> (&'static str, String) {
         let expected = snake_case(variant);
         assert_eq!(value, expected, "{}::{variant} in files", self.type_name);

@@ -76,7 +76,10 @@ pub(crate) fn line_and_column(text: &str, offset: usize) -> (u32, u32) {
     let before = before.strip_prefix(BYTE_ORDER_MARK).unwrap_or(before);
     let line = before.matches('\n').count() + 1;
     let column = before.chars().rev().take_while(|&c| c != '\n').count() + 1;
-    (line as u32, column as u32)
+    (
+        u32::try_from(line).unwrap_or(u32::MAX),
+        u32::try_from(column).unwrap_or(u32::MAX),
+    )
 }
 
 /// The one of `names` most like `typed`, if any is close enough to be what was meant.

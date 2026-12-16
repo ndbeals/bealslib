@@ -514,7 +514,7 @@ impl FileType for Button {
 #[cfg_attr(feature = "json-schema", derive(JsonSchema))]
 pub struct Steps {
     /// How many steps make one turn.
-    pub steps_per_turn: u8,
+    pub per_turn: u8,
     /// What a step up does.
     pub up: ActionList<Button>,
     /// What a step down does.
@@ -524,7 +524,7 @@ pub struct Steps {
 impl Default for Steps {
     fn default() -> Steps {
         Steps {
-            steps_per_turn: 20,
+            per_turn: 20,
             up: ActionList::default(),
             down: ActionList::default(),
         }
@@ -532,7 +532,7 @@ impl Default for Steps {
 }
 
 file_struct!(Steps, default = Steps::default(), {
-    steps_per_turn in 1..=100,
+    per_turn => "steps_per_turn" in 1..=100,
     up,
     down,
 });

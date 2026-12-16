@@ -18,6 +18,7 @@ pub enum Started {
 /// The daemon command line for exactly `instance` (always passed, so an instance named in the
 /// environment can't redirect it), with stdio to null and a working directory that isn't the
 /// client's (the daemon would keep it busy for its whole life).
+#[must_use]
 pub fn daemon_command(instance: &Instance, exe: &Path) -> Command {
     let mut cmd = Command::new(exe);
     cmd.arg("--instance")
@@ -34,6 +35,10 @@ pub fn daemon_command(instance: &Instance, exe: &Path) -> Command {
 
 /// Spawns `cmd` detached: no console, its own process group, and outside a kill-on-close job
 /// the caller may run in when the job allows it. The caller sets stdio and working directory.
+///
+/// # Errors
+///
+/// Fails when the process cannot be spawned.
 #[cfg(windows)]
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     use std::os::windows::process::CommandExt;
@@ -53,6 +58,10 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
 }
 
 /// Spawns `cmd` in its own session, so it outlives the client and its terminal.
+///
+/// # Errors
+///
+/// Fails when the process cannot be spawned.
 #[cfg(unix)]
 pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     crate::platform::unix::detach(cmd);
@@ -60,6 +69,10 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
 }
 
 /// Runs the scheduled task `task` (`schtasks /run`), for a daemon that must start elevated.
+///
+/// # Errors
+///
+/// Fails when `schtasks` cannot be run or exits unsuccessfully (for example, no such task).
 #[cfg(windows)]
 pub fn start_via_task(task: &str) -> io::Result<Started> {
     use std::os::windows::process::CommandExt;

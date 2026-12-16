@@ -26,8 +26,14 @@ pub struct Listener {
 /// Keep the `InstanceLock` until the [`Listener`] is dropped: dropping a listener removes
 /// whatever file is at its address, and a successor daemon may already own it once the lock is
 /// released.
+///
+/// # Errors
+///
+/// Fails when the endpoint is for another user (acting as root), when the address is taken or
+/// cannot be bound, or when the security descriptor or user SID cannot be built (Windows).
 pub fn bind(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Result<Listener> {
     let inner = options(endpoint, lock)?.create_sync()?;
+    #[cfg(all(unix, not(target_os = "linux")))]
     after_bind(endpoint)?;
     Ok(Listener {
         inner,
@@ -37,6 +43,10 @@ pub fn bind(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Result<List
 
 impl Listener {
     /// The next connection from an allowed peer; connections from other users are dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when accepting a connection fails.
     pub fn accept(&self) -> io::Result<Stream> {
         loop {
             let stream = self.inner.accept()?;
@@ -57,9 +67,14 @@ pub struct AsyncListener {
 
 /// [`bind`] for tokio; call it inside a runtime. Keep the lock until the listener is dropped, as
 /// there.
+///
+/// # Errors
+///
+/// As [`bind`].
 #[cfg(feature = "tokio")]
 pub fn bind_async(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Result<AsyncListener> {
     let inner = options(endpoint, lock)?.create_tokio()?;
+    #[cfg(all(unix, not(target_os = "linux")))]
     after_bind(endpoint)?;
     Ok(AsyncListener {
         inner,
@@ -70,6 +85,10 @@ pub fn bind_async(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Resul
 #[cfg(feature = "tokio")]
 impl AsyncListener {
     /// The next connection from an allowed peer; connections from other users are dropped.
+    ///
+    /// # Errors
+    ///
+    /// Fails when accepting a connection fails.
     pub async fn accept(&self) -> io::Result<interprocess::local_socket::tokio::Stream> {
         use interprocess::local_socket::traits::tokio::Listener as _;
         loop {
@@ -114,14 +133,10 @@ fn options<'a>(
 }
 
 /// Other Unix: interprocess cannot set the mode before bind there, so it is set right after.
+#[cfg(all(unix, not(target_os = "linux")))]
 fn after_bind(endpoint: &Endpoint) -> io::Result<()> {
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&endpoint.address, std::fs::Permissions::from_mode(0o600))?;
-    }
-    let _ = endpoint;
-    Ok(())
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&endpoint.address, std::fs::Permissions::from_mode(0o600))
 }
 
 /// Removes a socket file a dead listener left at `address`, only with the instance lock held.
@@ -273,7 +288,10 @@ mod tests {
         let sddl = pipe_sddl(&sid);
         let dacl = security_descriptor(&sddl)
             .unwrap()
-            .serialize(DACL_SECURITY_INFORMATION, |s| s.to_string_lossy())
+            .serialize(
+                DACL_SECURITY_INFORMATION,
+                widestring::U16CStr::to_string_lossy,
+            )
             .unwrap();
         // Windows prints the built-in Administrator's SID (RID 500, the CI runner's user) as "LA".
         let user = if sid.ends_with("-500") { "LA" } else { &sid };

@@ -49,6 +49,7 @@ pub struct TestFs {
 }
 
 impl TestFs {
+    #[must_use]
     pub fn new() -> TestFs {
         TestFs::default()
     }
@@ -61,6 +62,10 @@ impl TestFs {
     }
 
     /// Like [`TestFs::fail`], with the error to return (for example a raw OS error).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal state lock is poisoned.
     pub fn fail_with(&self, op: Op, path: &Path, times: usize, error: fn() -> io::Error) {
         self.state.lock().unwrap().failures.push(Failure {
             op,
@@ -72,6 +77,10 @@ impl TestFs {
 
     /// Runs `run` once, just before the next `op` on exactly `path` (and before any failure that
     /// was set for it), for a change that happens between two of the store's calls.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal state lock is poisoned.
     pub fn before(&self, op: Op, path: &Path, run: impl FnOnce() + Send + 'static) {
         self.state.lock().unwrap().hooks.push(Hook {
             op,
@@ -81,6 +90,11 @@ impl TestFs {
     }
 
     /// The waits asked for so far, none of which actually happened.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the internal state lock is poisoned.
+    #[must_use]
     pub fn pauses(&self) -> Vec<Duration> {
         self.state.lock().unwrap().pauses.clone()
     }

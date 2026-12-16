@@ -55,11 +55,8 @@ fn port_addr(paths: &Paths) -> Option<SocketAddr> {
     )))
 }
 
-impl Daemon for TestDaemon {
-    type Client = SocketAddr;
-    type Error = io::Error;
-
-    async fn connect(&self, instance: &Instance) -> Result<SocketAddr, Connect<io::Error>> {
+impl TestDaemon {
+    fn try_connect(&self, instance: &Instance) -> Result<SocketAddr, Connect<io::Error>> {
         let paths = self.home.paths(instance).map_err(Connect::Failed)?;
         let addr = port_addr(&paths).ok_or(Connect::NotRunning)?;
         match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
@@ -68,13 +65,25 @@ impl Daemon for TestDaemon {
             Err(e) => Err(Connect::Failed(e)),
         }
     }
+}
 
-    async fn protocol(&self, client: &SocketAddr) -> io::Result<String> {
-        request(*client, "protocol")
+impl Daemon for TestDaemon {
+    type Client = SocketAddr;
+    type Error = io::Error;
+
+    fn connect(
+        &self,
+        instance: &Instance,
+    ) -> impl Future<Output = Result<SocketAddr, Connect<io::Error>>> {
+        std::future::ready(self.try_connect(instance))
     }
 
-    async fn shutdown(&self, client: &SocketAddr) -> io::Result<()> {
-        request(*client, "shutdown").map(drop)
+    fn protocol(&self, client: &SocketAddr) -> impl Future<Output = io::Result<String>> {
+        std::future::ready(request(*client, "protocol"))
+    }
+
+    fn shutdown(&self, client: &SocketAddr) -> impl Future<Output = io::Result<()>> {
+        std::future::ready(request(*client, "shutdown").map(drop))
     }
 }
 

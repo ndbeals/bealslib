@@ -14,6 +14,7 @@ pub struct App {
 }
 
 impl App {
+    #[must_use]
     pub fn new(name: &'static str, endpoint_prefix: &'static str, env_prefix: &'static str) -> App {
         App {
             name,

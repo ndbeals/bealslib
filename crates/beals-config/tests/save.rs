@@ -54,7 +54,7 @@ fn a_missing_file_loads_as_the_default_and_save_creates_it() {
     assert_eq!(loaded.read.unwrap().value.0, Settings::default());
 
     let saved = set_delay(&fs, &path, |_| {}, 300).unwrap();
-    assert!(saved.notes.is_empty());
+    assert_eq!(saved.notes, [] as [beals_config::MergeNote; 0]);
     assert_eq!(saved.bytes, std::fs::read(&path).unwrap());
     let read = SettingsFile::read(&text(&path)).unwrap().value;
     assert_eq!(read.0.daemon.switch_delay_ms, 300);
@@ -83,7 +83,7 @@ fn a_hand_edit_between_load_and_save_is_merged() {
     assert!(after.contains("# by hand"), "{after}");
     assert!(after.contains("auto_switch = false"), "{after}");
     assert!(after.contains("switch_delay_ms = 300"), "{after}");
-    assert!(saved.notes.is_empty());
+    assert_eq!(saved.notes, [] as [beals_config::MergeNote; 0]);
     assert!(!saved.value.0.app.auto_switch);
 }
 
@@ -115,7 +115,7 @@ fn a_file_deleted_since_loading_is_recreated_with_the_draft() {
         300,
     )
     .unwrap();
-    assert!(saved.notes.is_empty());
+    assert_eq!(saved.notes, [] as [beals_config::MergeNote; 0]);
     let read = SettingsFile::read(&text(&path)).unwrap().value;
     assert_eq!(read, saved.value);
     assert_eq!(read.0.daemon.switch_delay_ms, 300);

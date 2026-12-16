@@ -69,17 +69,17 @@ pub(crate) enum Message {
 
 /// What `msg` with `wparam` means to the session window; `None` leaves it to `DefWindowProcW`.
 pub(crate) fn kind_of(msg: u32, wparam: usize) -> Option<Message> {
-    use Message::*;
+    use Message::{End, Lock, PowerSetting, QueryEnd, Resume, Suspend, Tick, Unlock};
     Some(match msg {
-        WM_WTSSESSION_CHANGE => match wparam as u32 {
-            WTS_SESSION_LOCK => Lock,
-            WTS_SESSION_UNLOCK => Unlock,
+        WM_WTSSESSION_CHANGE => match u32::try_from(wparam) {
+            Ok(WTS_SESSION_LOCK) => Lock,
+            Ok(WTS_SESSION_UNLOCK) => Unlock,
             _ => return None,
         },
-        WM_POWERBROADCAST => match wparam as u32 {
-            PBT_APMSUSPEND => Suspend,
-            PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Resume,
-            PBT_POWERSETTINGCHANGE => PowerSetting,
+        WM_POWERBROADCAST => match u32::try_from(wparam) {
+            Ok(PBT_APMSUSPEND) => Suspend,
+            Ok(PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => Resume,
+            Ok(PBT_POWERSETTINGCHANGE) => PowerSetting,
             _ => return None,
         },
         WM_QUERYENDSESSION => QueryEnd,
@@ -131,7 +131,7 @@ impl Hidden {
             };
             // SAFETY: `wc` is a live, initialised WNDCLASSW; its name is a static string and
             // its procedure a function that lives as long as the process.
-            unsafe { RegisterClassW(&wc) }
+            unsafe { RegisterClassW(&raw const wc) }
         });
         if atom == 0 {
             return Err(io::Error::other("RegisterClassW failed"));
@@ -251,8 +251,9 @@ fn open(
         w.display = display;
         w.lock_poll = polling.then(LockPoll::default);
     });
+    let tick_ms = u32::try_from(TICK.as_millis()).unwrap_or(u32::MAX);
     // SAFETY: `hwnd` is our live window; no timer procedure, so WM_TIMER comes in the queue.
-    let ticking = unsafe { SetTimer(Some(hwnd), TICK_ID, TICK.as_millis() as u32, None) } != 0;
+    let ticking = unsafe { SetTimer(Some(hwnd), TICK_ID, tick_ms, None) } != 0;
     if polling && !ticking {
         missing.push(EventKind::Lock);
     }
@@ -288,7 +289,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 
 impl Window {
     fn handle(&mut self, hwnd: HWND, kind: Message, lparam: LPARAM) -> LRESULT {
-        use Message::*;
+        use Message::{End, Lock, PowerSetting, QueryEnd, Resume, Suspend, Tick, Unlock};
         match kind {
             Lock => self.send(SessionEvent::Locked(true)),
             Unlock => self.send(SessionEvent::Locked(false)),
@@ -300,7 +301,10 @@ impl Window {
             Tick => self.tick(hwnd),
         }
         // TRUE for power broadcasts and to always allow the end of the session; 0 otherwise.
-        LRESULT(matches!(kind, Suspend | Resume | PowerSetting | QueryEnd) as isize)
+        LRESULT(isize::from(matches!(
+            kind,
+            Suspend | Resume | PowerSetting | QueryEnd
+        )))
     }
 
     /// Sends `make`'s event with a new hold, then keeps Windows waiting here, in the window
@@ -643,16 +647,16 @@ mod tests {
     fn waits_for_the_hold(msg: u32, wparam: usize, held: fn(SessionEvent) -> Option<Hold>) {
         let (_watch, hwnd, events) = started();
         let sender = thread::spawn(move || timed_send(hwnd, msg, wparam));
-        let hold = loop {
+        let taken = loop {
             let event = events
                 .recv_timeout(Duration::from_secs(2))
                 .expect("no hold");
-            if let Some(hold) = held(event) {
-                break hold;
+            if let Some(found) = held(event) {
+                break found;
             }
         };
         thread::sleep(Duration::from_millis(150));
-        drop(hold);
+        drop(taken);
         let took = sender.join().unwrap();
         assert!(
             took >= Duration::from_millis(150) && took < LIMITS.0,

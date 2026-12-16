@@ -54,6 +54,12 @@ fn open_daemon_process(paths: &Paths, stem: &str, exe_name: &str, pid: u32) -> O
 /// the PID file must belong to the daemon executable `exe` names, started before the file was
 /// written. A stale PID (left by a killed daemon, or read while a new daemon has the lock but
 /// hasn't written its PID yet) is re-checked for a moment and then refused rather than killed.
+///
+/// # Errors
+///
+/// Fails when the lock cannot be probed, when the lock holder's PID is unknown or cannot be
+/// verified as the daemon (`StopError::UnknownPid`, `StopError::UnverifiedPid`), when the kill
+/// fails while the lock is still held, or when the lock is still held after the kill.
 pub fn force_stop(
     paths: &Paths,
     lock_stem: &str,
@@ -158,6 +164,6 @@ mod tests {
         let started = me.started().unwrap();
         let now = SystemTime::now();
         assert!(started <= now, "{started:?} is after {now:?}");
-        assert!(started > now - Duration::from_secs(24 * 3600));
+        assert!(started > now - Duration::from_hours(24));
     }
 }

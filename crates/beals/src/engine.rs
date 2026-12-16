@@ -27,6 +27,13 @@ pub struct Plan {
 }
 
 impl Engine<'_> {
+    /// Plans applying `template` to `dir`, with the `name=value` pairs in `set` over its defaults.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` exists but is not a directory, the template is unknown or already applied,
+    /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a new project has no
+    /// license holder, or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
         ensure!(
             !dir.exists() || dir.is_dir(),
@@ -54,6 +61,16 @@ impl Engine<'_> {
         Ok(plan)
     }
 
+    /// Plans bringing the applied templates (or just `only`) up to this beals's version.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` is not in a git work tree, has no lock, `only` is unknown or not applied,
+    /// or a file cannot be rendered, read or merged.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a name `applied` listed is missing from the lock, which it rules out.
     pub fn plan_update(&self, dir: &Path, only: Option<&str>) -> Result<Plan> {
         ensure!(
             git::is_work_tree(dir),
@@ -77,6 +94,11 @@ impl Engine<'_> {
     }
 
     /// How the project differs from the applied templates, as `git diff` text; empty if it does not.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` has no lock, `only` is unknown or not applied, a file cannot be rendered or
+    /// read, or `git diff` fails.
     pub fn diff(&self, dir: &Path, only: Option<&str>) -> Result<String> {
         let (lock, names) = self.applied(dir, only)?;
         let mut out = String::new();
@@ -147,6 +169,10 @@ impl Engine<'_> {
     }
 
     /// Plans one template against `base`, its last render, and records it in `plan.lock`.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one pass over a template's files; splitting would only pass the same locals around"
+    )]
     fn plan_template(
         &self,
         dir: &Path,
@@ -164,7 +190,7 @@ impl Engine<'_> {
                 kind,
                 path: path.to_owned(),
                 detail,
-            })
+            });
         };
 
         let paths: BTreeSet<&String> = rendered.keys().chain(base.keys()).collect();
@@ -274,7 +300,10 @@ enum Kind {
 impl Kind {
     fn of(path: &str) -> Kind {
         let name = path.rsplit('/').next().unwrap_or(path);
-        if name.ends_with(".toml") {
+        if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
             Kind::Toml
         } else if name == ".gitignore" || name == ".gitattributes" {
             Kind::Lines
@@ -286,6 +315,11 @@ impl Kind {
 
 /// Writes the plan, lock last. Refuses, before writing anything, if a target cannot be written
 /// or holds something git cannot restore.
+///
+/// # Errors
+///
+/// Fails if a path is planned as both a file and a directory, a target is not writable or git
+/// cannot restore it, or writing a file or creating a folder fails.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
@@ -505,31 +539,31 @@ fn line_matches(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     for k in 1..=suf {
         matched[new.len() - k] = Some(old.len() - k);
     }
-    let a = &old[pre..old.len() - suf];
-    let b = &new[pre..new.len() - suf];
-    let (n, m) = (a.len(), b.len());
+    let old_mid = &old[pre..old.len() - suf];
+    let new_mid = &new[pre..new.len() - suf];
+    let (rows, cols) = (old_mid.len(), new_mid.len());
     // shortcut: past this size the middle lines take the dominant ending, to bound memory (~100 MB) and time.
-    if n * m > 25_000_000 {
+    if rows * cols > 25_000_000 {
         return matched;
     }
-    let w = m + 1;
-    let mut lcs = vec![0u32; (n + 1) * w];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i * w + j] = if a[i] == b[j] {
-                lcs[(i + 1) * w + j + 1] + 1
+    let stride = cols + 1;
+    let mut lcs = vec![0u32; (rows + 1) * stride];
+    for i in (0..rows).rev() {
+        for j in (0..cols).rev() {
+            lcs[i * stride + j] = if old_mid[i] == new_mid[j] {
+                lcs[(i + 1) * stride + j + 1] + 1
             } else {
-                lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                lcs[(i + 1) * stride + j].max(lcs[i * stride + j + 1])
             };
         }
     }
     let (mut i, mut j) = (0, 0);
-    while i < n && j < m {
-        if a[i] == b[j] {
+    while i < rows && j < cols {
+        if old_mid[i] == new_mid[j] {
             matched[pre + j] = Some(pre + i);
             i += 1;
             j += 1;
-        } else if lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] {
+        } else if lcs[(i + 1) * stride + j] >= lcs[i * stride + j + 1] {
             i += 1;
         } else {
             j += 1;

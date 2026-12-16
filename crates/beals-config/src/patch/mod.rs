@@ -31,6 +31,11 @@ use trivia::{
 /// file with both, each line the patch didn't touch keeps its own, and each new or changed line gets
 /// the one more of the file's lines have (CRLF on a tie). If over 2,000 lines were added or removed
 /// (a changed line counts as both), every line between the first and last change gets that one too.
+///
+/// # Errors
+///
+/// [`PatchError::Mismatch`] if `text` isn't TOML or the patch can't give `new`, and
+/// [`PatchError::Layout`] if the layout at some path can't be edited safely.
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
     patch_from(text, old, new, shape, None)
 }
@@ -38,6 +43,10 @@ pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<Stri
 /// Like [`patch`]. A key that the patch adds is copied from `new_text`, such as a template, with
 /// its comments and formatting, if `new_text` has the same value at the same key path. Otherwise,
 /// or if `new_text` isn't TOML, it's written as [`patch`] would.
+///
+/// # Errors
+///
+/// The same as [`patch`].
 pub fn patch_from(
     text: &str,
     old: &Value,
@@ -77,7 +86,7 @@ pub(crate) fn patch_around(
         opaque: opaque.to_vec(),
         draft: new_text.and_then(Draft::parse),
     };
-    let patched = patcher.table(
+    let outcome = patcher.table(
         &root,
         old,
         new,
@@ -85,10 +94,10 @@ pub(crate) fn patch_around(
         Form::File,
         Layout::Auto,
     );
-    match patched {
+    match outcome {
         Ok(()) => {
-            let patched = format!("{mark}{}", patcher.doc.render());
-            Ok(restore_endings(original, patched))
+            let rendered = format!("{mark}{}", patcher.doc.render());
+            Ok(restore_endings(original, rendered))
         }
         Err(Unsafe(path)) => {
             let (line, _) = locate(body, &path);
@@ -133,35 +142,50 @@ pub(crate) fn restore_endings(original: &str, patched: String) -> String {
 
 /// For each of `m` new lines, the one of `n` old lines it is, by a shortest diff of lines where
 /// `same(old, new)` (Myers' O(ND) algorithm, fast when few lines differ).
-fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
-    let mut at = vec![None; m];
-    let prefix = (0..n.min(m)).take_while(|&i| same(i, i)).count();
-    let suffix = (0..n.min(m) - prefix)
-        .take_while(|&k| same(n - 1 - k, m - 1 - k))
+fn matching_lines(
+    old_len: usize,
+    new_len: usize,
+    same: impl Fn(usize, usize) -> bool,
+) -> Vec<Option<usize>> {
+    // shortcut: past MAX_EDITS inserted plus deleted lines between the identical start and end,
+    // nothing there matches (every line there takes the common ending), since the trace below
+    // takes O(edits²) memory (about 32 MB at the cap); use a linear-space diff if that matters.
+    const MAX_EDITS: usize = 2_000;
+    let mut at = vec![None; new_len];
+    let prefix = (0..old_len.min(new_len))
+        .take_while(|&i| same(i, i))
+        .count();
+    let suffix = (0..old_len.min(new_len) - prefix)
+        .take_while(|&k| same(old_len - 1 - k, new_len - 1 - k))
         .count();
     for (i, slot) in at.iter_mut().enumerate().take(prefix) {
         *slot = Some(i);
     }
     for k in 0..suffix {
-        at[m - 1 - k] = Some(n - 1 - k);
+        at[new_len - 1 - k] = Some(old_len - 1 - k);
     }
-    let (a, b) = (
-        (n - prefix - suffix) as isize,
-        (m - prefix - suffix) as isize,
+    let (old_span, new_span) = (
+        (old_len - prefix - suffix).cast_signed(),
+        (new_len - prefix - suffix).cast_signed(),
     );
-    // shortcut: past MAX_EDITS inserted plus deleted lines between the identical start and end,
-    // nothing there matches (every line there takes the common ending), since the trace below
-    // takes O(edits²) memory (about 32 MB at the cap); use a linear-space diff if that matters.
-    const MAX_EDITS: usize = 2_000;
-    let same = |x: isize, y: isize| same(prefix + x as usize, prefix + y as usize);
-    // Where a path with one more edit than those in `prev` starts on diagonal `k` (old line minus
-    // new line), at its `slot` (`(k + edits) / 2`): its old line and the slot it came from.
-    let start = |prev: &[Option<isize>], slot: usize, k: isize| {
-        // One more new line, from diagonal k + 1, or one more old line, from k - 1.
+    let same = |old_line: isize, new_line: isize| {
+        same(
+            prefix + old_line.cast_unsigned(),
+            prefix + new_line.cast_unsigned(),
+        )
+    };
+    // Where a path with one more edit than those in `prev` starts on diagonal `diag` (old line
+    // minus new line), at its `slot` (`(diag + edits) / 2`): its old line and the slot it came from.
+    let start = |prev: &[Option<isize>], slot: usize, diag: isize| {
+        // One more new line, from diagonal diag + 1, or one more old line, from diag - 1.
         let down = prev.get(slot).copied().flatten();
-        let down = down.filter(|&x| x - k - 1 < b).map(|x| (x, slot));
+        let down = down
+            .filter(|&line| line - diag - 1 < new_span)
+            .map(|line| (line, slot));
         let right = slot.checked_sub(1).and_then(|from| prev[from]);
-        let right = right.filter(|&x| x < a).map(|x| (x + 1, slot - 1));
+        let right = right
+            .filter(|&line| line < old_span)
+            .map(|line| (line + 1, slot - 1));
         match (down, right) {
             (Some(down), Some(right)) if right.0 > down.0 => Some(right),
             (down, right) => down.or(right),
@@ -170,20 +194,20 @@ fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Ve
     // `trace[edits][slot]`: the furthest old line a path with that many edits reaches.
     let mut trace: Vec<Vec<Option<isize>>> = Vec::new();
     let mut end = None;
-    'search: for edits in 0..=MAX_EDITS.min((a + b) as usize) {
+    'search: for edits in 0..=MAX_EDITS.min((old_span + new_span).cast_unsigned()) {
         let mut furthest = vec![None; edits + 1];
         for slot in 0..=edits {
-            let k = (2 * slot) as isize - edits as isize;
-            let x = match trace.last() {
+            let diag = (2 * slot).cast_signed() - edits.cast_signed();
+            let reach = match trace.last() {
                 None => Some(0),
-                Some(prev) => start(prev, slot, k).map(|(x, _)| x),
+                Some(prev) => start(prev, slot, diag).map(|(line, _)| line),
             };
-            let Some(mut x) = x else { continue };
-            while x < a && x - k < b && same(x, x - k) {
-                x += 1;
+            let Some(mut line) = reach else { continue };
+            while line < old_span && line - diag < new_span && same(line, line - diag) {
+                line += 1;
             }
-            furthest[slot] = Some(x);
-            if x == a && x - k == b {
+            furthest[slot] = Some(line);
+            if line == old_span && line - diag == new_span {
                 trace.push(furthest);
                 end = Some(slot);
                 break 'search;
@@ -196,13 +220,13 @@ fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Ve
     };
     // Back from the end: the lines each path went along together are the same.
     for edits in (0..trace.len()).rev() {
-        let k = (2 * slot) as isize - edits as isize;
+        let diag = (2 * slot).cast_signed() - edits.cast_signed();
         let (from, came_from) = match edits {
             0 => (0, 0),
-            _ => start(&trace[edits - 1], slot, k).expect("reached"),
+            _ => start(&trace[edits - 1], slot, diag).expect("reached"),
         };
-        for x in from..trace[edits][slot].expect("reached") {
-            at[prefix + (x - k) as usize] = Some(prefix + x as usize);
+        for line in from..trace[edits][slot].expect("reached") {
+            at[prefix + (line - diag).cast_unsigned()] = Some(prefix + line.cast_unsigned());
         }
         slot = came_from;
     }
@@ -215,7 +239,7 @@ fn first_difference(a: &str, b: &str) -> Option<u32> {
         return None;
     }
     let same = a.lines().zip(b.lines()).take_while(|(a, b)| a == b).count();
-    Some(same as u32 + 1)
+    Some(u32::try_from(same).unwrap_or(u32::MAX).saturating_add(1))
 }
 
 /// The layout of what's at this path can't be edited safely. The path is the file's own, before
@@ -628,19 +652,18 @@ impl Patcher {
                 _ => None,
             };
 
-            let section_id = match section {
-                Some(id) => id,
-                None => {
-                    // The table needs a header now.
-                    let first = self.doc.first_section(&place.sections());
-                    let first = first.ok_or_else(|| self.refuse())?;
-                    let added = self.doc.add_header(first, &place.name);
-                    let id = added.ok_or_else(|| self.refuse())?;
-                    section = Some(id);
-                    previous_section = previous_section
-                        .map(|index| if index >= first { index + 1 } else { index });
-                    id
-                }
+            let section_id = if let Some(id) = section {
+                id
+            } else {
+                // The table needs a header now.
+                let first = self.doc.first_section(&place.sections());
+                let first = first.ok_or_else(|| self.refuse())?;
+                let added = self.doc.add_header(first, &place.name);
+                let id = added.ok_or_else(|| self.refuse())?;
+                section = Some(id);
+                previous_section =
+                    previous_section.map(|index| if index >= first { index + 1 } else { index });
+                id
             };
             let (key, value, shape, draft_line) = match dotted(value, &step.shape) {
                 Some((inner, value, shape)) => {
@@ -663,12 +686,11 @@ impl Patcher {
                 }
                 LinePlace::EndOf(_) => place.line_head("", &key),
             };
-            previous_line = match draft_line {
-                Some(line) => self.doc.copy_line(at, head, line),
-                None => {
-                    let text = value_text(value, &shape, &Spot::after_head(&head, 0));
-                    self.doc.add_line(at, head, text)
-                }
+            previous_line = if let Some(line) = draft_line {
+                self.doc.copy_line(at, head, line)
+            } else {
+                let text = value_text(value, &shape, &Spot::after_head(&head, 0));
+                self.doc.add_line(at, head, text)
             };
         }
         Ok(())
@@ -868,10 +890,11 @@ impl Patcher {
             if let Some(from) = *from
                 && old[from] != *new
             {
-                let texts = array.iter().map(|value| value.to_string()).collect();
+                let texts: Vec<String> =
+                    array.iter().map(std::string::ToString::to_string).collect();
                 let refused = self.refuse();
                 let value = array.get_mut(from).ok_or(refused)?;
-                let spot = spot_inside(spot, texts, from, "", value);
+                let spot = spot_inside(spot, &texts, from, "", value);
                 self.within(Seg::Index(from), |patcher| {
                     patcher.value(value, &old[from], new, item, &spot)
                 })?;
@@ -883,24 +906,21 @@ impl Patcher {
 
         let adds = plan.contains(&None);
         self.restructure(array, spot, adds, |entries| {
-            let mut current = list::order(&plan, old.len());
-            entries.reorder(&current);
             // New entries aren't in the plan, so this is what they're called in `current`.
             const NEW: usize = usize::MAX;
+            let mut current = list::order(&plan, old.len());
+            entries.reorder(&current);
             let mut next = 0;
             for (value, from) in new.iter().zip(&plan) {
-                match from {
-                    Some(old) => {
-                        let at = current.iter().position(|index| index == old);
-                        next = at.map_or(next, |at| at + 1);
-                    }
-                    None => {
-                        let spot = new_spot(entries, next, "", spot);
-                        let text = value_text(&minimal(value, item), item, &spot);
-                        entries.insert(next, self.parse(&text)?);
-                        current.insert(next, NEW);
-                        next += 1;
-                    }
+                if let Some(old) = from {
+                    let at = current.iter().position(|index| index == old);
+                    next = at.map_or(next, |at| at + 1);
+                } else {
+                    let spot = new_spot(entries, next, "", spot);
+                    let text = value_text(&minimal(value, item), item, &spot);
+                    entries.insert(next, self.parse(&text)?);
+                    current.insert(next, NEW);
+                    next += 1;
                 }
             }
             for index in (0..current.len()).rev() {
@@ -933,7 +953,7 @@ impl Patcher {
             };
             let refused = self.refuse();
             let keys = table.iter().map(|(name, value)| {
-                let key = table.key(name).map(key_with_decor).unwrap_or_default();
+                let key = table.key(name).map_or_default(key_with_decor);
                 (name.to_owned(), key, value.to_string())
             });
             let entries: Vec<(String, String, String)> = keys.collect();
@@ -942,11 +962,11 @@ impl Patcher {
                 return Err(refused);
             };
             let head = format!("{}=", entries[index].1);
-            let texts = entries
+            let texts: Vec<String> = entries
                 .iter()
                 .map(|(_, key, value)| format!("{key}={value}"))
                 .collect();
-            let spot = spot_inside(spot, texts, index, &head, value);
+            let spot = spot_inside(spot, &texts, index, &head, value);
             self.within_key(&step.key, |patcher| {
                 patcher.value(value, old, new, &step.shape, &spot)
             })?;
@@ -1045,6 +1065,10 @@ fn is_blank(text: Option<&str>) -> bool {
     text.is_some_and(|text| !text.contains('#'))
 }
 
+#[allow(
+    clippy::float_cmp,
+    reason = "a float counts as unchanged only if it is bit-for-bit the file's value"
+)]
 fn is_same_scalar(value: &TomlValue, new: &Value) -> bool {
     match (value, new) {
         (TomlValue::Boolean(value), Value::Bool(new)) => value.value() == new,
@@ -1065,13 +1089,7 @@ fn key_with_decor(key: &Key) -> String {
 
 /// The spot of `value`, the entry at `index` in a container. `texts` has the text of each entry
 /// and what's around it. `head` is what comes before the entry's value.
-fn spot_inside(
-    spot: &Spot,
-    texts: Vec<String>,
-    index: usize,
-    head: &str,
-    value: &TomlValue,
-) -> Spot {
+fn spot_inside(spot: &Spot, texts: &[String], index: usize, head: &str, value: &TomlValue) -> Spot {
     let decor = value.decor();
     let mut before = "[".to_owned();
     for text in &texts[..index] {
@@ -1107,6 +1125,8 @@ fn new_spot<T: trivia::Decorated>(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::{matching_lines, restore_endings};
 
     #[test]
@@ -1151,9 +1171,10 @@ mod tests {
         // Every third line is CRLF, so a changed or new line takes LF.
         let ending = |i: usize| if i.is_multiple_of(3) { "\r\n" } else { "\n" };
         let lines = |end: &dyn Fn(usize) -> &'static str| -> String {
-            (1..5_000)
-                .map(|i| format!("key{i} = {i}{}", end(i)))
-                .collect()
+            (1..5_000).fold(String::new(), |mut text, i| {
+                let _ = write!(text, "key{i} = {i}{}", end(i));
+                text
+            })
         };
         let original = format!("key0 = 0\r\n{}", lines(&ending));
         // The first line changed and one line was added at the end.

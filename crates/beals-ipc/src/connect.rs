@@ -30,11 +30,21 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// Unix: `timeout` is ignored. The connect to a live listener returns at once, except that this
 /// blocking one can wait on Linux while the listener's backlog is full; [`connect_async`] gives
 /// [`ConnectError::Busy`] then.
+///
+/// # Errors
+///
+/// Fails with [`ConnectError::NotRunning`] when nothing listens at `endpoint`,
+/// [`ConnectError::AccessDenied`] when the listener refuses this user, [`ConnectError::Busy`]
+/// on a timeout, and [`ConnectError::Io`] for any other I/O error.
 pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, ConnectError> {
     open(endpoint, timeout).map_err(map_error)
 }
 
 /// [`connect`] for tokio.
+///
+/// # Errors
+///
+/// As [`connect`].
 #[cfg(feature = "tokio")]
 pub async fn connect_async(
     endpoint: &Endpoint,
@@ -96,6 +106,8 @@ mod tests {
     struct Place {
         #[cfg(unix)]
         dir: tempfile::TempDir,
+        #[cfg(windows)]
+        id: u32,
     }
 
     impl Place {
@@ -105,7 +117,12 @@ mod tests {
                 dir: tempfile::tempdir().unwrap(),
             };
             #[cfg(windows)]
-            Place {}
+            {
+                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                Place {
+                    id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                }
+            }
         }
 
         fn endpoint(&self, name: &str) -> Endpoint {
@@ -113,11 +130,10 @@ mod tests {
             return Endpoint::raw(self.dir.path().join(format!("{name}.sock"))).unwrap();
             #[cfg(windows)]
             {
-                static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Endpoint::raw(format!(
-                    r"\\.\pipe\beals-ipc-connect-{}-{n}-{name}",
-                    std::process::id()
+                    r"\\.\pipe\beals-ipc-connect-{}-{}-{name}",
+                    std::process::id(),
+                    self.id
                 ))
                 .unwrap()
             }

@@ -1,7 +1,7 @@
 //! Random files survive being created, read back and patched into each other. They're made from
 //! the files' shapes, so every setting is tested.
 
-use std::fmt::Debug;
+use std::fmt::{Debug, Write as _};
 
 mod common;
 
@@ -42,7 +42,40 @@ impl Make {
         }
     }
 
-    fn string(self, rule: &StrRule) -> BoxedStrategy<String> {
+    /// A lighting table: `effect` decides whether there's an `rgb`.
+    fn lighting() -> BoxedStrategy<Value> {
+        let effect = |name: &str| ("effect".to_owned(), Value::Str(name.to_owned()));
+        let off = Value::Table(vec![effect("off")]);
+        let colour = |rgb| ("rgb".to_owned(), Value::Str(rgb));
+        let int = |name: &str, n: i64| (name.to_owned(), Value::Int(n));
+        // Brightness is left out, or 100 (read the same, written without it), or less.
+        let fixed = ("#[0-9a-f]{6}", proptest::option::of(1..=100i64)).prop_map(
+            move |(rgb, brightness)| {
+                let mut table = vec![effect("fixed"), colour(rgb)];
+                table.extend(brightness.map(|b| ("brightness".to_owned(), Value::Int(b))));
+                Value::Table(table)
+            },
+        );
+        let timing = move || (500..=20_000i64, 1..=100i64);
+        let cycle = timing().prop_map(move |(period, brightness)| {
+            Value::Table(vec![
+                effect("cycle"),
+                int("period_ms", period),
+                int("brightness", brightness),
+            ])
+        });
+        let breathing = ("#[0-9a-f]{6}", timing()).prop_map(move |(rgb, (period, brightness))| {
+            Value::Table(vec![
+                effect("breathing"),
+                colour(rgb),
+                int("period_ms", period),
+                int("brightness", brightness),
+            ])
+        });
+        prop_oneof![Just(off), fixed, cycle, breathing].boxed()
+    }
+
+    fn string(rule: &StrRule) -> BoxedStrategy<String> {
         match rule.check.map(|check| check.rule) {
             None => text(),
             Some(rule) if rule == StrCheck::ID.rule => "[a-z0-9_-]{1,3}"
@@ -65,7 +98,7 @@ impl Make {
                 let value = (0..=100u8).prop_map(move |n| min + (max - min) * f64::from(n) / 100.0);
                 value.prop_map(Value::Float).boxed()
             }
-            Shape::Str(rule) => self.string(rule).prop_map(Value::Str).boxed(),
+            Shape::Str(rule) => Self::string(rule).prop_map(Value::Str).boxed(),
             Shape::Choice { choices, .. } => {
                 let names: Vec<&str> = choices.iter().map(|(name, _)| *name).collect();
                 let name = select(names);
@@ -89,38 +122,7 @@ impl Make {
                 proptest::strategy::Union::new(shapes.map(|shape| self.value(shape))).boxed()
             }
             // `effect` decides whether there's an `rgb`.
-            Shape::Named("Lighting", _) => {
-                let effect = |name: &str| ("effect".to_owned(), Value::Str(name.to_owned()));
-                let off = Value::Table(vec![effect("off")]);
-                let colour = |rgb| ("rgb".to_owned(), Value::Str(rgb));
-                let int = |name: &str, n: i64| (name.to_owned(), Value::Int(n));
-                // Brightness is left out, or 100 (read the same, written without it), or less.
-                let fixed = ("#[0-9a-f]{6}", proptest::option::of(1..=100i64)).prop_map(
-                    move |(rgb, brightness)| {
-                        let mut table = vec![effect("fixed"), colour(rgb)];
-                        table.extend(brightness.map(|b| ("brightness".to_owned(), Value::Int(b))));
-                        Value::Table(table)
-                    },
-                );
-                let timing = move || (500..=20_000i64, 1..=100i64);
-                let cycle = timing().prop_map(move |(period, brightness)| {
-                    Value::Table(vec![
-                        effect("cycle"),
-                        int("period_ms", period),
-                        int("brightness", brightness),
-                    ])
-                });
-                let breathing =
-                    ("#[0-9a-f]{6}", timing()).prop_map(move |(rgb, (period, brightness))| {
-                        Value::Table(vec![
-                            effect("breathing"),
-                            colour(rgb),
-                            int("period_ms", period),
-                            int("brightness", brightness),
-                        ])
-                    });
-                prop_oneof![Just(off), fixed, cycle, breathing].boxed()
-            }
+            Shape::Named("Lighting", _) => Self::lighting(),
             // A button or step is a table with one key whose value must read, which its shape
             // can't say.
             Shape::Named("ButtonAction", _) => {
@@ -241,7 +243,7 @@ fn with_comments(text: &str) -> String {
             out.push('\n');
         } else {
             let indent = &line[..line.len() - line.trim_start().len()];
-            out.push_str(&format!("{indent}#above {i}.\n{line} #after {i}.\n"));
+            let _ = write!(out, "{indent}#above {i}.\n{line} #after {i}.\n");
         }
     }
     out

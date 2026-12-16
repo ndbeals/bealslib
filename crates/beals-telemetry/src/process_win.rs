@@ -70,7 +70,7 @@ fn sample() -> Sample {
     let process = unsafe { GetCurrentProcess() };
 
     let mut memory = PROCESS_MEMORY_COUNTERS_EX::default();
-    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let size = u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS_EX>()).expect("a small struct");
     memory.cb = size;
     // SAFETY: `memory` is a live, writable struct of `size` bytes, and the EX struct starts with
     // the plain one the signature names. Needed for the working set and private bytes.
@@ -89,7 +89,7 @@ fn sample() -> Sample {
 
     let mut handles = 0;
     // SAFETY: the pointer is to a live u32 on this stack. Needed for the handle count.
-    if unsafe { GetProcessHandleCount(process, &mut handles) }.is_ok() {
+    if unsafe { GetProcessHandleCount(process, &raw mut handles) }.is_ok() {
         s.handles = handles.into();
     }
 
@@ -101,8 +101,15 @@ fn sample() -> Sample {
 
     let (mut created, mut exited, mut kernel, mut user) = Default::default();
     // SAFETY: all four pointers are to live FILETIMEs on this stack. Needed for CPU time.
-    let read =
-        unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+    let read = unsafe {
+        GetProcessTimes(
+            process,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
     if read.is_ok() {
         s.cpu_user_ms = millis(user);
         s.cpu_kernel_ms = millis(kernel);
@@ -124,16 +131,16 @@ fn thread_count() -> u64 {
         return 0;
     };
     let mut entry = THREADENTRY32 {
-        dwSize: size_of::<THREADENTRY32>() as u32,
+        dwSize: u32::try_from(size_of::<THREADENTRY32>()).expect("a small struct"),
         ..Default::default()
     };
     let mut count = 0;
     // SAFETY: `snapshot` is open, and `entry` is a live struct with its size set.
-    let mut more = unsafe { Thread32First(snapshot, &mut entry) }.is_ok();
+    let mut more = unsafe { Thread32First(snapshot, &raw mut entry) }.is_ok();
     while more {
         count += u64::from(entry.th32OwnerProcessID == pid);
         // SAFETY: as for `Thread32First`.
-        more = unsafe { Thread32Next(snapshot, &mut entry) }.is_ok();
+        more = unsafe { Thread32Next(snapshot, &raw mut entry) }.is_ok();
     }
     // SAFETY: closes the handle opened above, once, and nothing uses it afterwards.
     let _ = unsafe { CloseHandle(snapshot) };

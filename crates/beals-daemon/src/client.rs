@@ -58,6 +58,7 @@ pub struct StartOptions<'a> {
 }
 
 impl StartOptions<'_> {
+    #[must_use]
     pub fn new(exe: ExeSpec, lock_stem: &'static str) -> Self {
         StartOptions {
             exe,
@@ -117,6 +118,12 @@ impl<E: std::error::Error + 'static> std::error::Error for StartError<E> {
 }
 
 /// Connects to the daemon, spawning it detached first when it is not running.
+///
+/// # Errors
+///
+/// Fails when the first connect fails for any reason but "not running", when the daemon
+/// executable is not found or cannot be spawned, when it exits at startup, or when it is not
+/// connectable within `opts.timeout`.
 pub async fn connect_or_start<D: Daemon>(
     d: &D,
     home: &Home,
@@ -140,7 +147,7 @@ pub async fn connect_or_start<D: Daemon>(
         Started::Child(c) => Some(c),
         Started::Elsewhere => None,
     };
-    let log_dir = || home.paths(instance).map(|p| p.log_dir).unwrap_or_default();
+    let log_dir = || home.paths(instance).map_or_default(|p| p.log_dir);
     let deadline = Instant::now() + opts.timeout;
     let mut delay = Duration::from_millis(50);
     loop {
@@ -170,6 +177,7 @@ pub async fn connect_or_start<D: Daemon>(
 /// Whether a daemon speaking protocol `theirs` works with a client built for `ours`: same major,
 /// and when the major is 0 also the same minor (semver 0.x convention). Unparseable versions are
 /// incompatible.
+#[must_use]
 pub fn protocol_compatible(ours: &str, theirs: &str) -> bool {
     fn parse(v: &str) -> Option<(u64, u64)> {
         let mut parts = v.split('.');
@@ -217,6 +225,11 @@ impl<E: std::error::Error + 'static> std::error::Error for CompatError<E> {
 }
 
 /// Asks the daemon for its protocol and checks it against `ours`; returns the daemon's version.
+///
+/// # Errors
+///
+/// Fails when the protocol request fails, or when the daemon's protocol is not compatible with
+/// `ours` (see [`protocol_compatible`]).
 pub async fn ensure_compatible<D: Daemon>(
     d: &D,
     client: &D::Client,
@@ -251,6 +264,7 @@ pub struct StopOptions {
 }
 
 impl StopOptions {
+    #[must_use]
     pub fn new(lock_stem: &'static str) -> Self {
         StopOptions {
             lock_stem,
@@ -324,6 +338,11 @@ async fn wait_free<E>(paths: &Paths, stem: &str, limit: Duration) -> Result<(), 
 }
 
 /// Waits until nothing holds the lock `lock_stem` (`StopError::Timeout` after `limit`).
+///
+/// # Errors
+///
+/// Fails with `StopError::Timeout` when the lock is still held after `limit`, or when the lock
+/// cannot be probed.
 pub async fn wait_stopped(
     paths: &Paths,
     lock_stem: &str,
@@ -334,6 +353,11 @@ pub async fn wait_stopped(
 
 /// Asks the daemon to shut down and waits until it releases its lock, then gives the tray (when
 /// `opts.tray` names one) time to close. A tray that stays open doesn't fail the stop.
+///
+/// # Errors
+///
+/// Fails when connecting to the daemon or asking it to shut down fails, when the instance paths
+/// or the lock cannot be read, or when the daemon still holds its lock after `opts.timeout`.
 pub async fn stop_daemon<D: Daemon>(
     d: &D,
     home: &Home,

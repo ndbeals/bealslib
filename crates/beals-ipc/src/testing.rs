@@ -20,6 +20,10 @@ pub struct TestEndpoint {
 
 /// An endpoint unique within this test run: `\\.\pipe\beals-ipc-test-<pid>-<counter>` on Windows,
 /// `<tempdir>/ipc.sock` on Unix. Nothing is created in the real data folder.
+///
+/// # Panics
+///
+/// Panics when the endpoint cannot be made (a bad pipe name, or no temporary folder on Unix).
 pub fn unique_endpoint() -> TestEndpoint {
     #[cfg(windows)]
     {
@@ -44,6 +48,11 @@ pub fn unique_endpoint() -> TestEndpoint {
 
 /// Binds a [`unique_endpoint`] and serves `module` on it in a background task, with
 /// [`NoHooks`]. Must run inside a tokio runtime.
+///
+/// # Panics
+///
+/// Panics when the endpoint cannot be bound, or when called outside a tokio runtime.
+#[must_use]
 pub fn serve_for_test(module: RpcModule<()>) -> (TestEndpoint, CancellationToken) {
     let endpoint = unique_endpoint();
     let listener = bind_async(&endpoint.endpoint, None).expect("bind test endpoint");
@@ -64,6 +73,10 @@ pub struct LineClient {
 
 impl LineClient {
     /// Connects to `endpoint`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the connection fails or takes longer than the client timeout.
     pub async fn connect(endpoint: &Endpoint) -> LineClient {
         let stream = tokio::time::timeout(CLIENT_TIMEOUT, connect_async(endpoint, CLIENT_TIMEOUT))
             .await
@@ -82,6 +95,10 @@ impl LineClient {
     }
 
     /// Writes `text` as is (no `\n` added).
+    ///
+    /// # Panics
+    ///
+    /// Panics when the write fails.
     pub async fn send_partial(&mut self, text: &str) {
         self.writer.write_all(text.as_bytes()).await.expect("write");
     }
@@ -92,6 +109,10 @@ impl LineClient {
     }
 
     /// The next line (without `\n`); `None` at end of stream.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no line arrives within the client timeout, or when the read fails.
     pub async fn recv_line(&mut self) -> Option<String> {
         let mut line = String::new();
         let n = tokio::time::timeout(CLIENT_TIMEOUT, self.reader.read_line(&mut line))
@@ -102,18 +123,30 @@ impl LineClient {
     }
 
     /// The next line, parsed as JSON.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the stream ends, no line arrives in time, or the line is not JSON.
     pub async fn recv_json(&mut self) -> serde_json::Value {
         let line = self.recv_line().await.expect("unexpected end of stream");
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad JSON {line:?}: {e}"))
     }
 
     /// Sends `line` and returns the next line as is.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the write fails, or when no line arrives in time or the stream ends.
     pub async fn request_raw(&mut self, line: &str) -> String {
         self.send(line).await;
         self.recv_line().await.expect("unexpected end of stream")
     }
 
     /// Sends `line` and returns the next line parsed as JSON.
+    ///
+    /// # Panics
+    ///
+    /// Panics as [`send`](Self::send) and [`recv_json`](Self::recv_json) do.
     pub async fn request(&mut self, line: &str) -> serde_json::Value {
         self.send(line).await;
         self.recv_json().await
@@ -124,7 +157,7 @@ impl LineClient {
     pub async fn recv_eof(&mut self) -> bool {
         let mut line = String::new();
         match tokio::time::timeout(CLIENT_TIMEOUT, self.reader.read_line(&mut line)).await {
-            Ok(Ok(0)) | Ok(Err(_)) => true,
+            Ok(Ok(0) | Err(_)) => true,
             Ok(Ok(_)) | Err(_) => false,
         }
     }

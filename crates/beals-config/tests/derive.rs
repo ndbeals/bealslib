@@ -656,8 +656,8 @@ mod pcpanel {
     #[derive(Clone, Debug, PartialEq, FileType)]
     pub struct Steps {
         /// How many steps make one turn.
-        #[file(range = 1..=100)]
-        pub steps_per_turn: u8,
+        #[file(rename = "steps_per_turn", range = 1..=100)]
+        pub per_turn: u8,
         /// What a step up does.
         pub up: ActionList<Button>,
         /// What a step down does.
@@ -667,7 +667,7 @@ mod pcpanel {
     impl Default for Steps {
         fn default() -> Steps {
             Steps {
-                steps_per_turn: 20,
+                per_turn: 20,
                 up: ActionList::default(),
                 down: ActionList::default(),
             }
@@ -1210,7 +1210,7 @@ mod every {
                 token: String::new(),
                 custom_kind: false,
                 pair: vec![0, 100],
-                panels: NamedMap(Default::default()),
+                panels: NamedMap(std::collections::BTreeMap::default()),
                 one: None,
                 mode: RunMode::AllAtOnce,
             }
@@ -1235,6 +1235,10 @@ mod every {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one long list of every attribute and what it does to the shape"
+)]
 fn every_attribute_is_in_the_shape() {
     use beals_config::{Labels, Layout, Presence, Shape, StrCheck, Unknown, Value};
     use every::Everything;

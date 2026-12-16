@@ -1,4 +1,4 @@
-//! The WinEvent hook: window events from every process, on a thread that pumps messages (alt-tab
+//! The `WinEvent` hook: window events from every process, on a thread that pumps messages (alt-tab
 //! `list/thread.rs`, lghub-rs `focus_hook_win.rs`).
 #![allow(unsafe_code)]
 
@@ -42,7 +42,7 @@ thread_local! {
     static CALLBACKS: RefCell<HashMap<usize, Callback>> = RefCell::new(HashMap::new());
 }
 
-/// The `WindowEvent` a WinEvent becomes, or `None` for one it doesn't cover.
+/// The `WindowEvent` a `WinEvent` becomes, or `None` for one it doesn't cover.
 pub(crate) fn translate(event: u32) -> Option<fn(WindowId) -> WindowEvent> {
     let make: fn(WindowId) -> WindowEvent = match event {
         EVENT_SYSTEM_FOREGROUND => WindowEvent::Focused,
@@ -110,7 +110,7 @@ unsafe extern "system" fn on_event(
     _: u32,
     _: u32,
 ) {
-    if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
+    if object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() {
         return;
     }
     // A change of the foreground can name no window: nothing is in front. Any other event needs
@@ -153,6 +153,9 @@ impl WindowEventHook {
     /// Hooks every `WindowEvent` on the calling thread, which must pump messages; `on` runs there,
     /// from its message loop. Only top-level windows, never this process's own. A panic in `on`
     /// posts `WM_QUIT` to this thread, and `on` gets no more events.
+    ///
+    /// # Errors
+    /// The OS error when Windows refuses to install an event hook.
     pub fn install(mut on: impl FnMut(WindowEvent) + 'static) -> io::Result<WindowEventHook> {
         let on = move |event, window: WindowId| {
             if window.0 == 0 {
@@ -227,9 +230,9 @@ mod tests {
 
     #[test]
     fn each_window_event_translates() {
+        use WindowEvent::*;
         let id = window_id(0x1234);
         let as_event = |event| translate(event).map(|f| f(id));
-        use WindowEvent::*;
         assert_eq!(as_event(EVENT_SYSTEM_FOREGROUND), Some(Focused(id)));
         assert_eq!(as_event(EVENT_OBJECT_DESTROY), Some(Gone(id)));
         assert_eq!(as_event(EVENT_OBJECT_HIDE), Some(Gone(id)));

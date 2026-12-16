@@ -18,6 +18,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::w;
 
+use super::size_u32;
 use crate::Report;
 
 pub(crate) fn raise_process(min_memory: usize) -> Report {
@@ -45,7 +46,7 @@ pub(crate) fn raise_process(min_memory: usize) -> Report {
             process,
             ProcessPowerThrottling,
             (&raw const throttling).cast(),
-            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            size_u32::<PROCESS_POWER_THROTTLING_STATE>(),
         )
     } {
         report
@@ -80,7 +81,7 @@ pub(crate) fn make_thread_urgent() -> Report {
     let mut report = Report::default();
     let mut task = 0;
     // SAFETY: a valid task name and out pointer. The registration lasts until the thread ends.
-    match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) } {
+    match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut task) } {
         Ok(handle) => {
             // SAFETY: the handle was just returned for this thread.
             let _ = unsafe { AvSetMmThreadPriority(handle, AVRT_PRIORITY_CRITICAL) };
@@ -113,6 +114,7 @@ pub(crate) fn is_high_priority() -> bool {
 
 /// Puts the process ahead of normal apps on the GPU too, such as a game or video. The class
 /// Windows ended up with is read back into a note, since it may lower what it was asked for.
+#[must_use]
 pub fn raise_gpu_priority() -> Report {
     let mut report = Report::default();
     // SAFETY: a pseudo-handle for our own process, which needs no closing.
@@ -129,7 +131,7 @@ pub fn raise_gpu_priority() -> Report {
     }
     let mut class = D3DKMT_SCHEDULINGPRIORITYCLASS::default();
     // SAFETY: `class` is valid.
-    let _ = unsafe { D3DKMTGetProcessSchedulingPriorityClass(process, &mut class) };
+    let _ = unsafe { D3DKMTGetProcessSchedulingPriorityClass(process, &raw mut class) };
     report
         .notes
         .push(format!("GPU priority class: {}", class.0));

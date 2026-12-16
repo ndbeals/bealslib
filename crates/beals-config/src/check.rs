@@ -28,6 +28,7 @@ fn resolve(root: &Node, path: &KeyPath) -> Range<usize> {
 
 /// The line and column of the value at `path` in `text`, or of its nearest parent that's there if
 /// part of the path is missing, or `(1, 1)` if the text isn't TOML.
+#[must_use]
 pub fn locate(text: &str, path: &KeyPath) -> (u32, u32) {
     let text = &*normalize(text);
     let Ok(root) = Node::parse(text) else {

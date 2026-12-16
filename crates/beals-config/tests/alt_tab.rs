@@ -244,7 +244,7 @@ fn a_raw_item_is_replaced_not_edited() {
     let text =
         format!("{telemetry}[[shortcut]]\nkeys = \"Alt+Q\"\naction = \"switch\"\ncolour = 1\n");
     let saved = save(&text, |settings| {
-        settings.shortcuts[0] = switch("Alt+W", None)
+        settings.shortcuts[0] = switch("Alt+W", None);
     });
     let expected = format!("{telemetry}[[shortcut]]\nkeys = \"Alt+W\"\naction = \"switch\"\n");
     assert_text(&saved.text, &expected);

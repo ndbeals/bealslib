@@ -36,11 +36,13 @@ impl<R> Shutdown<R> {
         self.token.cancel();
     }
 
+    #[must_use]
     pub fn token(&self) -> &CancellationToken {
         &self.token
     }
 
     /// The recorded reason, if any.
+    #[must_use]
     pub fn reason(&self) -> Option<R>
     where
         R: Clone,

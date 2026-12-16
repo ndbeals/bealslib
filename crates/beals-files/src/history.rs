@@ -87,16 +87,19 @@ impl<T> History<T> {
     }
 
     /// Whether there's something to undo, and whether there's something to redo.
+    #[must_use]
     pub fn status(&self) -> (bool, bool) {
         (!self.undo.is_empty(), !self.redo.is_empty())
     }
 
     /// The newest step that can be undone.
+    #[must_use]
     pub fn next_undo(&self) -> Option<&Step<T>> {
         self.undo.back()
     }
 
     /// The newest step that can be redone.
+    #[must_use]
     pub fn next_redo(&self) -> Option<&Step<T>> {
         self.redo.last()
     }

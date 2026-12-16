@@ -1,4 +1,4 @@
-//! Generated OpenRPC document and JSON Schema bundle for an IPC API.
+//! Generated `OpenRPC` document and JSON Schema bundle for an IPC API.
 
 use schemars::generate::SchemaSettings;
 use schemars::{Schema, SchemaGenerator};
@@ -26,7 +26,7 @@ pub struct MethodDoc {
     pub name: &'static str,
     pub summary: &'static str,
     pub params: Vec<ParamDoc>,
-    /// OpenRPC `paramStructure`; `None` leaves the default ("either": by name or by position).
+    /// `OpenRPC` `paramStructure`; `None` leaves the default ("either": by name or by position).
     pub param_structure: Option<&'static str>,
     pub result: Option<SchemaFn>,
     pub notification: Option<NotificationDoc>,
@@ -64,13 +64,13 @@ pub struct ErrorDoc {
     pub description: &'static str,
 }
 
-/// The single declaration of an API surface that feeds the OpenRPC document.
+/// The single declaration of an API surface that feeds the `OpenRPC` document.
 pub struct Api<'a> {
-    /// The OpenRPC `info.title`.
+    /// The `OpenRPC` `info.title`.
     pub title: &'a str,
     /// The JSON Schema bundle's `title`.
     pub bundle_title: &'a str,
-    /// The OpenRPC `info.version` (the protocol version).
+    /// The `OpenRPC` `info.version` (the protocol version).
     pub version: &'a str,
     /// The extension key on a method that holds its notification, such as `x-app-notification`.
     pub notification_key: &'a str,
@@ -80,11 +80,13 @@ pub struct Api<'a> {
 
 impl Api<'_> {
     /// Names of every documented method.
+    #[must_use]
     pub fn method_names(&self) -> Vec<&'static str> {
         self.methods.iter().map(|m| m.name).collect()
     }
 
-    /// The OpenRPC 1.4.1 document for the API (served by `rpc.discover`).
+    /// The `OpenRPC` 1.4.1 document for the API (served by `rpc.discover`).
+    #[must_use]
     pub fn openrpc_document(&self) -> Value {
         let mut generator = SchemaSettings::draft07()
             .with(|s| s.definitions_path = "/components/schemas".into())
@@ -133,6 +135,7 @@ impl Api<'_> {
     }
 
     /// A draft-07 JSON Schema bundle of every wire type.
+    #[must_use]
     pub fn json_schema_bundle(&self) -> Value {
         let mut generator = SchemaSettings::draft07().into_generator();
         for m in &self.methods {
@@ -154,7 +157,7 @@ impl Api<'_> {
     }
 }
 
-/// OpenRPC reference objects pointing at `components.errors`.
+/// `OpenRPC` reference objects pointing at `components.errors`.
 fn error_refs(names: &[&str]) -> Vec<Value> {
     names
         .iter()
@@ -213,9 +216,12 @@ mod tests {
                 MethodDoc {
                     name: "subscribe",
                     summary: "Live events for the topics.",
-                    params: vec![param("topics", |g| g.subschema_for::<Vec<String>>())],
+                    params: vec![param(
+                        "topics",
+                        schemars::SchemaGenerator::subschema_for::<Vec<String>>,
+                    )],
                     param_structure: None,
-                    result: Some(|g| g.subschema_for::<SubscriptionId>()),
+                    result: Some(schemars::SchemaGenerator::subschema_for::<SubscriptionId>),
                     notification: Some(NotificationDoc {
                         method: "event",
                         schema: |g| g.subschema_for::<Event>(),
@@ -229,7 +235,7 @@ mod tests {
                         g.subschema_for::<SubscriptionId>()
                     })],
                     param_structure: Some("by-position"),
-                    result: Some(|g| g.subschema_for::<bool>()),
+                    result: Some(schemars::SchemaGenerator::subschema_for::<bool>),
                     notification: None,
                 },
             ],

@@ -32,6 +32,11 @@ impl Endpoint {
     ///
     /// Windows: `\\.\pipe\<prefix>-<SID>-<instance>[-<role>]`. Unix: `ipc.sock` (or
     /// `<role>.sock`) in the instance folder, which this creates.
+    ///
+    /// # Errors
+    ///
+    /// Unix: fails when the instance folder cannot be created, the user id is not a number, or
+    /// the socket path is not usable. Windows: does not fail.
     pub fn for_instance(
         home: &Home,
         instance: &Instance,
@@ -68,6 +73,11 @@ impl Endpoint {
 
     /// An endpoint at an exact address, for tests and tools. Windows: a full `\\.\pipe\...`
     /// path. Unix: a socket path, owned by the effective user.
+    ///
+    /// # Errors
+    ///
+    /// Fails with `InvalidInput` when `address` is not a usable pipe path (Windows) or socket
+    /// path (Unix).
     pub fn raw(address: impl Into<PathBuf>) -> io::Result<Endpoint> {
         let address = address.into();
         #[cfg(windows)]
@@ -100,6 +110,7 @@ impl Endpoint {
         }
     }
 
+    #[must_use]
     pub fn address(&self) -> &Path {
         &self.address
     }
