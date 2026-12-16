@@ -30,7 +30,8 @@ pub trait Fs: Send + 'static {
     /// Names that aren't valid Unicode are left out.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
 
-    /// Creates `dir` and any missing parents. Does nothing if `dir` exists, whatever its
+    /// Creates `dir` and any missing parents (they go to the owner too, see
+    /// [`RealFs::with_owner`]). Does nothing if `dir` exists, whatever its
     /// permissions. A `private` folder is created with permissions that admit only the current
     /// user and SYSTEM, and what's created inside inherits them; parents are made normally.
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()>;
@@ -81,11 +82,21 @@ pub trait Fs: Send + 'static {
 #[derive(Debug, Clone, Copy)]
 pub struct RealFs {
     app: &'static str,
+    owner: Option<(u32, u32)>,
 }
 
 impl RealFs {
     pub const fn new(app: &'static str) -> RealFs {
-        RealFs { app }
+        RealFs { app, owner: None }
+    }
+
+    /// Running as root for a user: new files and folders get this `(uid, gid)`, and a replaced
+    /// file keeps its old owner. Does nothing unless the process is root, and on Windows.
+    ///
+    /// The owner is the user's: when root acts for one, `XDG_*` variables are ignored (see
+    /// `ActFor` in beals-instance), so a user with custom XDG folders won't find these files.
+    pub const fn with_owner(self, owner: Option<(u32, u32)>) -> RealFs {
+        RealFs { owner, ..self }
     }
 }
 
@@ -115,8 +126,26 @@ impl Fs for RealFs {
     }
 
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
-        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+        // Parents that don't exist yet, nearest first; they are made top-down so each can be
+        // handed to the owner (create_dir_all would leave them to root).
+        let missing: Vec<&Path> = dir
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+            .take_while(|p| !p.exists())
+            .collect();
+        for parent in missing.into_iter().rev() {
+            match fs::create_dir(parent) {
+                Ok(()) =>
+                {
+                    #[cfg(unix)]
+                    if let Some(owner) = self.owner {
+                        platform::set_owner(parent, owner)?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => {}
+                Err(e) => return Err(e),
+            }
         }
         let made = if private {
             platform::create_private_dir(dir)
@@ -125,6 +154,13 @@ impl Fs for RealFs {
         };
         match made {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
+            Ok(()) => {
+                #[cfg(unix)]
+                if let Some(owner) = self.owner {
+                    platform::set_owner(dir, owner)?;
+                }
+                Ok(())
+            }
             other => other,
         }
     }
@@ -139,7 +175,7 @@ impl Fs for RealFs {
         // Find the real file first: a broken link must fail before anything is written.
         let target = resolve_link(path)?;
         match new {
-            Some(bytes) => write_over(&target, expected, bytes, private, self.app),
+            Some(bytes) => write_over(&target, expected, bytes, private, self.app, self.owner),
             None => delete_if(path, expected),
         }
     }
@@ -226,7 +262,10 @@ fn write_over(
     bytes: &[u8],
     private: bool,
     app: &str,
+    owner: Option<(u32, u32)>,
 ) -> io::Result<Replaced> {
+    #[cfg(not(unix))]
+    let _ = owner;
     // Before the temporary file, so a refused write leaves nothing behind.
     if expected.is_some() {
         refuse_read_only(target)?;
@@ -236,7 +275,9 @@ fn write_over(
     let temp_private = private || (cfg!(unix) && expected.is_some());
     let mut temp = TempFile::write(target, bytes, temp_private, app)?;
     match expected {
-        None => match platform::rename_no_replace(temp.path(), target) {
+        None => match give_owner(temp.path(), owner)
+            .and_then(|()| platform::rename_no_replace(temp.path(), target))
+        {
             Ok(()) => {
                 temp.moved();
                 sync_folder(target);
@@ -252,13 +293,27 @@ fn write_over(
             refuse_read_only(target)?;
             // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
             #[cfg(unix)]
-            platform::copy_mode(target, temp.path())?;
+            {
+                platform::copy_mode(target, temp.path())?;
+                platform::copy_owner(target, temp.path())?;
+            }
             fs::rename(temp.path(), target)?;
             temp.moved();
             sync_folder(target);
             Ok(Replaced::Done)
         }
     }
+}
+
+/// Gives a new file its owner (Unix, root only).
+fn give_owner(path: &Path, owner: Option<(u32, u32)>) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(owner) = owner {
+        return platform::set_owner(path, owner);
+    }
+    #[cfg(not(unix))]
+    let _ = (path, owner);
+    Ok(())
 }
 
 /// Flushes the folder after a rename into it (Unix only). The file is already in place, so a
@@ -622,6 +677,45 @@ mod tests {
         assert_eq!(mode_of(&private), 0o600);
         FS.replace(&private, Some(b"a"), Some(b"b"), false).unwrap();
         assert_eq!(mode_of(&private), 0o600);
+    }
+
+    /// Missing parents are made top-down, whoever owns them. As root they go to the owner (the
+    /// beals-daemon live test checks that); here the owner calls must do nothing.
+    #[test]
+    fn create_dir_makes_every_missing_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a").join("b").join("c");
+        FS.with_owner(Some((0, 0)))
+            .create_dir(&deep, false)
+            .unwrap();
+        assert!(deep.is_dir());
+        // Again, and with a longer path through the existing part.
+        FS.create_dir(&deep, false).unwrap();
+        let deeper = deep.join("d").join("e");
+        FS.create_dir(&deeper, true).unwrap();
+        assert!(deeper.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_calls_are_noops_when_not_root() {
+        use std::os::unix::fs::MetadataExt;
+
+        let me = fs::metadata(".").unwrap().uid();
+        let fs_owned = FS.with_owner(Some((0, 0)));
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.toml");
+        fs_owned.write_new(&path, b"a", false).unwrap();
+        assert_eq!(
+            fs_owned
+                .replace(&path, Some(b"a"), Some(b"b"), false)
+                .unwrap(),
+            Replaced::Done
+        );
+        fs_owned.create_dir(&tmp.path().join("sub"), false).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"b");
+        assert_eq!(fs::metadata(&path).unwrap().uid(), me);
+        assert_eq!(fs::metadata(tmp.path().join("sub")).unwrap().uid(), me);
     }
 
     #[cfg(unix)]

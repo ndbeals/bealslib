@@ -1,0 +1,421 @@
+//! The daemon lifecycle end to end, against the real `beals-test-daemon` binary. Every test uses
+//! its own non-default instance, stops its daemon and removes the instance directory, even on
+//! failure.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use beals_daemon::{
+    Connect, Daemon, ExeSpec, StartError, StartOptions, Started, StopError, StopOptions,
+    StopOutcome, connect_or_start, ensure_compatible, force_stop, protocol_compatible,
+    spawn_detached, stop_daemon, wait_stopped,
+};
+use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
+
+const STEM: &str = "beals-test-daemon";
+const WAIT: Duration = Duration::from_secs(10);
+const SPEC: ExeSpec = ExeSpec {
+    name: "beals-test-daemon",
+    env_var: "BEALS_TEST_DAEMON_PATH",
+};
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+fn home() -> Home {
+    Home::new(App::new("beals-test-daemon", "beals-test", "BEALS_TEST")).unwrap()
+}
+
+fn opts() -> StartOptions<'static> {
+    let mut o = StartOptions::new(SPEC, STEM);
+    o.explicit_exe = Some(env!("CARGO_BIN_EXE_beals-test-daemon").into());
+    o
+}
+
+/// Talks to the test daemon over its port file.
+struct TestDaemon {
+    home: Home,
+}
+
+fn request(addr: SocketAddr, line: &str) -> io::Result<String> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(stream, "{line}")?;
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply)?;
+    Ok(reply.trim().to_owned())
+}
+
+fn port_addr(paths: &Paths) -> Option<SocketAddr> {
+    let port = std::fs::read_to_string(paths.instance_dir.join("beals-test-daemon.port")).ok()?;
+    Some(SocketAddr::from((
+        [127, 0, 0, 1],
+        port.trim().parse().ok()?,
+    )))
+}
+
+impl Daemon for TestDaemon {
+    type Client = SocketAddr;
+    type Error = io::Error;
+
+    async fn connect(&self, instance: &Instance) -> Result<SocketAddr, Connect<io::Error>> {
+        let paths = self.home.paths(instance).map_err(Connect::Failed)?;
+        let addr = port_addr(&paths).ok_or(Connect::NotRunning)?;
+        match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+            Ok(_) => Ok(addr),
+            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Err(Connect::NotRunning),
+            Err(e) => Err(Connect::Failed(e)),
+        }
+    }
+
+    async fn protocol(&self, client: &SocketAddr) -> io::Result<String> {
+        request(*client, "protocol")
+    }
+
+    async fn shutdown(&self, client: &SocketAddr) -> io::Result<()> {
+        request(*client, "shutdown").map(drop)
+    }
+}
+
+/// A unique non-default instance; on drop, shuts down any daemon still running and removes the
+/// instance directory.
+struct TestInstance {
+    instance: Instance,
+    daemon: TestDaemon,
+}
+
+impl TestInstance {
+    fn new() -> TestInstance {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("t-{}-{n}", std::process::id());
+        TestInstance {
+            instance: Instance::new(&name).unwrap(),
+            daemon: TestDaemon { home: home() },
+        }
+    }
+
+    fn paths(&self) -> Paths {
+        self.daemon.home.paths(&self.instance).unwrap()
+    }
+}
+
+impl Drop for TestInstance {
+    fn drop(&mut self) {
+        let paths = self.paths();
+        if let Some(addr) = port_addr(&paths) {
+            let _ = request(addr, "shutdown");
+        }
+        let deadline = Instant::now() + WAIT;
+        while !matches!(probe(&paths, STEM), Ok(LockState::Free)) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // A just-exited daemon may still hold a file for a moment.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&paths.instance_dir).is_ok() || !paths.instance_dir.exists()
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+#[tokio::test]
+async fn connect_or_start_starts_then_reuses() {
+    let t = TestInstance::new();
+    let home = home();
+    let first = connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    assert_eq!(
+        ensure_compatible(&t.daemon, &first, "0.1.3").await.unwrap(),
+        "0.1.0"
+    );
+    assert!(ensure_compatible(&t.daemon, &first, "0.2.0").await.is_err());
+    let LockState::Held { pid: Some(pid) } = probe(&t.paths(), STEM).unwrap() else {
+        panic!("the daemon should hold the lock");
+    };
+    // A second call finds the running daemon and starts nothing.
+    let second = connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { pid: Some(pid) }
+    );
+}
+
+#[tokio::test]
+async fn a_lost_start_race_still_connects() {
+    let t = TestInstance::new();
+    let home = home();
+    let o = opts();
+    let (a, b) = tokio::join!(
+        connect_or_start(&t.daemon, &home, &t.instance, &o),
+        connect_or_start(&t.daemon, &home, &t.instance, &o),
+    );
+    // The loser exits with code 3; its start keeps connecting to the winner.
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+}
+
+#[tokio::test]
+async fn early_exit_is_reported_with_its_code() {
+    let t = TestInstance::new();
+    let hook = |mut cmd: std::process::Command| {
+        cmd.args(["--exit-after-lock", "0"]);
+        spawn_detached(&mut cmd).map(Started::Child)
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    let started = Instant::now();
+    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, StartError::Exited { code: Some(0), .. }),
+        "{err}"
+    );
+    assert!(started.elapsed() < o.timeout);
+}
+
+#[tokio::test]
+async fn stop_daemon_stops_and_frees_the_lock() {
+    let t = TestInstance::new();
+    let home = home();
+    connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
+    assert_eq!(outcome, StopOutcome::Stopped);
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+}
+
+#[tokio::test]
+async fn stop_reports_a_tray_that_stays_open() {
+    let t = TestInstance::new();
+    let home = home();
+    connect_or_start(&t.daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    let tray = acquire(&t.paths(), "beals-test-tray").unwrap();
+    let mut stop = StopOptions::new(STEM);
+    stop.tray = Some(("beals-test-tray", Duration::from_millis(300)));
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &stop)
+        .await
+        .unwrap();
+    assert_eq!(outcome, StopOutcome::StoppedTrayOpen);
+    drop(tray);
+}
+
+#[tokio::test]
+async fn stop_when_not_running_is_not_running() {
+    let t = TestInstance::new();
+    let outcome = stop_daemon(&t.daemon, &home(), &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
+    assert_eq!(outcome, StopOutcome::NotRunning);
+}
+
+#[tokio::test]
+async fn wait_stopped_returns_once_the_daemon_has_exited() {
+    let t = TestInstance::new();
+    let client = connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
+    t.daemon.shutdown(&client).await.unwrap();
+    wait_stopped(&t.paths(), STEM, WAIT).await.unwrap();
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+}
+
+#[tokio::test]
+async fn a_hook_returning_elsewhere_is_waited_on() {
+    let t = TestInstance::new();
+    let hook = |mut cmd: std::process::Command| {
+        // Started by something else: there is no child to hand back.
+        drop(spawn_detached(&mut cmd)?);
+        Ok(Started::Elsewhere)
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap();
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+}
+
+#[tokio::test]
+async fn force_stop_kills_the_verified_daemon() {
+    let t = TestInstance::new();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
+    let started = Instant::now();
+    assert_eq!(
+        force_stop(&t.paths(), STEM, &SPEC).unwrap(),
+        StopOutcome::Stopped
+    );
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A long-running process that is not the daemon.
+fn sleeper() -> std::process::Child {
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("ping");
+        c.args(["-n", "30", "127.0.0.1"]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sleep");
+        c.arg("30");
+        c
+    };
+    cmd.stdout(std::process::Stdio::null()).spawn().unwrap()
+}
+
+#[test]
+fn force_stop_refuses_a_pid_that_is_not_the_daemon() {
+    let t = TestInstance::new();
+    let paths = t.paths();
+    let lock = acquire(&paths, STEM).unwrap();
+    let mut child = sleeper();
+    std::fs::write(pid_file(&paths, STEM), child.id().to_string()).unwrap();
+    let result = force_stop(&paths, STEM, &SPEC);
+    let alive = child.try_wait().unwrap().is_none();
+    let _ = child.kill();
+    let _ = child.wait();
+    drop(lock);
+    assert!(
+        matches!(result, Err(StopError::UnverifiedPid { pid }) if pid == child.id()),
+        "{result:?}"
+    );
+    assert!(alive, "force_stop killed a process that is not the daemon");
+}
+
+#[test]
+fn force_stop_when_free_is_not_running() {
+    let t = TestInstance::new();
+    assert_eq!(
+        force_stop(&t.paths(), STEM, &SPEC).unwrap(),
+        StopOutcome::NotRunning
+    );
+}
+
+#[test]
+fn protocol_compatibility_follows_semver_with_0x_minors_breaking() {
+    for (ours, theirs, ok) in [
+        ("0.1.0", "0.1.5", true),
+        ("0.1.0", "0.2.0", false),
+        ("1.2.0", "1.9.0", true),
+        ("1.0.0", "2.0.0", false),
+        ("1.0.0", "1.0", false),
+        ("1.0.0", "x.y.z", false),
+    ] {
+        assert_eq!(protocol_compatible(ours, theirs), ok, "{ours} vs {theirs}");
+    }
+}
+
+/// Real root, real `sudo`: the daemon runs as root with `--act-for-invoker` and everything it
+/// makes still belongs to us. Skips itself unless `BEALS_SUDO_TESTS=1`; with it set, a missing
+/// `sudo -n` fails the test. Its config folder is the real one for the test app
+/// (`beals-test-daemon`), and it removes `saved.toml` again.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "runs a daemon as root through sudo"]
+async fn live_root_daemon_acts_for_the_user() {
+    use beals_instance::lock_file;
+    use std::os::unix::fs::MetadataExt;
+    use std::process::{Command, Stdio};
+
+    if std::env::var_os("BEALS_SUDO_TESTS").is_none_or(|v| v != "1") {
+        eprintln!("skipped: BEALS_SUDO_TESTS=1 is not set");
+        return;
+    }
+    let sudo_ok = Command::new("sudo")
+        .args(["-n", "true"])
+        .stderr(Stdio::null())
+        .status();
+    // Asked to run (CI sets the variable) but unable to: fail, so a green run proves it ran.
+    assert!(
+        sudo_ok.is_ok_and(|s| s.success()),
+        "BEALS_SUDO_TESTS=1 is set but passwordless sudo is not available"
+    );
+    let t = TestInstance::new();
+    let home = home();
+    let mut child = Command::new("sudo")
+        .args([
+            "-n",
+            env!("CARGO_BIN_EXE_beals-test-daemon"),
+            "--instance",
+            t.instance.name(),
+        ])
+        .arg("--act-for-invoker")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let paths = t.paths();
+    let deadline = Instant::now() + WAIT;
+    let client = loop {
+        if let Ok(client) = t.daemon.connect(&t.instance).await {
+            break client;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the root daemon never became reachable"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(matches!(
+        probe(&paths, STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    // The PID file exists only while the daemon runs, so check both files now. The daemon
+    // writes the PID first and hands the files over right after: wait for that.
+    let uid = rustix::process::getuid().as_raw();
+    let running = [lock_file(&paths, STEM), pid_file(&paths, STEM)];
+    while !running
+        .iter()
+        .all(|p| std::fs::metadata(p).is_ok_and(|m| m.uid() == uid))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the lock and PID files never became ours"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(t.daemon.protocol(&client).await.unwrap(), "0.1.0");
+    let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
+        .await
+        .unwrap();
+    assert_eq!(outcome, StopOutcome::Stopped);
+    child.wait().unwrap();
+
+    let saved = home.config_base().join("saved.toml");
+    // The daemon may have made the config folder's parent too.
+    let config_parent = home.config_base().parent().unwrap().to_owned();
+    for path in [&paths.instance_dir, &config_parent, &saved] {
+        let owner = std::fs::metadata(path).unwrap().uid();
+        assert_eq!(owner, uid, "{} is owned by uid {owner}", path.display());
+    }
+    let _ = std::fs::remove_file(&saved);
+}

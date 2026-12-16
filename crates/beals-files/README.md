@@ -51,6 +51,8 @@ assert!(!is_temp_name(".settings.toml.12-3.otherapp-tmp", "myapp"));
 # }
 ```
 
+Running as root for a user: pass `home.owner()` from beals-instance to `RealFs::with_owner`.
+
 ## Backups: `BackupRules`
 
 Backups go in one folder, named `<stem>-<YYYYMMDD>-<HHMMSS>[-<n>][.<label>].toml`. The app says which

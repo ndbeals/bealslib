@@ -1,0 +1,36 @@
+error[E0080]: evaluation panicked: shutdown plan has a cycle at stage c
+  --> tests/plan_fail/cycle.rs:5:17
+   |
+ 5 |       let _plan = stop_plan! {
+   |  _________________^
+ 6 | |         limit: secs(4);
+ 7 | |         start (ms(100))                    => async {},
+ 8 | |         a     (ms(100), after [start, c])  => async {},
+ 9 | |         b     (ms(100), needs [a])         => async {},
+10 | |         c     (ms(100), after [b])         => async {},
+11 | |     };
+   | |_____^ evaluation of `main::_` failed inside this call
+   |
+note: inside `beals_daemon::plan::check::<4>`
+  --> src/plan/check.rs
+   |
+   | /         fail(&[
+   | |             "shutdown plan has a cycle at stage ",
+   | |             stages[in_cycle(stages, &placed)].name,
+   | |         ]);
+   | |__________^
+note: inside `plan::check::fail`
+  --> src/plan/check.rs
+   |
+   |     panic_with(&buf, len)
+   |     ^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::panic_with`
+  --> $RUST/core/src/panic.rs
+   |
+   |         $crate::panicking::panic_display(&$arg);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/plan/check.rs
+   |
+   |         Ok(s) => panic!("{}", s),
+   |                  --------------- in this macro invocation

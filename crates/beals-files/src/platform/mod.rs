@@ -11,5 +11,6 @@ pub(crate) use windows::{dacl_of, private_dacl};
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::{
-    copy_mode, create_private_dir, create_private_file, rename_no_replace, sync_dir,
+    copy_mode, copy_owner, create_private_dir, create_private_file, rename_no_replace, set_owner,
+    sync_dir,
 };

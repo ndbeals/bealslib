@@ -1,0 +1,43 @@
+[package]
+name = "beals-daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Finding, spawning and supervising a per-instance background daemon"
+
+[features]
+# The binary and tests that exercise the lifecycle against a real process.
+test-daemon = ["dep:beals-files"]
+
+[[bin]]
+name = "beals-test-daemon"
+required-features = ["test-daemon"]
+
+[[test]]
+name = "lifecycle"
+required-features = ["test-daemon"]
+
+[dependencies]
+beals-files = { path = "../beals-files", optional = true }
+beals-instance = { path = "../beals-instance" }
+tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["param", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libproc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+trybuild.workspace = true
+
+[lints]
+workspace = true

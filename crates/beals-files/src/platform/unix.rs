@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// Creates a new file, open for writing, that only the owner can open (`0600`). Fails if it exists.
@@ -37,6 +37,33 @@ pub(crate) fn copy_mode(from: &Path, to: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// True when the process is root, the only user who may hand a file to someone else.
+fn is_root() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+/// Gives `to` the owner of `from` (root only; otherwise nothing happens). A `from` that has gone
+/// is not an error, like in [`copy_mode`].
+pub(crate) fn copy_owner(from: &Path, to: &Path) -> io::Result<()> {
+    if !is_root() {
+        return Ok(());
+    }
+    match fs::metadata(from) {
+        Ok(meta) => std::os::unix::fs::lchown(to, Some(meta.uid()), Some(meta.gid())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes `(uid, gid)` the owner of `path` (root only; otherwise nothing happens).
+pub(crate) fn set_owner(path: &Path, (uid, gid): (u32, u32)) -> io::Result<()> {
+    if !is_root() {
+        return Ok(());
+    }
+    // lchown: never follow a link someone planted where root is about to hand a file over.
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid))
 }
 
 /// Flushes the folder's entry for a file that was just renamed into it, so the rename survives a

@@ -1,0 +1,17 @@
+error[E0599]: no variant, associated function, or constant named `hdi` found for enum `__Stage` in the current scope
+ --> tests/plan_fail/unknown.rs:8:30
+  |
+5 |       let _plan = stop_plan! {
+  |  _________________-
+6 | |         limit: secs(4);
+7 | |         ipc (ms(100))              => async {},
+8 | |         hid (ms(100), after [hdi]) => async {},
+  | |                              ^^^ variant, associated function, or constant not found in `__Stage`
+9 | |     };
+  | |_____- variant, associated function, or constant `hdi` not found for this enum
+  |
+help: there is a variant with a similar name
+  |
+8 -         hid (ms(100), after [hdi]) => async {},
+8 +         hid (ms(100), after [hid]) => async {},
+  |

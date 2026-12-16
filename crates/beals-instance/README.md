@@ -1,0 +1,43 @@
+# beals-instance
+
+Per-app instances, config and data folders, and who owns them. One `App` value describes an app;
+everything else follows from it.
+
+```rust
+use beals_instance::{ActFor, App, Home, Instance, MacLayout, acquire, probe};
+
+// PCPanel-rs
+const PCPANEL: App = App { name: "pcpanel-rs", endpoint_prefix: "pcpanel", env_prefix: "PCPANEL",
+    protected: &["profiles"], mac_layout: MacLayout::Xdg, act_for: ActFor::Me };
+// lghub-rs: a daemon that root may start for the user who ran `sudo`
+const LGHUB: App = App { name: "lghub-rs", endpoint_prefix: "lghub", env_prefix: "LGHUB",
+    protected: &[], mac_layout: MacLayout::Xdg, act_for: ActFor::Invoker };
+
+let home = Home::new(LGHUB)?;                       // the account's folders, resolved once
+let instance = Instance::from_env(&LGHUB)?;         // LGHUB_INSTANCE, else `default`
+let paths = home.paths(&instance)?;                 // creates the instance folder
+let config = home.config_dir(&instance, &paths, None)?; // flag, LGHUB_CONFIG_DIR, or the default
+let endpoint = home.endpoint_name(&instance);       // lghub-<user id>-<instance>
+let lock = acquire(&paths, "lghubd")?;              // one daemon per instance; drop to release
+let running = probe(&paths, "lghubd")?;             // is anyone holding it? (never takes it)
+```
+
+- `acquire` takes an exclusive lock and records the PID in a separate `.pid` file; `probe` takes
+  a shared lock for an instant, so probes never block each other or a daemon.
+- A non-default instance keeps its config inside its own folder and refuses a `--config-dir` that
+  is, or contains a protected folder of, the real config.
+
+## `ActFor` (Unix)
+
+- `Me` (default): files belong to the user the process runs as.
+- `Invoker`: when running as root, use the home of the user in `SUDO_UID` or `PKEXEC_UID`. With
+  neither set, `Home::new` fails with `PermissionDenied`.
+- `Uid(n)`: when running as root, use user `n`.
+
+Only root acts for someone else; for any other process the setting is ignored. When acting for
+another user, root's `XDG_*` variables and `<PREFIX>_CONFIG_DIR` are ignored, and the folders
+and lock files the library creates are handed to that user (`Home::owner` gives the uid and gid
+to pass to `RealFs::with_owner`).
+
+Prefer not to run as root at all: a udev rule that gives the logged-in user access to the device
+(for example `TAG+="uaccess"`) lets the daemon run unprivileged, so `ActFor::Me` is enough.
