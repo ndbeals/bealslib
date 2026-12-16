@@ -88,6 +88,11 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 10: `save` doesn't create the file's folder (`Fs::create_dir`); the app does that first.
 - Task 10: a missing file is read as `"version = N\n"` (or `""` without a version), not as `""`, since a versioned type would otherwise always fail on missing; a type with required keys gets `Err` in `Loaded.read` with `bytes: None`.
 - Task 11: the README's examples are doc tests only with `json-schema` and `files` both on (the include in `lib.rs` is `cfg(doctest)` and those two features); without them they are not compiled, and the README is not in the crate's rendered docs.
+- Final review: a lenient save now leaves every key at or inside a field that fell back (or a dropped/raw item) as it is, so changing such a field gives `PatchError::Mismatch`, even when the app sets a bad scalar to a good value. The app has to ask for a hand fix; allowing a plain value's line to be replaced is the upgrade if that matters.
+- Final review: `Saved.untouched` (and `SavedFile.untouched`) now names the field that fell back (`gui`), not the bad key inside it (`gui.note`).
+- Final review: `has_no_new_problems` still passes a problem that vanished; it only matters for raw items an app deletes on purpose now, since nothing else that didn't read is edited.
+- Final review: `save` in lenient mode rebases through `file::rebase_text`: the merge is patched into the current text and read back from there (raw items keep their text), and accepted when its `to_value` equals the merge and it has no new problems (same index-blind check as `patch_with`). Strict saves still use `rebase`. A `Secret` that isn't its default is lost on a rebase, as with `rebase`.
+- Final review (not fixed, per ruling): main's path guard flags drive paths in this branch's history (allow-list or squash at merge); `serde_json`, `regex` and `regress` aren't in `[workspace.dependencies]`; `Loaded.bytes`'s doc says a missing file "reads as the type's default" but `load` reads an empty file (just `version`); the crates' files have mixed line endings (make them consistent); `tests/` still has app-flavoured names (see Task 2 and Task 8 notes).
 
 ## Follow-ups
 
