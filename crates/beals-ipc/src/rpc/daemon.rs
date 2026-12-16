@@ -1,0 +1,217 @@
+//! [RpcDaemon]: beals-daemon's [Daemon] over this crate's client.
+
+use super::{Client, MembersFn, connect};
+use crate::{CONNECT_TIMEOUT, ConnectError, Endpoint};
+use beals_daemon::{Connect, Daemon};
+use beals_instance::{Home, Instance};
+use jsonrpsee::core::ClientError;
+use jsonrpsee::core::client::ClientT;
+use jsonrpsee::core::rpc_params;
+use serde::Deserialize;
+use std::fmt;
+use std::time::Duration;
+
+/// The method a daemon answers with its info; only `protocol_version` is read.
+pub const INFO_METHOD: &str = "daemon.info";
+/// The method that asks a daemon to shut down.
+pub const SHUTDOWN_METHOD: &str = "daemon.shutdown";
+
+/// The [Daemon] of an app whose daemon serves [INFO_METHOD] and [SHUTDOWN_METHOD] on the
+/// instance's endpoint.
+#[derive(Clone)]
+pub struct RpcDaemon<'a> {
+    pub home: &'a Home,
+    /// The connect timeout.
+    pub timeout: Duration,
+    /// Added to each request, as in [connect].
+    pub members: Option<MembersFn>,
+    /// Set by tests: connect here instead of at the instance's endpoint.
+    fixed: Option<Endpoint>,
+}
+
+impl<'a> RpcDaemon<'a> {
+    /// A daemon at `home`'s instance endpoints, with [CONNECT_TIMEOUT] and no members.
+    pub fn new(home: &'a Home) -> Self {
+        RpcDaemon {
+            home,
+            timeout: CONNECT_TIMEOUT,
+            members: None,
+            fixed: None,
+        }
+    }
+
+    /// Like [RpcDaemon::new], but every instance connects to `endpoint`.
+    #[cfg(test)]
+    fn at(home: &'a Home, endpoint: Endpoint) -> Self {
+        RpcDaemon {
+            fixed: Some(endpoint),
+            ..Self::new(home)
+        }
+    }
+
+    /// The one path both [RpcDaemon::new] and [RpcDaemon::at] connect through.
+    async fn open(&self, instance: &Instance) -> Result<Client, ConnectError> {
+        let endpoint = match &self.fixed {
+            Some(endpoint) => endpoint.clone(),
+            None => Endpoint::for_instance(self.home, instance, None).map_err(ConnectError::Io)?,
+        };
+        connect(&endpoint, self.timeout, self.members.clone()).await
+    }
+}
+
+/// Why a [RpcDaemon] call failed.
+#[derive(Debug)]
+pub enum RpcDaemonError {
+    Connect(ConnectError),
+    /// The call failed, or the daemon's answer was not what was expected (such as an info result
+    /// without `protocol_version`).
+    Call(ClientError),
+}
+
+impl fmt::Display for RpcDaemonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RpcDaemonError::Connect(e) => e.fmt(f),
+            RpcDaemonError::Call(e) => write!(f, "the daemon call failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for RpcDaemonError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            RpcDaemonError::Connect(e) => Some(e),
+            RpcDaemonError::Call(e) => Some(e),
+        }
+    }
+}
+
+impl Daemon for RpcDaemon<'_> {
+    type Client = Client;
+    type Error = RpcDaemonError;
+
+    async fn connect(&self, instance: &Instance) -> Result<Client, Connect<RpcDaemonError>> {
+        self.open(instance).await.map_err(|e| match e {
+            ConnectError::NotRunning => Connect::NotRunning,
+            e => Connect::Failed(RpcDaemonError::Connect(e)),
+        })
+    }
+
+    async fn protocol(&self, client: &Client) -> Result<String, RpcDaemonError> {
+        #[derive(Deserialize)]
+        struct Info {
+            protocol_version: String,
+        }
+        let info: Info = client
+            .request(INFO_METHOD, rpc_params![])
+            .await
+            .map_err(RpcDaemonError::Call)?;
+        Ok(info.protocol_version)
+    }
+
+    async fn shutdown(&self, client: &Client) -> Result<(), RpcDaemonError> {
+        client
+            .request::<serde_json::Value, _>(SHUTDOWN_METHOD, rpc_params![])
+            .await
+            .map(drop)
+            .map_err(RpcDaemonError::Call)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{serve_for_test, unique_endpoint};
+    use beals_daemon::{StopOptions, StopOutcome, stop_daemon};
+    use beals_instance::App;
+    use jsonrpsee::RpcModule;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn home() -> Home {
+        Home::new(App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST")).unwrap()
+    }
+
+    fn info_module(info: serde_json::Value) -> RpcModule<()> {
+        let mut module = RpcModule::new(());
+        module
+            .register_method(INFO_METHOD, move |_, _, _| info.clone())
+            .unwrap();
+        module
+    }
+
+    async fn protocol_of(info: serde_json::Value) -> Result<String, RpcDaemonError> {
+        let (endpoint, _shutdown) = serve_for_test(info_module(info));
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        daemon.protocol(&client).await
+    }
+
+    #[tokio::test]
+    async fn protocol_reads_only_protocol_version() {
+        let info = json!({"version":"1","protocol_version":"0.10.0","pid":1,"uptime_secs":2,"elevated":false});
+        assert_eq!(protocol_of(info).await.unwrap(), "0.10.0");
+    }
+
+    #[tokio::test]
+    async fn missing_protocol_version_is_an_error() {
+        let result = protocol_of(json!({"version":"1"})).await;
+        assert!(matches!(result, Err(RpcDaemonError::Call(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn shutdown_calls_the_method() {
+        let called = Arc::new(AtomicBool::new(false));
+        let mut module = RpcModule::new(());
+        let seen = called.clone();
+        module
+            .register_method(SHUTDOWN_METHOD, move |_, _, _| {
+                seen.store(true, Ordering::SeqCst);
+                json!(null)
+            })
+            .unwrap();
+        let (endpoint, _shutdown) = serve_for_test(module);
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        daemon.shutdown(&client).await.unwrap();
+        assert!(called.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn no_daemon_is_not_running() {
+        let endpoint = unique_endpoint();
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        assert!(matches!(
+            daemon.connect(&Instance::default_instance()).await,
+            Err(Connect::NotRunning)
+        ));
+    }
+
+    #[tokio::test]
+    async fn stop_daemon_drives_it() {
+        let endpoint = unique_endpoint();
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let outcome = stop_daemon(
+            &daemon,
+            &home,
+            &Instance::default_instance(),
+            &StopOptions::new("d"),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Ok(StopOutcome::NotRunning)),
+            "{outcome:?}"
+        );
+    }
+}
