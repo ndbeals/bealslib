@@ -87,3 +87,9 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 10: `save` always calls `Fs::replace`, even when the result equals the file (the bytes are the file's own, so it only confirms nothing changed); `Busy` after 3 `replace` attempts.
 - Task 10: `save` doesn't create the file's folder (`Fs::create_dir`); the app does that first.
 - Task 10: a missing file is read as `"version = N\n"` (or `""` without a version), not as `""`, since a versioned type would otherwise always fail on missing; a type with required keys gets `Err` in `Loaded.read` with `bytes: None`.
+- Task 11: the README's examples are doc tests only with `json-schema` and `files` both on (the include in `lib.rs` is `cfg(doctest)` and those two features); without them they are not compiled, and the README is not in the crate's rendered docs.
+
+## Follow-ups
+
+- Delete A (`file_struct!` and `file_enum!`) once the apps use B (`#[derive(FileType)]`). B generates the trait impls itself, so deleting A doesn't touch it. The test types still using A (`tests/common`) move to the derive first.
+- Switch the beals CLI's `merge_toml` to `Shape::Any`, after `Value` has date and time variants and there is a public text-to-`Value` conversion (see Task 7's notes).

@@ -35,7 +35,7 @@ truth: update it when conventions change or emerge, and prefer it over private m
 |---|---|
 | `build` / `check` | build / type-check the workspace |
 | `test` | `features` check, then nextest with all features (passes with zero tests), then doc tests |
-| `features` | each `beals-files` feature builds alone |
+| `features` | each `beals-files` and `beals-config` feature builds alone |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
 | `graph` | update the graphify graph from changed code (code only, no LLM) |

@@ -58,13 +58,19 @@ description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
 [tasks.features]
-description = "Check that each beals-files feature builds alone, and that the new crates build without dev-dependencies"
+description = "Check that each beals-files and beals-config feature builds alone, and that the new crates build without dev-dependencies"
 run = [
     "cargo check -p beals-files --no-default-features --all-targets",
     "cargo check -p beals-files --no-default-features --features watch --all-targets",
     "cargo check -p beals-files --no-default-features --features backup --all-targets",
     "cargo check -p beals-files --no-default-features --features history --all-targets",
     "cargo check -p beals-files --no-default-features --features testing --all-targets",
+    "cargo check -p beals-config --no-default-features --all-targets",
+    "cargo check -p beals-config --features json-schema --all-targets",
+    "cargo check -p beals-config --features files --all-targets",
+    "cargo check -p beals-config --features regex --all-targets",
+    "cargo check -p beals-config --features regress --all-targets",
+    "cargo check -p beals-config-derive --all-targets",
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
     "cargo check -p beals-instance --lib",
     "cargo check -p beals-daemon --lib",

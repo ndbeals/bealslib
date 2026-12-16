@@ -5,6 +5,11 @@
 
 pub use beals_config_derive::FileType;
 
+// The README's examples are doc tests (they need these two features).
+#[cfg(all(doctest, feature = "json-schema", feature = "files"))]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 mod check;
 mod diagnostic;
 mod file;
