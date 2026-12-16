@@ -15,9 +15,13 @@ BEGIN {
         if (entry != "") allowed[entry] = 1
     }
     n_rules = 0
-    # A drive letter standing alone, so "https://" and "in:\n" don't match. Doubled backslashes
-    # (Rust strings) match too.
-    add("drive path", "(^|[^A-Za-z0-9_])[A-Za-z]:[\\\\/]+[A-Za-z0-9_.$%]")
+    # A drive letter standing alone (so a URL scheme doesn't match), a colon, then a backslash or
+    # slash, whatever follows or nothing at all. Doubled backslashes (Rust strings) match too. Not
+    # after a percent sign: that is a printf format followed by a colon.
+    add("drive path", "(^|[^A-Za-z0-9_%])[A-Za-z]:[\\\\/]")
+    # Two backslashes, a host name, a backslash and a share. (One inside a string literal has four
+    # backslashes: not matched.)
+    add("UNC path", "(^|[^A-Za-z0-9_\\\\])\\\\\\\\[A-Za-z0-9_.-][A-Za-z0-9_.-]+\\\\[A-Za-z0-9_$]")
     add("home folder path", "(^|[^A-Za-z0-9_.-])/(home|Users)/[A-Za-z0-9_]|/[a-z]/Users/")
     add("WSL drive path", "(^|[^A-Za-z0-9_.-])/mnt/[a-z]($|[^A-Za-z0-9_])")
     add("personal mail address", "@(gmail|googlemail|outlook|hotmail|yahoo|icloud)\\.com")

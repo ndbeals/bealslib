@@ -34,6 +34,15 @@ expect_staged 0 "a Rust newline escape after a colon passes" a.rs 'panic!("{text
 expect_staged 1 "a drive path fails" a.md "see $drive"
 expect_staged 1 "a drive path with backslashes fails" a.md "see C:\\Users\\x"
 expect_staged 1 "a doubled-backslash Rust string fails" a.rs 'let p = "C:\\\\Users\\\\x";'
+expect_staged 1 "a bare drive root with a backslash fails" a.md 'Open H:\ and look'
+expect_staged 1 "a drive root at the end of a line fails" a.md 'the folder is H:\'
+expect_staged 1 "a quoted drive root fails" a.md 'path = "H:\"'
+expect_staged 1 "a lower-case drive root with a slash fails" a.md 'cd /d h:/'
+expect_staged 1 "an escaped drive root fails" a.rs 'let p = "H:\\";'
+expect_staged 0 "a drive letter with no separator passes" a.md "the drive C: is full"
+expect_staged 0 "a printf %q before a colon and a quote passes" a.json '"command": "printf %q:\"$PATH\""'
+expect_staged 1 "a UNC path fails" a.md 'copy \\fileserver\share\x'
+expect_staged 0 "an escaped newline pair passes" a.rs 'let s = "a\\nb";'
 expect_staged 1 "a home folder fails" a.md "/home/someone/code"
 expect_staged 1 "a Users folder fails" a.md "/Users/someone/code"
 expect_staged 1 "a WSL drive path fails" a.md "cd /mnt/h/code"
