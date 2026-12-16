@@ -1,0 +1,465 @@
+//! A folder of telemetry bodies waiting to be sent. Each `put` writes one file, so nothing is lost
+//! if the app stops, and the drain reads them back oldest first.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use super::create_new;
+
+/// A half-written file older than this was left by a run that died.
+const STALE_TMP: Duration = Duration::from_secs(10 * 60);
+/// A file in `rejected/` older than this is deleted.
+const KEEP_REJECTED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// How long the counted size is trusted: other processes add and remove files too.
+const RECOUNT: Duration = Duration::from_secs(60);
+
+/// Process-wide, so two `Spool`s on one folder never pick the same name.
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Signal {
+    Traces,
+    Metrics,
+    Logs,
+}
+
+impl Signal {
+    const ALL: [Signal; 3] = [Signal::Traces, Signal::Metrics, Signal::Logs];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Signal::Traces => "traces",
+            Signal::Metrics => "metrics",
+            Signal::Logs => "logs",
+        }
+    }
+
+    /// The OTLP/HTTP path this signal is posted to.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Signal::Traces => "/v1/traces",
+            Signal::Metrics => "/v1/metrics",
+            Signal::Logs => "/v1/logs",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Entry {
+    pub(crate) path: PathBuf,
+    pub(crate) signal: Signal,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PutError {
+    /// The spool holds as much as it may.
+    #[error("the spool is full")]
+    Full,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+pub(crate) struct Spool {
+    dir: PathBuf,
+    max_bytes: u64,
+    /// The size of the pending files and `rejected/`, and when it was counted.
+    size: Mutex<(Instant, u64)>,
+    refused: AtomicU64,
+}
+
+impl Spool {
+    /// Creates `dir` and `dir/rejected`, and deletes `.tmp` files a dead run left behind.
+    pub(crate) fn open(dir: PathBuf, max_bytes: u64) -> io::Result<Spool> {
+        fs::create_dir_all(dir.join("rejected"))?;
+        for e in fs::read_dir(&dir)?.flatten() {
+            let stale = e.path().extension().is_some_and(|x| x == "tmp")
+                && e.metadata()
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TMP));
+            if stale {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+        let spool = Spool {
+            size: Mutex::new((Instant::now(), 0)),
+            dir,
+            max_bytes,
+            refused: AtomicU64::new(0),
+        };
+        spool.size.lock().unwrap_or_else(PoisonError::into_inner).1 = spool.count();
+        Ok(spool)
+    }
+
+    /// Writes `body` as a new file named `<unix ms>-<pid>-<n>.<signal>.json`, unless that would pass
+    /// the cap. `pending` sorts by the numbers; the process id and counter keep names apart.
+    pub(crate) fn put(&self, signal: Signal, body: &[u8]) -> Result<(), PutError> {
+        let len = body.len() as u64;
+        {
+            // Checked and reserved together, so threads can't each fit under the cap.
+            let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
+            if size.0.elapsed() > RECOUNT {
+                *size = (Instant::now(), self.count());
+            }
+            if size.1.saturating_add(len) > self.max_bytes {
+                self.refused.fetch_add(1, Ordering::Relaxed);
+                return Err(PutError::Full);
+            }
+            size.1 += len;
+        }
+        self.write(signal, body).map_err(|e| {
+            self.shrink(len);
+            e.into()
+        })
+    }
+
+    fn write(&self, signal: Signal, body: &[u8]) -> io::Result<()> {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{ms:013}-{}-{n:06}.{}", std::process::id(), signal.name());
+        let tmp = self.dir.join(format!("{name}.tmp"));
+        let write_tmp = || {
+            let mut file = create_new(&tmp)?;
+            file.write_all(body)?;
+            // On disk before the rename, or a crash could leave a named file with no body.
+            file.sync_all()
+        };
+        let result = write_tmp()
+            .or_else(|e| {
+                // The folder may have been deleted while the app runs.
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+                fs::create_dir_all(&self.dir)?;
+                write_tmp()
+            })
+            // Rename is atomic, so `pending` never sees a half-written file.
+            .and_then(|()| fs::rename(&tmp, self.dir.join(format!("{name}.json"))));
+        match result {
+            Ok(()) => {
+                // The rename itself must survive a crash too. Windows can't open a folder like this.
+                // The file is in place by now, so a failure here doesn't fail the `put`.
+                #[cfg(unix)]
+                let _ = fs::File::open(&self.dir).and_then(|d| d.sync_all());
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    /// The `.json` files, oldest first.
+    pub(crate) fn pending(&self) -> io::Result<Vec<Entry>> {
+        let mut out = Vec::new();
+        for e in fs::read_dir(&self.dir)?.flatten() {
+            let path = e.path();
+            let Some(key) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_name)
+            else {
+                continue;
+            };
+            out.push((
+                key,
+                Entry {
+                    path,
+                    signal: key.3,
+                },
+            ));
+        }
+        // By number, not text: the process id has no padding.
+        out.sort_by_key(|(k, _)| (k.0, k.2, k.1));
+        Ok(out.into_iter().map(|(_, e)| e).collect())
+    }
+
+    pub(crate) fn read(&self, e: &Entry) -> io::Result<Vec<u8>> {
+        fs::read(&e.path)
+    }
+
+    pub(crate) fn done(&self, e: &Entry) -> io::Result<()> {
+        let len = fs::metadata(&e.path).map_or(0, |m| m.len());
+        fs::remove_file(&e.path)?;
+        self.shrink(len);
+        Ok(())
+    }
+
+    /// Moves a body the server refused out of the queue, keeping it for a look.
+    pub(crate) fn reject(&self, e: &Entry) -> io::Result<()> {
+        let name = e
+            .path
+            .file_name()
+            .ok_or_else(|| io::Error::other("entry has no name"))?;
+        let rejected = self.dir.join("rejected");
+        match fs::rename(&e.path, rejected.join(name)) {
+            // The folder was deleted: make it again, or the file stays pending and is sent again.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&rejected)?;
+                fs::rename(&e.path, rejected.join(name))
+            }
+            done => done,
+        }
+    }
+
+    /// Deletes what `rejected/` has kept for more than 14 days as of `now`.
+    pub(crate) fn prune_rejected(&self, now: SystemTime) {
+        let Ok(files) = fs::read_dir(self.dir.join("rejected")) else {
+            return;
+        };
+        for e in files.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            let old = meta
+                .modified()
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > KEEP_REJECTED);
+            if old && fs::remove_file(e.path()).is_ok() {
+                self.shrink(meta.len());
+            }
+        }
+    }
+
+    /// The size of the pending files and `rejected/`, counted at most once a minute.
+    pub(crate) fn bytes(&self) -> u64 {
+        let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
+        if size.0.elapsed() > RECOUNT {
+            *size = (Instant::now(), self.count());
+        }
+        size.1
+    }
+
+    /// How many batches `put` turned away because the spool was full.
+    pub(crate) fn refused(&self) -> u64 {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    fn shrink(&self, len: u64) {
+        let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
+        size.1 = size.1.saturating_sub(len);
+    }
+
+    /// Adds up the pending files and `rejected/`, from disk.
+    fn count(&self) -> u64 {
+        let pending = self.pending().unwrap_or_default().into_iter().map(|e| e.path);
+        let rejected = fs::read_dir(self.dir.join("rejected"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path());
+        pending
+            .chain(rejected)
+            .filter_map(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum()
+    }
+}
+
+/// Reads `<ms>-<pid>-<n>.<signal>.json` into (ms, pid, n, signal); other names are not ours.
+fn parse_name(name: &str) -> Option<(u128, u32, u32, Signal)> {
+    let (base, signal) = name.strip_suffix(".json")?.rsplit_once('.')?;
+    let signal = Signal::ALL.into_iter().find(|s| s.name() == signal)?;
+    let mut parts = base.split('-');
+    let ms = parts.next()?.parse().ok()?;
+    let pid = parts.next()?.parse().ok()?;
+    let n = parts.next()?.parse().ok()?;
+    parts.next().is_none().then_some((ms, pid, n, signal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BIG: u64 = 1 << 30;
+
+    fn open(dir: &tempfile::TempDir) -> Spool {
+        Spool::open(dir.path().to_path_buf(), BIG).unwrap()
+    }
+
+    #[test]
+    fn put_then_pending_then_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        for body in [&b"one"[..], b"two", b"three"] {
+            spool.put(Signal::Traces, body).unwrap();
+        }
+        let pending = spool.pending().unwrap();
+        let bodies: Vec<_> = pending.iter().map(|e| spool.read(e).unwrap()).collect();
+        assert_eq!(
+            bodies,
+            [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
+        );
+        assert_eq!(spool.bytes(), 11);
+        // <13 digit ms>-<pid>-<6 digit n>.traces.json
+        let name = pending[0].path.file_name().unwrap().to_str().unwrap();
+        let (ms, rest) = name.split_once('-').unwrap();
+        let (pid, rest) = rest.split_once('-').unwrap();
+        let (n, tail) = rest.split_once('.').unwrap();
+        assert_eq!((ms.len(), n.len(), tail), (13, 6, "traces.json"));
+        assert_eq!(pid, std::process::id().to_string());
+        spool.done(&pending[1]).unwrap();
+        assert_eq!(spool.bytes(), 8);
+        assert_eq!(spool.pending().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn put_names_match_alt_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Traces, b"x").unwrap();
+        let name = spool.pending().unwrap().remove(0).path;
+        let name = name.file_name().unwrap().to_str().unwrap();
+        let parts: Vec<_> = name.split(['-', '.']).collect();
+        assert_eq!(parts.len(), 5, "{name}");
+        assert!(parts[..3].iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())));
+        assert_eq!(parts[3..], ["traces", "json"]);
+        // No temp file is left behind.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "the file and rejected/");
+    }
+
+    #[test]
+    fn signal_survives_the_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Logs, b"x").unwrap();
+        spool.put(Signal::Metrics, b"y").unwrap();
+        let signals: Vec<_> = spool.pending().unwrap().iter().map(|e| e.signal.path()).collect();
+        assert_eq!(signals, ["/v1/logs", "/v1/metrics"]);
+    }
+
+    #[test]
+    fn reject_moves_to_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Metrics, b"bad").unwrap();
+        let entry = spool.pending().unwrap().remove(0);
+        spool.reject(&entry).unwrap();
+        assert!(spool.pending().unwrap().is_empty());
+        let moved = dir.path().join("rejected").join(entry.path.file_name().unwrap());
+        assert_eq!(fs::read(moved).unwrap(), b"bad");
+    }
+
+    #[test]
+    fn reject_remakes_a_deleted_rejected_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Logs, b"bad").unwrap();
+        fs::remove_dir_all(dir.path().join("rejected")).unwrap();
+        let entry = spool.pending().unwrap().remove(0);
+        spool.reject(&entry).unwrap();
+        assert!(spool.pending().unwrap().is_empty());
+        assert!(dir.path().join("rejected").join(entry.path.file_name().unwrap()).exists());
+    }
+
+    #[test]
+    fn put_remakes_a_deleted_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spool");
+        let spool = Spool::open(path.clone(), BIG).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+        spool.put(Signal::Logs, b"x").unwrap();
+        assert_eq!(spool.pending().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn two_spools_never_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = open(&dir);
+        let b = open(&dir);
+        fs::write(dir.path().join("x.tmp"), b"half").unwrap();
+        std::thread::scope(|s| {
+            for spool in [&a, &b] {
+                s.spawn(move || {
+                    for _ in 0..500 {
+                        spool.put(Signal::Logs, b"{}").unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(a.pending().unwrap().len(), 1000);
+    }
+
+    #[test]
+    fn open_sweeps_stale_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.tmp");
+        let fresh = dir.path().join("fresh.tmp");
+        fs::write(&fresh, b"x").unwrap();
+        let f = fs::File::create(&old).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(11 * 60)).unwrap();
+        drop(f);
+        open(&dir);
+        assert!(!old.exists());
+        assert!(fresh.exists());
+    }
+
+    #[test]
+    fn full_spool_refuses_and_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        let body = [b'x'; 400];
+        spool.put(Signal::Logs, &body).unwrap();
+        spool.put(Signal::Logs, &body).unwrap();
+        assert!(matches!(spool.put(Signal::Logs, &body), Err(PutError::Full)));
+        assert_eq!((spool.refused(), spool.pending().unwrap().len()), (1, 2));
+        // Room is made by sending one.
+        let first = spool.pending().unwrap().remove(0);
+        spool.done(&first).unwrap();
+        spool.put(Signal::Logs, &body).unwrap();
+    }
+
+    #[test]
+    fn a_full_spool_counts_what_an_earlier_run_left() {
+        let dir = tempfile::tempdir().unwrap();
+        open(&dir).put(Signal::Logs, &[b'x'; 600]).unwrap();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        assert!(matches!(spool.put(Signal::Logs, &[b'x'; 600]), Err(PutError::Full)));
+    }
+
+    #[test]
+    fn rejected_counts_toward_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        spool.put(Signal::Logs, &[b'x'; 600]).unwrap();
+        let entry = spool.pending().unwrap().remove(0);
+        spool.reject(&entry).unwrap();
+        assert_eq!(spool.bytes(), 600);
+        assert!(matches!(spool.put(Signal::Logs, &[b'x'; 600]), Err(PutError::Full)));
+        // A new spool on the folder counts it from disk.
+        assert_eq!(Spool::open(dir.path().to_path_buf(), 1_000).unwrap().bytes(), 600);
+    }
+
+    #[test]
+    fn old_rejected_files_are_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Logs, b"bad").unwrap();
+        let entry = spool.pending().unwrap().remove(0);
+        spool.reject(&entry).unwrap();
+        let moved = dir.path().join("rejected").join(entry.path.file_name().unwrap());
+        let day = Duration::from_secs(24 * 60 * 60);
+        spool.prune_rejected(SystemTime::now() + 13 * day);
+        assert!(moved.exists());
+        assert_eq!(spool.bytes(), 3);
+        spool.prune_rejected(SystemTime::now() + 15 * day);
+        assert!(!moved.exists());
+        assert_eq!(spool.bytes(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spool_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        spool.put(Signal::Logs, b"x").unwrap();
+        let entry = spool.pending().unwrap().remove(0);
+        assert_eq!(fs::metadata(entry.path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}

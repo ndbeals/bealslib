@@ -1,6 +1,8 @@
 //! Traces, metrics and logs as OTLP JSON files: what the owner's apps share.
 
 mod daily;
+#[cfg(feature = "delivery")]
+mod delivery;
 mod flush;
 mod options;
 mod panic;
@@ -13,6 +15,8 @@ mod readable;
 mod tee;
 
 pub use daily::KEEP_DAYS;
+#[cfg(feature = "delivery")]
+pub use delivery::{Delivery, install_id, mark_notice_seen, notice_pending};
 pub use flush::{FlushReport, flush};
 pub use options::Options;
 pub use panic::{PanicMessages, install_panic_hook};

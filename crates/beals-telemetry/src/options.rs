@@ -26,6 +26,9 @@ pub struct Options {
     pub process_gauges: bool,
     /// Whether to write the OTLP files and the readable log to `log_dir`.
     pub local_files: bool,
+    /// Where to send telemetry, or `None` to send none.
+    #[cfg(feature = "delivery")]
+    pub delivery: Option<crate::Delivery>,
 }
 
 impl Options {
@@ -50,6 +53,8 @@ impl Options {
             metrics: true,
             process_gauges: false,
             local_files: true,
+            #[cfg(feature = "delivery")]
+            delivery: None,
         }
     }
 }
