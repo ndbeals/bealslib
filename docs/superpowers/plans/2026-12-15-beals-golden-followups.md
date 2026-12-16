@@ -2,16 +2,9 @@
 
 Found while building and reviewing `crates/beals-golden` (plan: `2026-12-15-beals-golden.md`). Check this file before changing the crate.
 
-## Deferred minors from the final review
+## Review minors: all six fixed
 
-None of these block use. Fix them before the apps adopt the crate if you want the sharper messages.
-
-1. **Empty markers corrupt the file.** An empty `start` or `end` (or an empty `end` right after `start`) makes a zero-width region, so with the env var set every run inserts `fresh` again. Fix: `assert!(!start.is_empty() && !end.is_empty())` at the top of `check_region_with`.
-2. **Missing file in `check_region` reports a missing marker.** A wrong path sends you looking for markers. Fix: panic with "file not found" when the read is `NotFound`. `missing_file_region_panics` only checks the path, so it still passes.
-3. **`#[track_caller]` stops early.** Panics from the `missing` closure, `read_lf` and `write` point into `lib.rs`, not the caller's test. Only the stale-file panic points at the caller. Fix: make `missing` a `#[track_caller]` fn and add the attribute to `read_lf` and `write`.
-4. **The public functions never run in a test.** `check` and `check_region` have `no_run` doc examples only, so the `var_os(var).is_some()` wiring is untested. Fix: call each once with a never-set variable name on a current and a stale file. That sets no env var, so nothing races.
-5. **A region rewrite turns every CRLF in the file into LF**, not only the region (the whole file is normalised before the rewrite). Under `core.autocrlf` or `text=auto` this makes no git diff. Fix: say so in the `check_region` docs. Optionally add a CRLF region test.
-6. **Whitespace-only differences look identical.** The panic prints two lines that differ only in trailing spaces or tabs. Optional: print them with `{:?}` when they match after `trim_end()`.
+Fixed in the branch merged after `a5031ee`, each with a test: empty markers panic; a missing file in `check_region` says "file not found"; `#[track_caller]` reaches the marker panic (`read_lf` and `write` carry it too); the public `check` and `check_region` run in a test with a never-set variable; the CRLF-to-LF rewrite of the whole file is documented and tested; a whitespace-only difference prints both lines quoted.
 
 ## Rulings and shortcuts
 
