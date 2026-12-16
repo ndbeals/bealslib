@@ -6,6 +6,8 @@ mod endpoint;
 mod platform;
 #[cfg(feature = "rpc")]
 pub mod rpc;
+#[cfg(feature = "schema")]
+pub mod schema;
 #[cfg(all(feature = "rpc", any(test, feature = "testing")))]
 pub mod testing;
 
