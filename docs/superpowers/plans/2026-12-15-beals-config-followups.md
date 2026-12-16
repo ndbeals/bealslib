@@ -9,3 +9,11 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - (c) OK. Read: `element = []` is `List([])`, a missing key is absent, and the two values are not equal. Write with `Presence::Optional`: missing to `[]` writes `element = []`; `[]` to missing removes the line; `[]` unchanged stays. Write with `Presence::Default(List([]))`: missing to `[]` writes nothing; a `dflt = []` already in the file is kept when unchanged, and is removed when the new value omits it. So a field that must tell `[]` from missing has to be `Optional`, not `Default([])`.
 - (d) OK. toml_edit parses a BOM text without error, but `to_string` drops the BOM (round trip is not exact). L/'s `patch` strips the BOM before parsing and puts it back: unchanged and edited output both start with exactly one BOM.
 - (e) Handled, but toml_edit alone mangles it (toml_edit #1213 confirmed). On CRLF input, `to_string` gives LF for every line ending except those inside the multi-line string, which stay CRLF (`"version = 1\nbody = \"\"\"\r\nline1\r\nline2\r\n\"\"\"\n..."`), and setting a string that holds `\r\n` writes `a\\r\nb` (escaped CR, bare LF). L/'s `patch` normalises to LF first, so its output has no CR at all (the multi-line string reads back as `line1\nline2\n`). Task 4 can put CRLF back with `out.replace('\n', "\r\n")`: on the spike's input, `normalize(text)` then LF to CRLF equals the original text exactly, and the normalised text round-trips through toml_edit unchanged. This works because `normalize` leaves no stray CR.
+
+## Deferred during the build
+
+- Task 1: `serde_json` is an optional dependency of `beals-config` itself, not in the root `[workspace.dependencies]`.
+- Task 1: `Pattern` and `Dialect` exist from Task 1 (no feature gate yet); Task 4 gates the variants.
+- Task 1: test data uses generic Windows paths (`C:\Games\...`, `C:\scripts`). The path guard added on main (`.githooks/`) may flag them at merge; mark them `path-ok` or list them in `.githooks/allow-paths`.
+- Task 1: one test name in `tests/patching.rs` was changed from a personal name to `Kim's "cs"` (input and expected text) for CLAUDE.md's no-personal-details rule.
+- Task 1: `ConfigFile` handles `VERSION` itself in `read`, `patch` and `check`; Task 9's `schema_for` must add `version` by hand.
