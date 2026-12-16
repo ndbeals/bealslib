@@ -40,7 +40,6 @@ What the code-level notes (`2026-12-15-beals-config-followups.md`) don't cover: 
 
 ## Housekeeping left behind
 
-- **Empty worktree folder:** `.claude/worktrees/beals-config` is still on disk (Windows said it was busy because the session was standing in it). Git has already dropped it. Run `rmdir .claude\worktrees\beals-config` from the repo root in a new session.
 - **The session's ledger and per-task reports are gone.** They lived in the worktree's git-ignored `.superpowers` folder, and removing the worktree deleted them. I told you earlier they were still there; that was true until the cleanup. The rulings are in the earlier final message and in the code-level follow-ups file; the implementers' long reports are not recoverable.
 - **History shape:** the branch was fast-forwarded into main with a "Merge branch 'main' into beals-config" commit at its tip (main was merged into the branch twice because other sessions merged ipc and telemetry meanwhile). There is no separate merge commit for the feature itself.
 - **Commit trailers are inconsistent:** the implementers' commits carry no attribution trailer or a different model name; my own later commits use "Claude Opus 5.5" in some places (the model here is Sonnet 5.5). Cosmetic.
