@@ -247,7 +247,10 @@ where
     let file_keep = move |meta: &Metadata<'_>| {
         not_metrics(meta)
             && !private.iter().any(|target| *target == meta.target())
-            && (!own_only || meta.target().starts_with(prefix))
+            // The crate's own warnings and the panic hook's errors are the app's too.
+            && (!own_only
+                || meta.target().starts_with(prefix)
+                || meta.target().starts_with("beals_telemetry"))
     };
     let hide = readable.hide;
     let not_hidden = filter_fn(move |meta: &Metadata<'_>| !hide.is_some_and(|hide| hide(meta)));
@@ -375,7 +378,7 @@ mod tests {
     #[test]
     fn metrics_and_private_targets_never_reach_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (telemetry, recorded) = in_memory("appd");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
         let (file, _) = run(&telemetry, dir.path(), Readable::new("app.log"), events);
         assert!(file.contains("from-x"), "{file}");
         assert!(file.contains("from-y"), "{file}");
@@ -425,6 +428,23 @@ mod tests {
         assert!(shown.contains("from-y"), "{shown}");
     }
 
+    #[test]
+    fn file_own_only_keeps_panics_and_the_crates_own_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            file_own_only: true,
+            ..Readable::new("app.log")
+        };
+        let (file, _) = run(&off(dir.path()), dir.path(), readable, || {
+            tracing::error!(target: "beals_telemetry::panic", "from-panic");
+            tracing::warn!(target: "beals_telemetry", "from-own-warning");
+            tracing::info!(target: "other::y", "from-y");
+        });
+        assert!(file.contains("from-panic"), "{file}");
+        assert!(file.contains("from-own-warning"), "{file}");
+        assert!(!file.contains("from-y"), "{file}");
+    }
+
     fn hide(meta: &Metadata<'_>) -> bool {
         meta.target() == "app::secret"
             || (meta.target().starts_with("jsonrpsee") && *meta.level() == Level::TRACE)
@@ -433,7 +453,7 @@ mod tests {
     #[test]
     fn hidden_events_reach_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let (telemetry, recorded) = in_memory("appd");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
         let readable = Readable {
             level: Some("trace".into()),
             stderr: Stderr::SameAsFile,
@@ -494,7 +514,7 @@ mod tests {
         let file = root.path().join("a file");
         std::fs::write(&file, "").unwrap();
         let dir = file.join("logs");
-        let (telemetry, recorded) = in_memory("appd");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
         let readable = Readable {
             stderr: Stderr::SameAsFile,
             ..Readable::new("app.log")
@@ -524,6 +544,7 @@ mod tests {
 
     #[test]
     fn off_thread_lines_reach_the_file_after_flush() {
+        // Uses the global GUARDS: relies on nextest running each test in its own process.
         let dir = tempfile::tempdir().unwrap();
         let readable = Readable {
             off_thread: true,
@@ -547,6 +568,7 @@ mod tests {
 
     #[test]
     fn dropped_lines_are_a_metric() {
+        // Starts the global pipeline: relies on nextest running each test in its own process.
         let dir = tempfile::tempdir().unwrap();
         let options = Options::new(
             "appd",

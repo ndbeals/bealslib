@@ -19,7 +19,8 @@ pub enum PanicMessages {
 
 /// Replaces the panic hook: each panic is logged at `error`, with its thread, then [`flush`]es
 /// within `flush_limit`, because a panic can end the process right after. Telemetry records
-/// nothing after the first panic, even one that is caught.
+/// nothing after the first panic, even one that is caught. Delivery goes on: the spool's drain
+/// outlives `flush`.
 pub fn install_panic_hook(messages: PanicMessages, flush_limit: Duration) {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -71,7 +72,7 @@ mod tests {
 
     #[test]
     fn a_panic_reaches_telemetry() {
-        let (telemetry, recorded) = crate::in_memory("appd");
+        let (telemetry, recorded) = crate::in_memory("appd", "app", vec!["app::console"]);
         install_panic_hook(PanicMessages::Full, Duration::from_secs(1));
         let subscriber = tracing_subscriber::registry().with(telemetry.layer());
         tracing::subscriber::with_default(subscriber, || {

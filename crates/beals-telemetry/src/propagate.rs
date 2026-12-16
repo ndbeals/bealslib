@@ -93,7 +93,7 @@ mod tests {
     /// Runs `f` with an in-memory pipeline's layer next to one that takes everything, as a
     /// binary's readable log can: without it, spans the pipeline refuses wouldn't exist at all.
     fn record(f: impl FnOnce()) -> Recorded {
-        let (telemetry, recorded) = in_memory("appd");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
         let readable = fmt::layer().with_writer(std::io::sink);
         tracing::subscriber::with_default(registry().with(telemetry.layer()).with(readable), f);
         recorded

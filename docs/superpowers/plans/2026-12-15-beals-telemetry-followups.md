@@ -23,9 +23,19 @@ Minors from the implementation and its reviews. None of them block the crate.
 - **`install_id`'s last `remove_file` can return `NotFound`.** It happens only when another process removes a stuck empty file at the same moment; the next start recovers.
 - **Rejected spool files count their retention from the file's mtime.** A rename keeps the mtime, so a long-queued file can be pruned soon after it is rejected; a fix needs the rejection time kept somewhere.
 - **`Round::Empty` after a backoff doesn't reset the delay.** The next failure starts from the old delay; it only matters for a collector that flaps.
-- **A `Drain` has no `Drop`.** Its thread ends when every wake sender drops, which is enough because `flush` ends the process's sends anyway.
 - **A body the server keeps failing is re-posted every round, with no backoff of its own.** Good files beside it still go out; a per-file attempt count is more state than the spool keeps.
 - **An `HTTPS://` endpoint (uppercase scheme) counts as off.** Real endpoints are lowercase and it fails safe (no telemetry); matching case-insensitively is one line, left for a first real report.
 - **The spool opens before `create_dir_all(log_dir)` in `start_with`.** Harmless today, because the spool lives in `data_dir`; it matters only if the two ever overlap.
 - **`LogError::Dir` and `LogError::File` are never returned.** A lost log folder keeps stderr on purpose (the spec says so); the variants stay until an app wants the error.
 - **The readable file-name test uses the UTC date.** `tracing-appender` names files in UTC, so the test can fail in the second around UTC midnight; a clock hook is more than one flaky second is worth.
+- **Readable log guards are dropped after `meters.shutdown()`.** A stalled metrics shutdown loses the queued readable lines; dropping the guards first is the fix, left until a stall is seen.
+- **A 3xx answer is classified `Reject`.** `Retry` may be safer (a redirect can be a proxy hiccup); no collector redirects today.
+- **An empty or invalid `RUST_LOG` counts as chosen,** so no `SetLevel` is returned. That matches how `EnvFilter` reads the variable; a user who sets it wrong gets no level switch.
+- **Readable retention keeps 14 files including today, while the OTLP files keep 14 days besides today.** The one-day gap is harmless; unifying them changes what apps already see on disk.
+- **Three readable tests depend on nextest's process-per-test isolation** (each now has a one-line comment); plain `cargo test` can fail them through shared globals.
+- **`flush`'s under-10 ms assertion can flake on a slow runner.** It guards the fast path; loosening it needs a number from CI.
+- **A duplicate test in `daily.rs` (about lines 190 and 309).** Harmless, and deleting one needs a check of which covers more.
+- **PCPanel wording is left in `pipeline.rs` (line 44) and in doc comments in `options.rs` and `readable.rs` that name apps.** The comments are accurate for today's apps; a rewrite waits for the switch.
+- **Concurrent first `start()` calls could start two drains.** Apps call `start` once, early, on one thread.
+- **Purge under a data folder whose parent is a file warns on Unix.** A misconfigured folder only; the warning is correct, just noisy.
+- **Real TLS delivery is untested.** Tests use a plain-HTTP local server; it needs a collector with a certificate, which only the apps' first release can give.

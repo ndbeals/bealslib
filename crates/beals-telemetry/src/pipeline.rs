@@ -484,9 +484,13 @@ mod recorded {
     }
 
     /// A pipeline of its own that keeps everything in memory, for tests: use its layer with
-    /// `tracing::subscriber`. It takes targets that start with `app` except `app::console`,
-    /// and its `service.version` is `0.0.0-test`.
-    pub fn in_memory(service: &'static str) -> (Telemetry, Recorded) {
+    /// `tracing::subscriber`. It takes targets that start with `target_prefix` except
+    /// `private_targets`, and its `service.version` is `0.0.0-test`.
+    pub fn in_memory(
+        service: &'static str,
+        target_prefix: &'static str,
+        private_targets: Vec<&'static str>,
+    ) -> (Telemetry, Recorded) {
         let spans = InMemorySpanExporter::default();
         let logs = InMemoryLogExporter::default();
         let metrics = InMemoryMetricExporter::default();
@@ -508,7 +512,7 @@ mod recorded {
         };
         let telemetry = Telemetry {
             providers: Some(providers.clone()),
-            ..Telemetry::off(PathBuf::new(), "app", vec!["app::console"])
+            ..Telemetry::off(PathBuf::new(), target_prefix, private_targets)
         };
         let recorded = Recorded {
             providers,
@@ -539,7 +543,7 @@ mod tests {
     /// layer that takes everything, as a binary's readable log can: without it, spans the pipeline
     /// refuses wouldn't exist at all.
     fn record(f: impl FnOnce()) -> Recorded {
-        let (telemetry, recorded) = in_memory("appd");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
         let readable = fmt::layer().with_writer(std::io::sink);
         tracing::subscriber::with_default(registry().with(telemetry.layer()).with(readable), f);
         recorded

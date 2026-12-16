@@ -13,17 +13,22 @@ pending and stops recording.
 use std::time::Duration;
 
 use beals_daemon::plan::secs;
-use beals_telemetry::{Delivery, Options, Readable, Stderr, init_logging};
+use beals_telemetry::{Delivery, Options, Readable, Stderr, Telemetry, init_logging};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut options = Options::new("appd", "app", "APP", "1.0.0", "logs", "data");
+    let (log_dir, prefix) = (std::path::PathBuf::from("logs"), "app");
+    let mut options = Options::new("appd", prefix, "APP", "1.0.0", log_dir.clone(), "data");
     // Empty when the build has no collector: delivery stays off.
     options.delivery = Some(Delivery::new(
         option_env!("APP_TELEMETRY_ENDPOINT").unwrap_or(""),
         option_env!("APP_TELEMETRY_TOKEN").unwrap_or(""),
         true, // the daemon sends the spool
     ));
-    let telemetry = beals_telemetry::start(options)?;
+    let telemetry = beals_telemetry::start(options).unwrap_or_else(|e| {
+        // A telemetry failure must not stop the app.
+        eprintln!("telemetry off: {e}");
+        Telemetry::off(log_dir, prefix, Vec::new())
+    });
     let readable = Readable { stderr: Stderr::SameAsFile, ..Readable::new("appd.log") };
     let _set_level = init_logging(&telemetry, readable)?;
     Ok(())
@@ -56,16 +61,21 @@ returns and errors included.
 ```no_run
 use std::time::Duration;
 
-use beals_telemetry::{Delivery, Options, Readable, init_logging};
+use beals_telemetry::{Delivery, Options, Readable, Telemetry, init_logging};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut options = Options::new("app", "app", "APP", "1.0.0", "logs", "data");
+    let (log_dir, prefix) = (std::path::PathBuf::from("logs"), "app");
+    let mut options = Options::new("app", prefix, "APP", "1.0.0", log_dir.clone(), "data");
     options.delivery = Some(Delivery::new(
         option_env!("APP_TELEMETRY_ENDPOINT").unwrap_or(""),
         option_env!("APP_TELEMETRY_TOKEN").unwrap_or(""),
         false, // the daemon sends the spool
     ));
-    let telemetry = beals_telemetry::start(options)?;
+    let telemetry = beals_telemetry::start(options).unwrap_or_else(|e| {
+        // A telemetry failure must not stop the app.
+        eprintln!("telemetry off: {e}");
+        Telemetry::off(log_dir, prefix, Vec::new())
+    });
     let _set_level = init_logging(&telemetry, Readable::new("app.log"))?;
     let result = run();
     beals_telemetry::flush(Duration::from_secs(1));
@@ -85,18 +95,24 @@ own targets, because other crates' messages can carry paths, and `app::console` 
 only.
 
 ```no_run
-use beals_telemetry::{Delivery, Options, Readable, Stderr, init_logging};
+use beals_telemetry::{Delivery, Options, Readable, Stderr, Telemetry, init_logging};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut options = Options::new("app", "app", "APP", "1.0.0", "logs", "data");
+    let (log_dir, prefix) = (std::path::PathBuf::from("logs"), "app");
+    let private = vec!["app::console"];
+    let mut options = Options::new("app", prefix, "APP", "1.0.0", log_dir.clone(), "data");
     options.local_files = false;
-    options.private_targets = vec!["app::console"];
+    options.private_targets = private.clone();
     options.delivery = Some(Delivery::new(
         option_env!("APP_TELEMETRY_ENDPOINT").unwrap_or(""),
         option_env!("APP_TELEMETRY_TOKEN").unwrap_or(""),
         true,
     ));
-    let telemetry = beals_telemetry::start(options)?;
+    let telemetry = beals_telemetry::start(options).unwrap_or_else(|e| {
+        // A telemetry failure must not stop the app.
+        eprintln!("telemetry off: {e}");
+        Telemetry::off(log_dir, prefix, private)
+    });
     let readable = Readable {
         off_thread: true,
         file_own_only: true,
@@ -110,8 +126,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Good to know
 
-- Telemetry is off unless the endpoint starts with `https://`.
-- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns it off for one run.
+- Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.
+- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included,
+  and deletes what is waiting in the spool, as turning delivery off does.
 - Turning delivery off (no `Options::delivery`, or an endpoint that isn't `https://`) deletes what
   is waiting in the spool.
 - The `delivery` feature is off by default; the examples above need it (`--all-features`).

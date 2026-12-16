@@ -6,9 +6,9 @@ mod spool;
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 use opentelemetry::KeyValue;
@@ -98,9 +98,14 @@ thread_local! {
 pub(crate) fn warn(message: &str) {
     #[cfg(test)]
     WARNED.with(|w| w.borrow_mut().push(message.to_owned()));
-    eprintln!("telemetry: {message}");
+    // Not eprintln!, which panics when stderr is closed (a drain thread would die with it).
+    let _ = writeln!(io::stderr(), "telemetry: {message}");
     tracing::warn!(target: "beals_telemetry", "telemetry: {message}");
 }
+
+/// A wake sender kept for the process's life: `flush` shuts the exporters down, which drops
+/// every sink's sender, and the drain must outlive that (a caught panic flushes too).
+static KEEP_ALIVE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 /// What `start` needs to deliver: the open spool, and the channel that wakes the drain.
 pub(crate) struct Sending {
@@ -165,16 +170,15 @@ impl Sending {
 
     /// Registers the spool's gauges, and starts the drain if this process sends.
     ///
-    /// The drain thread is detached: it ends when every sink's `wake` sender is dropped, and the
-    /// sinks live in the exporters, which live as long as the process. `flush` doesn't stop it, so
-    /// it goes on sending what the spool holds until the process ends, and then the files wait for
-    /// the next run.
+    /// The drain thread is detached, and a static keeps one `wake` sender alive, so the thread
+    /// outlives the sinks that `flush` drops. It goes on sending what the spool holds until the
+    /// process ends, and then the files wait for the next run.
     pub(crate) fn start(self, delivery: &Delivery, meter: &Meter) {
         let Sending {
             spool, wake, woken, ..
         } = self;
-        // Only the sinks keep the drain alive.
-        drop(wake);
+        // A second `start` in one process (only tests) keeps the first's sender.
+        let _ = KEEP_ALIVE.set(wake);
         let bytes = spool.clone();
         meter
             .u64_observable_gauge("spool.bytes")
@@ -209,6 +213,20 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_drain_outlives_its_sinks() {
+        let data = tempfile::tempdir().unwrap();
+        let delivery = Delivery::new("https://collector.invalid", "token", true);
+        let sending = Sending::open(&delivery, data.path()).unwrap();
+        let sink = sending.sink("traces").unwrap();
+        sending.start(&delivery, &opentelemetry::global::meter("test"));
+        // What `flush` does: the exporters drop their sinks, and with them their wake senders.
+        drop(sink);
+        std::thread::sleep(Duration::from_millis(300));
+        // A send fails once the drain thread has ended and dropped its receiver.
+        assert!(KEEP_ALIVE.get().unwrap().send(()).is_ok());
+    }
 
     #[test]
     fn debug_shows_only_drain() {
