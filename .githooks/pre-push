@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# git runs: pre-push <remote> <url>, and sends "<local ref> <local sha> <remote ref> <remote sha>"
+# lines on stdin. Checks every commit that is about to reach the remote.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+remote=$1
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r _ local_sha _ remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue # a deletion sends nothing
+    if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        args=("$remote_sha..$local_sha")
+    else
+        # A new branch, or a remote commit we don't have: everything the remote doesn't hold yet.
+        args=("$local_sha" --not "--remotes=$remote")
+    fi
+    bash "$here/check-paths.sh" commits "${args[@]}" || status=1
+done
+exit $status

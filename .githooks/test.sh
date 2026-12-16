@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Tests for check-paths.sh in a throwaway repo. Run: mise run hooks-test
+# The bad examples are built from pieces so this file never holds a real-looking path itself.
+set -u
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+guard="$here/check-paths.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cd "$tmp" || exit 1
+git init -q .
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=1+t@users.noreply.github.com
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=1+t@users.noreply.github.com
+export PATH_GUARD_ALLOW="$tmp/allow"
+export CI=1 # no user-name rule here: it depends on the machine
+echo "allowed.md" > allow
+
+failed=0
+# expect <0|1> <what> <command...>
+expect() {
+    want=$1; what=$2; shift 2
+    "$@" > /dev/null 2>&1
+    got=$?
+    if [ "$got" -ne "$want" ]; then echo "FAIL: $what (exit $got, wanted $want)"; failed=1; else echo "ok: $what"; fi
+}
+# stage <file> <line>: a new file holding one line
+stage() { printf '%s\n' "$2" > "$1"; git add "$1"; }
+unstage() { git reset -q; rm -f -- "$@"; }
+
+d='H'; drive="$d:/Home/code/x"
+expect_staged() { want=$1; what=$2; file=$3; line=$4; stage "$file" "$line"; expect "$want" "$what" bash "$guard" staged; unstage "$file"; }
+
+expect_staged 0 "plain text passes" a.md "see ../other-repo/src/lib.rs and https://example.com/a/b"
+expect_staged 0 "a Rust newline escape after a colon passes" a.rs 'panic!("{text:?} missing in:\n{}")'
+expect_staged 1 "a drive path fails" a.md "see $drive"
+expect_staged 1 "a drive path with backslashes fails" a.md "see C:\\Users\\x"
+expect_staged 1 "a doubled-backslash Rust string fails" a.rs 'let p = "C:\\\\Users\\\\x";'
+expect_staged 1 "a home folder fails" a.md "/home/someone/code"
+expect_staged 1 "a Users folder fails" a.md "/Users/someone/code"
+expect_staged 1 "a WSL drive path fails" a.md "cd /mnt/h/code"
+expect_staged 0 "a plain /mnt mention is not a drive path" a.md "mounted under /mnt/data"
+expect_staged 1 "a personal mail address fails" a.md "mail me at someone@gmail.com"
+expect_staged 0 "a noreply address passes" a.md "1+someone@users.noreply.github.com"
+expect_staged 0 "the path-ok marker skips a line" a.md "see $drive path-ok"
+expect_staged 0 "an allowed file is skipped" allowed.md "see $drive"
+expect_staged 1 "a file that is not allowed is not" other.md "see $drive"
+
+# Only added lines count: a removed path, or one already committed, is not a new problem.
+stage old.md "see $drive"
+GIT_AUTHOR_EMAIL=1+t@users.noreply.github.com git commit -q --no-verify -m seed
+git rm -q old.md
+expect 0 "a deleted path passes" bash "$guard" staged
+git reset -q --hard
+
+# The identity the commit gets.
+stage a.md fine
+GIT_AUTHOR_EMAIL=me@example.com expect 1 "a non-noreply author fails" bash "$guard" staged
+GIT_COMMITTER_EMAIL=me@example.com expect 1 "a non-noreply committer fails" bash "$guard" staged
+unstage a.md
+
+# Commit ranges (pre-push, CI).
+git commit -q --allow-empty -m base
+base=$(git rev-parse HEAD)
+stage b.md "see $drive"
+git commit -q --no-verify -m leak
+stage c.md "clean"
+git commit -q --no-verify -m clean
+expect 1 "a range holding a leaked commit fails" bash "$guard" commits "$base..HEAD"
+expect 1 "the leaked commit alone fails" bash "$guard" commits "$base..HEAD~1"
+expect 0 "the clean commit alone passes" bash "$guard" commits "HEAD~1..HEAD"
+git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
+expect 1 "a commit with another author email fails" bash "$guard" commits "HEAD~1..HEAD"
+
+# The hooks, wired up as git would.
+git config core.hooksPath "$here"
+stage ok.md "fine"
+expect 0 "pre-commit lets a clean change in" git commit -q -m ok
+stage bad.md "see $drive"
+expect 1 "pre-commit stops a path" git commit -q -m bad
+exit $failed
