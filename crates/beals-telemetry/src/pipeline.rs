@@ -107,17 +107,14 @@ impl Telemetry {
         self.providers.is_some()
     }
 
-    #[allow(dead_code, reason = "the readable log reads it")]
     pub(crate) fn log_dir(&self) -> &Path {
         &self.log_dir
     }
 
-    #[allow(dead_code, reason = "the readable log reads it")]
     pub(crate) fn target_prefix(&self) -> &'static str {
         self.target_prefix
     }
 
-    #[allow(dead_code, reason = "the readable log reads it")]
     pub(crate) fn private_targets(&self) -> &[&'static str] {
         &self.private_targets
     }
