@@ -58,13 +58,16 @@ description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
 [tasks.features]
-description = "Check that each beals-files feature builds alone, tests included"
+description = "Check that each beals-files feature builds alone, and that the new crates build without dev-dependencies"
 run = [
     "cargo check -p beals-files --no-default-features --all-targets",
     "cargo check -p beals-files --no-default-features --features watch --all-targets",
     "cargo check -p beals-files --no-default-features --features backup --all-targets",
     "cargo check -p beals-files --no-default-features --features history --all-targets",
     "cargo check -p beals-files --no-default-features --features testing --all-targets",
+    # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
+    "cargo check -p beals-instance --lib",
+    "cargo check -p beals-daemon --lib",
 ]
 
 # nextest doesn't run doc tests, and the README's examples are doc tests.
@@ -82,7 +85,7 @@ run = "cargo fmt --all"
 
 [tasks.lint]
 description = "Run clippy on the whole workspace"
-run = "cargo clippy --workspace --all-targets"
+run = "cargo clippy --workspace --all-targets --all-features"
 
 [tasks.dev]
 description = "Watch and re-check on save (bacon)"
