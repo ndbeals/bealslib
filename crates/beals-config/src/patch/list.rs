@@ -13,13 +13,15 @@ pub(super) type Plan = Vec<Option<usize>>;
 ///
 /// 1. Identical items in the same order (the longest common subsequence).
 /// 2. Other identical items, which have moved.
-/// 3. Between the matches from step 1, the remaining items by position, if they're the same kind.
-///    These have changed.
+/// 3. Between the matches from step 1, the remaining items by position, if they're the same kind
+///    and the old one isn't `opaque` (couldn't be read, so it can't be edited into another). These
+///    have changed.
 pub(super) fn plan(
     old: &[Value],
     new: &[Value],
     id_key: Option<&str>,
     kind_key: Option<&str>,
+    opaque: &[bool],
 ) -> Plan {
     let mut plan: Plan = vec![None; new.len()];
     if let Some(key) = id_key {
@@ -52,7 +54,7 @@ pub(super) fn plan(
     let (mut old_start, mut new_start) = (0, 0);
     for (old_end, new_end) in matches {
         let old_left: Vec<usize> = (old_start..old_end)
-            .filter(|&o| !plan.contains(&Some(o)))
+            .filter(|&o| !plan.contains(&Some(o)) && !opaque.get(o).copied().unwrap_or(false))
             .collect();
         let new_left: Vec<usize> = (new_start..new_end)
             .filter(|&n| plan[n].is_none())

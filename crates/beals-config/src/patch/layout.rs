@@ -360,7 +360,7 @@ pub(super) fn new_sections(
     form: Form,
     inside: Form,
 ) -> Option<Vec<NewSection>> {
-    if layout == Layout::Inline {
+    if layout == Layout::Inline || dotted(value, shape).is_some() {
         return None;
     }
     let is_record = |shape: &Shape| matches!(shape, Shape::Table(_) | Shape::Map { .. });
@@ -428,6 +428,12 @@ fn table_sections(
             match new_sections(&entry_name, entry, &entry_shape, entry_layout, form, inside) {
                 Some(sections) => inner.extend(sections),
                 None => {
+                    let (key, entry, entry_shape) = match dotted(entry, &entry_shape) {
+                        Some((inner, entry, shape)) => {
+                            (format!("{key}.{}", key_text(inner)), entry, shape)
+                        }
+                        None => (key, entry, entry_shape),
+                    };
                     let head = format!("{key} = ");
                     let text = value_text(entry, &entry_shape, &Spot::after_head(&head, 0));
                     lines.push((head, text));
@@ -438,6 +444,20 @@ fn table_sections(
     let mut sections = vec![NewSection { header, lines }];
     sections.extend(inner);
     sections
+}
+
+/// For a new [minimal] map that must have [exactly one](crate::MapOptions::exactly_one) entry,
+/// and has: that entry's key, value and shape. It's written as a dotted key, as in
+/// `rule.cel = "…"`.
+pub(super) fn dotted<'a>(value: &'a Value, shape: &Shape) -> Option<(&'a str, &'a Value, Shape)> {
+    let shape = resolve(shape, value);
+    let (Shape::Map { options, .. }, Value::Table(entries)) = (&shape, value) else {
+        return None;
+    };
+    match &entries[..] {
+        [(key, entry)] if options.exactly_one => Some((key, entry, shape.map_value(key)?)),
+        _ => None,
+    }
 }
 
 // ---- Scalars ----

@@ -1,10 +1,19 @@
 //! Whole files. They work on text in memory only; reading and writing real files is the app's job.
 
-use crate::patch::patch;
+use crate::patch::patch_around;
 use crate::{
     Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence,
     ReadCx, Seg, Severity, Shape, TableShape, Value, normalize,
 };
+
+/// What [`ConfigFile::patch_with`] gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub text: String,
+    /// In lenient mode, the parts of the new text that couldn't be read and were left as they
+    /// were: each item kept raw or left out, and each bad value that's read as its default.
+    pub untouched: Vec<KeyPath>,
+}
 
 /// A file's value, and the problems it had, which are all warnings.
 #[derive(Clone, Debug, PartialEq)]
@@ -185,69 +194,64 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
 
     /// Like [`ConfigFile::read`], in either [`Mode`].
     fn read_with(text: &str, mode: &Mode) -> Result<Parsed<Self>, Vec<Diagnostic>> {
-        let text = normalize(text);
-        let node = match Node::parse(&text) {
-            Ok(node) => node,
-            Err(diagnostics) => return Err(Self::clean_diagnostics(diagnostics, true)),
-        };
-        let mut cx = match mode {
-            Mode::Strict => ReadCx::new(),
-            Mode::Lenient { .. } => ReadCx::lenient(&text),
-        };
-        let value = read_file::<Self>(&node, &mut cx);
-        let mut diagnostics = Self::clean_diagnostics(cx.into_diagnostics(&text), false);
-        if let Mode::Lenient {
-            on_problem: Some(on_problem),
-        } = mode
-        {
-            for diagnostic in &mut diagnostics {
-                if diagnostic.severity == Severity::Warning
-                    && on_problem(diagnostic) == OnProblem::Fail
-                {
-                    diagnostic.severity = Severity::Error;
-                }
-            }
-        }
-        let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
-        match value {
-            Some(value) if !has_error => Ok(Parsed {
-                value,
-                problems: diagnostics,
-            }),
-            _ => {
-                if !has_error {
-                    diagnostics.push(unexpected());
-                }
-                Err(diagnostics)
-            }
-        }
+        read_text(text, mode).map(|(parsed, _)| parsed)
     }
 
     /// Changes `text` (normalised first) to hold `self`, and nothing else in it. `""` makes a new
-    /// file. If `text` already holds `self`, this gives it back without any changes.
+    /// file. If `text` already holds `self`, this gives it back without any changes. CRLF line
+    /// endings stay CRLF.
     ///
     /// The result is always read back, so it's an error if it wouldn't load as `self` (except for
     /// what [`ConfigFile::as_loaded`] leaves out).
     fn patch(&self, text: &str) -> Result<String, PatchError> {
+        self.patch_with(text, &Mode::Strict).map(|saved| saved.text)
+    }
+
+    /// Like [`ConfigFile::patch`], in either [`Mode`]. Strict mode refuses a file with any error.
+    /// Lenient mode patches from what a lenient read of `text` gives, with each raw item as its
+    /// [`Raw::value`], so the parts that can't be read are left as they are. Its result must read
+    /// back (leniently) as `self`, with no problem that `text` didn't have.
+    fn patch_with(&self, text: &str, mode: &Mode) -> Result<Saved, PatchError> {
+        let is_crlf = text.contains("\r\n");
+        let saved = |text: String, untouched| Saved {
+            // Patched with LF only (`toml_edit` mixes the two inside multi-line strings).
+            text: if is_crlf {
+                text.replace('\n', "\r\n")
+            } else {
+                text
+            },
+            untouched,
+        };
         let text = normalize(text);
         let new = self.as_loaded();
-        let (old_value, new_value) = if text.is_empty() {
-            (
-                Value::Table(Vec::new()),
-                with_version::<Self>(self.to_value()),
-            )
+        let (old_value, new_value, old_problems, opaque) = if text.is_empty() {
+            let new = with_version::<Self>(self.to_value());
+            (Value::Table(Vec::new()), new, Vec::new(), Vec::new())
         } else {
-            let old = Self::read(&text).map_err(PatchError::Unreadable)?.value;
-            if old == new {
-                return Ok(text.into_owned());
+            let (old, opaque) = read_text::<Self>(&text, mode).map_err(PatchError::Unreadable)?;
+            if old.value == new {
+                return Ok(saved(text.into_owned(), opaque));
             }
             let file = Node::parse(&text).map_err(|_| PatchError::Mismatch)?;
-            let (old, new) = self.values_to_patch(&old, &file)?;
-            (with_version::<Self>(old), with_version::<Self>(new))
+            let (old_value, new_value) = self.values_to_patch(&old.value, &file)?;
+            let old_value = with_version::<Self>(old_value);
+            (
+                old_value,
+                with_version::<Self>(new_value),
+                old.problems,
+                opaque,
+            )
         };
-        let patched = patch(&text, &old_value, &new_value, &file_shape::<Self>())?;
-        match Self::read(&patched) {
-            Ok(read) if read.value == new => Ok(patched),
+        let shape = file_shape::<Self>();
+        let patched = patch_around(&text, &old_value, &new_value, &shape, &opaque)?;
+        match read_text::<Self>(&patched, mode) {
+            Ok((read, untouched))
+                if read.value == new
+                    && (matches!(mode, Mode::Strict)
+                        || has_no_new_problems(&read.problems, &old_problems)) =>
+            {
+                Ok(saved(patched, untouched))
+            }
             _ => Err(PatchError::Mismatch),
         }
     }
@@ -294,6 +298,76 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
         let _ = broken_toml;
         diagnostics
     }
+}
+
+/// [`ConfigFile::read_with`], and where a lenient read fell back (see [`Saved::untouched`]).
+fn read_text<T: ConfigFile>(
+    text: &str,
+    mode: &Mode,
+) -> Result<(Parsed<T>, Vec<KeyPath>), Vec<Diagnostic>> {
+    let text = normalize(text);
+    let node = match Node::parse(&text) {
+        Ok(node) => node,
+        Err(diagnostics) => return Err(T::clean_diagnostics(diagnostics, true)),
+    };
+    let mut cx = match mode {
+        Mode::Strict => ReadCx::new(),
+        Mode::Lenient { .. } => ReadCx::lenient(&text),
+    };
+    let value = read_file::<T>(&node, &mut cx);
+    let fallbacks = cx.fallbacks().to_vec();
+    let mut diagnostics = T::clean_diagnostics(cx.into_diagnostics(&text), false);
+    if let Mode::Lenient {
+        on_problem: Some(on_problem),
+    } = mode
+    {
+        for diagnostic in &mut diagnostics {
+            if diagnostic.severity == Severity::Warning && on_problem(diagnostic) == OnProblem::Fail
+            {
+                diagnostic.severity = Severity::Error;
+            }
+        }
+    }
+    let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+    match value {
+        Some(value) if !has_error => {
+            let parsed = Parsed {
+                value,
+                problems: diagnostics,
+            };
+            Ok((parsed, fallbacks))
+        }
+        _ => {
+            if !has_error {
+                diagnostics.push(unexpected());
+            }
+            Err(diagnostics)
+        }
+    }
+}
+
+/// Whether each of `new`'s problems is one of `old`'s, by path and message, counting each old one
+/// once. Indexes in paths don't count, since a list's items move when one before them is deleted.
+// shortcut: a problem that moves to another item with the same message passes; match items through
+// the patch's plan if that matters.
+fn has_no_new_problems(new: &[Diagnostic], old: &[Diagnostic]) -> bool {
+    let key = |diagnostic: &Diagnostic| {
+        let keys = diagnostic
+            .path
+            .0
+            .iter()
+            .filter(|seg| matches!(seg, Seg::Key(_)));
+        (
+            keys.cloned().collect::<Vec<_>>(),
+            diagnostic.message.clone(),
+        )
+    };
+    let mut old: Vec<_> = old.iter().map(key).collect();
+    new.iter().all(|problem| {
+        let problem = key(problem);
+        let found = old.iter().position(|old| *old == problem);
+        found.map(|index| old.swap_remove(index)).is_some()
+    })
 }
 
 /// Reads a whole file: its `version` first, if it has one, then the rest with `T`'s reader.

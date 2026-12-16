@@ -44,3 +44,9 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 5: `ConfigFile::check` (strict) fails on a value with an `Entry::Raw` item; `patch` still reads strictly. Both are Task 6's.
 - Task 5: the lenient hook sees every warning (unknown keys too), after `clean_diagnostics`; one it fails keeps its ", so using …" text.
 - Task 5: a version that's missing, bad or too new still fails a lenient read.
+- Task 6: `patch_with`'s "no new problems" check ignores list indexes in paths (deleting an item moves the problems of those after it), and counts each old problem once; a problem that moves to another item with the same message still passes.
+- Task 6: `ConfigFile::check` still reads strictly, so a value holding an `Entry::Raw` item fails it; apps with raw items save with `patch_with` in lenient mode.
+- Task 6: a plain `Vec` whose bad item a lenient read dropped can't be patched once that list changes (`PatchError::Layout`: the old value has fewer items than the file). Lists that must survive edits use `Entry`.
+- Task 6: `check_field` and `merge` don't know `MapOptions.exactly_one`; only reading (`read_map_with`) and the patcher (dotted key) do.
+- Task 6: a new field in a `[[block]]` goes after the nearest earlier field in shape order, and a tagged variant's fields start with its tag, so a new `rule.cel` lands after `keys`, not after `action`, when the file has `keys` first.
+- Task 6: alt-tab's `show-delay-ms` is `u64`; `u64` isn't a `Number` yet, so the test type uses `u32`.

@@ -11,8 +11,9 @@ use std::ops::{Range, RangeInclusive};
 use crate::diagnostic::line_and_column;
 use crate::patch::layout::one_line_text;
 use crate::{
-    Diagnostic, Field, ID_RULE, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence, Seg,
-    Severity, Shape, StrCheck, StrRule, Unknown, Value, closest_name, is_valid_id, normalize,
+    Diagnostic, Field, ID_RULE, KeyPath, Labels, Layout, MapOptions, Node, NodeKey, NodeKind,
+    Presence, Seg, Severity, Shape, StrCheck, StrRule, Unknown, Value, closest_name, is_valid_id,
+    normalize,
 };
 
 /// The problems found so far while reading a file.
@@ -23,6 +24,8 @@ pub struct ReadCx {
     lenient: bool,
     /// The normalised text being read, in lenient mode, for [`Raw::text`](crate::Raw::text).
     text: String,
+    /// Where a lenient read fell back, leaving the file's text as it is.
+    fallbacks: Vec<KeyPath>,
 }
 
 struct Finding {
@@ -77,6 +80,7 @@ impl ReadCx {
     /// value is dropped if it had any. For one bad entry that shouldn't fail the whole file.
     pub fn leniently<T>(&mut self, f: impl FnOnce(&mut ReadCx) -> Option<T>) -> Option<T> {
         let start = self.findings.len();
+        let fallbacks = self.fallbacks.len();
         let value = f(self);
         let mut failed = false;
         for finding in &mut self.findings[start..] {
@@ -84,6 +88,11 @@ impl ReadCx {
                 finding.severity = Severity::Warning;
                 failed = true;
             }
+        }
+        if failed {
+            // The whole entry is left as it is, so what's inside it needn't be listed too.
+            self.fallbacks.truncate(fallbacks);
+            self.fallbacks.push(self.path.clone());
         }
         value.filter(|_| !failed)
     }
@@ -112,6 +121,9 @@ impl ReadCx {
         for finding in errors {
             finding.severity = Severity::Warning;
             finding.message.push_str(&suffix);
+            if !self.fallbacks.contains(&finding.path) {
+                self.fallbacks.push(finding.path.clone());
+            }
         }
         Some(fallback)
     }
@@ -128,6 +140,12 @@ impl ReadCx {
         let result = f(self);
         self.path.0.pop();
         result
+    }
+
+    /// Where a lenient read fell back so far: each item kept raw or left out, and each bad value
+    /// that took its default. Their text is still in the file.
+    pub(crate) fn fallbacks(&self) -> &[KeyPath] {
+        &self.fallbacks
     }
 
     /// Everything reported, in file order. `text` is the text that was read.
@@ -845,6 +863,22 @@ pub fn read_map<'a, T>(
         results.push(cx.within(seg, |cx| read(key, value, cx)));
     }
     results.into_iter().collect()
+}
+
+/// Like [`read_map`], for a map with these [`MapOptions`]: with `exactly_one`, a map without
+/// exactly one entry is an error.
+pub fn read_map_with<'a, T>(
+    node: &'a Node,
+    cx: &mut ReadCx,
+    options: MapOptions,
+    read: impl FnMut(&'a NodeKey, &'a Node, &mut ReadCx) -> Option<T>,
+) -> Option<Vec<T>> {
+    let entries = read_map(node, cx, read)?;
+    if options.exactly_one && entries.len() != 1 {
+        cx.error(&node.span, "must have exactly one entry");
+        return None;
+    }
+    Some(entries)
 }
 
 /// Reads a string.

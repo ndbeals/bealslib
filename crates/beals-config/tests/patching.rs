@@ -245,13 +245,19 @@ fn everything_else_in_the_file_stays() {
     let text = format!("\u{feff}{}", profile());
     let crlf = text.replace('\n', "\r\n");
     for text in [&text, &crlf, &crlf[..crlf.len() - 2].to_owned()] {
+        // CRLF stays CRLF.
+        let expected = if text.contains("\r\n") {
+            normalize(text).replace('\n', "\r\n")
+        } else {
+            normalize(text).into_owned()
+        };
         // The unknown key has a layout that can't be edited, which doesn't matter.
         let unchanged = try_change(text, |_| ()).unwrap();
-        assert_text(&unchanged, &normalize(text));
+        assert_text(&unchanged, &expected);
         assert_change(
             text,
             |profile| profile.name = "CS".into(),
-            &replaced(&normalize(text), &[("\"Counter-Strike 2\"", "\"CS\"")]),
+            &replaced(&expected, &[("\"Counter-Strike 2\"", "\"CS\"")]),
         );
     }
 }

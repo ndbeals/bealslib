@@ -17,7 +17,7 @@ use crate::{
     KeyPath, Layout, MapOptions, PatchError, Presence, Seg, Shape, TableShape, Value, locate,
     normalize,
 };
-use layout::{Form, Spot, get, key_text, minimal, resolve, value_text};
+use layout::{Form, Spot, dotted, get, key_text, minimal, resolve, value_text};
 use trivia::{
     Container, Doc, Entries, LinePlace, Place, SectionPlace, TableKind, TablePlace, leading_space,
 };
@@ -26,6 +26,18 @@ use trivia::{
 /// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
 /// file's order.
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
+    patch_around(text, old, new, shape, &[])
+}
+
+/// Like [`patch`]. `opaque` has the paths of the parts of the file that couldn't be read, such as
+/// raw list items: a list item there is only kept, moved or deleted, never edited into another.
+pub(crate) fn patch_around(
+    text: &str,
+    old: &Value,
+    new: &Value,
+    shape: &Shape,
+    opaque: &[KeyPath],
+) -> Result<String, PatchError> {
     let is_crlf = text.contains("\r\n");
     let text = normalize(text);
     let (mark, body) = match text.strip_prefix(BYTE_ORDER_MARK) {
@@ -41,6 +53,7 @@ pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<Stri
     let mut patcher = Patcher {
         doc,
         path: KeyPath::default(),
+        opaque: opaque.to_vec(),
     };
     let patched = patcher.table(
         &root,
@@ -85,6 +98,8 @@ type Patched<T = ()> = Result<T, Unsafe>;
 struct Patcher {
     doc: Doc,
     path: KeyPath,
+    /// See [`patch_around`].
+    opaque: Vec<KeyPath>,
 }
 
 /// What happens to one key of a table.
@@ -275,7 +290,13 @@ impl Patcher {
         let plan = if *fixed && old.len() == new.len() {
             (0..new.len()).map(Some).collect()
         } else {
-            list::plan(old, new, *id_key, *kind_key)
+            let is_opaque = |index| {
+                let mut path = self.path.clone();
+                path.0.push(Seg::Index(index));
+                self.opaque.contains(&path)
+            };
+            let opaque: Vec<bool> = (0..old.len()).map(is_opaque).collect();
+            list::plan(old, new, *id_key, *kind_key, &opaque)
         };
         Ok((plan, &**item))
     }
@@ -425,6 +446,10 @@ impl Patcher {
                     id
                 }
             };
+            let (key, value, shape) = match dotted(value, &step.shape) {
+                Some((inner, value, shape)) => (format!("{key}.{}", key_text(inner)), value, shape),
+                None => (key, value, step.shape.clone()),
+            };
             let next_line = self.doc.first_line(&known_lines);
             let last_line = self.doc.last_line(&place.lines());
             let at = match (previous_line, next_line, last_line) {
@@ -440,7 +465,7 @@ impl Patcher {
                 }
                 LinePlace::EndOf(_) => place.line_head("", &key),
             };
-            let text = value_text(value, &step.shape, &Spot::after_head(&head, 0));
+            let text = value_text(value, &shape, &Spot::after_head(&head, 0));
             previous_line = self.doc.add_line(at, head, text);
         }
         Ok(())
