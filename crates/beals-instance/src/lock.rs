@@ -453,11 +453,13 @@ mod tests {
             }
         };
         // The user themself, or a group every user is in (Authenticated Users, Users, Everyone).
+        // SDDL prints the built-in Administrator (RID 500) as the alias "LA", not as its SID.
+        let local_admin = if sid.ends_with("-500") { "LA" } else { "" };
         let rights_ok = dacl.split('(').skip(1).any(|ace| {
             let f: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
             let trustee = f[5];
             f[0] == "A"
-                && [sid.as_str(), "AU", "BU", "WD"].contains(&trustee)
+                && [sid.as_str(), "AU", "BU", "WD", local_admin].contains(&trustee)
                 && mask(f[2]) & 0b11 == 0b11 // FILE_READ_DATA and FILE_WRITE_DATA
         });
         assert!(
