@@ -1,0 +1,327 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Settings",
+  "$defs": {
+    "Appearance": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "description": "The colour theme.",
+          "type": "string",
+          "default": "system"
+        }
+      }
+    },
+    "Backdrop": {
+      "oneOf": [
+        {
+          "description": "The desktop, blurred.",
+          "const": "blurred"
+        },
+        {
+          "description": "Nothing.",
+          "const": "opaque"
+        }
+      ]
+    },
+    "Element": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "icon"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "title"
+            },
+            "size": {
+              "type": "integer",
+              "maximum": 72,
+              "minimum": 6
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "Label": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its number, which stays when it's renamed.",
+          "type": "integer",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "name": {
+          "description": "What it's called.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "id"
+      ]
+    },
+    "Look": {
+      "type": "object",
+      "properties": {
+        "backdrop": {
+          "description": "What's behind the panel.",
+          "$ref": "#/$defs/Backdrop",
+          "default": "blurred"
+        },
+        "card-padding": {
+          "description": "The space inside a card.",
+          "anyOf": [
+            {
+              "type": "number",
+              "maximum": 64.0,
+              "minimum": 0.0
+            },
+            {
+              "type": "object",
+              "properties": {
+                "bottom": {
+                  "type": "number",
+                  "maximum": 64.0,
+                  "minimum": 0.0
+                },
+                "left": {
+                  "type": "number",
+                  "maximum": 64.0,
+                  "minimum": 0.0
+                },
+                "right": {
+                  "type": "number",
+                  "maximum": 64.0,
+                  "minimum": 0.0
+                },
+                "top": {
+                  "type": "number",
+                  "maximum": 64.0,
+                  "minimum": 0.0
+                }
+              },
+              "additionalProperties": false
+            }
+          ],
+          "default": 6.0
+        },
+        "element": {
+          "description": "What a card shows. Left out, the default ones; `element = []`, none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Element"
+          }
+        },
+        "text-color": {
+          "description": "The colour of text.\n\nnot a colour: use # and six hex digits, like #ff8800",
+          "type": "string",
+          "default": "#ffffff"
+        },
+        "title-size": {
+          "description": "The size of window titles.",
+          "type": "number",
+          "default": 13.0,
+          "maximum": 72.0,
+          "minimum": 6.0
+        }
+      }
+    },
+    "OnRuleError": {
+      "oneOf": [
+        {
+          "description": "The window is left out.",
+          "const": "hide"
+        },
+        {
+          "description": "The window is shown.",
+          "const": "show"
+        }
+      ]
+    },
+    "OutsideClick": {
+      "oneOf": [
+        {
+          "description": "Focus goes back to where it was.",
+          "const": "close"
+        },
+        {
+          "description": "Switches to the window under the cursor.",
+          "const": "focus"
+        }
+      ]
+    },
+    "Settings": {
+      "type": "object",
+      "properties": {
+        "appearance": {
+          "description": "How the settings window looks.",
+          "$ref": "#/$defs/Appearance",
+          "default": {
+            "theme": "system"
+          }
+        },
+        "label": {
+          "description": "Names to tag windows with.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Label"
+          }
+        },
+        "layout": {
+          "description": "The size of the panel.",
+          "$ref": "#/$defs/Sizes",
+          "default": {
+            "columns": 5
+          }
+        },
+        "overlay": {
+          "description": "How the panel looks.",
+          "$ref": "#/$defs/Look",
+          "default": {
+            "backdrop": "blurred",
+            "card-padding": 6.0,
+            "text-color": "#ffffff",
+            "title-size": 13.0
+          }
+        },
+        "shortcut": {
+          "description": "The keyboard shortcuts.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Shortcut"
+          }
+        },
+        "switch": {
+          "description": "When and how the switcher shows.",
+          "$ref": "#/$defs/Switch",
+          "default": {
+            "on-rule-error": "hide",
+            "restore-minimized": true,
+            "show-delay-ms": 150
+          }
+        },
+        "telemetry": {
+          "description": "Usage data.",
+          "$ref": "#/$defs/Telemetry",
+          "default": {
+            "enabled": true
+          }
+        }
+      }
+    },
+    "Shortcut": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "switch"
+            },
+            "keys": {
+              "type": "string"
+            },
+            "outside-click": {
+              "$ref": "#/$defs/OutsideClick",
+              "default": "close"
+            },
+            "rule": {
+              "description": "the key can't be empty. It must have exactly one entry.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "keys"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "const": "toggle-label"
+            },
+            "keys": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "action",
+            "keys",
+            "label"
+          ]
+        }
+      ]
+    },
+    "Sizes": {
+      "type": "object",
+      "properties": {
+        "columns": {
+          "description": "Cards in a row.",
+          "type": "integer",
+          "default": 5,
+          "maximum": 20,
+          "minimum": 1
+        }
+      }
+    },
+    "Switch": {
+      "type": "object",
+      "properties": {
+        "on-rule-error": {
+          "description": "What a rule that fails does.",
+          "$ref": "#/$defs/OnRuleError",
+          "default": "hide"
+        },
+        "restore-minimized": {
+          "description": "Whether a minimized window is restored.",
+          "type": "boolean",
+          "default": true
+        },
+        "show-delay-ms": {
+          "description": "How long Alt is held before the switcher shows.",
+          "type": "integer",
+          "default": 150,
+          "maximum": 5000,
+          "minimum": 0
+        }
+      }
+    },
+    "Telemetry": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Whether usage data is sent.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  }
+}

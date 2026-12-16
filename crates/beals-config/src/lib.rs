@@ -14,6 +14,8 @@ mod labels;
 mod merge;
 mod node;
 mod patch;
+#[cfg(feature = "json-schema")]
+mod schema;
 mod shape;
 mod tuned;
 mod value;
@@ -27,15 +29,21 @@ pub use labels::*;
 pub use merge::*;
 pub use node::*;
 pub use patch::{patch, patch_from};
+#[cfg(feature = "json-schema")]
+pub use schema::{schema_for, schema_for_file};
 pub use shape::*;
 pub use value::*;
 
 /// What the derive's output uses. Not part of the API.
 #[doc(hidden)]
 pub mod __private {
+    #[cfg(feature = "json-schema")]
+    pub use crate::schema::{is_named, schema_in, short_name};
     pub use crate::tuned::Tuned;
     #[cfg(feature = "regex")]
     pub use regex;
     #[cfg(feature = "regress")]
     pub use regress;
+    #[cfg(feature = "json-schema")]
+    pub use schemars;
 }

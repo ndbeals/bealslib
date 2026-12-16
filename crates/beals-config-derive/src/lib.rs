@@ -56,9 +56,44 @@ pub fn derive_file_type(input: proc_macro::TokenStream) -> proc_macro::TokenStre
 
 fn expand(input: &DeriveInput) -> Result<TokenStream> {
     let opts = TypeOpts::from_derive_input(input)?;
-    match &opts.data {
+    let file_type = match &opts.data {
         Data::Struct(fields) => expand_struct(&opts, fields),
         Data::Enum(variants) => expand_enum(&opts, variants),
+    }?;
+    #[cfg(feature = "json-schema")]
+    let file_type = {
+        let json_schema = json_schema(&opts);
+        quote!(#file_type #json_schema)
+    };
+    Ok(file_type)
+}
+
+/// `impl JsonSchema`, from the shape, so the type can be in a `#[derive(JsonSchema)]` type.
+#[cfg(feature = "json-schema")]
+fn json_schema(opts: &TypeOpts) -> TokenStream {
+    let ident = &opts.ident;
+    let name = ident.unraw().to_string();
+    let (generics, _) = generics(opts);
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    quote! {
+        #[automatically_derived]
+        impl #impl_generics ::beals_config::__private::schemars::JsonSchema
+            for #ident #type_generics #where_clause
+        {
+            fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                ::std::borrow::Cow::Borrowed(#name)
+            }
+
+            fn inline_schema() -> bool {
+                ::beals_config::__private::is_named::<Self>()
+            }
+
+            fn json_schema(
+                __generator: &mut ::beals_config::__private::schemars::SchemaGenerator,
+            ) -> ::beals_config::__private::schemars::Schema {
+                ::beals_config::__private::schema_in::<Self>(__generator)
+            }
+        }
     }
 }
 

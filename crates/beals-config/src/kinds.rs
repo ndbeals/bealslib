@@ -2,9 +2,6 @@
 
 use std::ops::RangeInclusive;
 
-#[cfg(feature = "json-schema")]
-use std::borrow::Cow;
-
 use crate::{
     Field, FieldKind, FileType, KeyRule, Labels, Layout, MapOptions, Node, NodeKind, Presence,
     ReadCx, Seg, Severity, Shape, TableReader, TableShape, Unknown, Value, Values,
@@ -155,15 +152,4 @@ fn read_sides(
 }
 
 #[cfg(feature = "json-schema")]
-impl schemars::JsonSchema for Sides {
-    fn schema_name() -> Cow<'static, str> {
-        "Sides".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({
-            "type": ["number", "object"],
-            "additionalProperties": { "type": "number" }
-        })
-    }
-}
+crate::impl_json_schema!(Sides);

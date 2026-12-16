@@ -392,7 +392,7 @@ fn with_version<T: ConfigFile>(mut value: Value) -> Value {
 }
 
 /// A whole file's shape: `T`'s, with `version` first if it has one.
-fn file_shape<T: ConfigFile>() -> Shape {
+pub(crate) fn file_shape<T: ConfigFile>() -> Shape {
     let mut shape = T::shape();
     let Some(version) = T::VERSION else {
         return shape;

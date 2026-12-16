@@ -1,0 +1,118 @@
+//! The JSON Schema made from a shape: a golden file, versions, and derived types inside other
+//! schemas.
+#![cfg(feature = "json-schema")]
+
+mod common;
+
+use std::path::Path;
+
+use beals_config::{ConfigFile, FileType, Sides, impl_json_schema, schema_for, schema_for_file};
+use schemars::JsonSchema;
+use serde_json::json;
+
+use common::ProfileFile;
+use common::alt_tab::Settings;
+
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/schema.json");
+
+fn text_of(schema: &schemars::Schema) -> String {
+    serde_json::to_string_pretty(schema).expect("a schema is JSON") + "\n"
+}
+
+#[test]
+fn schema_is_current() {
+    let fresh = text_of(&schema_for::<Settings>());
+    let path = Path::new(FIXTURE);
+    // BEALS_CONFIG_UPDATE_SCHEMA=1 rewrites the file instead of comparing.
+    if std::env::var_os("BEALS_CONFIG_UPDATE_SCHEMA").is_some() {
+        std::fs::write(path, &fresh).expect("the fixture can be written");
+    } else {
+        let committed = std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        assert_eq!(
+            committed, fresh,
+            "schema.json is stale: BEALS_CONFIG_UPDATE_SCHEMA=1"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_a_version_requires_it() {
+    let schema = schema_for_file::<ProfileFile>().to_value();
+    assert_eq!(
+        schema["properties"]["version"]["maximum"],
+        json!(ProfileFile::VERSION.expect("it has a version"))
+    );
+    assert!(
+        schema["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!("version")))
+    );
+    let without = schema_for::<ProfileFile>().to_value();
+    assert!(without["properties"]["version"].is_null());
+}
+
+// ---- Inside another schema ----
+
+/// A recursive type, so that its shape is a named one.
+#[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+struct Branch {
+    /// How big it is.
+    #[file(range = 1..=5, default = 1)]
+    size: u8,
+    /// What's under it.
+    children: Vec<Branch>,
+}
+
+/// A type with a shape of its own, written by hand.
+#[derive(Clone, Debug, PartialEq)]
+struct Plain(bool);
+
+impl FileType for Plain {
+    fn shape() -> beals_config::Shape {
+        beals_config::Shape::Bool
+    }
+
+    fn to_value(&self) -> beals_config::Value {
+        beals_config::Value::Bool(self.0)
+    }
+
+    fn from_node(node: &beals_config::Node, cx: &mut beals_config::ReadCx) -> Option<Self> {
+        match node.kind {
+            beals_config::NodeKind::Bool(value) => Some(Plain(value)),
+            _ => {
+                cx.wrong_type(node, "true or false");
+                None
+            }
+        }
+    }
+}
+
+impl_json_schema!(Plain);
+
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct Host {
+    branch: Branch,
+    more: Vec<Branch>,
+    plain: Plain,
+    sides: Sides,
+}
+
+#[test]
+fn a_derived_type_can_be_in_a_schemars_struct() {
+    let schema = schemars::generate::SchemaSettings::draft2020_12()
+        .into_generator()
+        .into_root_schema_for::<Host>()
+        .to_value();
+    let reference = json!({ "$ref": "#/$defs/Branch" });
+    assert_eq!(schema["properties"]["branch"], reference);
+    assert_eq!(schema["properties"]["more"]["items"], reference);
+    let branch = &schema["$defs"]["Branch"]["properties"];
+    assert_eq!(branch["size"]["maximum"], json!(5));
+    // Its own children are the same definition.
+    assert_eq!(branch["children"]["items"], reference);
+    assert_eq!(schema["$defs"]["Plain"]["type"], "boolean");
+    assert!(schema["$defs"]["Sides"]["anyOf"].is_array());
+}
