@@ -4,6 +4,10 @@ mod bind;
 mod connect;
 mod endpoint;
 mod platform;
+#[cfg(feature = "rpc")]
+pub mod rpc;
+#[cfg(all(feature = "rpc", any(test, feature = "testing")))]
+pub mod testing;
 
 #[cfg(feature = "tokio")]
 pub use bind::{AsyncListener, bind_async};
