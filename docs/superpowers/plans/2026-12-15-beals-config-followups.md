@@ -50,3 +50,6 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 6: `check_field` and `merge` don't know `MapOptions.exactly_one`; only reading (`read_map_with`) and the patcher (dotted key) do.
 - Task 6: a new field in a `[[block]]` goes after the nearest earlier field in shape order, and a tagged variant's fields start with its tag, so a new `rule.cel` lands after `keys`, not after `action`, when the file has `keys` first.
 - Task 6: alt-tab's `show-delay-ms` is `u64`; `u64` isn't a `Number` yet, so the test type uses `u32`.
+- Ruling (Task 6): the lenient-save 'problems are a subset of the old ones' check compares paths without list indexes and counts each old problem once. Reason: deleting an earlier item shifts the raw item's index. Limit: a new problem with the same message at another index passes.
+- Task 6: `ConfigFile::check` is strict, so a value holding `Entry::Raw` fails it (it has no file text).
+- Task 6: `tests/fixtures/.gitattributes` keeps the CRLF fixture CRLF in git.
