@@ -87,6 +87,7 @@ dependencies = [
  "beals-instance",
  "interprocess",
  "rustix",
+ "tempfile",
  "tokio",
  "tracing",
  "widestring",

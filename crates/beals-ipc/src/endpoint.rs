@@ -19,14 +19,12 @@ const PIPE_PREFIX: &str = r"\\.\pipe\";
 /// The address of one instance's endpoint: a named pipe on Windows, a socket file on Unix.
 #[derive(Debug, Clone)]
 pub struct Endpoint {
-    address: PathBuf,
+    pub(crate) address: PathBuf,
     /// The user that owns the endpoint; its peers are checked against it.
     #[cfg(unix)]
-    #[allow(dead_code)] // read by the bind code
-    user: u32,
+    pub(crate) user: u32,
     /// Running as root on behalf of another user.
-    #[allow(dead_code)] // read by the bind code
-    acting: bool,
+    pub(crate) acting: bool,
 }
 
 impl Endpoint {
@@ -127,7 +125,6 @@ fn check_socket_path(path: &Path) -> io::Result<()> {
 
 /// Whether a connecting process may talk to an endpoint owned by `user`: that user, or root.
 #[cfg(unix)]
-#[allow(dead_code)] // read by the bind code
 pub(crate) fn peer_allowed(peer: u32, user: u32) -> bool {
     peer == user || peer == 0
 }
