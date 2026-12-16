@@ -3,6 +3,7 @@
 mod console;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
 mod msgloop;
+mod process;
 mod user;
 
 use std::io;
@@ -10,6 +11,9 @@ use std::io;
 use crate::WindowId;
 
 pub use console::attach_parent_console;
+pub(crate) use process::Process;
+#[cfg(feature = "processes")]
+pub(crate) use process::entries;
 pub(crate) use user::{is_elevated, user_id};
 
 /// The raw window handle of `id`, for the app's own `windows` crate version's `HWND`.

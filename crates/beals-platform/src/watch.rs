@@ -19,7 +19,7 @@ pub const ENDING_HOLD_LIMIT: Duration = Duration::from_millis(4500);
 pub struct Watch {
     backend: &'static str,
     missing: Vec<EventKind>,
-    stop: Option<Box<dyn FnOnce() + Send>>,
+    stop: Option<Box<dyn FnOnce() + Send + Sync>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -29,7 +29,7 @@ impl Watch {
     pub(crate) fn new(
         backend: &'static str,
         missing: Vec<EventKind>,
-        stop: Box<dyn FnOnce() + Send>,
+        stop: Box<dyn FnOnce() + Send + Sync>,
         thread: JoinHandle<()>,
     ) -> Watch {
         Watch {
@@ -190,6 +190,12 @@ mod tests {
         assert_eq!(watch.backend(), "test");
         assert_eq!(watch.missing(), [EventKind::Display]);
         drop(watch); // would hang if stop were not called before the join
+    }
+
+    #[test]
+    fn a_watch_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<Watch>();
     }
 
     #[test]

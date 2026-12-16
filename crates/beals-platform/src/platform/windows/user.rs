@@ -16,7 +16,7 @@ use windows::core::PWSTR;
 use super::io_error;
 
 /// An owned kernel handle, closed on drop.
-struct OwnedHandle(HANDLE);
+pub(super) struct OwnedHandle(pub(super) HANDLE);
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {

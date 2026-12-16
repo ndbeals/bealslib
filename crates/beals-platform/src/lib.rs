@@ -5,6 +5,7 @@
 
 mod backend;
 mod platform;
+mod process;
 mod types;
 mod user;
 mod watch;
@@ -12,6 +13,9 @@ mod watch;
 pub use backend::{Backends, backends};
 #[cfg(windows)]
 pub use platform::windows;
+#[cfg(feature = "processes")]
+pub use process::processes;
+pub use process::{Process, ProcessEntry};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
 pub use user::{is_elevated, user_id};
 pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};

@@ -1,1 +1,34 @@
-//! Off Windows the neutral calls return `Unsupported`; later tasks add them here.
+//! Off Windows the neutral calls return `Unsupported`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[cfg(feature = "processes")]
+use crate::{ProcessEntry, Unsupported};
+
+/// No process can be opened here, so there is no value to call the methods on.
+pub(crate) enum Process {}
+
+impl Process {
+    pub(crate) fn open(_pid: u32) -> io::Result<Process> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn exe(&self) -> io::Result<PathBuf> {
+        match *self {}
+    }
+
+    pub(crate) fn started(&self) -> io::Result<SystemTime> {
+        match *self {}
+    }
+
+    pub(crate) fn end_if_same(&self, _exe: &Path) -> io::Result<bool> {
+        match *self {}
+    }
+}
+
+#[cfg(feature = "processes")]
+pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
