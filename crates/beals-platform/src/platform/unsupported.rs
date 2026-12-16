@@ -1,0 +1,102 @@
+//! Off Windows the neutral calls return `Unsupported`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+#[cfg(feature = "session")]
+use crate::SessionEvent;
+#[cfg(any(feature = "session", feature = "windows-list"))]
+use crate::Watch;
+#[cfg(feature = "focus")]
+use crate::{FocusFilter, Focused};
+#[cfg(feature = "processes")]
+use crate::{ProcessEntry, Unsupported};
+#[cfg(feature = "windows-list")]
+use crate::{Window, WindowEvent};
+
+/// No process can be opened here, so there is no value to call the methods on.
+pub(crate) enum Process {}
+
+impl Process {
+    pub(crate) fn open(_pid: u32) -> io::Result<Process> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn exe(&self) -> io::Result<PathBuf> {
+        match *self {}
+    }
+
+    pub(crate) fn started(&self) -> io::Result<SystemTime> {
+        match *self {}
+    }
+
+    pub(crate) fn end_if_same(&self, _exe: &Path) -> io::Result<bool> {
+        match *self {}
+    }
+}
+
+#[cfg(feature = "processes")]
+pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "session")]
+pub(crate) fn watch_session(
+    _on: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "windows-list")]
+pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "windows-list")]
+pub(crate) fn watch_windows(
+    _on: impl FnMut(WindowEvent) + Send + 'static,
+) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn watch_focus(
+    _filter: FocusFilter,
+    _on: impl FnMut(Option<Focused>) + Send + 'static,
+) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(all(test, feature = "focus", feature = "session"))]
+mod tests {
+    #[test]
+    fn every_neutral_call_is_unsupported_here() {
+        const HERE: &str = "not supported on this OS";
+        assert_eq!(crate::focused().unwrap_err().to_string(), HERE);
+        assert_eq!(
+            crate::watch_focus(crate::FocusFilter::All, |_| {})
+                .err()
+                .unwrap()
+                .to_string(),
+            HERE
+        );
+        assert_eq!(
+            crate::watch_session(|_| {}).err().unwrap().to_string(),
+            HERE
+        );
+        assert_eq!(
+            crate::watch_windows(|_| {}).err().unwrap().to_string(),
+            HERE
+        );
+        assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
+        assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
+        assert!(crate::user_id().is_ok());
+        assert!(crate::is_elevated().is_ok());
+    }
+}

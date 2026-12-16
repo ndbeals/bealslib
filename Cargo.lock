@@ -132,6 +132,7 @@ dependencies = [
 name = "beals-files"
 version = "0.1.0"
 dependencies = [
+ "beals-platform",
  "jiff",
  "notify",
  "rustix",
@@ -152,6 +153,7 @@ dependencies = [
 name = "beals-instance"
 version = "0.1.0"
 dependencies = [
+ "beals-platform",
  "directories",
  "libc",
  "rustix",
@@ -195,6 +197,14 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "beals-platform"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "windows",
 ]
 
 [[package]]

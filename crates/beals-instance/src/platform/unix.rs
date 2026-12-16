@@ -14,11 +14,6 @@ use rustix::fs::{FileType, Gid, Mode, OFlags, Uid, fchown, fstat};
 use crate::Owner;
 use crate::platform::nofollow::{open_in, open_parent};
 
-/// Whether this process runs as root (the effective uid is 0).
-pub fn is_elevated() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
 pub(crate) fn geteuid() -> u32 {
     rustix::process::geteuid().as_raw()
 }

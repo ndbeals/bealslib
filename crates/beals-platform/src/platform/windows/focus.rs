@@ -1,0 +1,237 @@
+//! The window in front: the foreground read, the filter's Windows side, and the two backends (lghub-rs
+//! `focus_win.rs`, `focus_hook_win.rs` and its poll fallback).
+#![allow(unsafe_code)]
+
+use std::io;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, GetForegroundWindow};
+
+use super::hook::install_hook;
+use super::list::{app_of_window, facts, listed, root_owner};
+use super::msgloop::{quit, spawn_loop};
+use super::window_id;
+use crate::backend::FOCUS;
+use crate::focus::apply_filter;
+use crate::watch::guarded;
+use crate::{FocusFilter, Focused, Unsupported, Watch, WindowId, make_thread_urgent};
+
+/// How often the poll backend asks.
+const POLL: Duration = Duration::from_secs(1);
+
+/// The window in front; `None` when there is none.
+fn foreground() -> Option<WindowId> {
+    // SAFETY: takes no arguments; a null handle means no window is in front.
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_invalid()).then(|| window_id(window.0 as isize))
+}
+
+fn focused_window(window: WindowId) -> Focused {
+    Focused {
+        window: Some(window),
+        app: app_of_window(window),
+    }
+}
+
+pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
+    Ok(foreground().map(focused_window))
+}
+
+/// What `filter` reports for a change to `window` (`None`: no window in front): the outer
+/// `None` drops the change.
+fn report(filter: FocusFilter, window: Option<WindowId>) -> Option<Option<Focused>> {
+    let Some(window) = window else {
+        return (filter == FocusFilter::All).then_some(None);
+    };
+    let window = apply_filter(filter, window, |w| listed(&facts(w)), root_owner)?;
+    Some(Some(focused_window(window)))
+}
+
+/// Whether the hook can be installed here, tried on a thread that ends at once.
+fn probe_hook() -> Result<&'static str, String> {
+    let (thread_id, thread) =
+        spawn_loop("beals-focus-probe", || hook(Box::new(|_, _| {}))).map_err(|e| e.to_string())?;
+    quit(thread_id);
+    let _ = thread.join();
+    Ok("winevent")
+}
+
+fn hook(
+    on: Box<dyn FnMut(u32, WindowId)>,
+) -> io::Result<Vec<windows::core::Owned<windows::Win32::UI::Accessibility::HWINEVENTHOOK>>> {
+    // Not skipped: lghub-rs follows its own windows too.
+    install_hook(
+        &[(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND)],
+        false,
+        on,
+    )
+}
+
+/// Foreground changes from the WinEvent hook, on thread `beals-focus`, which runs urgent.
+fn start_hook(
+    filter: FocusFilter,
+    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+) -> io::Result<Watch> {
+    let (thread_id, thread) = spawn_loop("beals-focus", move || {
+        // The report has nowhere to go from here; a slower focus thread still works.
+        let _ = make_thread_urgent();
+        hook(Box::new(move |_, window| {
+            // A null id is a change to no window.
+            let window = (window.0 != 0).then_some(window);
+            if let Some(change) = report(filter, window) {
+                on(change);
+            }
+        }))
+    })?;
+    Ok(Watch::new(
+        "winevent",
+        vec![],
+        Box::new(move || quit(thread_id)),
+        thread,
+    ))
+}
+
+/// Asks for the foreground once a second, on thread `beals-focus`, and reports changes only.
+fn start_poll(
+    filter: FocusFilter,
+    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+) -> io::Result<Watch> {
+    // Dropping the sender (the watch's stop) ends the wait at once, so a drop doesn't wait out the
+    // second.
+    let (stop, stopped) = mpsc::channel::<()>();
+    let thread = thread::Builder::new()
+        .name("beals-focus".into())
+        .spawn(move || {
+            let mut last = None;
+            loop {
+                if let Some(change) = report(filter, foreground())
+                    && last.as_ref() != Some(&change)
+                {
+                    last = Some(change.clone());
+                    if guarded(|| on(change)).is_none() {
+                        return;
+                    }
+                }
+                if stopped.recv_timeout(POLL) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        })?;
+    Ok(Watch::new(
+        "poll",
+        vec![],
+        Box::new(move || drop(stop)),
+        thread,
+    ))
+}
+
+pub(crate) fn watch_focus(
+    filter: FocusFilter,
+    on: impl FnMut(Option<Focused>) + Send + 'static,
+) -> Result<Watch, Unsupported> {
+    let backend = FOCUS.get_or_probe(&[("winevent", &probe_hook), ("poll", &|| Ok("poll"))])?;
+    let started = if backend == "winevent" {
+        start_hook(filter, on)
+    } else {
+        start_poll(filter, on)
+    };
+    started.map_err(|e| Unsupported {
+        tried: vec![(backend, e.to_string())],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, SetForegroundWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        WS_VISIBLE,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    /// Destroys its window on drop, on the thread that made it.
+    struct Shown(HWND);
+
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            // SAFETY: the thread that made the window drops this, once.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn a_change_to_no_window_follows_the_filter() {
+        assert_eq!(report(FocusFilter::All, None), Some(None));
+        assert_eq!(report(FocusFilter::AppWindows, None), None);
+    }
+
+    #[test]
+    fn the_poll_backend_reports_the_first_reading_and_stops_at_once() {
+        let (tx, rx) = mpsc::channel();
+        let watch = start_poll(FocusFilter::All, move |f| {
+            let _ = tx.send(f);
+        })
+        .unwrap();
+        assert_eq!(watch.backend(), "poll");
+        // The first reading is sent whatever is in front.
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        let started = std::time::Instant::now();
+        drop(watch);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    /// Takes focus: a person runs it with `BEALS_LIVE_FOCUS=1`. Shows a window of its own, brings
+    /// it to the front and expects the watch to name this process.
+    #[test]
+    #[ignore = "live: takes focus (needs BEALS_LIVE_FOCUS=1)"]
+    fn live_focus_follows_a_window_the_test_shows() {
+        if std::env::var("BEALS_LIVE_FOCUS").as_deref() != Ok("1") {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let pid = Some(std::process::id());
+        let _watch = watch_focus(FocusFilter::All, move |f| {
+            if f.is_some_and(|f| f.app.is_some_and(|a| a.pid == pid)) {
+                let _ = tx.send(());
+            }
+        })
+        .unwrap();
+        // The window lives on a thread that pumps messages, as a window needs.
+        let (thread_id, thread) = spawn_loop("beals-test-window", || {
+            // SAFETY: a built-in class and plain arguments; `Shown` destroys it on this thread.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("beals-platform focus test"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    0,
+                    0,
+                    200,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .map_err(super::super::io_error)?;
+            let shown = Shown(window);
+            // SAFETY: a plain call on the window this thread made.
+            let _ = unsafe { SetForegroundWindow(window) };
+            Ok(shown)
+        })
+        .unwrap();
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        quit(thread_id);
+        thread.join().unwrap();
+        got.expect("no focus event for this process within 5 s");
+    }
+}

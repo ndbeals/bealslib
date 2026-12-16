@@ -6,17 +6,22 @@ rust-version.workspace = true
 license.workspace = true
 description = "Per-app instances, config and data folders, and who owns them"
 
+[dependencies]
+beals-platform = { path = "../beals-platform" }
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 directories.workspace = true
+
+# Only the lock-file permission test reads DACLs.
+[target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
-    "Win32_System_Threading",
 ] }
 
 [dev-dependencies]

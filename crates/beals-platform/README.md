@@ -1,0 +1,128 @@
+# beals-platform
+
+OS-neutral focus, window lists, session events, processes, user and priority, for lghub-rs,
+PCPanel-rs and alt-tab. Windows has the implementations. On other OSes each neutral call returns
+`Unsupported` (`user_id` and `is_elevated` work everywhere), so an app compiles everywhere and
+falls back on its own.
+
+Not on crates.io: use a git dependency with a tag. No feature is on by default, and each builds
+alone:
+
+| Feature | Adds |
+|---|---|
+| `processes` | `processes()` |
+| `priority` | `raise_process`, `make_thread_urgent` |
+| `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
+| `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
+| `session` (enables `processes`) | `watch_session`, and on Windows `windows::watch_flash` |
+
+```toml
+[dependencies]
+beals-platform = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["focus", "session"] }
+```
+
+A watch runs on its own thread and stops when its `Watch` is dropped (also from inside its own
+callback). `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
+keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
+sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that.
+
+**Rule:** keep `ENDING_HOLD_LIMIT` equal to `beals-daemon`'s `LOGOFF_LIMIT` (4.5 s), so a stop plan
+that fits the daemon's limit also fits the hold.
+
+## lghub-rs: focus into a channel, lights off on lock and sleep
+
+```no_run
+use std::sync::mpsc;
+
+use beals_platform::{FocusFilter, SessionEvent, watch_focus, watch_session};
+
+// lghub-rs sends into a tokio unbounded channel; `send` is the same call.
+let (tx, _rx) = mpsc::channel();
+let _focus = match watch_focus(FocusFilter::All, move |focused| {
+    let _ = tx.send(focused);
+}) {
+    Ok(watch) => Some(watch),
+    // No backend: the app keeps its own poll.
+    Err(unsupported) => {
+        eprintln!("focus watch: {unsupported}; polling instead");
+        None
+    }
+};
+
+// The callback must return quickly: the lights thread does the work, and drops each hold after.
+let (events, session_events) = mpsc::channel();
+let _session = watch_session(move |event| {
+    let _ = events.send(event);
+});
+std::thread::spawn(move || {
+    for event in session_events {
+        match event {
+            SessionEvent::Locked(true) => { /* lights off */ }
+            SessionEvent::Sleeping(hold) => {
+                /* lights off, then let the PC sleep */
+                drop(hold);
+            }
+            _ => {}
+        }
+    }
+});
+```
+
+## PCPanel-rs: the foreground app by name, a clean stop at log-off
+
+```no_run
+use std::sync::mpsc;
+
+use beals_platform::{FocusFilter, SessionEvent, watch_focus, watch_session};
+
+let _focus = watch_focus(FocusFilter::AppWindows, |focused| {
+    if let Some(app) = focused.and_then(|f| f.app) {
+        println!("in front: {}", app.name);
+    }
+});
+
+// The callback only hands the hold over; the thread that stops the daemon drops it after.
+let (holds, held) = mpsc::channel();
+let session = watch_session(move |event| {
+    if let SessionEvent::Ending(hold) = event {
+        let _ = holds.send(hold);
+    }
+});
+std::thread::spawn(move || {
+    for hold in held {
+        // Ask the daemon to stop (`beals_daemon::Shutdown`), run the stop plan, then:
+        drop(hold);
+    }
+});
+if let Ok(watch) = &session {
+    eprintln!("session events not delivered: {:?}", watch.missing());
+}
+
+// Windows only: the taskbar flash.
+#[cfg(windows)]
+let _flash = beals_platform::windows::watch_flash(|app| println!("{} flashed", app.name));
+```
+
+## alt-tab: the window list and its events on its own thread
+
+```no_run
+use beals_platform::{WindowEvent, app_windows};
+
+// The list thread pumps messages, so the hook can run there.
+#[cfg(windows)]
+let _hook = beals_platform::windows::WindowEventHook::install(|event| match event {
+    WindowEvent::Appeared(id) | WindowEvent::DetailsChanged(id) => {
+        // `listed` takes the facts read for this window, as alt-tab's list does.
+        let facts = beals_platform::windows::facts(id);
+        let _ = beals_platform::windows::listed(&facts);
+    }
+    _ => {}
+});
+
+let _windows = app_windows();
+
+let report = beals_platform::raise_process(64 << 20);
+eprintln!("{:?}", report.warnings);
+#[cfg(windows)]
+eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
+```

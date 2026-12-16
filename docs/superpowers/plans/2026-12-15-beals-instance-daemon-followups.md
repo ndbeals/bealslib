@@ -6,7 +6,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
   - Gains: better editor support, a compile error for a stage left out, errors pointing at the stage for name mistakes and cycles.
   - Costs: a `beals-daemon-macros` crate (`syn`, `quote`), one generic per stage or boxed futures, about a day.
   - It can sit on top of the same compile-time check function, so nothing is thrown away.
-- **beals-files uses `beals-instance`'s user SID** instead of its own copy.
+- ~~**beals-files uses beals-instance's user SID**~~ Done: both use `beals-platform` (candidate #8).
 - **alt-tab switches** from its `Local\\` mutexes to the file lock, with one stem per role: switcher and settings.
   - Its folders (`%APPDATA%\\alt-tab`, `%LOCALAPPDATA%\\alt-tab`) are not the `directories` layout (`...\\alt-tab\\config`, `...\\data`). It needs a folder override in `beals-instance`, or a one-time move.
   - It treats an admin-held mutex as running. Check that the file lock gives the same result.
