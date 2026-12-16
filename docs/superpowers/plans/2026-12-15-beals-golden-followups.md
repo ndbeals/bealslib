@@ -6,6 +6,13 @@ Found while building and reviewing `crates/beals-golden` (plan: `2026-12-15-beal
 
 Fixed in the branch merged after `a5031ee`, each with a test: empty markers panic; a missing file in `check_region` says "file not found"; `#[track_caller]` reaches the marker panic (`read_lf` and `write` carry it too); the public `check` and `check_region` run in a test with a never-set variable; the CRLF-to-LF rewrite of the whole file is documented and tested; a whitespace-only difference prints both lines quoted.
 
+## Test gaps left by the minors pass
+
+- **`#[track_caller]` on `read_lf` and `write` has no test.** Only the marker panic is checked for pointing at the caller. A read or write error would have to be forced (an unreadable path), which isn't portable.
+- **`marker_panic_points_at_the_caller` swaps the process-wide panic hook** for a moment, keyed to its own thread. Under nextest (one process per test) that is safe. Under plain `cargo test` a panic message from another test thread could be swallowed in that window. Test results are unaffected.
+- **`region_with_crlf_file_passes_and_rewrite_normalises_the_whole_file` was not mutation-checked.** It passed before any code change, as it pins existing behaviour.
+- **The file-exists check in `check_region` uses `Path::exists`**, so a path that exists but can't be read still reaches `read_lf`'s "cannot read" panic. That is the intended message; a broken symlink reads as "file not found".
+
 ## Rulings and shortcuts
 
 - **`fresh`, `start` and `end` are normalised from CRLF to LF** (fix `33b85c0`). The spec says the file is "written exactly as `fresh`"; a `fresh` with CRLF is now written as LF. This avoids rewriting the file on every run when `fresh` came from `include_str!` on an autocrlf checkout. Cost if wrong: a golden file that must hold CRLF can't be written.
