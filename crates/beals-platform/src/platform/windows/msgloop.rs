@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Spawns thread `name`, runs `setup` on it and returns its error, or the thread's id and handle
 /// once it is ready; the thread then pumps messages until `quit`, and drops what `setup` returned
 /// (hooks, COM) only after that.
-#[allow(dead_code)] // the module is built only for the watches' features, but no watch uses it yet
+#[allow(dead_code)] // built for each watch's feature, but a feature alone may not use it (`session`)
 pub(crate) fn spawn_loop<T>(
     name: &str,
     setup: impl FnOnce() -> io::Result<T> + Send + 'static,

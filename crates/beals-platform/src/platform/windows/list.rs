@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::c_void;
+use std::time::SystemTime;
 
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
@@ -98,10 +99,7 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
         if !listed(&facts) {
             return None;
         }
-        let app = app_of_window(window)?;
-        let started = app
-            .pid
-            .and_then(|pid| Process::open(pid).and_then(|p| p.started()).ok());
+        let (app, started) = read_app(window)?;
         Some(Window {
             id: window,
             app,
@@ -124,15 +122,25 @@ pub(crate) fn root_owner(window: WindowId) -> WindowId {
 
 /// The app that owns `window`, or `None` once the window has closed. Its AUMID is read only with
 /// COM on the calling thread.
+#[cfg_attr(
+    not(any(test, feature = "focus")),
+    expect(dead_code, reason = "the focus watch uses it")
+)]
 pub(crate) fn app_of_window(window: WindowId) -> Option<App> {
+    read_app(window).map(|(app, _)| app)
+}
+
+/// `app_of_window`, and the process's start time. Both are read before the pid is checked again:
+/// a window that outlives them means its process did too, so the pid wasn't reused in between.
+fn read_app(window: WindowId) -> Option<(App, Option<SystemTime>)> {
     let pid = pid_of(window)?;
     let mut app = app_of_pid(pid);
-    // A window that outlives that read means its process did too, so the pid wasn't reused.
+    let started = Process::open(pid).and_then(|p| p.started()).ok();
     if pid_of(window) != Some(pid) {
         return None;
     }
     app.id = com_ready().then(|| app_id(window)).flatten();
-    Some(app)
+    Some((app, started))
 }
 
 fn raw(window: WindowId) -> HWND {

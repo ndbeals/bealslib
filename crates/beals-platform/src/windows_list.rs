@@ -1,5 +1,6 @@
 //! The windows a task switcher would show, and events about them.
 
+use std::fmt;
 use std::time::SystemTime;
 
 use crate::{App, Unsupported, Watch, WindowId, platform};
@@ -12,7 +13,8 @@ pub enum WindowEvent {
     Focused(WindowId),
     /// Created, shown, or moved to or from another virtual desktop: check it again.
     Appeared(WindowId),
-    /// Destroyed or hidden.
+    /// Destroyed or hidden. A destroy isn't checked for being top-level, so the id may never
+    /// have been a top-level window.
     Gone(WindowId),
     TitleChanged(WindowId),
     /// Minimized, restored, moved or resized.
@@ -20,7 +22,7 @@ pub enum WindowEvent {
 }
 
 /// A window a task switcher would show.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Window {
     pub id: WindowId,
     pub app: App,
@@ -31,6 +33,20 @@ pub struct Window {
     pub on_current_desktop: Option<bool>,
     /// The process's start time, so a reused id is told apart.
     pub started: Option<SystemTime>,
+}
+
+// By hand, so a log of a `Window` never holds the title.
+impl fmt::Debug for Window {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Window")
+            .field("id", &self.id)
+            .field("app", &self.app)
+            .field("title", &"<private>")
+            .field("minimized", &self.minimized)
+            .field("on_current_desktop", &self.on_current_desktop)
+            .field("started", &self.started)
+            .finish()
+    }
 }
 
 /// The windows a task switcher would show, in z-order (front first). A window that closes while
@@ -47,6 +63,28 @@ pub fn watch_windows(on: impl FnMut(WindowEvent) + Send + 'static) -> Result<Wat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_debug_hides_the_title() {
+        let window = Window {
+            id: WindowId(1),
+            app: App {
+                pid: Some(2),
+                exe: None,
+                name: "x.exe".into(),
+                id: None,
+            },
+            title: "secret title".into(),
+            minimized: false,
+            on_current_desktop: None,
+            started: None,
+        };
+        let shown = format!("{window:?}");
+        assert!(
+            shown.contains("<private>") && !shown.contains("secret"),
+            "{shown}"
+        );
+    }
 
     #[cfg(not(windows))]
     #[test]

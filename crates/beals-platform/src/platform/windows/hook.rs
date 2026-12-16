@@ -80,7 +80,7 @@ pub(crate) fn install_hook(
         let hook = unsafe { SetWinEventHook(first, last, None, Some(on_event), 0, 0, flags) };
         if hook.is_invalid() {
             // The hooks so far unhook as `hooks` drops.
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::other("SetWinEventHook failed"));
         }
         // SAFETY: a new hook that only this `Owned` removes.
         hooks.push(unsafe { Owned::new(hook) });
@@ -117,7 +117,11 @@ unsafe extern "system" fn on_event(
     if event != EVENT_OBJECT_DESTROY && unsafe { GetAncestor(window, GA_ROOT) } != window {
         return;
     }
-    let Some(on) = CALLBACKS.with_borrow(|callbacks| callbacks.get(&(hook.0 as usize)).cloned())
+    // As the thread ends its locals may be gone already: then there is nothing to call.
+    let Some(on) = CALLBACKS
+        .try_with(|callbacks| callbacks.borrow().get(&(hook.0 as usize)).cloned())
+        .ok()
+        .flatten()
     else {
         return;
     };
@@ -128,7 +132,8 @@ unsafe extern "system" fn on_event(
     let window = window_id(window.0 as isize);
     if guarded(|| (*f)(event, window)).is_none() {
         drop(f);
-        CALLBACKS.with_borrow_mut(|callbacks| callbacks.retain(|_, c| !Rc::ptr_eq(c, &on)));
+        let _ = CALLBACKS
+            .try_with(|callbacks| callbacks.borrow_mut().retain(|_, c| !Rc::ptr_eq(c, &on)));
         // SAFETY: plain call; posts WM_QUIT to this thread, which ends its message loop.
         unsafe { PostQuitMessage(0) };
     }
