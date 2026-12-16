@@ -75,3 +75,4 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 8: the derive crate's `json-schema` feature is still empty (R6); Task 9 adds `impl JsonSchema` there.
 - Task 8: a tagged variant's fields take their defaults from their types' `Default` (even `required` and `flatten` ones, since `FieldKind` needs a value), so each variant field type must implement `Default` unless it has `default =`.
 - Task 8: `tests/common/alt_tab.rs` and the `pcpanel`, `alt_tab` and `profile` modules of `tests/derive.rs` carry app-flavoured names too; add them to Task 2's rename list.
+- Task 8 review: `#[file(range = ..)]` errors are spanned on the range expression, not the whole attribute; some option/field mismatches panic when the shape is built, not at compile time; derived tagged-enum variant fields need `Default` or `default =`.
