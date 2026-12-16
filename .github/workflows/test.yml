@@ -75,7 +75,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash .githooks/test.sh
       - name: Check the new commits
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}

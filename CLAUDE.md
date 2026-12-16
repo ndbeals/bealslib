@@ -36,7 +36,7 @@ CLI that applies and updates project templates, and the libraries `beals-files` 
 | `mise run …` | does |
 |---|---|
 | `build` / `check` | build / type-check the workspace |
-| `test` | `features` check, then nextest with all features (passes with zero tests), then doc tests |
+| `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
 | `features` | each `beals-files` feature builds alone |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |

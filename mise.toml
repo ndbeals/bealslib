@@ -72,8 +72,8 @@ run = [
 
 # nextest doesn't run doc tests, and the README's examples are doc tests.
 [tasks.test]
-description = "Run all tests with every feature on (nextest, then doc tests), after the features check"
-depends = ["features"]
+description = "Run all tests with every feature on (nextest, then doc tests), after the features check and the path-guard test"
+depends = ["features", "hooks-test"]
 run = [
     "cargo nextest run --workspace --all-features --no-tests=pass",
     "cargo test --workspace --all-features --doc",
