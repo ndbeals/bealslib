@@ -842,8 +842,10 @@ mod tests {
 
     /// A subscriber that gives spans ids and logs what is recorded on them, as
     /// (span id, fields); `ids` counts the spans made.
+    type SpanState = (u64, Vec<(u64, String)>);
+
     #[derive(Default, Clone)]
-    struct SpanLog(Arc<Mutex<(u64, Vec<(u64, String)>)>>);
+    struct SpanLog(Arc<Mutex<SpanState>>);
 
     impl tracing::Subscriber for SpanLog {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
