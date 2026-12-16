@@ -4,16 +4,28 @@ resolver = "3"
 
 [workspace.dependencies]
 directories = "6"
+futures-executor = "0.3"
 jiff = "1"
 libc = "0.2"
 libproc = "0.15"
 notify = "9.0"
+opentelemetry = { version = "0.33.1", default-features = false }
+opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
+opentelemetry-proto = { version = "0.33.1", default-features = false }
+opentelemetry_sdk = { version = "0.33.1", default-features = false }
 rustix = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+temp-env = "0.3"
 tempfile = "3"
+thiserror = "2"
 tokio = "1"
 tokio-util = "0.7"
-trybuild = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-appender = "0.2"
+tracing-opentelemetry = { version = "0.34", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false }
+trybuild = "1"
 windows = "0.101"
 
 [workspace.package]
