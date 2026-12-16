@@ -1,0 +1,239 @@
+//! Where an instance's IPC endpoint lives.
+
+use beals_instance::{Home, Instance};
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Longest Unix socket path, in bytes, plus one (`sun_path` holds the path and a NUL).
+#[cfg(target_os = "macos")]
+#[allow(dead_code)] // read by the bind and connect code
+pub(crate) const MAX_SOCKET_PATH: usize = 104;
+#[cfg(all(unix, not(target_os = "macos")))]
+#[allow(dead_code)] // read by the bind and connect code
+pub(crate) const MAX_SOCKET_PATH: usize = 108;
+
+#[cfg(windows)]
+const PIPE_PREFIX: &str = r"\\.\pipe\";
+
+/// The address of one instance's endpoint: a named pipe on Windows, a socket file on Unix.
+#[derive(Debug, Clone)]
+pub struct Endpoint {
+    address: PathBuf,
+    /// The user that owns the endpoint; its peers are checked against it.
+    #[cfg(unix)]
+    #[allow(dead_code)] // read by the bind code
+    user: u32,
+    /// Running as root on behalf of another user.
+    #[allow(dead_code)] // read by the bind code
+    acting: bool,
+}
+
+impl Endpoint {
+    /// The endpoint of `instance`, optionally for one `role` of the app.
+    ///
+    /// Windows: `\\.\pipe\<prefix>-<SID>-<instance>[-<role>]`. Unix: `ipc.sock` (or
+    /// `<role>.sock`) in the instance folder, which this creates.
+    pub fn for_instance(
+        home: &Home,
+        instance: &Instance,
+        role: Option<&str>,
+    ) -> io::Result<Endpoint> {
+        let acting = home.owner().is_some();
+        #[cfg(windows)]
+        {
+            let mut name = format!("{PIPE_PREFIX}{}", home.endpoint_name(instance));
+            if let Some(role) = role {
+                name.push('-');
+                name.push_str(role);
+            }
+            Ok(Endpoint {
+                address: name.into(),
+                acting,
+            })
+        }
+        #[cfg(unix)]
+        {
+            let file = format!("{}.sock", role.unwrap_or("ipc"));
+            let address = home.paths(instance)?.instance_dir.join(file);
+            let user = home.user_id().parse().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "the user id is not a number")
+            })?;
+            check_socket_path(&address)?;
+            Ok(Endpoint {
+                address,
+                user,
+                acting,
+            })
+        }
+    }
+
+    /// An endpoint at an exact address, for tests and tools. Windows: a full `\\.\pipe\...`
+    /// path. Unix: a socket path, owned by the effective user.
+    pub fn raw(address: impl Into<PathBuf>) -> io::Result<Endpoint> {
+        let address = address.into();
+        #[cfg(windows)]
+        {
+            let named = address
+                .to_str()
+                .is_some_and(|s| s.len() > PIPE_PREFIX.len() && s.starts_with(PIPE_PREFIX));
+            if !named {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} is not a pipe path ({PIPE_PREFIX}name)",
+                        address.display()
+                    ),
+                ));
+            }
+            Ok(Endpoint {
+                address,
+                acting: false,
+            })
+        }
+        #[cfg(unix)]
+        {
+            check_socket_path(&address)?;
+            Ok(Endpoint {
+                address,
+                user: rustix::process::geteuid().as_raw(),
+                acting: false,
+            })
+        }
+    }
+
+    pub fn address(&self) -> &Path {
+        &self.address
+    }
+}
+
+/// A socket path must fit `sun_path`: an error beats a silent truncation.
+#[cfg(unix)]
+fn check_socket_path(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let len = path.as_os_str().as_bytes().len();
+    if len >= MAX_SOCKET_PATH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "socket path {} is {len} bytes, but the limit is {} (MAX_SOCKET_PATH {MAX_SOCKET_PATH})",
+                path.display(),
+                MAX_SOCKET_PATH - 1,
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a connecting process may talk to an endpoint owned by `user`: that user, or root.
+#[cfg(unix)]
+#[allow(dead_code)] // read by the bind code
+pub(crate) fn peer_allowed(peer: u32, user: u32) -> bool {
+    peer == user || peer == 0
+}
+
+/// Why connecting to an endpoint failed.
+#[derive(Debug)]
+pub enum ConnectError {
+    /// Nothing is listening.
+    NotRunning,
+    /// Something is listening, but this user may not use it.
+    AccessDenied,
+    /// The listener has no free slot right now; try again.
+    Busy,
+    Io(io::Error),
+}
+
+impl fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConnectError::NotRunning => f.write_str("nothing is listening on the endpoint"),
+            ConnectError::AccessDenied => f.write_str("access to the endpoint was denied"),
+            ConnectError::Busy => f.write_str("the endpoint is busy"),
+            ConnectError::Io(e) => write!(f, "connecting failed: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ConnectError::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use beals_instance::App;
+
+    fn home(app: App) -> Home {
+        Home::new(app).unwrap()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_names_match_the_apps() {
+        let sid = beals_instance::user_sid().unwrap();
+        let pcpanel = home(App::new("pcpanel-rs", "pcpanel", "PCPANEL"));
+        let ep = Endpoint::for_instance(&pcpanel, &Instance::default_instance(), None).unwrap();
+        assert_eq!(
+            ep.address(),
+            Path::new(&format!(r"\\.\pipe\pcpanel-{sid}-default"))
+        );
+        let lghub = home(App::new("lghub-rs", "lghub", "LGHUB"));
+        let ep =
+            Endpoint::for_instance(&lghub, &Instance::default_instance(), Some("gui")).unwrap();
+        assert_eq!(
+            ep.address(),
+            Path::new(&format!(r"\\.\pipe\lghub-{sid}-default-gui"))
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn unix_socket_is_in_the_instance_folder() {
+        let home = home(App::new("lghub-rs", "lghub", "LGHUB"));
+        let instance = Instance::default_instance();
+        let dir = home.paths(&instance).unwrap().instance_dir;
+        let ep = Endpoint::for_instance(&home, &instance, None).unwrap();
+        assert_eq!(ep.address(), dir.join("ipc.sock"));
+        let ep = Endpoint::for_instance(&home, &instance, Some("gui")).unwrap();
+        assert_eq!(ep.address(), dir.join("gui.sock"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_long_socket_path_is_an_error() {
+        let path = "/tmp/".to_owned() + &"x".repeat(200);
+        let err = Endpoint::raw(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let msg = err.to_string();
+        assert!(msg.contains(&path), "{msg}");
+        assert!(msg.contains("MAX_SOCKET_PATH"), "{msg}");
+        assert!(msg.contains(&MAX_SOCKET_PATH.to_string()), "{msg}");
+        let fits = "/tmp/".to_owned() + &"x".repeat(MAX_SOCKET_PATH - 1 - 5);
+        assert_eq!(fits.len(), MAX_SOCKET_PATH - 1);
+        assert!(Endpoint::raw(fits).is_ok());
+        let exact = "/tmp/".to_owned() + &"x".repeat(MAX_SOCKET_PATH - 5);
+        assert!(Endpoint::raw(exact).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn raw_needs_a_pipe_path() {
+        let err = Endpoint::raw("x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(Endpoint::raw(r"\\.\pipe\x").is_ok());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn peer_check() {
+        assert!(peer_allowed(1000, 1000));
+        assert!(peer_allowed(0, 1000));
+        assert!(!peer_allowed(1001, 1000));
+    }
+}

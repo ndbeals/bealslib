@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.dependencies]
 directories = "6"
 jiff = "1"
+interprocess = "2.4.11"
 libc = "0.2"
 libproc = "0.15"
 notify = "9.0"
@@ -14,6 +15,7 @@ tokio = "1"
 tokio-util = "0.7"
 trybuild = "1"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
+widestring = "1.2"
 windows = "0.101"
 
 [workspace.package]
