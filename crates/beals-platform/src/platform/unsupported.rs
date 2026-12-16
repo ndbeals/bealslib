@@ -72,3 +72,31 @@ pub(crate) fn watch_focus(
 ) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
+
+#[cfg(all(test, feature = "focus", feature = "session"))]
+mod tests {
+    #[test]
+    fn every_neutral_call_is_unsupported_here() {
+        const HERE: &str = "not supported on this OS";
+        assert_eq!(crate::focused().unwrap_err().to_string(), HERE);
+        assert_eq!(
+            crate::watch_focus(crate::FocusFilter::All, |_| {})
+                .err()
+                .unwrap()
+                .to_string(),
+            HERE
+        );
+        assert_eq!(
+            crate::watch_session(|_| {}).err().unwrap().to_string(),
+            HERE
+        );
+        assert_eq!(
+            crate::watch_windows(|_| {}).err().unwrap().to_string(),
+            HERE
+        );
+        assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
+        assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
+        assert!(crate::user_id().is_ok());
+        assert!(crate::is_elevated().is_ok());
+    }
+}

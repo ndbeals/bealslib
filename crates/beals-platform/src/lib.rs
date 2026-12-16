@@ -2,6 +2,18 @@
 //!
 //! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
 //! [`user_id`] and [`is_elevated`]. No `windows`-crate type appears in a public signature.
+//!
+//! The README below is checked as doc tests when every feature is on (`mise run test`).
+#![cfg_attr(
+    all(
+        feature = "focus",
+        feature = "session",
+        feature = "windows-list",
+        feature = "processes",
+        feature = "priority"
+    ),
+    doc = include_str!("../README.md")
+)]
 
 mod backend;
 #[cfg(feature = "focus")]
