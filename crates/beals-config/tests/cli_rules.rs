@@ -335,6 +335,18 @@ fn a_hand_changed_date_the_template_made_a_string_is_a_conflict() {
 }
 
 #[test]
+fn a_date_the_file_already_has_keeps_its_spelling() {
+    // `old` comes from the caller and can be out of date: the file already holds the new date,
+    // spelled another way, so its text stays.
+    let text = "d = 1979-05-27 07:32:00Z  # when\n";
+    let (old, new) = (
+        value("d = 1980-01-01\n"),
+        value("d = 1979-05-27T07:32:00Z\n"),
+    );
+    assert_eq!(patch(text, &old, &new, &Shape::Any).unwrap(), text);
+}
+
+#[test]
 fn a_date_the_template_added_is_written_as_a_date() {
     let current = "a = 1\nlist = [1979-05-27]\n";
     let new = value(
