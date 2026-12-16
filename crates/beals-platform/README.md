@@ -49,19 +49,30 @@ let _focus = match watch_focus(FocusFilter::All, move |focused| {
     }
 };
 
-let _session = watch_session(|event| match event {
-    SessionEvent::Locked(true) => { /* lights off */ }
-    SessionEvent::Sleeping(hold) => {
-        /* lights off, then let the PC sleep */
-        drop(hold);
+// The callback must return quickly: the lights thread does the work, and drops each hold after.
+let (events, session_events) = mpsc::channel();
+let _session = watch_session(move |event| {
+    let _ = events.send(event);
+});
+std::thread::spawn(move || {
+    for event in session_events {
+        match event {
+            SessionEvent::Locked(true) => { /* lights off */ }
+            SessionEvent::Sleeping(hold) => {
+                /* lights off, then let the PC sleep */
+                drop(hold);
+            }
+            _ => {}
+        }
     }
-    _ => {}
 });
 ```
 
 ## PCPanel-rs: the foreground app by name, a clean stop at log-off
 
 ```no_run
+use std::sync::mpsc;
+
 use beals_platform::{FocusFilter, SessionEvent, watch_focus, watch_session};
 
 let _focus = watch_focus(FocusFilter::AppWindows, |focused| {
@@ -70,8 +81,15 @@ let _focus = watch_focus(FocusFilter::AppWindows, |focused| {
     }
 });
 
-let session = watch_session(|event| {
+// The callback only hands the hold over; the thread that stops the daemon drops it after.
+let (holds, held) = mpsc::channel();
+let session = watch_session(move |event| {
     if let SessionEvent::Ending(hold) = event {
+        let _ = holds.send(hold);
+    }
+});
+std::thread::spawn(move || {
+    for hold in held {
         // Ask the daemon to stop (`beals_daemon::Shutdown`), run the stop plan, then:
         drop(hold);
     }

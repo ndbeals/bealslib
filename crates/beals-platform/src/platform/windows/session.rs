@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
 use std::sync::{OnceLock, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -304,11 +304,13 @@ impl Window {
     }
 
     /// Sends `make`'s event with a new hold, then keeps Windows waiting here, in the window
-    /// procedure, until the app drops the hold or `limit` has passed.
+    /// procedure, until the app drops the hold or `limit` has passed since the event was sent
+    /// (the callback's own time counts).
     fn hold(&mut self, make: fn(Hold) -> SessionEvent, limit: Duration) {
+        let started = Instant::now();
         let (hold, release) = Hold::new();
         self.send(make(hold));
-        release.wait(limit);
+        release.wait(limit.saturating_sub(started.elapsed()));
     }
 
     fn power_setting(&mut self, lparam: LPARAM) {
@@ -675,12 +677,33 @@ mod tests {
     }
 
     #[test]
-    fn logoff_gives_up_at_the_limit() {
+    fn each_hold_gives_up_at_its_own_limit() {
+        let (sleep, ending) = (Duration::from_millis(200), Duration::from_millis(450));
         let mut kept = Vec::new();
-        let (_watch, hwnd) = start_session(LIMITS, move |e| kept.push(e)).unwrap();
+        let (_watch, hwnd) = start_session((sleep, ending), move |e| kept.push(e)).unwrap();
+        let took = timed_send(hwnd, WM_POWERBROADCAST, PBT_APMSUSPEND as usize);
+        assert!(took >= sleep && took < ending, "sleep: {took:?}");
         let took = timed_send(hwnd, WM_ENDSESSION, 1);
         assert!(
-            took >= LIMITS.1 && took < Duration::from_millis(800),
+            took >= ending && took < ending + Duration::from_millis(300),
+            "ending: {took:?}"
+        );
+    }
+
+    /// The callback's own time counts toward the limit: a callback that takes the whole limit
+    /// and keeps the hold doesn't make Windows wait a second limit.
+    #[test]
+    fn the_callbacks_time_counts_toward_the_limit() {
+        let mut kept = Vec::new();
+        let (_watch, hwnd) = start_session(LIMITS, move |e| {
+            thread::sleep(LIMITS.1);
+            kept.push(e);
+        })
+        .unwrap();
+        let took = timed_send(hwnd, WM_ENDSESSION, 1);
+        // Without the fix it takes twice the limit (600 ms).
+        assert!(
+            took >= LIMITS.1 && took < LIMITS.1 + Duration::from_millis(200),
             "{took:?}"
         );
     }

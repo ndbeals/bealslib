@@ -57,7 +57,11 @@ impl Watch {
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
+        // A thread that already ended has nothing to stop, and its window handle may be reused.
+        let ended = self.thread.as_ref().is_some_and(JoinHandle::is_finished);
+        if let Some(stop) = self.stop.take()
+            && !ended
+        {
             stop();
         }
         // Joining our own thread would wait forever; dropping the handle detaches it instead.
@@ -204,6 +208,27 @@ mod tests {
         assert_eq!(watch.backend(), "test");
         assert_eq!(watch.missing(), [EventKind::Display]);
         drop(watch); // would hang if stop were not called before the join
+    }
+
+    #[test]
+    fn a_watch_whose_thread_ended_is_not_stopped() {
+        let thread = thread::spawn(|| {});
+        while !thread.is_finished() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let watch = Watch::new(
+            "test",
+            vec![],
+            Box::new(|| panic!("stopped a thread that had ended")),
+            thread,
+        );
+        drop(watch);
+    }
+
+    #[test]
+    fn the_hold_limits_are_1_5_s_and_4_5_s() {
+        assert_eq!(SLEEP_HOLD_LIMIT, Duration::from_millis(1500));
+        assert_eq!(ENDING_HOLD_LIMIT, Duration::from_millis(4500));
     }
 
     #[test]
