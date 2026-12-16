@@ -51,18 +51,16 @@ impl From<io::Error> for SaveError {
     }
 }
 
-/// Reads the file at `path` (a missing one reads as `T::default()`).
-pub fn load<T: ConfigFile + Default>(
-    fs: &impl Fs,
-    path: &Path,
-    mode: &Mode,
-) -> io::Result<Loaded<T>> {
+/// Reads the file at `path`. A missing one reads as an empty file (just its `version`, if it has
+/// one), so the type's own defaults apply; if it has required keys, `read` is an error.
+pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result<Loaded<T>> {
     let bytes = fs.read(path)?;
     let read = match &bytes {
-        None => Ok(Parsed {
-            value: T::default(),
-            problems: Vec::new(),
-        }),
+        None => {
+            let empty =
+                T::VERSION.map_or_else(String::new, |version| format!("version = {version}\n"));
+            T::read_with(&empty, mode)
+        }
         Some(bytes) => text_of(bytes).and_then(|text| T::read_with(text, mode)),
     };
     Ok(Loaded { read, bytes })

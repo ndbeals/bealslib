@@ -83,7 +83,7 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 9: `serde_json` output has sorted keys (no `preserve_order`), so `properties` are in alphabetical order in the schema, not field order.
 - Task 9: `exactly_one` is description text, not `minProperties`/`maxProperties`, because nothing in `check_field` or `merge` knows it either.
 - Task 9: the derive (and `impl_json_schema!`) make a type that is a `Shape::Named` inline in its host (`inline_schema`), so its definition is the shape's own `$defs` entry; other types get an entry under their Rust name, which can clash for two types of the same name.
-- Task 10: `load` needs `T: ConfigFile + Default` (the Interfaces say `ConfigFile` only), since a missing file reads as the type's default and `FileType` has none; `tests/common`'s `SettingsFile` got `Default` for it.
 - Task 10: `save` rebases `draft` onto the re-read file on every retry (not onto the last merge), so `notes` are those of the final attempt; a file that is unreadable (or not UTF-8) on a retry is `SaveError::Patch(Unreadable)`.
 - Task 10: `save` always calls `Fs::replace`, even when the result equals the file (the bytes are the file's own, so it only confirms nothing changed); `Busy` after 3 `replace` attempts.
 - Task 10: `save` doesn't create the file's folder (`Fs::create_dir`); the app does that first.
+- Task 10: a missing file is read as `"version = N\n"` (or `""` without a version), not as `""`, since a versioned type would otherwise always fail on missing; a type with required keys gets `Err` in `Loaded.read` with `bytes: None`.

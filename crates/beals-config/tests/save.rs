@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use beals_config::{ConfigFile, KeyPath, Mode, NoteKind, SaveError, SavedFile, Seg, load, save};
 use beals_files::{Op, TestFs};
-use common::SettingsFile;
+use common::{Settings, SettingsFile};
 
 const STRICT: Mode = Mode::Strict;
 
@@ -51,7 +51,7 @@ fn a_missing_file_loads_as_the_default_and_save_creates_it() {
     let fs = TestFs::new();
     let loaded = load::<SettingsFile>(&fs, &path, &STRICT).unwrap();
     assert_eq!(loaded.bytes, None);
-    assert_eq!(loaded.read.unwrap().value, SettingsFile::default());
+    assert_eq!(loaded.read.unwrap().value.0, Settings::default());
 
     let saved = set_delay(&fs, &path, |_| {}, 300).unwrap();
     assert!(saved.notes.is_empty());
