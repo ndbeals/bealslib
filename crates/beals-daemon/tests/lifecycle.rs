@@ -334,9 +334,11 @@ fn protocol_compatibility_follows_semver_with_0x_minors_breaking() {
 }
 
 /// Real root, real `sudo`: the daemon runs as root with `--act-for-invoker` and everything it
-/// makes still belongs to us. Skips itself unless `BEALS_SUDO_TESTS=1`; with it set, a missing
-/// `sudo -n` fails the test. Its config folder is the real one for the test app
-/// (`beals-test-daemon`), and it removes `saved.toml` again.
+/// makes still belongs to us. Then, with the config folder replaced by our symlink to a scratch
+/// folder, the root daemon must refuse to start and leave that folder alone. Skips itself unless
+/// `BEALS_SUDO_TESTS=1`; with it set, a missing `sudo -n` fails the test. Its config folder is
+/// the real one for the test app (`beals-test-daemon`); it removes `saved.toml` and the folder
+/// again.
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "runs a daemon as root through sudo"]
@@ -417,5 +419,60 @@ async fn live_root_daemon_acts_for_the_user() {
         let owner = std::fs::metadata(path).unwrap().uid();
         assert_eq!(owner, uid, "{} is owned by uid {owner}", path.display());
     }
-    let _ = std::fs::remove_file(&saved);
+    std::fs::remove_file(&saved).unwrap();
+
+    // Our symlink where the daemon makes its config folder, to a folder of ours with a canary.
+    let config = home.config_base().to_owned();
+    std::fs::remove_dir(&config).unwrap(); // left empty by the run above
+    let scratch = tempfile::tempdir().unwrap();
+    let canary = scratch.path().join("canary");
+    std::fs::write(&canary, "keep").unwrap();
+    std::os::unix::fs::symlink(scratch.path(), &config).unwrap();
+    struct Unlink(std::path::PathBuf);
+    impl Drop for Unlink {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _unlink = Unlink(config.clone());
+    let t = TestInstance::new();
+    let mut child = Command::new("sudo")
+        .args([
+            "-n",
+            env!("CARGO_BIN_EXE_beals-test-daemon"),
+            "--instance",
+            t.instance.name(),
+        ])
+        .arg("--act-for-invoker")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the root daemon ran on through a symlinked config folder"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(
+        !status.success(),
+        "the root daemon accepted the symlink: {status}"
+    );
+    // Refused for the link, not for some other reason.
+    assert!(stderr.contains("symlink"), "{stderr}");
+    let left: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["canary"]);
+    assert_eq!(std::fs::read_to_string(&canary).unwrap(), "keep");
+    assert!(std::fs::symlink_metadata(&config).unwrap().is_symlink());
 }

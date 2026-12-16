@@ -5,7 +5,9 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 ## What this is
 
-(Fill in: one line on what this project does and who it is for.)
+bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share: the `beals`
+CLI that applies and updates project templates, and the libraries `beals-files` (safe config files),
+`beals-instance` and `beals-daemon`. A personal dev tool, used by those apps through git tags.
 
 ## Toolchain
 
@@ -34,10 +36,12 @@ truth: update it when conventions change or emerge, and prefer it over private m
 | `mise run …` | does |
 |---|---|
 | `build` / `check` | build / type-check the workspace |
-| `test` | `features` check, then nextest with all features (passes with zero tests), then doc tests |
+| `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
 | `features` | each `beals-files` and `beals-config` feature builds alone |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
+| `hooks` | turn on the path-guard git hooks (once per clone) |
+| `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 | `graph` | update the graphify graph from changed code (code only, no LLM) |
 
 Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
@@ -58,7 +62,10 @@ Machine-specific tweaks (linkers, env) go in uncommitted local config.
   another repo from this repo's root (`../other-repo/src/x.rs`), never with a drive letter or an
   absolute path (`H:/…`, `C:\Users\…`, `/home/…`, `/mnt/…`). Before committing, check
   `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` (a hit in a
-  Windows-path regex or an `https://` URL is fine).
+  Windows-path regex or an `https://` URL is fine). The path guard in `.githooks/` enforces it
+  (and checks that commit emails are noreply addresses): run `mise run hooks` once per clone to
+  turn on its pre-commit and pre-push hooks; CI runs it too. A deliberate path goes in
+  `.githooks/allow-paths`, or on a line that carries `path-ok`.
 - Windows locks a running `.exe`, so stop the program before rebuilding it.
 
 ## Testing

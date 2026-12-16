@@ -1,0 +1,15 @@
+[package]
+name = "beals-golden"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Not on crates.io yet; remove this line when it is published.
+publish = false
+description = "Golden-file checks for tests: a generated file is current, or an env var rewrites it"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

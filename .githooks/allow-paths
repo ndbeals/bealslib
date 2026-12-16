@@ -1,0 +1,8 @@
+# Files the path guard skips, one per line (repo-relative, forward slashes). They hold paths on
+# purpose: the rule text itself, and fake home folders used as test fixtures. A single line can
+# carry `path-ok` instead.
+CLAUDE.md
+crates/beals-files/src/watch.rs
+crates/beals-instance/src/home.rs
+crates/beals/tests/lock.rs
+.githooks/test.sh

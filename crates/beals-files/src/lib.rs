@@ -16,6 +16,8 @@
 
 #[cfg(feature = "backup")]
 mod backup;
+#[cfg(unix)]
+mod for_user;
 mod fs;
 #[cfg(feature = "history")]
 mod history;

@@ -97,6 +97,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-golden"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "beals-instance"
 version = "0.1.0"
 dependencies = [
