@@ -45,14 +45,8 @@ pub(crate) fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
             buf.resize(buf.len() * 2, 0);
             continue;
         }
-        if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
-        }
-        if found.is_null() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("no account with uid {uid}"),
-            ));
+        if rc != 0 || found.is_null() {
+            return Err(lookup_error(uid, rc));
         }
         // SAFETY: `found` is non-null, so `pw_dir` is a valid NUL-terminated string in `buf`.
         let home = unsafe { CStr::from_ptr(pwd.pw_dir) };
@@ -67,9 +61,36 @@ pub(crate) fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
     }
 }
 
+/// Why `getpwuid_r` found no entry for `uid`, from its return code `rc`. POSIX lets "no such
+/// user" come back as 0 with no entry, or as `ENOENT`, `ESRCH`, `EBADF` or `EPERM`.
+fn lookup_error(uid: u32, rc: i32) -> io::Error {
+    match rc {
+        0 | libc::ENOENT | libc::ESRCH | libc::EBADF | libc::EPERM => io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no account with uid {uid}"),
+        ),
+        rc => io::Error::from_raw_os_error(rc),
+    }
+}
+
 /// Gives `path` to `owner`. A symlink is changed itself, not followed, so a link planted in a
 /// user's folder cannot redirect root's `chown` to another file.
 pub(crate) fn chown(path: &Path, owner: Owner) -> io::Result<()> {
     let (uid, gid) = (Uid::from_raw(owner.uid), Gid::from_raw(owner.gid));
     chownat(CWD, path, Some(uid), Some(gid), AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_no_such_user_code_is_not_found() {
+        for rc in [0, libc::ENOENT, libc::ESRCH, libc::EBADF, libc::EPERM] {
+            let e = lookup_error(7, rc);
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{rc}");
+            assert_eq!(e.to_string(), "no account with uid 7");
+        }
+        assert_eq!(lookup_error(7, libc::EIO).raw_os_error(), Some(libc::EIO));
+    }
 }
