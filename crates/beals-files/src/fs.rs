@@ -901,6 +901,49 @@ mod tests {
         assert_eq!(fs::read(&via).unwrap(), b"new");
     }
 
+    /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and a
+    /// file with a second name is read only if it belongs to that user.
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::mpsc;
+
+        fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(f());
+            });
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("blocked, on a FIFO?")
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let me = fs::metadata(tmp.path()).unwrap();
+        let for_me = FS.with_owner(Some((me.uid(), me.gid())));
+        let fifo = tmp.path().join("settings.toml");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        let path = fifo.clone();
+        assert!(within(move || for_me.read(&path)).is_err());
+        let path = fifo.clone();
+        assert!(within(move || for_me.replace(&path, Some(b"a"), Some(b"b"), false)).is_err());
+        let path = fifo.clone();
+        assert!(within(move || for_me.replace(&path, Some(b"a"), None, false)).is_err());
+        assert_eq!(names(tmp.path()), ["settings.toml"]);
+        fs::remove_file(&fifo).unwrap();
+
+        let file = tmp.path().join("a.toml");
+        fs::write(&file, b"a").unwrap();
+        fs::hard_link(&file, tmp.path().join("b.toml")).unwrap();
+        assert_eq!(for_me.read(&file).unwrap(), Some(b"a".to_vec()));
+        if me.uid() != 0 {
+            let other = FS.with_owner(Some((me.uid() + 1, me.gid())));
+            let e = other.read(&file).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        }
+    }
+
     /// The names the apps' own tests expect: `.<file>.<pid>-<n>.<app>-tmp`, next to the target.
     #[test]
     fn temp_files_are_named_as_the_apps_name_them() {

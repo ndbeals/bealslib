@@ -51,8 +51,9 @@ impl Folder {
         })
     }
 
-    /// Opens `name`, never through a symlink. Acting for another user, a lock or PID file must
-    /// also be a plain file with one name (see `platform::unix::plain`), as root hands it over.
+    /// Opens `name`, never through a symlink. Acting for another user, it must also be a regular
+    /// file (a FIFO would block root), and one with no other name unless only read from one of
+    /// the user's own (see `platform::unix::regular`).
     fn open(&self, name: &str, access: Access) -> io::Result<File> {
         let path = self.paths.instance_dir.join(name);
         #[cfg(unix)]
@@ -63,11 +64,13 @@ impl Folder {
                 Access::Lock => OFlags::RDWR | OFlags::CREATE,
                 Access::Pid => OFlags::WRONLY | OFlags::CREATE, // emptied once checked
             };
+            // NONBLOCK: opening a FIFO must not wait for a writer (regular files ignore it).
+            let flags = flags | OFlags::NONBLOCK;
             let mode = Mode::from_raw_mode(0o666);
             let file = crate::platform::nofollow::open_in(dir, name.as_ref(), flags, mode, &path)?;
-            if !matches!(access, Access::Read) {
-                crate::platform::unix::plain(&file, &path)?;
-            }
+            let write = !matches!(access, Access::Read);
+            let owner = self.paths.owner.map_or(0, |o| o.uid);
+            crate::platform::unix::regular(&file, &path, write, owner)?;
             if matches!(access, Access::Pid) {
                 file.set_len(0)?;
             }
@@ -444,6 +447,65 @@ mod tests {
             .hand_over(&link.join("inst").join("appd.lock"))
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+    }
+
+    /// Runs `f` on a thread and fails if it takes longer than a few seconds (a blocked open).
+    #[cfg(unix)]
+    fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("blocked, on a FIFO?")
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo").arg(path).status();
+        assert!(made.unwrap().success(), "mkfifo {}", path.display());
+    }
+
+    /// Acting for a user: a FIFO as the lock or PID file is refused at once (it would block root
+    /// while it holds the lock), and so is reading a file of someone else's with a second name.
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
+        let (t, mut paths) = temp_dir();
+        let uid = rustix::process::geteuid().as_raw();
+        paths.owner = Some(crate::Owner {
+            uid,
+            gid: rustix::process::getegid().as_raw(),
+        });
+        mkfifo(&pid_file(&paths, "appd"));
+        let p = paths.clone();
+        assert!(matches!(
+            within(move || acquire(&p, "appd")),
+            Err(LockError::Io(_))
+        ));
+        let p = paths.clone();
+        assert_eq!(within(move || read_pid(&p, "appd")), None);
+        std::fs::remove_file(pid_file(&paths, "appd")).unwrap();
+
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
+        mkfifo(&lock_file(&paths, "appd"));
+        let p = paths.clone();
+        assert!(matches!(
+            within(move || acquire(&p, "appd")),
+            Err(LockError::Io(_))
+        ));
+        let p = paths.clone();
+        assert!(within(move || probe(&p, "appd")).is_err());
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
+
+        // A PID file with a second name: ours, so readable; for another owner, not.
+        std::fs::write(pid_file(&paths, "appd"), "4242").unwrap();
+        std::fs::hard_link(pid_file(&paths, "appd"), t.path().join("other")).unwrap();
+        assert_eq!(read_pid(&paths, "appd"), Some(4242));
+        if uid != 0 {
+            paths.owner = paths.owner.map(|o| crate::Owner { uid: uid + 1, ..o });
+            assert_eq!(read_pid(&paths, "appd"), None);
+        }
     }
 
     #[cfg(unix)]

@@ -35,7 +35,7 @@ impl ForUser {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
-        read_in(&dir, name, path)
+        read_in(&dir, name, path, self.owner.0)
     }
 
     pub(crate) fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
@@ -93,7 +93,7 @@ impl ForUser {
     ) -> io::Result<Replaced> {
         let (dir, name) = open_parent(path, self.trust)?;
         let Some(bytes) = new else {
-            let current = read_in(&dir, name, path)?;
+            let current = read_in(&dir, name, path, self.owner.0)?;
             if current.as_deref() != expected {
                 return Ok(Replaced::Changed);
             }
@@ -142,7 +142,7 @@ impl ForUser {
                 unlinkat(&dir, &temp.name, AtFlags::empty())?;
             }
             Some(expected) => {
-                let Some(current) = open_existing(&dir, name, path)? else {
+                let Some(current) = open_existing(&dir, name, path, self.owner.0)? else {
                     return Ok(Replaced::Changed);
                 };
                 if read_all(&current)? != expected {
@@ -187,16 +187,31 @@ impl Drop for Temp<'_> {
 }
 
 /// The file `name` in `dir`, for reading, or `None` if there's none.
-fn open_existing(dir: &OwnedFd, name: &OsStr, path: &Path) -> io::Result<Option<File>> {
-    match open_in(dir, name, OFlags::RDONLY, Mode::empty(), path) {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+/// Only a regular file: NONBLOCK and the check keep a FIFO from blocking root. One with another
+/// name (a hard link) must be the user's (`owner`, a uid), or a file of root's could leak.
+fn open_existing(dir: &OwnedFd, name: &OsStr, path: &Path, owner: u32) -> io::Result<Option<File>> {
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK;
+    let file = match open_in(dir, name, flags, Mode::empty(), path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata()?;
+    if !meta.file_type().is_file() || (meta.nlink() != 1 && meta.uid() != owner) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{}: not a regular file, or another's with a second name (a hard link?), \
+                 refused while acting for another user",
+                path.display()
+            ),
+        ));
     }
+    Ok(Some(file))
 }
 
-fn read_in(dir: &OwnedFd, name: &OsStr, path: &Path) -> io::Result<Option<Vec<u8>>> {
-    open_existing(dir, name, path)?
+fn read_in(dir: &OwnedFd, name: &OsStr, path: &Path, owner: u32) -> io::Result<Option<Vec<u8>>> {
+    open_existing(dir, name, path, owner)?
         .map(|file| read_all(&file))
         .transpose()
 }

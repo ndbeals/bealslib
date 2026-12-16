@@ -105,6 +105,25 @@ pub(crate) fn plain(file: &File, path: &Path) -> io::Result<()> {
     }
 }
 
+/// Refuses anything but a regular file (a FIFO or device would block or mislead root). A file
+/// with another name (a hard link) is refused too when root writes it (`write`), and when it
+/// belongs to anyone but `owner` (a uid): a link to a file of root's would otherwise leak it.
+pub(crate) fn regular(file: &File, path: &Path, write: bool, owner: u32) -> io::Result<()> {
+    let st = fstat(file)?;
+    let shared = st.st_nlink != 1 && (write || st.st_uid != owner);
+    if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile && !shared {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "{}: not a regular file, or one with another name (a hard link?), refused while \
+             acting for another user",
+            path.display()
+        ),
+    ))
+}
+
 /// Gives the open `file` to `owner`.
 pub(crate) fn give(file: &File, owner: Owner) -> io::Result<()> {
     let (uid, gid) = (Uid::from_raw(owner.uid), Gid::from_raw(owner.gid));
