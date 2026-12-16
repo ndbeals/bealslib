@@ -15,10 +15,10 @@ regress = ["dep:regress", "beals-config-derive/regress"]
 [dependencies]
 beals-config-derive = { path = "../beals-config-derive" }
 beals-files = { path = "../beals-files", optional = true }
-regex = { version = "1.13", optional = true }
-regress = { version = "0.12", optional = true }
+regex = { workspace = true, optional = true }
+regress = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
-serde_json = { version = "1", optional = true }
+serde_json = { workspace = true, optional = true }
 strsim.workspace = true
 toml_edit.workspace = true
 
@@ -27,7 +27,7 @@ beals-files = { path = "../beals-files", features = ["testing"] }
 tempfile.workspace = true
 proptest.workspace = true
 # The schema test serialises the schema.
-serde_json = "1"
+serde_json.workspace = true
 
 [lints]
 workspace = true

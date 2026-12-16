@@ -12,7 +12,7 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 
 ## Deferred during the build
 
-- Task 1: `serde_json` is an optional dependency of `beals-config` itself, not in the root `[workspace.dependencies]`.
+- Done in follow-up 2 (root `[workspace.dependencies]`): Task 1: `serde_json` is an optional dependency of `beals-config` itself, not in the root `[workspace.dependencies]`.
 - Task 1: `Pattern` and `Dialect` exist from Task 1 (no feature gate yet); Task 4 gates the variants.
 - Task 1: test data uses generic Windows paths (`C:\Games\...`, `C:\scripts`). The path guard added on main (`.githooks/`) may flag them at merge; mark them `path-ok` or list them in `.githooks/allow-paths`.
 - Task 1: one test name in `tests/patching.rs` was changed from a personal name to `Kim's "cs"` (input and expected text) for CLAUDE.md's no-personal-details rule.
@@ -93,7 +93,7 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Final review: `has_no_new_problems` still passes a problem that vanished; it only matters for raw items an app deletes on purpose now, since nothing else that didn't read is edited.
 - Final review: `save` in lenient mode rebases through `file::rebase_text`: it tries `rebase` first, and only when that can't read the result back (raw items) the merge is patched into the current text and read back from there (raw items keep their text), and accepted when its `to_value` equals the merge and it has no new problems (same index-blind check as `patch_with`). Strict saves still use `rebase`. A `Secret` that isn't its default is lost on a rebase, as with `rebase`. That text path doesn't call `values_to_patch` and compares by `to_value`, so a type whose `as_loaded` differs may get `Unmergeable` there.
 - Final review: `patch/trivia.rs` test data still has device words (`dial`, `press`, `turn`, `steps_per_turn`, `activate_for_apps`) and the generic Windows-path command from Task 2's note (a path-guard hit).
-- Final review (not fixed, per ruling): main's path guard flags drive paths in this branch's history (allow-list or squash at merge); `serde_json`, `regex` and `regress` aren't in `[workspace.dependencies]`; `Loaded.bytes`'s doc says a missing file "reads as the type's default" but `load` reads an empty file (just `version`); the crates' files have mixed line endings (make them consistent); `tests/` still has app-flavoured names (see Task 2 and Task 8 notes).
+- Final review (not fixed, per ruling): main's path guard flags drive paths in this branch's history (allow-list or squash at merge); ~~`serde_json`, `regex` and `regress` aren't in `[workspace.dependencies]`~~ (done in follow-up 2: they and `regex-syntax` are; sibling crates stay `path` dependencies in each crate, as `beals-daemon` does); `Loaded.bytes`'s doc says a missing file "reads as the type's default" but `load` reads an empty file (just `version`); the crates' files have mixed line endings (make them consistent); `tests/` still has app-flavoured names (see Task 2 and Task 8 notes).
 
 ## Follow-ups
 
