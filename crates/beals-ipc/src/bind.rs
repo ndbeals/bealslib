@@ -22,6 +22,10 @@ pub struct Listener {
 /// Unix: the socket file has mode 0600. A socket file left at the address by a listener that died
 /// is removed only while `lock` is held (no live instance can own it then); anything else there
 /// is an `AddrInUse` error and is never touched.
+///
+/// Keep the `InstanceLock` until the [`Listener`] is dropped: dropping a listener removes
+/// whatever file is at its address, and a successor daemon may already own it once the lock is
+/// released.
 pub fn bind(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Result<Listener> {
     let inner = options(endpoint, lock)?.create_sync()?;
     after_bind(endpoint)?;
@@ -51,7 +55,8 @@ pub struct AsyncListener {
     endpoint: Endpoint,
 }
 
-/// [`bind`] for tokio; call it inside a runtime.
+/// [`bind`] for tokio; call it inside a runtime. Keep the lock until the listener is dropped, as
+/// there.
 #[cfg(feature = "tokio")]
 pub fn bind_async(endpoint: &Endpoint, lock: Option<&InstanceLock>) -> io::Result<AsyncListener> {
     let inner = options(endpoint, lock)?.create_tokio()?;

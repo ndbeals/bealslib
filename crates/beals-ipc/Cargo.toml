@@ -8,7 +8,7 @@ description = "Per-instance local IPC endpoints: addresses, binding, connecting 
 
 [features]
 tokio = ["dep:tokio", "interprocess/tokio"]
-rpc = ["tokio", "dep:beals-daemon", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "tokio-util/codec"]
+rpc = ["tokio", "dep:beals-daemon", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "dep:tokio-util", "tokio-util/codec", "tokio/io-util", "tokio/macros", "tokio/rt", "tokio/sync", "tokio/time"]
 schema = ["dep:schemars", "dep:serde_json", "serde_json/preserve_order"]
 testing = ["rpc", "dep:tempfile"]
 
@@ -22,7 +22,7 @@ schemars = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["derive"] }
 serde_json = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true, features = ["rt"] }
 tracing.workspace = true
 

@@ -1,7 +1,7 @@
 # beals-ipc
 
 Per-instance local IPC: where an app's daemon listens, how it binds and how a client connects,
-and JSON-RPC 2.0 over lines on top. It holds what PCPanel-rs and lghub-rs each used to copy. The
+and JSON-RPC 2.0 over lines on top. It holds what the apps it was extracted from each used to copy. The
 crate holds no app names: the app's `Home` and instance name decide every address.
 
 - **An endpoint** (`Endpoint`): a named pipe on Windows (`\\.\pipe\<prefix>-<SID>-<instance>[-<role>]`,
@@ -69,7 +69,8 @@ serve(listener, module, shutdown, Arc::new(NoHooks)).await;
 ```
 
 Implement `rpc::Hooks` instead of `NoHooks` for telemetry: it sees the method name, the string
-members you name (a trace parent, say), the outcome and the duration, never params or results.
+members you name (a trace parent, say), the span it made (`finished` gets it back with the members,
+so it can record the outcome on it), the outcome and the duration, never params or results.
 A method declared `with_extensions` can read who is calling: `ext.get::<rpc::Peer>()`.
 
 The server takes lines up to 1 MiB, runs 16 calls at once per connection and queues 256 lines per
@@ -217,9 +218,10 @@ shutdown.cancel();
 
 ## Limits and warnings
 
-- **jsonrpsee logs params at TRACE.** The client keeps jsonrpsee's `rpc_logger`, and at the TRACE
-  level it prints requests and responses whole, secrets included. Never enable TRACE for
-  `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see params or results.
+- **jsonrpsee logs params at TRACE.** The client and the server both keep jsonrpsee's
+  `rpc_logger`, and at the TRACE level each prints requests and responses whole, secrets included.
+  Never enable TRACE for `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see
+  params or results.
 - **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
   for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
   daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).
@@ -227,5 +229,7 @@ shutdown.cancel();
   push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
   Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
   and the limit. A short `XDG_*` base or a shorter instance name fixes it.
+- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. The
+  instance folder carries the protection.
 - A socket file left by a crashed daemon is removed only when you pass the instance lock to
   `bind`; a file that is not a socket is never touched.

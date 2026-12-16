@@ -4,7 +4,7 @@ use crate::{ConnectError, Endpoint};
 use std::io;
 use std::time::Duration;
 
-/// How long [`connect`] waits, by default, for a listener with no free slot (Windows).
+/// A timeout for [`connect`]: how long it waits for a listener with no free slot (Windows).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The client end of an endpoint. Windows: the named-pipe type, because interprocess's
@@ -27,7 +27,9 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// Connects to `endpoint`.
 ///
 /// Windows: waits at most `timeout` for a free pipe instance, then gives [`ConnectError::Busy`].
-/// Unix: `timeout` is ignored; a socket connect never waits.
+/// Unix: `timeout` is ignored. The connect to a live listener returns at once, except that this
+/// blocking one can wait on Linux while the listener's backlog is full; [`connect_async`] gives
+/// [`ConnectError::Busy`] then.
 pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, ConnectError> {
     open(endpoint, timeout).map_err(map_error)
 }
@@ -175,7 +177,7 @@ mod tests {
         ));
     }
 
-    #[cfg(all(feature = "tokio", windows))]
+    #[cfg(feature = "tokio")]
     #[tokio::test]
     async fn no_endpoint_is_not_running_async() {
         let place = Place::new();

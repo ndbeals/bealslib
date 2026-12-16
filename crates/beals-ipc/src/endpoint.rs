@@ -192,9 +192,18 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn unix_socket_is_in_the_instance_folder() {
-        let home = home(App::new("lghub-rs", "lghub", "LGHUB"));
-        let instance = Instance::default_instance();
+        /// Removes the instance folder `paths` created, even if the test fails.
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let home = home(App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST"));
+        let instance = Instance::new(&format!("ep-{}", std::process::id())).unwrap();
         let dir = home.paths(&instance).unwrap().instance_dir;
+        let _cleanup = Cleanup(dir.clone());
         let ep = Endpoint::for_instance(&home, &instance, None).unwrap();
         assert_eq!(ep.address(), dir.join("ipc.sock"));
         let ep = Endpoint::for_instance(&home, &instance, Some("gui")).unwrap();

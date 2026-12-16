@@ -45,7 +45,8 @@ type Notifications = mpsc::Receiver<Box<RawValue>>;
 pub struct Peer {
     /// Unique among this server's connections.
     pub id: ConnectionId,
-    /// Cancelled once the connection has closed.
+    /// Cancelled once the connection has closed, after its running calls have been aborted: a
+    /// call that needs it must await it from a spawned task, not inline.
     pub closed: CancellationToken,
 }
 
@@ -61,7 +62,8 @@ pub enum Outcome {
 }
 
 /// Telemetry for [`serve`]. A message's params and results never reach it: only the method
-/// name, the string members named by [`Hooks::members`], the [`Outcome`] and the duration.
+/// name, the string members named by [`Hooks::members`], the span, the [`Outcome`] and the
+/// duration.
 pub trait Hooks: Send + Sync + 'static {
     /// Top-level members of a message (beside `jsonrpc`, `id`, `method`, `params`) to pass to
     /// [`Hooks::span`], such as a trace parent.
@@ -77,9 +79,18 @@ pub trait Hooks: Send + Sync + 'static {
         info_span!("ipc.request", rpc.method = method)
     }
 
-    /// One message has been answered, in `took`.
-    fn finished(&self, method: &'static str, outcome: &Outcome, took: Duration) {
-        let _ = (method, outcome, took);
+    /// One message has been answered, in `took`. `span` is the one [`Hooks::span`] returned for
+    /// it (record the outcome on it), and `members` are the ones it was given (a metric label,
+    /// say). The span is no longer entered here.
+    fn finished(
+        &self,
+        span: &tracing::Span,
+        method: &'static str,
+        members: &[Option<String>],
+        outcome: &Outcome,
+        took: Duration,
+    ) {
+        let _ = (span, method, members, outcome, took);
     }
 
     /// The number of open connections changed to `open`.
@@ -322,8 +333,8 @@ async fn handle_line(
     (response, subscriptions)
 }
 
-/// One message through the module, in the span [`Hooks::span`] gives. Nothing of the params or
-/// the result reaches the hooks.
+/// One message through the module, in the span [`Hooks::span`] gives, which [`Hooks::finished`]
+/// gets back. Nothing of the params or the result reaches the hooks.
 async fn call(
     module: &RpcModule<()>,
     message: &str,
@@ -331,9 +342,11 @@ async fn call(
 ) -> (Option<String>, Option<Notifications>) {
     let started = Instant::now();
     let method = method_name(module, message);
-    let span = hooks.span(method, &members(message, hooks.members()));
-    let answer = dispatch(module, message).instrument(span).await;
-    hooks.finished(method, &outcome(answer.0.as_deref()), started.elapsed());
+    let members = members(message, hooks.members());
+    let span = hooks.span(method, &members);
+    let answer = dispatch(module, message).instrument(span.clone()).await;
+    let outcome = outcome(answer.0.as_deref());
+    hooks.finished(&span, method, &members, &outcome, started.elapsed());
     answer
 }
 
@@ -430,6 +443,7 @@ mod tests {
     use crate::testing::{LineClient, serve_for_test, unique_endpoint};
     use jsonrpsee::types::ErrorObjectOwned;
     use serde_json::{Value, json};
+    use std::fmt::Debug;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
 
@@ -807,18 +821,54 @@ mod tests {
         },
         Finished {
             method: &'static str,
+            members: Vec<Option<String>>,
             outcome: Outcome,
         },
         Connections(u64),
     }
 
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<Seen>>);
+    struct Recorder {
+        seen: Mutex<Vec<Seen>>,
+        /// The span `span` returned last; `finished` must get the same one back.
+        current: Mutex<Option<tracing::Id>>,
+    }
 
     impl Recorder {
         fn seen(&self) -> Vec<Seen> {
-            self.0.lock().unwrap().clone()
+            self.seen.lock().unwrap().clone()
         }
+    }
+
+    /// A subscriber that gives spans ids and logs what is recorded on them, as
+    /// (span id, fields); `ids` counts the spans made.
+    #[derive(Default, Clone)]
+    struct SpanLog(Arc<Mutex<(u64, Vec<(u64, String)>)>>);
+
+    impl tracing::Subscriber for SpanLog {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::Id {
+            let mut log = self.0.lock().unwrap();
+            log.0 += 1;
+            tracing::Id::from_u64(log.0)
+        }
+        fn record(&self, id: &tracing::Id, values: &tracing::span::Record<'_>) {
+            struct Fields(String);
+            impl tracing::field::Visit for Fields {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+                    self.0 += &format!("{}={value:?}", field.name());
+                }
+            }
+            let mut fields = Fields(String::new());
+            values.record(&mut fields);
+            self.0.lock().unwrap().1.push((id.into_u64(), fields.0));
+        }
+        fn record_follows_from(&self, _: &tracing::Id, _: &tracing::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::Id) {}
+        fn exit(&self, _: &tracing::Id) {}
     }
 
     impl Hooks for Recorder {
@@ -827,32 +877,64 @@ mod tests {
         }
 
         fn span(&self, method: &'static str, members: &[Option<String>]) -> tracing::Span {
-            self.0.lock().unwrap().push(Seen::Span {
+            self.seen.lock().unwrap().push(Seen::Span {
                 method,
                 members: members.to_vec(),
             });
-            tracing::Span::none()
+            let span = tracing::info_span!(
+                "ipc.request",
+                rpc.method = method,
+                outcome = tracing::field::Empty
+            );
+            *self.current.lock().unwrap() = span.id();
+            span
         }
 
-        fn finished(&self, method: &'static str, outcome: &Outcome, took: Duration) {
+        fn finished(
+            &self,
+            span: &tracing::Span,
+            method: &'static str,
+            members: &[Option<String>],
+            outcome: &Outcome,
+            took: Duration,
+        ) {
             assert!(took < Duration::from_secs(2), "{took:?}");
-            self.0.lock().unwrap().push(Seen::Finished {
+            assert_eq!(
+                span.id(),
+                *self.current.lock().unwrap(),
+                "not the span()'s span"
+            );
+            span.record("outcome", tracing::field::debug(outcome));
+            self.seen.lock().unwrap().push(Seen::Finished {
                 method,
+                members: members.to_vec(),
                 outcome: *outcome,
             });
         }
 
         fn connections(&self, open: u64) {
-            self.0.lock().unwrap().push(Seen::Connections(open));
+            self.seen.lock().unwrap().push(Seen::Connections(open));
         }
     }
 
-    /// Answers `line` with a [`Recorder`] as the hooks.
+    /// Answers `line` with a [`Recorder`] as the hooks, under a [`SpanLog`].
     async fn hooked(line: &str) -> (Option<String>, Vec<Seen>) {
+        hooked_logged(line).await.0
+    }
+
+    async fn hooked_logged(line: &str) -> ((Option<String>, Vec<Seen>), SpanLog) {
+        let log = SpanLog::default();
+        let _guard = tracing::subscriber::set_default(log.clone());
         let recorder = Recorder::default();
         let (module, _) = stub_module();
         let (response, _) = handle_line(&module, line, &recorder).await;
-        (response, recorder.seen())
+        let seen = recorder.seen();
+        let spans = seen
+            .iter()
+            .filter(|s| matches!(s, Seen::Span { .. }))
+            .count();
+        assert_eq!(log.0.lock().unwrap().0 as usize, spans, "spans are real");
+        ((response, seen), log)
     }
 
     const PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
@@ -869,8 +951,13 @@ mod tests {
         }
     }
 
-    fn finished(method: &'static str, outcome: Outcome) -> Seen {
-        Seen::Finished { method, outcome }
+    /// `members` as `span` takes them: what `finished` must be given too.
+    fn finished(method: &'static str, members: [Option<&str>; 2], outcome: Outcome) -> Seen {
+        Seen::Finished {
+            method,
+            members: members.map(|m| m.map(str::to_owned)).to_vec(),
+            outcome,
+        }
     }
 
     #[tokio::test]
@@ -882,7 +969,7 @@ mod tests {
             seen,
             [
                 span("echo", [Some(PARENT), Some("cli")]),
-                finished("echo", Outcome::Ok)
+                finished("echo", [Some(PARENT), Some("cli")], Outcome::Ok)
             ]
         );
     }
@@ -898,7 +985,10 @@ mod tests {
             assert_eq!(response.as_deref(), Some(ECHOED));
             assert_eq!(
                 seen,
-                [span("echo", [None, None]), finished("echo", Outcome::Ok)],
+                [
+                    span("echo", [None, None]),
+                    finished("echo", [None, None], Outcome::Ok)
+                ],
                 "{members}"
             );
         }
@@ -937,7 +1027,10 @@ mod tests {
             let (_, seen) = hooked(line).await;
             assert_eq!(
                 seen,
-                [span(method, [None, None]), finished(method, outcome)],
+                [
+                    span(method, [None, None]),
+                    finished(method, [None, None], outcome)
+                ],
                 "{line}"
             );
             assert!(!format!("{seen:?}").contains("hunter2"), "{seen:?}");
@@ -953,9 +1046,27 @@ mod tests {
             seen,
             [
                 span("echo", [None, Some("cli")]),
-                finished("echo", Outcome::Ok),
+                finished("echo", [None, Some("cli")], Outcome::Ok),
                 span("unknown", [None, Some("gui")]),
-                finished("unknown", Outcome::Error(-32601)),
+                finished("unknown", [None, Some("gui")], Outcome::Error(-32601)),
+            ]
+        );
+    }
+
+    /// A hook records on the span from `finished`, and a subscriber sees it: on the span
+    /// `span` made, once per message.
+    #[tokio::test]
+    async fn finished_can_record_on_the_span() {
+        let first = echo("");
+        let second = r#"{"jsonrpc":"2.0","id":2,"method":"fail"}"#;
+        let (_, log) = hooked_logged(&format!("[{first},{second}]")).await;
+        let (made, recorded) = log.0.lock().unwrap().clone();
+        assert_eq!(made, 2);
+        assert_eq!(
+            recorded,
+            [
+                (1, "outcome=Ok".to_owned()),
+                (2, "outcome=Error(-32000)".to_owned())
             ]
         );
     }
