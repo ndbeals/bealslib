@@ -1,0 +1,90 @@
+//! A thread that runs a message loop: `spawn_loop` starts it, `quit` stops it.
+#![allow(unsafe_code)]
+
+use std::io;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
+
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
+    TranslateMessage, WM_QUIT, WM_USER,
+};
+
+/// Spawns thread `name`, runs `setup` on it and returns its error, or the thread's id and handle
+/// once it is ready; the thread then pumps messages until `quit`.
+#[allow(dead_code)] // the module is built only for the watches' features, but no watch uses it yet
+pub(crate) fn spawn_loop(
+    name: &str,
+    setup: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> io::Result<(u32, JoinHandle<()>)> {
+    let (ready_tx, ready) = mpsc::channel();
+    let thread = thread::Builder::new().name(name.into()).spawn(move || {
+        let mut msg = MSG::default();
+        // SAFETY: `msg` is a live local the call fills in. Peeking creates this thread's message
+        // queue, so a `quit` posted as soon as the caller has the id is not lost.
+        let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
+        let result = setup();
+        let started = result.is_ok();
+        // SAFETY: plain call, no arguments.
+        let _ = ready_tx.send(result.map(|()| unsafe { GetCurrentThreadId() }));
+        if started {
+            pump_messages();
+        }
+    })?;
+    match ready.recv() {
+        Ok(Ok(id)) => Ok((id, thread)),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = thread.join();
+            Err(io::Error::other(format!(
+                "{name}: the thread ended during setup"
+            )))
+        }
+    }
+}
+
+/// Asks the loop on thread `id` to end. Harmless if it already has.
+#[allow(dead_code)] // as `spawn_loop`
+pub(crate) fn quit(id: u32) {
+    // SAFETY: plain call; posting to a thread that has ended just fails.
+    let _ = unsafe { PostThreadMessageW(id, WM_QUIT, Default::default(), Default::default()) };
+}
+
+fn pump_messages() {
+    let mut msg = MSG::default();
+    // SAFETY: `msg` is a live local the call fills in; a null window means every message of
+    // this thread. It returns 0 on WM_QUIT and -1 on error, which both end the loop.
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
+        // SAFETY: `msg` was just filled in by GetMessageW.
+        let _ = unsafe { TranslateMessage(&msg) };
+        // SAFETY: as above.
+        unsafe { DispatchMessageW(&msg) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_loop_starts_and_stops() {
+        let (id, thread) = spawn_loop("beals-test-loop", || Ok(())).unwrap();
+        quit(id);
+        let (done, joined) = mpsc::channel();
+        std::thread::spawn(move || done.send(thread.join().is_ok()).unwrap());
+        assert_eq!(joined.recv_timeout(Duration::from_secs(2)), Ok(true));
+    }
+
+    #[test]
+    fn a_failed_setup_is_returned() {
+        let e = spawn_loop("beals-test-loop", || Err(io::Error::other("x"))).unwrap_err();
+        assert_eq!(e.to_string(), "x");
+    }
+}

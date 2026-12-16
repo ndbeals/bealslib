@@ -3,11 +3,15 @@
 //! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
 //! [`user_id`] and [`is_elevated`]. No `windows`-crate type appears in a public signature.
 
+mod backend;
 mod platform;
 mod types;
 mod user;
+mod watch;
 
+pub use backend::{Backends, backends};
 #[cfg(windows)]
 pub use platform::windows;
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
 pub use user::{is_elevated, user_id};
+pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};

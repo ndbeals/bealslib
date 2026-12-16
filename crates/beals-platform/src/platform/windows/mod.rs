@@ -1,6 +1,8 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
 mod console;
+#[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
+mod msgloop;
 mod user;
 
 use std::io;

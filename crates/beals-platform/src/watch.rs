@@ -1,0 +1,200 @@
+//! `Watch`, `Hold`, the hold limits, and `guarded`.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use crate::EventKind;
+
+/// How long the OS waits for a `Sleeping` hold before the PC sleeps anyway.
+pub const SLEEP_HOLD_LIMIT: Duration = Duration::from_millis(1500);
+/// How long the OS waits for an `Ending` hold: below Windows' 5 s "apps are preventing sign-out"
+/// screen, and equal to `beals-daemon`'s `LOGOFF_LIMIT` (keep them equal).
+pub const ENDING_HOLD_LIMIT: Duration = Duration::from_millis(4500);
+
+/// A running watch: its backend's thread calls the app's callback. Dropping it stops the thread
+/// and waits for it, unless it is dropped on that thread (from inside the callback), where it only
+/// asks the thread to stop.
+pub struct Watch {
+    backend: &'static str,
+    missing: Vec<EventKind>,
+    stop: Option<Box<dyn FnOnce() + Send>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+// Only the feature-gated watches call these; with no feature on, only tests do.
+#[allow(dead_code)]
+impl Watch {
+    pub(crate) fn new(
+        backend: &'static str,
+        missing: Vec<EventKind>,
+        stop: Box<dyn FnOnce() + Send>,
+        thread: JoinHandle<()>,
+    ) -> Watch {
+        Watch {
+            backend,
+            missing,
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Watch {
+    /// The backend this watch runs on ("winevent", "poll", ...), for logs.
+    pub fn backend(&self) -> &'static str {
+        self.backend
+    }
+
+    /// The kinds of event this watch can't deliver here.
+    pub fn missing(&self) -> &[EventKind] {
+        &self.missing
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop();
+        }
+        // Joining our own thread would wait forever; dropping the handle detaches it instead.
+        if let Some(thread) = self.thread.take()
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+type Released = Arc<(Mutex<bool>, Condvar)>;
+
+/// Keeps the OS waiting (before sleep, logoff or shutdown) until it is dropped, or until the
+/// limit (`SLEEP_HOLD_LIMIT`, `ENDING_HOLD_LIMIT`), whichever comes first. Send it to whichever
+/// thread finishes the work.
+#[derive(Debug)]
+pub struct Hold(Released);
+
+/// The OS's side of a `Hold`: waits for it to be dropped.
+#[allow(dead_code)] // only the session watch (feature `session`) uses it; with no feature, only tests do
+pub(crate) struct Release(Released);
+
+#[allow(dead_code)] // as `Release`
+impl Hold {
+    pub(crate) fn new() -> (Hold, Release) {
+        let released = Arc::new((Mutex::new(false), Condvar::new()));
+        (Hold(released.clone()), Release(released))
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let (released, changed) = &*self.0;
+        *released.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        changed.notify_all();
+    }
+}
+
+#[allow(dead_code)] // as `Release`
+impl Release {
+    /// Waits until the `Hold` is dropped (true) or `limit` has passed (false).
+    pub(crate) fn wait(&self, limit: Duration) -> bool {
+        let (released, changed) = &*self.0;
+        let guard = released.lock().unwrap_or_else(PoisonError::into_inner);
+        let (guard, _) = changed
+            .wait_timeout_while(guard, limit, |released| !*released)
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard
+    }
+}
+
+/// Runs app code, catching a panic: `None` means it panicked, and the watch's thread ends.
+#[allow(dead_code)] // only the feature-gated watches call it; with no feature on, only tests do
+pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(f)).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn a_hold_released_early_returns_true() {
+        let (h, r) = Hold::new();
+        drop(h);
+        assert!(r.wait(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn a_hold_never_dropped_times_out_at_the_limit() {
+        let (h, r) = Hold::new();
+        let t = Instant::now();
+        assert!(!r.wait(Duration::from_millis(200)));
+        let took = t.elapsed();
+        assert!(
+            took >= Duration::from_millis(200) && took < Duration::from_millis(600),
+            "{took:?}"
+        );
+        drop(h);
+    }
+
+    #[test]
+    fn a_hold_sent_to_another_thread_releases_from_there() {
+        let (h, r) = Hold::new();
+        let t = Instant::now();
+        let other = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(h);
+        });
+        assert!(r.wait(Duration::from_secs(5)));
+        assert!(
+            t.elapsed() >= Duration::from_millis(100),
+            "{:?}",
+            t.elapsed()
+        );
+        other.join().unwrap();
+    }
+
+    #[test]
+    fn a_watch_dropped_on_its_own_thread_does_not_deadlock() {
+        let (give, take) = mpsc::channel::<Watch>();
+        let (done, finished) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let watch = take.recv().unwrap();
+            drop(watch); // the app drops its Watch from inside its own callback
+            done.send(()).unwrap();
+        });
+        give.send(Watch::new("test", vec![], Box::new(|| {}), thread))
+            .unwrap();
+        finished
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the watch's thread joined itself");
+    }
+
+    #[test]
+    fn dropping_a_watch_stops_and_joins_its_thread() {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            let _ = stopped.recv();
+        });
+        let watch = Watch::new(
+            "test",
+            vec![EventKind::Display],
+            Box::new(move || drop(stop)),
+            thread,
+        );
+        assert_eq!(watch.backend(), "test");
+        assert_eq!(watch.missing(), [EventKind::Display]);
+        drop(watch); // would hang if stop were not called before the join
+    }
+
+    #[test]
+    fn guarded_catches_a_panic() {
+        assert_eq!(guarded(|| -> u8 { panic!("x") }), None);
+        assert_eq!(guarded(|| 1), Some(1));
+    }
+}
