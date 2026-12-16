@@ -116,3 +116,54 @@ fn a_derived_type_can_be_in_a_schemars_struct() {
     assert_eq!(schema["$defs"]["Plain"]["type"], "boolean");
     assert!(schema["$defs"]["Sides"]["anyOf"].is_array());
 }
+
+// ---- Patterns ----
+
+/// A string with a pattern of the given dialect, written by hand.
+#[allow(unused_macros)]
+macro_rules! pattern_type {
+    ($name:ident, $dialect:expr) => {
+        #[derive(Clone, Debug, PartialEq)]
+        struct $name;
+
+        impl FileType for $name {
+            fn shape() -> beals_config::Shape {
+                beals_config::Shape::Str(beals_config::StrRule {
+                    pattern: Some(beals_config::Pattern {
+                        source: "^[a-z]+$",
+                        dialect: $dialect,
+                        rule: "use lower case letters",
+                    }),
+                    ..beals_config::StrRule::ANY
+                })
+            }
+
+            fn to_value(&self) -> beals_config::Value {
+                beals_config::Value::Str(String::new())
+            }
+
+            fn from_node(_: &beals_config::Node, _: &mut beals_config::ReadCx) -> Option<Self> {
+                None
+            }
+        }
+    };
+}
+
+#[cfg(feature = "regex")]
+pattern_type!(RustText, beals_config::Dialect::Rust);
+#[cfg(feature = "regress")]
+pattern_type!(EcmaText, beals_config::Dialect::Ecma);
+
+#[cfg(feature = "regex")]
+#[test]
+fn a_rust_pattern_is_the_schemas_pattern_as_it_is() {
+    let schema = schema_for::<RustText>().to_value();
+    assert_eq!(schema["pattern"], "^[a-z]+$");
+    assert_eq!(schema["description"], "use lower case letters");
+}
+
+#[cfg(feature = "regress")]
+#[test]
+fn an_ecma_pattern_is_the_schemas_pattern() {
+    assert_eq!(schema_for::<EcmaText>().to_value()["pattern"], "^[a-z]+$");
+}

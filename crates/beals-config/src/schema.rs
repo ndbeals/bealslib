@@ -3,15 +3,13 @@
 //! A [`Shape::Named`] becomes an entry in `$defs` and a reference to it. Ranges, `required`,
 //! defaults, a table's `unknown` and the choices with their descriptions are the schema's own
 //! keywords. Labels are `x-title`, `x-group`, `x-icon`, `x-custom` and `x-wants`. A string's
-//! `pattern` is only the [`Dialect::Ecma`] source, because the other dialects aren't JSON Schema's.
+//! `pattern` is the pattern's source as it is, whichever its dialect (JSON Schema expects ECMA-262).
 //! Every other check is only text in `description`: JSON Schema can't say it.
 
 use schemars::generate::SchemaSettings;
 use schemars::{Schema, SchemaGenerator};
 use serde_json::{Map, Value as Json, json};
 
-#[cfg(feature = "regress")]
-use crate::Dialect;
 use crate::{
     ConfigFile, Field, FileType, Labels, Presence, Shape, StrRule, TableShape, Unknown, Value,
 };
@@ -203,10 +201,9 @@ fn string(rule: &StrRule) -> Map<String, Json> {
     }
     if let Some(pattern) = &rule.pattern {
         text.push(pattern.rule);
-        #[cfg(feature = "regress")]
-        if pattern.dialect == Dialect::Ecma {
-            schema.insert("pattern".into(), json!(pattern.source));
-        }
+        // Verbatim, even for the Rust dialect: fine for simple patterns, and `ecma_pattern` is for
+        // when it matters.
+        schema.insert("pattern".into(), json!(pattern.source));
     }
     describe(&mut schema, &text.join(". "));
     schema
