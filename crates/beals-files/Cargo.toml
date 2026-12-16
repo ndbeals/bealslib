@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# Not on crates.io yet; remove this line when it is published.
+publish = false
 description = "Safe config-file saves, watching, backups and undo history"
 
 [features]
