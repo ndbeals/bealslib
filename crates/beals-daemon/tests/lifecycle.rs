@@ -446,6 +446,7 @@ async fn live_root_daemon_acts_for_the_user() {
         .arg("--act-for-invoker")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + WAIT;
@@ -459,10 +460,14 @@ async fn live_root_daemon_acts_for_the_user() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
     assert!(
         !status.success(),
         "the root daemon accepted the symlink: {status}"
     );
+    // Refused for the link, not for some other reason.
+    assert!(stderr.contains("symlink"), "{stderr}");
     let left: Vec<_> = std::fs::read_dir(scratch.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())

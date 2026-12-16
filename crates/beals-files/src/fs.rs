@@ -105,7 +105,8 @@ impl RealFs {
     }
 
     /// Running as root for a user: new files and folders get this `(uid, gid)`, and a replaced
-    /// file keeps its old owner. Does nothing unless the process is root, and on Windows.
+    /// file keeps its old owner. The ownership changes happen only when the process is root, and
+    /// never on Windows; the symlink rules below apply whenever an owner is given (Unix).
     ///
     /// The owner is the user's: when root acts for one, `XDG_*` variables are ignored (see
     /// `ActFor` in beals-instance), so a user with custom XDG folders won't find these files.
