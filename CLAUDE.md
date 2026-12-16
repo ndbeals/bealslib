@@ -13,7 +13,7 @@ truth: update it when conventions change or emerge, and prefer it over private m
   `idiomatic_version_file_enable_tools = ["rust"]` so mise reads it; never add `rust` to
   `mise.toml` `[tools]`. Check with `mise exec -- rustup show active-toolchain`.
 - **Claude Code's Bash tool** gets mise's PATH from the hooks in `.claude/settings.json` (needs
-  `mise trust` once per project, and jq). PowerShell commands get it from
+  `mise trust` once per project). PowerShell commands get it from
   `.claude/hooks/mise-path-pwsh.sh`.
 - **Every other Rust development tool** the project uses is pinned in `mise.toml`, even if it's
   installed globally. After a fresh clone, the only other requirements are `mise trust`,

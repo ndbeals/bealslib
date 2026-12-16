@@ -35,6 +35,8 @@ SCCACHE_CLIENT_SIDE = "1"
 #!/usr/bin/env bash
 # The SessionStart env file only reaches the Bash tool, so prepend mise's full env (PATH included) to PowerShell commands.
 input=$(cat)
+# jq is pinned in mise.toml but is often not on the hook's PATH; fall back to mise's copy.
+command -v jq >/dev/null || jq() { mise exec ${CLAUDE_PROJECT_DIR:+-C "$CLAUDE_PROJECT_DIR"} -- jq "$@"; }
 cwd=$(jq -r '.cwd // empty' <<<"$input")
 pre=$(mise env -s pwsh ${cwd:+-C "$cwd"} 2>/dev/null | tr -d '\r')
 [[ -z "$pre" ]] && exit 0
@@ -197,7 +199,7 @@ truth: update it when conventions change or emerge, and prefer it over private m
   `idiomatic_version_file_enable_tools = ["rust"]` so mise reads it; never add `rust` to
   `mise.toml` `[tools]`. Check with `mise exec -- rustup show active-toolchain`.
 - **Claude Code's Bash tool** gets mise's PATH from the hooks in `.claude/settings.json` (needs
-  `mise trust` once per project, and jq). PowerShell commands get it from
+  `mise trust` once per project). PowerShell commands get it from
   `.claude/hooks/mise-path-pwsh.sh`.
 - **Every other Rust development tool** the project uses is pinned in `mise.toml`, even if it's
   installed globally. After a fresh clone, the only other requirements are `mise trust`,
