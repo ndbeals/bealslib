@@ -69,6 +69,9 @@ pub(crate) struct Spool {
     /// The size of the pending files and `rejected/`, and when it was counted.
     size: Mutex<(Instant, u64)>,
     refused: AtomicU64,
+    /// Test fault: this many of the next `done` calls fail.
+    #[cfg(test)]
+    pub(crate) fail_done: AtomicU32,
 }
 
 impl Spool {
@@ -89,6 +92,8 @@ impl Spool {
             dir,
             max_bytes,
             refused: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_done: AtomicU32::new(0),
         };
         spool.size.lock().unwrap_or_else(PoisonError::into_inner).1 = spool.count();
         Ok(spool)
@@ -185,6 +190,10 @@ impl Spool {
     }
 
     pub(crate) fn done(&self, e: &Entry) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_done.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+            return Err(io::Error::other("test fault"));
+        }
         let len = fs::metadata(&e.path).map_or(0, |m| m.len());
         fs::remove_file(&e.path)?;
         self.shrink(len);

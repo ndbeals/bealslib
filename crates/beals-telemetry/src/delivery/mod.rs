@@ -1,5 +1,7 @@
 //! Delivery: the on-disk spool of batches waiting to be sent, and the install ID.
 
+#[allow(dead_code)] // `start` (next task) runs the drain.
+mod drain;
 mod install;
 mod spool;
 
@@ -10,8 +12,10 @@ use std::path::Path;
 use std::time::Duration;
 
 pub use install::{install_id, mark_notice_seen, notice_pending};
-#[allow(unused_imports)] // The drain (next task) is the user.
+#[allow(unused_imports)] // `PutError`: the spool sink (next task) is the user.
 pub(crate) use spool::{Entry, PutError, Signal, Spool};
+#[allow(unused_imports)] // `start` (next task) is the user.
+pub(crate) use drain::{Drain, Drainer, HttpSender, Outcome, Round, Sender, classify};
 
 /// Where this process sends its telemetry, and how.
 pub struct Delivery {
