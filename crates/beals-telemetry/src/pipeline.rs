@@ -23,6 +23,8 @@ use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
 use crate::daily::{Daily, KEEP_DAYS, prune};
+#[cfg(feature = "delivery")]
+use crate::delivery::Sending;
 use crate::options::Options;
 use crate::panic::PANIC_TARGET;
 use crate::tee::Tee;
@@ -165,6 +167,11 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 /// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and
 /// deletes this service's files older than [`KEEP_DAYS`]. A process has one pipeline: later calls
 /// return the first. With `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing.
+///
+/// With `options.delivery` (an `https://` endpoint, and not switched off) every batch also goes to
+/// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
+/// when it is off, the spool's unsent files are deleted. A spool that can't be opened is warned
+/// about, and the process goes on with local files only.
 pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
     start_with(options, |name| std::env::var(name).ok())
 }
@@ -183,6 +190,7 @@ pub(crate) fn start_with(
     }
     let off = format!("{}_TELEMETRY", options.env_prefix);
     if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
+        purge_spool(&options);
         return Ok(Telemetry::off(
             options.log_dir,
             options.target_prefix,
@@ -192,17 +200,33 @@ pub(crate) fn start_with(
     if let Some(providers) = PROVIDERS.get() {
         return Ok(Telemetry::on(providers.clone(), &options));
     }
+    #[cfg(feature = "delivery")]
+    let sending = match options.delivery.as_ref().filter(|d| d.endpoint.starts_with("https://")) {
+        Some(delivery) => Sending::open(delivery, &options.data_dir),
+        None => {
+            purge_spool(&options);
+            None
+        }
+    };
     if options.local_files {
         std::fs::create_dir_all(&options.log_dir)?;
     }
     let service = options.service;
-    let resource = resource(service, options.version, &options.attributes);
-    // One writer per signal: a `Tee` holding the day's file when local files are on.
+    #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
+    let mut attributes = options.attributes.clone();
+    #[cfg(feature = "delivery")]
+    attributes.extend(sending.as_ref().and_then(Sending::install_id));
+    let resource = resource(service, options.version, &attributes);
+    // One writer per signal: a `Tee` holding the day's file when local files are on, and a sink
+    // of its own for the spool when delivering.
     let writer = |signal: &str| -> std::io::Result<Tee> {
         let file = options
             .local_files
             .then(|| daily(&options.log_dir, service, signal))
             .transpose()?;
+        #[cfg(feature = "delivery")]
+        return Ok(Tee::new(file, sending.as_ref().and_then(|s| s.sink(signal))));
+        #[cfg(not(feature = "delivery"))]
         Ok(Tee::new(file))
     };
 
@@ -256,11 +280,26 @@ pub(crate) fn start_with(
             .build(),
     });
     opentelemetry::global::set_meter_provider(providers.meters.clone());
+    #[cfg(feature = "delivery")]
+    if let (Some(sending), Some(delivery)) = (sending, options.delivery.as_ref()) {
+        sending.start(delivery, &meter());
+    }
     #[cfg(windows)]
     if options.process_gauges {
         crate::process_win::register(&meter());
     }
     Ok(Telemetry::on(providers.clone(), &options))
+}
+
+/// Deletes what the spool holds unsent: nothing is delivered, so nothing should wait. A failure is
+/// warned about.
+fn purge_spool(options: &Options) {
+    #[cfg(feature = "delivery")]
+    if let Err(e) = crate::delivery::purge(&options.data_dir) {
+        crate::delivery::warn(&format!("cannot clear the spool: {e}"));
+    }
+    #[cfg(not(feature = "delivery"))]
+    let _ = options;
 }
 
 /// The meter for observable instruments. Does nothing before [`start`].
@@ -784,5 +823,171 @@ mod tests {
         // And below a file, as when a parent isn't a folder.
         let result = start_with(options(&file.join("logs")), |_| None);
         assert!(matches!(result, Err(TelemetryError::Dir(_))));
+    }
+
+    #[cfg(feature = "delivery")]
+    mod delivery {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use super::*;
+        use crate::delivery::{Delivery, Drainer, Outcome, Sender, Signal, Spool, install_id};
+
+        fn delivering(dir: &Path) -> Options {
+            let mut delivery = Delivery::new("https://collector.example", "token", false);
+            delivery.install_id_key = Some("install.id");
+            Options {
+                delivery: Some(delivery),
+                ..options(dir)
+            }
+        }
+
+        fn spool_dir(dir: &Path) -> std::path::PathBuf {
+            dir.join("data").join("spool")
+        }
+
+        fn open(dir: &Path) -> Spool {
+            Spool::open(spool_dir(dir), 1 << 20).unwrap()
+        }
+
+        fn files(dir: &Path) -> usize {
+            std::fs::read_dir(spool_dir(dir)).unwrap().count()
+        }
+
+        /// A spool holding two files, as an earlier run with delivery on would leave.
+        fn seeded(dir: &Path) {
+            let spool = open(dir);
+            spool.put(Signal::Traces, b"a").unwrap();
+            spool.put(Signal::Logs, b"b").unwrap();
+            assert_eq!(files(dir), 3); // And `rejected/`.
+        }
+
+        struct Fake(Arc<Mutex<Vec<(Signal, Vec<u8>)>>>);
+
+        impl Sender for Fake {
+            fn post(&self, signal: Signal, body: &[u8]) -> Outcome {
+                self.0.lock().unwrap().push((signal, body.to_vec()));
+                Outcome::Sent
+            }
+        }
+
+        fn only_line(dir: &Path, signal: &str) -> String {
+            let name = jsonl_files(dir).into_iter().find(|n| n.contains(signal)).unwrap();
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(text.lines().count(), 1, "{text}");
+            text.lines().next().unwrap().to_owned()
+        }
+
+        #[test]
+        fn one_line_reaches_file_and_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info_span!(target: "app::x", "startup").in_scope(|| {});
+            });
+            shutdown();
+            let line = only_line(dir.path(), "-traces-");
+            let spool = open(dir.path());
+            let traces: Vec<_> = spool
+                .pending()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.signal == Signal::Traces)
+                .collect();
+            assert_eq!(traces.len(), 1);
+            assert!(traces[0].path.to_string_lossy().ends_with(".traces.json"));
+            assert_eq!(spool.read(&traces[0]).unwrap(), line.as_bytes());
+        }
+
+        #[test]
+        fn end_to_end_through_a_fake_sender() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                let _in = tracing::info_span!(target: "app::x", "startup").entered();
+                tracing::info!(target: "app::x", "ready");
+                tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+            });
+            assert_eq!(crate::flush(Duration::from_secs(5)), crate::FlushReport::Flushed);
+
+            let spool = open(dir.path());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            Drainer::new(Duration::ZERO).drain_once(&spool, &Fake(sent.clone()));
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 3, "{sent:?}");
+            let id = install_id(&dir.path().join("data")).unwrap();
+            let mut keys = Vec::new();
+            for (_, body) in sent.iter() {
+                let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+                let (key, resources) = value.as_object().unwrap().iter().next().unwrap();
+                keys.push(key.clone());
+                let attributes = resources[0]["resource"]["attributes"].as_array().unwrap();
+                let found = attributes.iter().find(|a| a["key"] == "install.id");
+                assert_eq!(found.unwrap()["value"]["stringValue"], id.as_str(), "{key}");
+                if key == "resourceMetrics" {
+                    let text = String::from_utf8_lossy(body);
+                    assert!(text.contains("spool.bytes") && text.contains("spool.refused"), "{text}");
+                }
+            }
+            keys.sort();
+            assert_eq!(keys, ["resourceLogs", "resourceMetrics", "resourceSpans"]);
+            assert!(spool.pending().unwrap().is_empty());
+        }
+
+        #[test]
+        fn no_install_id_without_a_key() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut options = delivering(dir.path());
+            options.delivery.as_mut().unwrap().install_id_key = None;
+            let telemetry = start_with(options, |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert!(!dir.path().join("data").join("install-id").exists());
+            assert!(!only_line(dir.path(), "-logs-").contains("install.id"));
+        }
+
+        #[test]
+        fn a_spool_that_cannot_be_opened_leaves_local_files() {
+            let dir = tempfile::tempdir().unwrap();
+            // A file where the data folder should be: neither the spool nor the install ID can exist.
+            std::fs::write(dir.path().join("data"), "").unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert!(only_line(dir.path(), "-logs-").contains("ready"));
+        }
+
+        #[test]
+        fn delivery_off_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let telemetry = start_with(options(dir.path()), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
+
+        #[test]
+        fn delivery_off_by_env_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
+            assert!(!start_with(delivering(dir.path()), env).unwrap().is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
+
+        #[test]
+        fn delivery_off_for_an_http_endpoint_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let mut options = delivering(dir.path());
+            options.delivery = Some(Delivery::new("http://collector.example", "token", true));
+            assert!(start_with(options, |_| None).unwrap().is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
     }
 }
