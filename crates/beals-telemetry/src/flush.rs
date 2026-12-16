@@ -16,7 +16,8 @@ pub enum FlushReport {
     /// The limit passed first. What wasn't exported yet may be lost; the shutdown goes on in the
     /// background.
     TimedOut,
-    /// Telemetry wasn't started (or is off), so there was nothing to flush.
+    /// Telemetry wasn't started (or is off): only the readable log's off-thread writers were
+    /// drained.
     NotStarted,
     /// An earlier call flushed, or is flushing.
     AlreadyFlushed,
@@ -27,12 +28,12 @@ static FLUSHED: AtomicBool = AtomicBool::new(false);
 
 /// Writes what's pending and stops recording: spans, logs, metrics, then the readable log's
 /// off-thread writers. Returns within `limit` whatever they do. Only the first call after
-/// [`start`](crate::start) does anything; telemetry records nothing after it.
+/// [`start`](crate::start) does anything; telemetry records nothing after it. Before `start` (or
+/// with telemetry off), it only drains the off-thread writers.
 pub fn flush(limit: Duration) -> FlushReport {
-    let Some(providers) = PROVIDERS.get() else {
-        return FlushReport::NotStarted;
-    };
-    if FLUSHED.swap(true, Ordering::SeqCst) {
+    let providers = PROVIDERS.get();
+    // Not set before `start`, so a later flush still shuts the providers down.
+    if providers.is_some() && FLUSHED.swap(true, Ordering::SeqCst) {
         return FlushReport::AlreadyFlushed;
     }
     // Measured from the start rather than as an `Instant` deadline, which `Duration::MAX` overflows.
@@ -44,27 +45,30 @@ pub fn flush(limit: Duration) -> FlushReport {
             shut_down(providers, started, limit);
             let _ = done.send(());
         });
-    if spawned.is_err() {
+    let in_time = if spawned.is_err() {
         shut_down(providers, started, limit);
-        return if started.elapsed() <= limit {
-            FlushReport::Flushed
-        } else {
-            FlushReport::TimedOut
-        };
-    }
-    // On a timeout the thread is left running: it can't be stopped, and it may still finish.
-    match finished.recv_timeout(limit.saturating_sub(started.elapsed())) {
-        Ok(()) => FlushReport::Flushed,
-        Err(_) => FlushReport::TimedOut,
+        started.elapsed() <= limit
+    } else {
+        // On a timeout the thread is left running: it can't be stopped, and it may still finish.
+        finished
+            .recv_timeout(limit.saturating_sub(started.elapsed()))
+            .is_ok()
+    };
+    match (providers, in_time) {
+        (None, _) => FlushReport::NotStarted,
+        (Some(_), true) => FlushReport::Flushed,
+        (Some(_), false) => FlushReport::TimedOut,
     }
 }
 
-fn shut_down(providers: &Providers, started: Instant, limit: Duration) {
+fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
     let remaining = || limit.saturating_sub(started.elapsed());
-    let _ = providers.tracer.shutdown_with_timeout(remaining());
-    let _ = providers.logger.shutdown_with_timeout(remaining());
-    // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
-    let _ = providers.meters.shutdown();
+    if let Some(providers) = providers {
+        let _ = providers.tracer.shutdown_with_timeout(remaining());
+        let _ = providers.logger.shutdown_with_timeout(remaining());
+        // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
+        let _ = providers.meters.shutdown();
+    }
     // Dropped outside the lock: each guard can wait about a second for its writer.
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
@@ -80,7 +84,7 @@ mod tests {
     use tracing_subscriber::registry;
 
     use super::*;
-    use crate::Options;
+    use crate::{Options, Readable, init_logging};
     use crate::pipeline::{Telemetry, slow::SLOW_METRICS, start_with};
 
     fn start(dir: &Path) -> Telemetry {
@@ -117,6 +121,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         start(dir.path());
         assert_eq!(flush(Duration::from_secs(2)), FlushReport::Flushed);
+    }
+
+    #[test]
+    fn flush_before_start_drains_the_off_thread_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::off(dir.path().to_owned(), "app", vec![]);
+        let readable = Readable { off_thread: true, ..Readable::new("app.log") };
+        init_logging(&telemetry, readable).unwrap();
+        for n in 0..100 {
+            tracing::info!(target: "app::x", "line {n}");
+        }
+        assert_eq!(flush(Duration::from_secs(2)), FlushReport::NotStarted);
+        assert!(GUARDS.lock().unwrap().is_empty());
+        let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(text.lines().count(), 100, "{text}");
     }
 
     #[test]

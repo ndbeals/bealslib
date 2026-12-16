@@ -24,6 +24,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 use crate::daily::{Daily, KEEP_DAYS, prune};
 use crate::options::Options;
+use crate::panic::PANIC_TARGET;
 use crate::tee::Tee;
 
 /// The target for events that only feed metrics:
@@ -151,11 +152,14 @@ pub fn not_metrics(meta: &Metadata<'_>) -> bool {
     meta.target() != METRICS
 }
 
-/// What telemetry takes: the app's targets, except its private ones, at `info` and above.
+/// What telemetry takes: the app's targets, except its private ones, at `info` and above, and the
+/// panic hook's errors.
 fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
-    meta.target().starts_with(prefix)
-        && !private.contains(&meta.target())
-        && *meta.level() <= Level::INFO
+    let panic = meta.target() == PANIC_TARGET && *meta.level() == Level::ERROR;
+    panic
+        || (meta.target().starts_with(prefix)
+            && !private.contains(&meta.target())
+            && *meta.level() <= Level::INFO)
 }
 
 /// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and

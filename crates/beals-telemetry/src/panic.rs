@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use crate::flush::flush;
 
+/// The panic hook's target. Telemetry takes it at `error`, whatever the app's target prefix.
+pub(crate) const PANIC_TARGET: &str = "beals_telemetry::panic";
+
 /// How much of a panic the log shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanicMessages {
@@ -20,7 +23,7 @@ pub enum PanicMessages {
 pub fn install_panic_hook(messages: PanicMessages, flush_limit: Duration) {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
-        tracing::error!(thread = ?thread.name(), "panic: {}", describe(info, messages));
+        tracing::error!(target: PANIC_TARGET, thread = ?thread.name(), "panic: {}", describe(info, messages));
         flush(flush_limit);
     }));
 }
@@ -41,6 +44,8 @@ fn describe(info: &PanicHookInfo<'_>, messages: PanicMessages) -> String {
 mod tests {
     // The panic hook and the global subscriber are process-wide, so each test relies on nextest
     // running it in a process of its own.
+    use tracing_subscriber::layer::SubscriberExt as _;
+
     use super::*;
     use crate::{Readable, Telemetry, init_logging};
 
@@ -57,5 +62,23 @@ mod tests {
         let text = std::fs::read_to_string(file).unwrap();
         assert!(text.contains(&format!("panic.rs:{line}:")), "{text}");
         assert!(!text.contains("secret-123"), "{text}");
+    }
+
+    #[test]
+    fn a_panic_reaches_telemetry() {
+        let (telemetry, recorded) = crate::in_memory("appd");
+        install_panic_hook(PanicMessages::Full, Duration::from_secs(1));
+        let subscriber = tracing_subscriber::registry().with(telemetry.layer());
+        tracing::subscriber::with_default(subscriber, || {
+            let _ = std::panic::catch_unwind(|| panic!("boom-1"));
+            // Only the hook's errors: the rest of beals_telemetry stays out.
+            tracing::warn!(target: PANIC_TARGET, "warn-panic-target");
+            tracing::error!(target: "beals_telemetry", "error-own-crate");
+        });
+        let _ = std::panic::take_hook();
+        let logs = recorded.logs();
+        let bodies: Vec<_> = logs.iter().map(|l| format!("{:?}", l.record.body())).collect();
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        assert!(bodies[0].contains("panic: boom-1"), "{bodies:?}");
     }
 }
