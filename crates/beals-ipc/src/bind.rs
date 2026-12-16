@@ -269,12 +269,18 @@ mod tests {
             pipe_sddl("S-1-5-21-1"),
             "D:P(A;;GA;;;S-1-5-21-1)(A;;GA;;;SY)"
         );
-        let sddl = pipe_sddl(&beals_instance::user_sid().unwrap());
+        let sid = beals_instance::user_sid().unwrap();
+        let sddl = pipe_sddl(&sid);
         let dacl = security_descriptor(&sddl)
             .unwrap()
             .serialize(DACL_SECURITY_INFORMATION, |s| s.to_string_lossy())
             .unwrap();
-        assert_eq!(dacl, sddl);
+        // Windows prints the built-in Administrator's SID (RID 500, the CI runner's user) as "LA".
+        let user = match sid.ends_with("-500") {
+            true => "LA",
+            false => &sid,
+        };
+        assert_eq!(dacl, pipe_sddl(user));
     }
 
     /// Control for the test above: interprocess really applies the descriptor, so a pipe whose
