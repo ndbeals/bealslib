@@ -1,4 +1,8 @@
 //! Per-instance local IPC endpoints.
+#![cfg_attr(
+    all(feature = "rpc", feature = "schema", feature = "testing"),
+    doc = include_str!("../README.md")
+)]
 
 mod bind;
 mod connect;
