@@ -24,3 +24,4 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 2: `Secret`'s message no longer names PCPanel-rs's `secrets.toml`: the field's text names the place and the file (`` `obs.password` in secrets.toml ``), so the message is P/'s with the text dropped in.
 - Task 2: `MapOptions.order` sorts a map's keys whether or not `missing_is_default` is set; P/ sorted only maps whose missing entries are defaults.
 - Task 2: `tests/fixtures/device.toml` (copied from P/) has `C:\scripts\tv_on.ps1` where P/ has a personal drive, and `C:\Program Files\...`: generic Windows paths for the path guard, as in Task 1.
+- Task 2: a value whose `Secret` field isn't its default can't be patched or checked: it reads back as the default, so `patch` gives `Mismatch` and `check` gives the not-savable error. Apps split secrets out before saving, as P/ does.
