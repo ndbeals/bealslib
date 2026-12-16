@@ -6,7 +6,7 @@
 
 **Architecture:** Port lghub-rs's `lghub-config` (the generic copy) with its `file_struct!` macros (A), make its app-specific parts general, then layer on: PCPanel-rs's six options, labels and small value rules, lenient read and save, the value-level merge with the CLI's rules, the derive (B), and two opt-in features (`json-schema`, `files`). The shape is the single source of truth for reading, patching, merging and the schema.
 
-**Tech Stack:** Rust (toolchain from `rust-toolchain.toml`), toml_edit 0.25.21, strsim 0.11; derive: syn 3, quote 1, proc-macro2 1, darling 0.24 (picked after a second Sonnet comparison, [research/beals-config/derive-libraries.md](../../research/beals-config/derive-libraries.md): syn 3 is current, and darling and schemars_derive are on it); optional: schemars 1.2 (`json-schema`), beals-files (`files`); dev: proptest 1.12 (`default-features = false, features = ["std"]`), tempfile. Tests run with nextest.
+**Tech Stack:** Rust (toolchain from `rust-toolchain.toml`), toml_edit 0.25.21, strsim 0.11; derive: syn 3, quote 1, proc-macro2 1, darling 0.24 (picked after a second Sonnet comparison, [research/beals-config/derive-libraries.md](../../research/beals-config/derive-libraries.md): syn 3 is current, and darling and schemars_derive are on it); optional: schemars 1.2 (`json-schema`), beals-files (`files`), regress 0.12 (`regex`, an ECMA-262 engine: the same dialect as JSON Schema's `pattern`; [research/beals-config/regex.md](../../research/beals-config/regex.md)); dev: proptest 1.12 (`default-features = false, features = ["std"]`), tempfile. Tests run with nextest.
 
 **Spec:** `docs/superpowers/specs/2026-12-15-beals-config-design.md`
 
@@ -15,13 +15,13 @@
 ## Global Constraints
 
 - Builds and passes tests on Windows, Linux and macOS (the repo's CI). Pure Rust, no OS-specific code.
-- Always-on dependencies: toml_edit, strsim, beals-config-derive. Features `json-schema` (schemars) and `files` (beals-files) are **off by default**. Each builds alone: `cargo check -p beals-config --no-default-features [--features X] --all-targets`.
+- Always-on dependencies: toml_edit, strsim, beals-config-derive. Features `json-schema` (schemars), `files` (beals-files) and `regex` (regress) are **off by default**. Each builds alone: `cargo check -p beals-config --no-default-features [--features X] --all-targets`.
 - MIT, workspace lints (`[lints] workspace = true`), no `unsafe`. Shared dependency versions go in the root `[workspace.dependencies]`.
 - No app names or app types in either crate. No values from a file in any diagnostic message (they may be secrets).
 - Strict mode is the default everywhere; lenient is opt-in.
 - A patched text is always read back before it is returned. Comments, key order, blank lines, unknown keys, BOM and line endings (CRLF stays CRLF) survive.
 - Given the same old file and change, output text equals what lghub-rs and PCPanel-rs produce today (their `tests/patching.rs` expectations).
-- Plan calls not in the spec: string "patterns" are check functions with an optional pattern string used only for JSON Schema (no `regex` dependency); the lenient save returns the untouched paths in its result instead of calling a hook; `files` retries 3 times; the derive's attribute namespace is `#[file(..)]`; the derive parses attributes with darling (the spec named only syn, quote and proc-macro2).
+- Plan calls not in the spec: text can carry a check function, a regex pattern, or both; a pattern needs the `regex` feature, and without it the derive gives a compile error naming the feature (Cargo cannot let a macro turn a feature on); the lenient save returns the untouched paths in its result instead of calling a hook; `files` retries 3 times; the derive's attribute namespace is `#[file(..)]`; the derive parses attributes with darling (the spec named only syn, quote and proc-macro2).
 
 ## Review Focus
 
@@ -35,7 +35,7 @@
 
 ```
 crates/beals-config/
-  Cargo.toml                 features: json-schema = ["dep:schemars", "beals-config-derive/json-schema"], files = ["dep:beals-files"]
+  Cargo.toml                 features: json-schema = ["dep:schemars", "beals-config-derive/json-schema"], files = ["dep:beals-files"], regex = ["dep:regress", "beals-config-derive/regex"]
   README.md
   src/lib.rs                 modules, re-exports, pub use beals_config_derive::FileType
   src/value.rs  node.rs  diagnostic.rs  check.rs           (L/, copied)
@@ -67,7 +67,7 @@ crates/beals-config-derive/
 **Interfaces (produces; names as in L/ unless listed):**
 - `pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError>` (was `pub(crate)`).
 - `Shape::Map { keys: KeyRule, value: Box<Shape>, options: MapOptions }`; `pub struct KeyRule { pub value_for: fn(key: &str, value: &Shape) -> Option<Shape>, pub rule: &'static str }` with `KeyRule::ANY` (any non-empty key, `value` unchanged) and `KeyRule::ID` (L/'s `is_valid_id` and `ID_RULE`). Replaces `KeyKind`.
-- `Shape::Str(StrRule)`; `pub struct StrRule { pub min_len: usize, pub check: Option<StrCheck> }`; `pub struct StrCheck { pub valid: fn(&str) -> bool, pub rule: &'static str, pub pattern: Option<&'static str> }`, with `StrCheck::ID` and `StrCheck::HEX_COLOR` (`#RRGGBB`, pattern `^#[0-9a-fA-F]{6}$`). Replaces `StrKind`.
+- `Shape::Str(StrRule)`; `pub struct StrRule { pub min_len: usize, pub check: Option<StrCheck>, pub pattern: Option<Pattern> }`; `pub struct StrCheck { pub valid: fn(&str) -> bool, pub rule: &'static str }`, with `StrCheck::ID` and `StrCheck::HEX_COLOR` (`#RRGGBB`). Replaces `StrKind`. `Pattern` is added in Task 4.
 - `pub struct MapOptions { pub missing_is_default: bool, pub order: Option<fn(&str) -> Option<u64>>, pub exactly_one: bool }` (`Default`: all off). Task 2 gives them behaviour; Task 1 only adds the fields.
 - `ReadCx::new() -> ReadCx` (no app context). `pub trait ConfigFile: FileType + Clone + PartialEq` with `const VERSION: Option<i64> = None` (when `Some`, the `version` rules of L/files/mod.rs apply), `read`, `patch`, `check`, `values_to_patch`, `as_loaded`, and P/'s `clean_diagnostics(diagnostics: Vec<Diagnostic>, broken_toml: bool) -> Vec<Diagnostic>`.
 - `pub fn rebase<T: FileType>(base: &T, draft: &T, current: &T) -> Option<T>` (L/ behaviour; `PlainFile` goes).
@@ -119,11 +119,12 @@ Behaviour, from P/ (the source lines are the spec): missing-is-default (P/patch/
 **Interfaces:**
 - `Shape::Choice { choices: Vec<(&'static str, String)>, ignore_case: bool }`; reading returns the canonical spelling.
 - `StrRule.min_len` counts characters after trimming (AT/config/options.rs:433-434).
+- Feature `regex`: `pub struct Pattern { pub source: &'static str, pub rule: &'static str }`, compiled once (lazily) with regress and the `u` flag; JSON Schema's `pattern` is `source` verbatim. A value must pass `check` and `pattern` when both are set. `#[doc(hidden)] pub mod __private { pub use regress; }` for the derive.
 - `pub enum Sides { All(f64), Each(Vec<(String, f64)>) }` with `pub struct SidesIn { pub keys: &'static [&'static str], pub range: RangeInclusive<f64> }` as its `Values` (alt-tab's `Spacing` uses `["left","right","top","bottom"]`, `Gap` uses `["x","y"]`).
 - Patch output: CRLF input gives CRLF output (detect on input, convert after rendering); a `Float` with no fraction where the shape is `Float` is written as an integer (`48`).
 
-- [ ] **Step 1: Write the tests:** `"ESC"` reads as `"Esc"` with `ignore_case`, and is an error without it; `"  "` fails `min_len = 1`; `HEX_COLOR` accepts `#ff8800`, rejects `#ff88`; `Sides` reads `8` and `{ left = 2, top = 4 }` and rejects `{ middle = 1 }` and `{ left = 999 }` outside the range; `crlf_stays_crlf` (a CRLF file with a multi-line string, one value patched: no `\n` without a preceding `\r` in the output); `bom_stays`; `whole_float_written_as_integer` (`48.0` → `size = 48`, read back as `48.0`).
-- [ ] **Step 2: Run** `cargo nextest run -p beals-config`. Expected: the new tests fail.
+- [ ] **Step 1: Write the tests:** `"ESC"` reads as `"Esc"` with `ignore_case`, and is an error without it; `"  "` fails `min_len = 1`; `HEX_COLOR` accepts `#ff8800`, rejects `#ff88`; (with `regex`) pattern `^#[0-9a-fA-F]{6}$` accepts `#FF8800`, rejects `#ff88` with its `rule` as the message, and a field with both a check and a pattern fails when either fails; `Sides` reads `8` and `{ left = 2, top = 4 }` and rejects `{ middle = 1 }` and `{ left = 999 }` outside the range; `crlf_stays_crlf` (a CRLF file with a multi-line string, one value patched: no `\n` without a preceding `\r` in the output); `bom_stays`; `whole_float_written_as_integer` (`48.0` → `size = 48`, read back as `48.0`).
+- [ ] **Step 2: Run** `cargo nextest run -p beals-config --features regex`. Expected: the new tests fail.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** the Step 2 command. Expected: all pass.
 - [ ] **Step 5: Commit** `feat(beals-config): case-insensitive choices, text rules, Sides, CRLF and whole floats`.
@@ -183,10 +184,10 @@ Behaviour, from P/ (the source lines are the spec): missing-is-default (P/patch/
 **Interfaces:**
 - Produces: `#[derive(FileType)]`, generating `FileType` (and `FileFields` for structs) directly, not via `file_struct!`. Generated code names items through `::beals_config::`.
 - Struct attributes: `#[file(default = expr, id_key = "..", kind_key = "..", unknown = "error", short_form = "..", rename_all = "..", ignored("key" = "why", ..), title/group/icon/custom/wants = "..")]`.
-- Field attributes: `#[file(rename = "..", required, flatten, sized, secret = "..", with = expr (a custom FieldKind), range = a..=b, values = expr, min_len = n, check = path, ignore_case, default = expr, fixed, missing_is_default, order = path, exactly_one, own_section, inline, title/group/icon/custom/wants = "..")]`. `Option<T>` is optional. Docs come from `///`; a first line `# Title` sets `labels.title`. Defaults come from `Default` unless `default =` is given.
+- Field attributes: `#[file(rename = "..", required, flatten, sized, secret = "..", with = expr (a custom FieldKind), range = a..=b, values = expr, min_len = n, check = path, pattern = "..", rule = "..", ignore_case, default = expr, fixed, missing_is_default, order = path, exactly_one, own_section, inline, title/group/icon/custom/wants = "..")]`. `Option<T>` is optional. Docs come from `///`; a first line `# Title` sets `labels.title`. Defaults come from `Default` unless `default =` is given.
 - Enums: unit enums become `Choice` (variant names via `rename_all`, default `snake_case`, `#[file(rename = "..")]`, `ignore_case` on the enum); data enums with `#[file(tag = "..")]` become `Tagged`.
-- Errors: an unknown attribute, `range` on a non-number, or `optional` on a non-`Option` is a `syn::Error` spanned on that attribute.
-- Feature `json-schema` (turned on by beals-config's): also emits `impl JsonSchema` via Task 9's `schema_for`.
+- Errors: an unknown attribute, `range` on a non-number, or `optional` on a non-`Option` is a `syn::Error` spanned on that attribute. `pattern` is parsed with regress at expansion (an invalid pattern is an error on the literal); without the derive's `regex` feature, `pattern` is the error "`pattern` needs beals-config's `regex` feature: features = [\"regex\"]" (garde does the same).
+- Feature `json-schema` (turned on by beals-config's): also emits `impl JsonSchema` via Task 9's `schema_for`. Feature `regex` (turned on by beals-config's): allows `pattern`; the derive crate depends on regress for the expansion-time check.
 
 - [ ] **Step 1: Write the tests** in `tests/derive.rs` (with `json-schema` on): re-declare the test types of `tests/common`, `tests/pcpanel.rs` and `tests/alt_tab.rs` with the derive in a module each; for each pair, `format!("{:?}", A::shape()) == format!("{:?}", B::shape())` and both read every fixture to equal values and problems. Add a struct using every field attribute.
 - [ ] **Step 2: Run** `cargo nextest run -p beals-config --features json-schema --test derive`. Expected: compile errors.
@@ -199,7 +200,7 @@ Behaviour, from P/ (the source lines are the spec): missing-is-default (P/patch/
 **Files:** Create `src/schema.rs`, `tests/fixtures/schema.json`.
 
 **Interfaces:**
-- `pub fn schema_for<T: FileType>() -> schemars::Schema` (draft 2020-12; `Named` shapes become `$defs` references; ranges, choices with descriptions, `required`, defaults, labels as `x-title`, `x-group`, `x-icon`, `x-custom`, `x-wants`; `StrCheck.pattern` as `pattern`; other checks only in `description`).
+- `pub fn schema_for<T: FileType>() -> schemars::Schema` (draft 2020-12; `Named` shapes become `$defs` references; ranges, choices with descriptions, `required`, defaults, labels as `x-title`, `x-group`, `x-icon`, `x-custom`, `x-wants`; `Pattern.source` as `pattern`; other checks only in `description`).
 - `#[macro_export] macro_rules! impl_json_schema { ($ty:ty) => { .. } }` for hand-written `FileType` types. `pub use schemars` re-export (under `#[doc(hidden)] pub mod __private`).
 
 - [ ] **Step 1: Write the test** `schema_is_current`: `schema_for::<AltTabSettings>()` (the Task 6 test type) serialised with `serde_json::to_string_pretty` equals `tests/fixtures/schema.json`; with `BEALS_CONFIG_UPDATE_SCHEMA=1` it rewrites the file (CRLF-normalised, as L/ipc/schema.rs:418-435 does). And a derived type embedded in a `#[derive(JsonSchema)]` struct compiles and references it.
@@ -225,7 +226,7 @@ Behaviour, from P/ (the source lines are the spec): missing-is-default (P/patch/
 **Files:** Create `crates/beals-config/README.md` (doc-tested); modify `mise.toml` `[tasks.features]`, `CLAUDE.md` (the `features` row), `docs/superpowers/plans/2026-12-15-beals-config-followups.md`.
 
 - [ ] **Step 1: README** with doc-tested examples: declaring a settings type with the derive, strict and lenient reading, patching, `schema_for`, `files::save`.
-- [ ] **Step 2: Extend `features`** with `cargo check -p beals-config --no-default-features --all-targets`, then `--features json-schema` and `--features files`, and `cargo check -p beals-config-derive --all-targets`. Update the CLAUDE.md row to "each beals-files and beals-config feature builds alone".
+- [ ] **Step 2: Extend `features`** with `cargo check -p beals-config --no-default-features --all-targets`, then `--features json-schema`, `--features files` and `--features regex`, and `cargo check -p beals-config-derive --all-targets`. Update the CLAUDE.md row to "each beals-files and beals-config feature builds alone".
 - [ ] **Step 3: Run** `mise run lint` then `mise run test`. Expected: clean and green.
 - [ ] **Step 4: Follow-ups file:** add "Delete A once the apps use B", "Switch the beals CLI's `merge_toml` to `Shape::Any`", and anything deferred during the build.
 - [ ] **Step 5: Commit** `docs(beals-config): README, feature checks, follow-ups`. Push a branch for CI only if the user asks; the user cuts the tag.
