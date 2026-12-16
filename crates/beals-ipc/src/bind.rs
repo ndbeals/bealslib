@@ -276,10 +276,7 @@ mod tests {
             .serialize(DACL_SECURITY_INFORMATION, |s| s.to_string_lossy())
             .unwrap();
         // Windows prints the built-in Administrator's SID (RID 500, the CI runner's user) as "LA".
-        let user = match sid.ends_with("-500") {
-            true => "LA",
-            false => &sid,
-        };
+        let user = if sid.ends_with("-500") { "LA" } else { &sid };
         assert_eq!(dacl, pipe_sddl(user));
     }
 
