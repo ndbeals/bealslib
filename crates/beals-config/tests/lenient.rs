@@ -2,7 +2,8 @@
 //! raw, and a hook can still fail the read for chosen settings.
 
 use beals_config::{
-    ConfigFile, Diagnostic, Entry, Mode, OnProblem, Raw, Seg, Severity, Value, file_struct,
+    ConfigFile, Diagnostic, Entry, Mode, OnProblem, PatchError, Raw, Seg, Severity, Value,
+    file_struct,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,6 +82,40 @@ file_struct!(Shortcut, default = Shortcut::default(), unknown = error, {
     keys: required,
     label: optional,
 });
+
+/// A file with a table whose bad optional key makes the whole table fall back.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+struct Window {
+    /// Whether to wrap around.
+    wrap: bool,
+    /// The window.
+    gui: Gui,
+}
+
+file_struct!(Window, default = Window::default(), { wrap, gui });
+
+impl ConfigFile for Window {}
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+struct Gui {
+    /// A note.
+    note: Option<i32>,
+    /// The size.
+    size: u8,
+}
+
+impl Default for Gui {
+    fn default() -> Self {
+        Gui {
+            note: None,
+            size: 3,
+        }
+    }
+}
+
+file_struct!(Gui, default = Gui::default(), { note: optional, size in 0..=10 });
 
 fn lenient(text: &str) -> Settings {
     match Settings::read_with(text, &Mode::Lenient { on_problem: None }) {
@@ -209,4 +244,31 @@ fn lenient_broken_toml_is_an_error() {
     let mode = Mode::Lenient { on_problem: None };
     assert!(Settings::read_with("a = = 1\n", &mode).is_err());
     assert!(Settings::read("a = = 1\n").is_err());
+}
+
+#[test]
+fn lenient_save_never_edits_a_table_that_fell_back() {
+    let text = "[gui]\nnote = \"x\" # mine\nsize = 3\n";
+    let mode = Mode::Lenient { on_problem: None };
+    let read = Window::read_with(text, &mode).unwrap().value;
+    assert_eq!(read.gui, Gui::default());
+
+    // Changing it would delete or rewrite text that didn't read.
+    let mut edited = read.clone();
+    edited.gui.size = 5;
+    assert_eq!(edited.patch_with(text, &mode), Err(PatchError::Mismatch));
+
+    // Anything else is saved around it, and it's reported.
+    let mut other = read;
+    other.wrap = true;
+    let saved = other.patch_with(text, &mode).unwrap();
+    assert!(
+        saved
+            .text
+            .contains("[gui]\nnote = \"x\" # mine\nsize = 3\n"),
+        "{saved:?}"
+    );
+    assert!(saved.text.contains("wrap = true"), "{saved:?}");
+    let untouched: Vec<String> = saved.untouched.iter().map(ToString::to_string).collect();
+    assert_eq!(untouched, ["gui"]);
 }

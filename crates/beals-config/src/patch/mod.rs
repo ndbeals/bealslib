@@ -193,6 +193,16 @@ impl Patcher {
         result
     }
 
+    /// Whether `key` of the table being patched is at or inside a part of the file that didn't
+    /// read. Its text is left as it is: reading the result back says whether that's enough.
+    fn is_opaque(&self, key: &str) -> bool {
+        let mut path = self.path.clone();
+        path.0.push(Seg::Key(key.to_owned()));
+        self.opaque
+            .iter()
+            .any(|opaque| path.0.starts_with(&opaque.0))
+    }
+
     fn within_key<T>(
         &mut self,
         key: &str,
@@ -231,6 +241,7 @@ impl Patcher {
         for field in fields {
             let in_file = in_file.contains(&field.name);
             let change = match (get(old, field.name), get(new, field.name)) {
+                _ if self.is_opaque(field.name) => Change::Keep,
                 (Some(old), Some(new)) if old == new => Change::Keep,
                 (_, None) if in_file => Change::Remove,
                 (_, None) => Change::Keep,
@@ -287,6 +298,7 @@ impl Patcher {
             let old = get(old, key).or(default.as_ref().filter(|_| in_file));
             let new = get(new, key).or(default.as_ref().filter(|_| missing_is_default));
             let change = match (old, new) {
+                _ if self.is_opaque(key) => Change::Keep,
                 (Some(old), Some(new)) if old == new => Change::Keep,
                 // An entry of a map whose missing entries aren't defaults is there even when it's
                 // all defaults (an empty mouse).

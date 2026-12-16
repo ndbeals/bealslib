@@ -99,10 +99,12 @@ impl ReadCx {
         value.filter(|_| !failed)
     }
 
-    /// In lenient mode, if `read` reports an error, its errors become warnings ending in the text
-    /// `fallback` gives, and the value is the one it gives. In strict mode, this is just `read`.
+    /// In lenient mode, if `read` (of the field `key`) reports an error, its errors become
+    /// warnings ending in the text `fallback` gives, and the value is the one it gives. In strict
+    /// mode, this is just `read`.
     pub(crate) fn falling_back<T>(
         &mut self,
+        key: &str,
         read: impl FnOnce(&mut ReadCx) -> Option<T>,
         fallback: impl FnOnce() -> (T, String),
     ) -> Option<T> {
@@ -110,6 +112,7 @@ impl ReadCx {
             return read(self);
         }
         let start = self.findings.len();
+        let fallbacks = self.fallbacks.len();
         let value = read(self);
         let is_error = |finding: &&mut Finding| finding.severity == Severity::Error;
         let mut errors = self.findings[start..]
@@ -123,10 +126,12 @@ impl ReadCx {
         for finding in errors {
             finding.severity = Severity::Warning;
             finding.message.push_str(&suffix);
-            if !self.fallbacks.contains(&finding.path) {
-                self.fallbacks.push(finding.path.clone());
-            }
         }
+        // The whole field is left as it is, so what's inside it needn't be listed too.
+        self.fallbacks.truncate(fallbacks);
+        let mut path = self.path.clone();
+        path.0.push(Seg::Key(key.to_owned()));
+        self.fallbacks.push(path);
         Some(fallback)
     }
 
@@ -518,6 +523,7 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
         cx: &mut ReadCx,
     ) -> Option<T> {
         let value = cx.falling_back(
+            key,
             |cx| table.optional(key, cx, |node, cx| self.0.read(node, cx)),
             || {
                 let text = one_line_text(&default.to_value(), &self.0.shape());
@@ -650,7 +656,7 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
                 self.0.read(&Node { span: 0..0, kind }, cx)
             }
         };
-        cx.falling_back(read, || (default, ", so using {}".to_owned()))
+        cx.falling_back(key, read, || (default, ", so using {}".to_owned()))
     }
 }
 
