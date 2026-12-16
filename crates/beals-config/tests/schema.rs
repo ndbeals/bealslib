@@ -30,8 +30,11 @@ fn schema_is_current() {
         let committed = std::fs::read_to_string(path)
             .unwrap_or_default()
             .replace("\r\n", "\n");
-        assert_eq!(
-            committed, fresh,
+        // Compared as JSON, not as text: another crate in the workspace can turn on serde_json's
+        // preserve_order, which changes the key order of the output but not what it says.
+        let parse = |text: &str| serde_json::from_str::<serde_json::Value>(text).ok();
+        assert!(
+            parse(&committed).is_some() && parse(&committed) == parse(&fresh),
             "schema.json is stale: BEALS_CONFIG_UPDATE_SCHEMA=1"
         );
     }
