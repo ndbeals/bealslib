@@ -48,3 +48,30 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 - Switching PCPanel-rs and lghub-rs onto these crates.
 - IPC (candidate #6) and autostart registration (candidate #10).
 - Cutting the version tag.
+
+### Shortcuts, deviations and what was not checked
+
+Code shortcuts (also marked `shortcut:` in the source): `beals-daemon/src/platform/unix.rs` (Linux start time from whole-second `btime`), `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
+
+Not tested or never run:
+- **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): the three-line match has no test, because setting environment variables in a test is unsafe in edition 2024. Test it through a pure helper.
+- **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
+- **macOS was never compiled locally**, only in CI. CI has no `-D warnings`, so a macOS-only warning would not fail it.
+- **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
+- **The READMEs** (`beals-daemon`, `beals-instance`) were checked by reading them against `src/lib.rs`. Their `Daemon`, hook and `stop_plan!` snippets use placeholder names and are not compiled.
+- **`copy_owner` runs after `copy_mode`** in `beals-files`, and a root chown can clear setuid and setgid bits. Irrelevant for config files; re-check if it is ever used for executables.
+
+Deviations from the plan (all ruled on during the build):
+- Windows crate is `windows` 0.101 (the root pin), not the plan's 0.62.
+- No `thiserror`: error types have hand-written `Display` and `Error`.
+- `rust-toolchain.toml` gained `rust-src` (see above). The CI rustup cache key hashes that file.
+- Duplicate stage names in `stop_plan!` fail with rustc's E0428 (a name defined twice), not the plan's "two stages named" message. A unit test covers the exact message.
+- The beals-instance Windows lock-file test is weaker than the plan wording (see above).
+- Task 10 (`beals-files` owner rule) ran before Task 5, because Task 6's test daemon needs `RealFs::with_owner`.
+- Linux checks ran in WSL from a Windows-mounted path, with plain `cargo test` (nextest in WSL needed `mise trust`, which was not run).
+
+Process shortcuts taken (lighter review, as asked):
+- Several tasks wrote tests and code together, so there was no separate red run (Tasks 1, 3 and 5, and the beals-instance FIFO test).
+- Only the checks you listed were reviewed per task. Style and nits were skipped.
+- Four small fixes skipped a scoped re-review: the Task 2 symlink tests, the Task 8 `Clone` bound, and the two CI-only fixes (Windows lock test, loud live test).
+- Task 11 had no per-task review; the whole-branch review covered it.
