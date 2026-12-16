@@ -30,7 +30,8 @@ pub trait Fs: Send + 'static {
     /// Names that aren't valid Unicode are left out.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
 
-    /// Creates `dir` and any missing parents. Does nothing if `dir` exists, whatever its
+    /// Creates `dir` and any missing parents (they go to the owner too, see
+    /// [`RealFs::with_owner`]). Does nothing if `dir` exists, whatever its
     /// permissions. A `private` folder is created with permissions that admit only the current
     /// user and SYSTEM, and what's created inside inherits them; parents are made normally.
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()>;
@@ -91,6 +92,9 @@ impl RealFs {
 
     /// Running as root for a user: new files and folders get this `(uid, gid)`, and a replaced
     /// file keeps its old owner. Does nothing unless the process is root, and on Windows.
+    ///
+    /// The owner is the user's: when root acts for one, `XDG_*` variables are ignored (see
+    /// `ActFor` in beals-instance), so a user with custom XDG folders won't find these files.
     pub const fn with_owner(self, owner: Option<(u32, u32)>) -> RealFs {
         RealFs { owner, ..self }
     }
@@ -122,8 +126,26 @@ impl Fs for RealFs {
     }
 
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
-        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+        // Parents that don't exist yet, nearest first; they are made top-down so each can be
+        // handed to the owner (create_dir_all would leave them to root).
+        let missing: Vec<&Path> = dir
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+            .take_while(|p| !p.exists())
+            .collect();
+        for parent in missing.into_iter().rev() {
+            match fs::create_dir(parent) {
+                Ok(()) =>
+                {
+                    #[cfg(unix)]
+                    if let Some(owner) = self.owner {
+                        platform::set_owner(parent, owner)?;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && parent.is_dir() => {}
+                Err(e) => return Err(e),
+            }
         }
         let made = if private {
             platform::create_private_dir(dir)
@@ -655,6 +677,23 @@ mod tests {
         assert_eq!(mode_of(&private), 0o600);
         FS.replace(&private, Some(b"a"), Some(b"b"), false).unwrap();
         assert_eq!(mode_of(&private), 0o600);
+    }
+
+    /// Missing parents are made top-down, whoever owns them. As root they go to the owner (the
+    /// beals-daemon live test checks that); here the owner calls must do nothing.
+    #[test]
+    fn create_dir_makes_every_missing_parent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a").join("b").join("c");
+        FS.with_owner(Some((0, 0)))
+            .create_dir(&deep, false)
+            .unwrap();
+        assert!(deep.is_dir());
+        // Again, and with a longer path through the existing part.
+        FS.create_dir(&deep, false).unwrap();
+        let deeper = deep.join("d").join("e");
+        FS.create_dir(&deeper, true).unwrap();
+        assert!(deeper.is_dir());
     }
 
     #[cfg(unix)]

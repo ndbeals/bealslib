@@ -51,7 +51,7 @@ pub(crate) fn copy_owner(from: &Path, to: &Path) -> io::Result<()> {
         return Ok(());
     }
     match fs::metadata(from) {
-        Ok(meta) => std::os::unix::fs::chown(to, Some(meta.uid()), Some(meta.gid())),
+        Ok(meta) => std::os::unix::fs::lchown(to, Some(meta.uid()), Some(meta.gid())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -62,7 +62,8 @@ pub(crate) fn set_owner(path: &Path, (uid, gid): (u32, u32)) -> io::Result<()> {
     if !is_root() {
         return Ok(());
     }
-    std::os::unix::fs::chown(path, Some(uid), Some(gid))
+    // lchown: never follow a link someone planted where root is about to hand a file over.
+    std::os::unix::fs::lchown(path, Some(uid), Some(gid))
 }
 
 /// Flushes the folder's entry for a file that was just renamed into it, so the rename survives a
