@@ -388,6 +388,20 @@ async fn live_root_daemon_acts_for_the_user() {
         probe(&paths, STEM).unwrap(),
         LockState::Held { .. }
     ));
+    // The PID file exists only while the daemon runs, so check both files now. The daemon
+    // writes the PID first and hands the files over right after: wait for that.
+    let uid = rustix::process::getuid().as_raw();
+    let running = [lock_file(&paths, STEM), pid_file(&paths, STEM)];
+    while !running
+        .iter()
+        .all(|p| std::fs::metadata(p).is_ok_and(|m| m.uid() == uid))
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the lock and PID files never became ours"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(t.daemon.protocol(&client).await.unwrap(), "0.1.0");
     let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
         .await
@@ -395,14 +409,10 @@ async fn live_root_daemon_acts_for_the_user() {
     assert_eq!(outcome, StopOutcome::Stopped);
     child.wait().unwrap();
 
-    let uid = rustix::process::getuid().as_raw();
     let saved = home.config_base().join("saved.toml");
-    for path in [
-        &paths.instance_dir,
-        &lock_file(&paths, STEM),
-        &pid_file(&paths, STEM),
-        &saved,
-    ] {
+    // The daemon may have made the config folder's parent too.
+    let config_parent = home.config_base().parent().unwrap().to_owned();
+    for path in [&paths.instance_dir, &config_parent, &saved] {
         let owner = std::fs::metadata(path).unwrap().uid();
         assert_eq!(owner, uid, "{} is owned by uid {owner}", path.display());
     }

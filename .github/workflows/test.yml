@@ -57,7 +57,8 @@ jobs:
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
       - run: mise run test
-      # Needs passwordless sudo: the Linux runners have it; the test skips itself where it's missing.
+      # Needs passwordless sudo: the Linux and macOS runners have it; the test skips itself where it's
+      # missing.
       - if: runner.os != 'Windows'
         env:
           BEALS_SUDO_TESTS: "1"
