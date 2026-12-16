@@ -37,7 +37,12 @@ let running = probe(&paths, "lghubd")?;             // is anyone holding it? (ne
 Only root acts for someone else; for any other process the setting is ignored. When acting for
 another user, root's `XDG_*` variables and `<PREFIX>_CONFIG_DIR` are ignored, and the folders
 and lock files the library creates are handed to that user (`Home::owner` gives the uid and gid
-to pass to `RealFs::with_owner`).
+to pass to `RealFs::with_owner`). Root then follows none of that user's symlinks, on the way to
+the instance folder or as the folder, lock or PID file, and refuses (`PermissionDenied`) instead.
+Only root's own symlinks in root's own folders, such as `/home -> /usr/home`, are followed. The
+cost: a user whose data folder is a symlink they made (a dotfile manager, say) is refused.
+`Paths::hand_over` then also refuses a relative path, a symlink, and anything but a folder or a
+regular file with one name (a socket, a FIFO, a file with a hard link).
 
 Prefer not to run as root at all: a udev rule that gives the logged-in user access to the device
 (for example `TAG+="uaccess"`) lets the daemon run unprivileged, so `ActFor::Me` is enough.
