@@ -29,7 +29,8 @@ use trivia::{
 ///
 /// The result ends with a newline. Line endings follow `text`: all LF or all CRLF stays so. In a
 /// file with both, each line the patch didn't touch keeps its own, and each new or changed line gets
-/// the one more of the file's lines have (CRLF on a tie).
+/// the one more of the file's lines have (CRLF on a tie). If over 2,000 lines were added or removed
+/// (a changed line counts as both), every line between the first and last change gets that one too.
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
     patch_from(text, old, new, shape, None)
 }
@@ -130,8 +131,8 @@ pub(crate) fn restore_endings(original: &str, patched: String) -> String {
     out
 }
 
-/// For each of `m` new lines, the one of `n` old lines it is, by a longest common subsequence
-/// of lines where `same(old, new)`.
+/// For each of `m` new lines, the one of `n` old lines it is, by a shortest diff of lines where
+/// `same(old, new)` (Myers' O(ND) algorithm, fast when few lines differ).
 fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
     let mut at = vec![None; m];
     let prefix = (0..n.min(m)).take_while(|&i| same(i, i)).count();
@@ -144,33 +145,66 @@ fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Ve
     for k in 0..suffix {
         at[m - 1 - k] = Some(n - 1 - k);
     }
-    let (a, b) = (n - prefix - suffix, m - prefix - suffix);
-    // shortcut: a huge changed middle gets no matches (every line there takes the common ending);
-    // use a linear-space diff if files that big with both endings matter.
-    if a.saturating_mul(b) > 1 << 22 {
-        return at;
-    }
-    // `longest[i * (b + 1) + j]`: the longest common subsequence of old `i..` and new `j..`.
-    let mut longest = vec![0u32; (a + 1) * (b + 1)];
-    for i in (0..a).rev() {
-        for j in (0..b).rev() {
-            longest[i * (b + 1) + j] = if same(prefix + i, prefix + j) {
-                longest[(i + 1) * (b + 1) + j + 1] + 1
-            } else {
-                longest[(i + 1) * (b + 1) + j].max(longest[i * (b + 1) + j + 1])
+    let (a, b) = (
+        (n - prefix - suffix) as isize,
+        (m - prefix - suffix) as isize,
+    );
+    // shortcut: past MAX_EDITS inserted plus deleted lines between the identical start and end,
+    // nothing there matches (every line there takes the common ending), since the trace below
+    // takes O(edits²) memory (about 32 MB at the cap); use a linear-space diff if that matters.
+    const MAX_EDITS: usize = 2_000;
+    let same = |x: isize, y: isize| same(prefix + x as usize, prefix + y as usize);
+    // Where a path with one more edit than those in `prev` starts on diagonal `k` (old line minus
+    // new line), at its `slot` (`(k + edits) / 2`): its old line and the slot it came from.
+    let start = |prev: &[Option<isize>], slot: usize, k: isize| {
+        // One more new line, from diagonal k + 1, or one more old line, from k - 1.
+        let down = prev.get(slot).copied().flatten();
+        let down = down.filter(|&x| x - k - 1 < b).map(|x| (x, slot));
+        let right = slot.checked_sub(1).and_then(|from| prev[from]);
+        let right = right.filter(|&x| x < a).map(|x| (x + 1, slot - 1));
+        match (down, right) {
+            (Some(down), Some(right)) if right.0 > down.0 => Some(right),
+            (down, right) => down.or(right),
+        }
+    };
+    // `trace[edits][slot]`: the furthest old line a path with that many edits reaches.
+    let mut trace: Vec<Vec<Option<isize>>> = Vec::new();
+    let mut end = None;
+    'search: for edits in 0..=MAX_EDITS.min((a + b) as usize) {
+        let mut furthest = vec![None; edits + 1];
+        for slot in 0..=edits {
+            let k = (2 * slot) as isize - edits as isize;
+            let x = match trace.last() {
+                None => Some(0),
+                Some(prev) => start(prev, slot, k).map(|(x, _)| x),
             };
+            let Some(mut x) = x else { continue };
+            while x < a && x - k < b && same(x, x - k) {
+                x += 1;
+            }
+            furthest[slot] = Some(x);
+            if x == a && x - k == b {
+                trace.push(furthest);
+                end = Some(slot);
+                break 'search;
+            }
         }
+        trace.push(furthest);
     }
-    let (mut i, mut j) = (0, 0);
-    while i < a && j < b {
-        if same(prefix + i, prefix + j) {
-            at[prefix + j] = Some(prefix + i);
-            (i, j) = (i + 1, j + 1);
-        } else if longest[(i + 1) * (b + 1) + j] >= longest[i * (b + 1) + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
+    let Some(mut slot) = end else {
+        return at;
+    };
+    // Back from the end: the lines each path went along together are the same.
+    for edits in (0..trace.len()).rev() {
+        let k = (2 * slot) as isize - edits as isize;
+        let (from, came_from) = match edits {
+            0 => (0, 0),
+            _ => start(&trace[edits - 1], slot, k).expect("reached"),
+        };
+        for x in from..trace[edits][slot].expect("reached") {
+            at[prefix + (x - k) as usize] = Some(prefix + x as usize);
         }
+        slot = came_from;
     }
     at
 }
@@ -1069,4 +1103,69 @@ fn new_spot<T: trivia::Decorated>(
         spot.indent.clone()
     };
     Spot::after_head(&format!("{indent}{head}"), 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{matching_lines, restore_endings};
+
+    #[test]
+    fn matched_lines_are_a_longest_common_subsequence() {
+        // Every pair of up to 5 lines, each one of two kinds.
+        let all: Vec<Vec<u32>> = (0..=5)
+            .flat_map(|len| {
+                (0..1u32 << len).map(move |bits| (0..len).map(|i| bits >> i & 1).collect())
+            })
+            .collect();
+        for old in &all {
+            for new in &all {
+                let at = matching_lines(old.len(), new.len(), |i, j| old[i] == new[j]);
+                let pairs: Vec<(usize, usize)> = at
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, i)| Some(((*i)?, j)))
+                    .collect();
+                assert!(pairs.iter().all(|&(i, j)| old[i] == new[j]));
+                assert!(pairs.windows(2).all(|pair| pair[0].0 < pair[1].0));
+                let mut longest = vec![vec![0; new.len() + 1]; old.len() + 1];
+                for i in 0..old.len() {
+                    for j in 0..new.len() {
+                        longest[i + 1][j + 1] = if old[i] == new[j] {
+                            longest[i][j] + 1
+                        } else {
+                            longest[i][j + 1].max(longest[i + 1][j])
+                        };
+                    }
+                }
+                assert_eq!(
+                    pairs.len(),
+                    longest[old.len()][new.len()],
+                    "{old:?} {new:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_mixed_file_changed_at_both_ends_keeps_each_untouched_line_ending() {
+        // Every third line is CRLF, so a changed or new line takes LF.
+        let ending = |i: usize| if i.is_multiple_of(3) { "\r\n" } else { "\n" };
+        let lines = |end: &dyn Fn(usize) -> &'static str| -> String {
+            (1..5_000)
+                .map(|i| format!("key{i} = {i}{}", end(i)))
+                .collect()
+        };
+        let original = format!("key0 = 0\r\n{}", lines(&ending));
+        // The first line changed and one line was added at the end.
+        let patched = format!("key0 = 1\n{}added = 1\n", lines(&|_| "\n"));
+        let expected = format!("key0 = 1\n{}added = 1\n", lines(&ending));
+
+        let restored = restore_endings(&original, patched);
+        let wrong = restored
+            .split_inclusive('\n')
+            .zip(expected.split_inclusive('\n'))
+            .position(|(line, expected)| line != expected);
+        assert_eq!(wrong, None);
+        assert_eq!(restored.len(), expected.len());
+    }
 }
