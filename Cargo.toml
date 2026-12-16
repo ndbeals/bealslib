@@ -25,8 +25,11 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-appender = "0.2"
 tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+uuid = { version = "1", features = ["v4"] }
 trybuild = "1"
 windows = "0.101"
+windows-registry = "0.101"
 
 [workspace.package]
 version = "0.1.0"

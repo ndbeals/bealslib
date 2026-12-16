@@ -1,0 +1,36 @@
+[package]
+name = "beals-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Traces, metrics and logs as OTLP JSON files: what the owner's apps share"
+
+[features]
+# Sends the day's files to a collector.
+delivery = ["dep:ureq", "dep:uuid"]
+# `in_memory`, for other crates' tests.
+testing = ["opentelemetry_sdk/testing"]
+default = []
+
+[dependencies]
+beals-otlp-file = { path = "../beals-otlp-file" }
+jiff.workspace = true
+opentelemetry.workspace = true
+opentelemetry-appender-tracing.workspace = true
+opentelemetry_sdk = { workspace = true, features = ["trace", "metrics", "logs"] }
+thiserror.workspace = true
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-opentelemetry = { workspace = true, features = ["metrics"] }
+tracing-subscriber = { workspace = true, features = ["registry", "fmt", "env-filter", "std"] }
+ureq = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
