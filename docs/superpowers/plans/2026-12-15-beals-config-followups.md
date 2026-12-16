@@ -27,3 +27,6 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 2: a value whose `Secret` field isn't its default can't be patched or checked: it reads back as the default, so `patch` gives `Mismatch` and `check` gives the not-savable error. Apps split secrets out before saving, as P/ does.
 - Task 2 review: `tests/common/pcpanel.rs`, `tests/pcpanel.rs` and test data (`obs`, `mqtt`, `discord`, `home_assistant`, `model = "mini"` in `patch/trivia.rs`) carry app-flavoured names; the plan names `tests/pcpanel.rs`. Rename to neutral names before publishing.
 - Ruling: `MapOptions.exactly_one` behaviour is built in Task 6 (`rule.cel`).
+- Task 3: `check_field` doesn't check a string's `pattern` (Task 4 compiles patterns), id uniqueness in a list, or `MapOptions.exactly_one`; its diagnostics have line 1, column 1, and an unknown key is always an error.
+- Task 3: `changed_paths` treats a missing key and a key with its default as different, and reports a list with ids whose shared items moved as one change at the list.
+- Task 3: `file_struct!` labels sit after the kind and before `in` (`delay labels = { title: "Delay" } in 1..=50`); a `secret` field's labels are ignored, and a `flatten` field's go on its first field.

@@ -203,7 +203,7 @@ fn merge_map(
 
 /// The ids of a list's items, in order. `None` if an item has none or one is used twice, which no
 /// valid config has.
-fn ids<'a>(list: &'a [Value], id_key: &str) -> Option<Vec<&'a str>> {
+pub(crate) fn ids<'a>(list: &'a [Value], id_key: &str) -> Option<Vec<&'a str>> {
     let mut ids: Vec<&str> = Vec::new();
     for item in list {
         let Some(Value::Str(id)) = get(item, id_key) else {

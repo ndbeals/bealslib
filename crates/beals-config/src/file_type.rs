@@ -167,6 +167,10 @@ pub trait FileFields: Sized {
 ///       the others.
 ///     - `sized`: for a table whose default is what an empty table reads as. Its default is an
 ///       empty table, and a missing one is read as an empty one.
+/// - **Labels:** `labels = { title: "Delay", group: "Timing" }`, after the kind and before `in`:
+///   what a UI shows. Any of `title`, `group`, `icon`, `custom` and `wants` (see [`Labels`]). A
+///   field without a group joins the one before it. Before the `{` of the fields, the same
+///   `labels = { .. },` is the table's own.
 /// - **Values:** a range narrower than the type's, or any other [`Values`], such as
 ///   [`ValidIds`]. For an `optional` field, it applies to the value inside the `Option`.
 ///
@@ -191,22 +195,47 @@ macro_rules! file_struct {
     (@kind [optional] [$values:expr]) => { $crate::Optional($values) };
     (@kind [sized] [$values:expr]) => { $crate::EmptyDefault($values) };
 
+    // The labels of a field or table: `title` is text, the others are `&'static str`.
+    (@label title $value:literal) => { Some($value.to_owned()) };
+    (@label $label:ident $value:literal) => { Some($value) };
+    (@labels $($label:ident : $value:literal),*) => {
+        {
+            #[allow(clippy::needless_update)]
+            let labels = $crate::Labels {
+                $($label: $crate::file_struct!(@label $label $value),)*
+                ..$crate::Labels::default()
+            };
+            labels
+        }
+    };
+
     ($ty:ident, default = $default:expr, $(id_key = $id_key:literal,)?
-        $(ignored = [$($ignored:literal => $why:literal),+ $(,)?],)? {
-        $($field:ident $(=> $key:literal)? $(: $kind:ident)? $(in $values:expr)?),+ $(,)?
+        $(ignored = [$($ignored:literal => $why:literal),+ $(,)?],)?
+        $(labels = { $($table_label:ident : $table_value:literal),* $(,)? },)? {
+        $($field:ident $(=> $key:literal)? $(: $kind:ident)?
+            $(labels = { $($label:ident : $value:literal),* $(,)? })?
+            $(in $values:expr)?),+ $(,)?
     }) => {
         impl $crate::FileFields for $ty {
             fn fields() -> Vec<$crate::Field> {
                 let docs = $crate::Docs::of::<Self>();
                 let default: Self = $default;
                 let mut out = Vec::new();
-                $($crate::FieldKind::describe(
-                    &$crate::file_struct!(@kind [$($kind)?] [$($values)?]),
-                    $crate::file_struct!(@key $field $($key)?),
-                    docs.field(stringify!($field)),
-                    &default.$field,
-                    &mut out,
-                );)+
+                $({
+                    #[allow(unused_variables)]
+                    let before = out.len();
+                    $crate::FieldKind::describe(
+                        &$crate::file_struct!(@kind [$($kind)?] [$($values)?]),
+                        $crate::file_struct!(@key $field $($key)?),
+                        docs.field(stringify!($field)),
+                        &default.$field,
+                        &mut out,
+                    );
+                    // A flattened field's labels go on its first field; a secret has none.
+                    $(if let Some(first) = out.get_mut(before) {
+                        first.labels = $crate::file_struct!(@labels $($label: $value),*);
+                    })?
+                })+
                 out
             }
 
@@ -248,6 +277,7 @@ macro_rules! file_struct {
                     let fields = <$ty as $crate::FileFields>::fields();
                     $crate::Shape::Table($crate::TableShape {
                         fields,
+                        $(labels: $crate::file_struct!(@labels $($table_label: $table_value),*),)?
                         ..$crate::TableShape::default()
                     })
                 })
