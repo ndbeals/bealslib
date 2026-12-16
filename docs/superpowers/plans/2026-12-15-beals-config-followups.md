@@ -17,3 +17,10 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 1: test data uses generic Windows paths (`C:\Games\...`, `C:\scripts`). The path guard added on main (`.githooks/`) may flag them at merge; mark them `path-ok` or list them in `.githooks/allow-paths`.
 - Task 1: one test name in `tests/patching.rs` was changed from a personal name to `Kim's "cs"` (input and expected text) for CLAUDE.md's no-personal-details rule.
 - Task 1: `ConfigFile` handles `VERSION` itself in `read`, `patch` and `check`; Task 9's `schema_for` must add `version` by hand.
+- Task 2: `MapOptions.exactly_one` still has no behaviour. Task 1's interface said Task 2 gives the options behaviour, but it isn't one of the six and no later task names it. Task 6 (`rule.cel`) is the likely owner.
+- Task 2: as in PCPanel-rs, a new list whose items have a kind key is written over several lines when it has more than one item or holds such a list (`Tree::is_multi_line`). That now applies to every list with a kind key, so alt-tab's tagged lists will get it too.
+- Task 2: `file_struct!` (A) has no syntax for a field's `layout`, a table's `short_form`, a fixed list or map options. The PCPanel-like test types set them by hand, and set a field's layout with a test-only `Laid` field kind. The derive (Task 8) has attributes for all of them.
+- Task 2: `TableShape.doc` is always empty from `file_struct!`: `Docs` has no type-level lookup.
+- Task 2: `Secret`'s message no longer names PCPanel-rs's `secrets.toml`: the field's text names the place and the file (`` `obs.password` in secrets.toml ``), so the message is P/'s with the text dropped in.
+- Task 2: `MapOptions.order` sorts a map's keys whether or not `missing_is_default` is set; P/ sorted only maps whose missing entries are defaults.
+- Task 2: `tests/fixtures/device.toml` (copied from P/) has `C:\scripts\tv_on.ps1` where P/ has a personal drive, and `C:\Program Files\...`: generic Windows paths for the path guard, as in Task 1.

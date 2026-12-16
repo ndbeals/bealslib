@@ -10,8 +10,8 @@ use std::ops::{Range, RangeInclusive};
 
 use crate::diagnostic::line_and_column;
 use crate::{
-    Diagnostic, Field, ID_RULE, KeyPath, Node, NodeKey, NodeKind, Presence, Seg, Severity, Shape,
-    StrCheck, StrRule, Value, closest_name, is_valid_id, normalize,
+    Diagnostic, Field, ID_RULE, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence, Seg,
+    Severity, Shape, StrCheck, StrRule, Value, closest_name, is_valid_id, normalize,
 };
 
 /// The problems found so far while reading a file.
@@ -160,6 +160,9 @@ pub trait FileFields: Sized {
 ///     - `flatten`: the field's own fields (it must be [`FileFields`]) go directly in this table.
 ///       Missing ones have *that* type's defaults, not the ones in this `default`. It can't have
 ///       a file key or values.
+///     - `secret in "where.to.put.it"`: a [`Secret`](crate::Secret). Not in the shape, and never read or
+///       written: it always has its value from `default`. It must still be listed, so that a new
+///       field can't be forgotten. The text after `in` says where the secret goes instead.
 ///     - `custom in kind`: `kind` is a [`FieldKind`] of its own, for a field that needs more than
 ///       the others.
 ///     - `sized`: for a table whose default is what an empty table reads as. Its default is an
@@ -175,6 +178,10 @@ macro_rules! file_struct {
     (@key $field:ident $key:literal) => { $key };
 
     (@kind [flatten] []) => { $crate::Flatten };
+    (@kind [secret] []) => {
+        compile_error!("a `secret` field says where the secret goes: `secret in \"server.password\"`")
+    };
+    (@kind [secret] [$values:expr]) => { $crate::Secret($values) };
     (@kind [custom] [$values:expr]) => { $values };
     (@kind [$($kind:ident)?] []) => {
         $crate::file_struct!(@kind [$($kind)?] [$crate::AnyValue])
@@ -239,7 +246,10 @@ macro_rules! file_struct {
             fn shape() -> $crate::Shape {
                 $crate::Shape::Named(stringify!($ty), || {
                     let fields = <$ty as $crate::FileFields>::fields();
-                    $crate::Shape::Table($crate::TableShape { fields })
+                    $crate::Shape::Table($crate::TableShape {
+                        fields,
+                        ..$crate::TableShape::default()
+                    })
                 })
             }
 
@@ -360,6 +370,8 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
             doc: doc.to_owned(),
             shape: self.0.shape(),
             presence: Presence::Default(default.to_value()),
+            labels: Labels::default(),
+            layout: Layout::Auto,
         });
     }
 
@@ -389,6 +401,8 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Required<V> {
             doc: doc.to_owned(),
             shape: self.0.shape(),
             presence: Presence::Required,
+            labels: Labels::default(),
+            layout: Layout::Auto,
         });
     }
 
@@ -421,6 +435,8 @@ impl<T: FileType, V: Values<T>> FieldKind<Option<T>> for Optional<V> {
             doc: doc.to_owned(),
             shape: self.0.shape(),
             presence: Presence::Optional,
+            labels: Labels::default(),
+            layout: Layout::Auto,
         });
     }
 
@@ -474,6 +490,8 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
             doc: doc.to_owned(),
             shape: self.0.shape(),
             presence: Presence::Default(Value::Table(Vec::new())),
+            labels: Labels::default(),
+            layout: Layout::Auto,
         });
     }
 
@@ -781,6 +799,7 @@ impl<T: FileType> FileType for Vec<T> {
             item: Box::new(T::shape()),
             id_key: T::ID_KEY,
             kind_key: T::KIND_KEY,
+            fixed: false,
         }
     }
 

@@ -2,8 +2,8 @@
 
 use crate::patch::patch;
 use crate::{
-    Diagnostic, Field, FileType, KeyPath, Node, NodeKind, Presence, ReadCx, Seg, Severity, Shape,
-    TableShape, Value, normalize,
+    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKind, Presence, ReadCx, Seg,
+    Severity, Shape, TableShape, Value, normalize,
 };
 
 /// A file's value, and the warnings it gave.
@@ -165,7 +165,7 @@ fn file_shape<T: ConfigFile>() -> Shape {
     while let Shape::Named(_, named) = shape {
         shape = named();
     }
-    if let Shape::Table(TableShape { fields }) = &mut shape {
+    if let Shape::Table(TableShape { fields, .. }) = &mut shape {
         fields.insert(0, version_field(version));
     }
     shape
@@ -190,6 +190,8 @@ fn version_field(version: i64) -> Field {
             .to_owned(),
         shape: Shape::Int(1..=version),
         presence: Presence::Required,
+        labels: Labels::default(),
+        layout: Layout::Auto,
     }
 }
 

@@ -30,6 +30,9 @@ pub enum Shape {
         /// The key whose value says what kind of item it is. Items of different kinds never
         /// match each other.
         kind_key: Option<&'static str>,
+        /// Each item means something by its place, as in `[min, max]`: an edit that keeps the
+        /// length never moves or matches items, it changes each one where it is.
+        fixed: bool,
     },
     Table(TableShape),
     /// A table whose keys aren't fixed.
@@ -168,9 +171,19 @@ fn is_hex_color(text: &str) -> bool {
 }
 
 /// A table's fields, in Rust field order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TableShape {
     pub fields: Vec<Field>,
+    /// The type's doc comment.
+    pub doc: String,
+    pub labels: Labels,
+    /// The table may be written as just this field, a list, when its other fields have their
+    /// defaults: `press = [..]` for `press = { run = .., actions = [..] }`. The shape that holds
+    /// it is a [`Shape::OneOf`] of that list's shape, then this table. A patch keeps the form the
+    /// file has, unless the new value needs the table. A list of items with a kind key, there or
+    /// anywhere, that has more than one item is written over several lines.
+    pub short_form: Option<&'static str>,
+    pub unknown: Unknown,
 }
 
 #[derive(Clone, Debug)]
@@ -181,6 +194,42 @@ pub struct Field {
     pub doc: String,
     pub shape: Shape,
     pub presence: Presence,
+    pub labels: Labels,
+    pub layout: Layout,
+}
+
+/// How a new value of a field is laid out in a file.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// Tables get sections of their own, except inside a map's entries, which are written in
+    /// lines.
+    #[default]
+    Auto,
+    /// For a map: its entries' tables and lists of tables get sections of their own too, as in
+    /// `[[looks.<id>.element]]`.
+    OwnSection,
+    /// Always on one line, as in `set = { "bar.fill" = "$muted" }`, never a section.
+    Inline,
+}
+
+/// What a UI or docs page shows for a field or table, besides its description.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Labels {
+    pub title: Option<String>,
+    pub group: Option<&'static str>,
+    pub icon: Option<&'static str>,
+    pub custom: Option<&'static str>,
+    pub wants: Option<&'static str>,
+}
+
+/// What reading does with a key that isn't a field of the table.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Unknown {
+    /// A warning.
+    #[default]
+    Warn,
+    /// An error.
+    Error,
 }
 
 /// What it means when a field is missing.
@@ -253,9 +302,15 @@ impl TableShape {
             doc: doc.to_owned(),
             shape: Shape::Choice(vec![(name, doc.to_owned())]),
             presence: Presence::Required,
+            labels: Labels::default(),
+            layout: Layout::Auto,
         };
         fields.insert(0, tag);
-        (name, TableShape { fields })
+        let table = TableShape {
+            fields,
+            ..TableShape::default()
+        };
+        (name, table)
     }
 }
 

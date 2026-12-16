@@ -3,12 +3,14 @@
 
 #![allow(dead_code)]
 
+pub mod pcpanel;
+
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use beals_config::{
-    ConfigFile, Field, FileFields, FileType, KeyRule, MapOptions, Node, NodeKey, NodeKind,
-    Presence, ReadCx, Seg, Shape, StrCheck, StrRule, TableShape, ValidIds, Value, Values,
+    ConfigFile, Field, FileFields, FileType, KeyRule, Labels, Layout, MapOptions, Node, NodeKey,
+    NodeKind, Presence, ReadCx, Seg, Shape, StrCheck, StrRule, TableShape, ValidIds, Value, Values,
     closest_name, file_enum, file_struct, parse_str, read_choice, read_map, read_table,
 };
 
@@ -168,56 +170,75 @@ impl FileType for ProfileFile {
                         doc: NAME_DOC.to_owned(),
                         shape: String::shape(),
                         presence: Presence::Required,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "parent",
                         doc: PARENT_DOC.to_owned(),
                         shape: id_shape(),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "standalone",
                         doc: STANDALONE_DOC.to_owned(),
                         shape: bool::shape(),
                         presence: Presence::Default(Value::Bool(false)),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "auto_switch",
                         doc: AUTO_SWITCH_DOC.to_owned(),
                         shape: bool::shape(),
                         presence: Presence::Default(Value::Bool(true)),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "onboard",
                         doc: ONBOARD_DOC.to_owned(),
                         shape: Shape::Int(2..=5),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "apps",
                         doc: APPS_DOC.to_owned(),
                         shape: Vec::<String>::shape(),
                         presence: Presence::Default(Value::List(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "running_apps",
                         doc: RUNNING_APPS_DOC.to_owned(),
                         shape: Vec::<String>::shape(),
                         presence: Presence::Default(Value::List(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "mice",
                         doc: MICE_DOC.to_owned(),
                         shape: map(KeyRule::ID, MouseSettings::shape()),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "macros",
                         doc: MACROS_DOC.to_owned(),
                         shape: map(MACRO_NAME, MacroDef::shape()),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                 ],
+                ..TableShape::default()
             })
         })
     }
@@ -345,20 +366,27 @@ impl FileType for Dpi {
                         doc: STAGES_DOC.to_owned(),
                         shape: map(STAGE, u16::shape()),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "default_stage",
                         doc: DEFAULT_STAGE_DOC.to_owned(),
                         shape: u8::shape(),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "shift",
                         doc: SHIFT_DOC.to_owned(),
                         shape: u16::shape(),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                 ],
+                ..TableShape::default()
             })
         })
     }
@@ -421,38 +449,51 @@ impl FileType for MouseSettings {
                         doc: DPI_DOC.to_owned(),
                         shape: Dpi::shape(),
                         presence: Presence::Default(Dpi::default().to_value()),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "report_rate",
                         doc: REPORT_RATE_DOC.to_owned(),
                         shape: u16::shape(),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "lighting_off",
                         doc: LIGHTING_OFF_DOC.to_owned(),
                         shape: bool::shape(),
                         presence: Presence::Optional,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "lighting",
                         doc: LIGHTING_DOC.to_owned(),
                         shape: map(KeyRule::ID, Lighting::shape()),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "buttons",
                         doc: BUTTONS_DOC.to_owned(),
                         shape: buttons_shape(),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     Field {
                         name: "gshift",
                         doc: GSHIFT_DOC.to_owned(),
                         shape: buttons_shape(),
                         presence: Presence::Default(Value::Table(Vec::new())),
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                 ],
+                ..TableShape::default()
             })
         })
     }
@@ -517,6 +558,8 @@ impl FileType for Lighting {
                 doc: doc.to_owned(),
                 shape,
                 presence: Presence::Optional,
+                labels: Labels::default(),
+                layout: Layout::Auto,
             };
             Shape::Table(TableShape {
                 fields: vec![
@@ -530,6 +573,8 @@ impl FileType for Lighting {
                             ("breathing", "One colour fading in and out.".to_owned()),
                         ]),
                         presence: Presence::Required,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     optional(
                         "rgb",
@@ -547,6 +592,7 @@ impl FileType for Lighting {
                         Values::<u8>::shape(&LIGHTING_BRIGHTNESS),
                     ),
                 ],
+                ..TableShape::default()
             })
         })
     }
@@ -741,9 +787,12 @@ fn one_of(fields: &[(&'static str, &str, Shape)]) -> Shape {
         doc: (*doc).to_owned(),
         shape: shape.clone(),
         presence: Presence::Optional,
+        labels: Labels::default(),
+        layout: Layout::Auto,
     };
     Shape::Table(TableShape {
         fields: fields.iter().map(field).collect(),
+        ..TableShape::default()
     })
 }
 
@@ -944,6 +993,8 @@ impl FileType for MacroDef {
                 doc: doc.to_owned(),
                 shape: Vec::<Step>::shape(),
                 presence: Presence::Optional,
+                labels: Labels::default(),
+                layout: Layout::Auto,
             };
             Shape::Table(TableShape {
                 fields: vec![
@@ -952,6 +1003,8 @@ impl FileType for MacroDef {
                         doc: "How the macro runs.".to_owned(),
                         shape: choice(&KINDS),
                         presence: Presence::Required,
+                        labels: Labels::default(),
+                        layout: Layout::Auto,
                     },
                     steps(
                         "steps",
@@ -961,6 +1014,7 @@ impl FileType for MacroDef {
                     steps("hold", "A `sequence`'s steps repeated while held."),
                     steps("release", "A `sequence`'s steps run once on release."),
                 ],
+                ..TableShape::default()
             })
         })
     }
@@ -1235,18 +1289,24 @@ impl FileType for SettingsFile {
                     doc: AUTO_SWITCH_SETTING_DOC.to_owned(),
                     shape: bool::shape(),
                     presence: Presence::Default(Value::Bool(true)),
+                    labels: Labels::default(),
+                    layout: Layout::Auto,
                 },
                 Field {
                     name: "pinned",
                     doc: PINNED_DOC.to_owned(),
                     shape: id_shape(),
                     presence: Presence::Optional,
+                    labels: Labels::default(),
+                    layout: Layout::Auto,
                 },
                 Field {
                     name: "lighting_lock",
                     doc: LIGHTING_LOCK_DOC.to_owned(),
                     shape: id_shape(),
                     presence: Presence::Optional,
+                    labels: Labels::default(),
+                    layout: Layout::Auto,
                 },
             ];
             fields.extend(DaemonSettings::fields());
@@ -1255,8 +1315,13 @@ impl FileType for SettingsFile {
                 doc: GUI_DOC.to_owned(),
                 shape: GuiSettings::shape(),
                 presence: Presence::Default(GuiSettings::default().to_value()),
+                labels: Labels::default(),
+                layout: Layout::Auto,
             });
-            Shape::Table(TableShape { fields })
+            Shape::Table(TableShape {
+                fields,
+                ..TableShape::default()
+            })
         })
     }
 

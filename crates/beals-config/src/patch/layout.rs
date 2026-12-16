@@ -3,7 +3,7 @@
 use toml_edit::{Key, Value as TomlValue};
 
 use super::trivia::{NewSection, leading_space};
-use crate::{Field, Presence, Shape, Value};
+use crate::{Field, Layout, Presence, Shape, TableShape, Value};
 
 const MAX_WIDTH: usize = 100;
 
@@ -41,6 +41,18 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
     }
 }
 
+/// The two forms of a table that has a short form, if that's what `shape` is: the short field's
+/// shape, and the table's.
+pub(super) fn short_form(shape: &Shape) -> Option<(&Shape, &TableShape)> {
+    match shape {
+        Shape::OneOf(shapes) => match &shapes[..] {
+            [short, Shape::Table(table)] if table.short_form.is_some() => Some((short, table)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The fields that `value` can have, if its keys are fixed. `shape` must be [resolved](resolve).
 pub(crate) fn fields<'a>(shape: &'a Shape, value: &Value) -> Option<&'a [Field]> {
     match shape {
@@ -58,12 +70,18 @@ pub(crate) fn fields<'a>(shape: &'a Shape, value: &Value) -> Option<&'a [Field]>
 
 /// The shape of `key` in `value`. `shape` must be [resolved](resolve).
 fn entry_shape(shape: &Shape, value: &Value, key: &str) -> Option<Shape> {
+    entry_layout(shape, value, key).map(|(shape, _)| shape)
+}
+
+/// The shape and layout of `key` in `value`. A map's entries have [`Layout::Auto`]. `shape` must
+/// be [resolved](resolve).
+fn entry_layout(shape: &Shape, value: &Value, key: &str) -> Option<(Shape, Layout)> {
     match fields(shape, value) {
         Some(fields) => {
             let field = fields.iter().find(|field| field.name == key);
-            field.map(|field| field.shape.clone())
+            field.map(|field| (field.shape.clone(), field.layout))
         }
-        None => shape.map_value(key),
+        None => shape.map_value(key).map(|shape| (shape, Layout::Auto)),
     }
 }
 
@@ -87,8 +105,12 @@ pub(super) fn minimal(value: &Value, shape: &Shape) -> Value {
                         }
                         None => (value.clone(), false),
                     },
-                    (None, Shape::Map { .. }) => match shape.map_value(key) {
-                        Some(shape) => (minimal(value, &shape), false),
+                    (None, Shape::Map { options, .. }) => match shape.map_value(key) {
+                        Some(shape) => {
+                            let value = minimal(value, &shape);
+                            let missing = options.missing_is_default && is_empty(&value);
+                            (value, missing)
+                        }
                         None => (value.clone(), false),
                     },
                     _ => (value.clone(), false),
@@ -107,6 +129,11 @@ pub(super) fn is_default(value: &Value, field: &Field) -> bool {
         Presence::Default(default) => *value == minimal(default, &field.shape),
         Presence::Required | Presence::Optional => false,
     }
+}
+
+/// Whether `value` is a table with nothing in it.
+pub(super) fn is_empty(value: &Value) -> bool {
+    matches!(value, Value::Table(entries) if entries.is_empty())
 }
 
 // ---- New values ----
@@ -173,8 +200,17 @@ pub(super) fn value_text(value: &Value, shape: &Shape, spot: &Spot) -> String {
 /// A new value whose scalars are already text.
 enum Tree {
     Scalar(String),
-    List(Vec<Tree>),
-    Table(Vec<(String, Tree)>),
+    List {
+        items: Vec<Tree>,
+        /// Its items have a kind key, as actions do.
+        is_tagged: bool,
+    },
+    Table {
+        entries: Vec<(String, Tree)>,
+        /// It's the table form of a [short form](TableShape::short_form), so its short field isn't
+        /// a nested list.
+        is_short_form: bool,
+    },
 }
 
 impl Tree {
@@ -182,11 +218,12 @@ impl Tree {
         let shape = resolve(shape, value);
         match value {
             Value::List(items) => {
-                let item = match &shape {
-                    Shape::List { item, .. } => &**item,
-                    other => other,
+                let (item, is_tagged) = match &shape {
+                    Shape::List { item, kind_key, .. } => (&**item, kind_key.is_some()),
+                    other => (other, false),
                 };
-                Tree::List(items.iter().map(|value| Tree::new(value, item)).collect())
+                let items = items.iter().map(|value| Tree::new(value, item)).collect();
+                Tree::List { items, is_tagged }
             }
             Value::Table(entries) => {
                 let entry = |(key, entry): &(String, Value)| {
@@ -194,7 +231,10 @@ impl Tree {
                     let tree = Tree::new(entry, shape.as_ref().unwrap_or(&Shape::Bool));
                     (key_text(key), tree)
                 };
-                Tree::Table(entries.iter().map(entry).collect())
+                Tree::Table {
+                    entries: entries.iter().map(entry).collect(),
+                    is_short_form: matches!(&shape, Shape::Table(table) if table.short_form.is_some()),
+                }
             }
             Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
                 Tree::Scalar(scalar_text(value))
@@ -202,15 +242,41 @@ impl Tree {
         }
     }
 
+    /// Whether it's a list of tagged items that isn't empty, or there's one inside it.
+    fn has_tagged(&self) -> bool {
+        match self {
+            Tree::Scalar(_) => false,
+            Tree::List { items, is_tagged } => {
+                (*is_tagged && !items.is_empty()) || items.iter().any(Tree::has_tagged)
+            }
+            Tree::Table { entries, .. } => entries.iter().any(|(_, tree)| tree.has_tagged()),
+        }
+    }
+
+    /// Whether it takes several lines even if it would fit on one.
+    fn is_multi_line(&self) -> bool {
+        match self {
+            Tree::Scalar(_) => false,
+            Tree::List { items, is_tagged } => {
+                (*is_tagged && items.len() > 1) || items.iter().any(Tree::has_tagged)
+            }
+            Tree::Table {
+                entries,
+                is_short_form: true,
+            } => entries.iter().any(|(_, tree)| tree.is_multi_line()),
+            Tree::Table { .. } => self.has_tagged(),
+        }
+    }
+
     fn one_line(&self) -> String {
         match self {
             Tree::Scalar(text) => text.clone(),
-            Tree::List(items) => {
+            Tree::List { items, .. } => {
                 let items: Vec<String> = items.iter().map(Tree::one_line).collect();
                 format!("[{}]", items.join(", "))
             }
-            Tree::Table(entries) if entries.is_empty() => "{}".to_owned(),
-            Tree::Table(entries) => {
+            Tree::Table { entries, .. } if entries.is_empty() => "{}".to_owned(),
+            Tree::Table { entries, .. } => {
                 let entry = |(key, tree): &(String, Tree)| format!("{key} = {}", tree.one_line());
                 let entries: Vec<String> = entries.iter().map(entry).collect();
                 format!("{{ {} }}", entries.join(", "))
@@ -227,12 +293,12 @@ impl Tree {
             format!("{head}{value},\n")
         };
         let (open, lines, close) = match self {
-            _ if spot.fits(&one_line) => return one_line,
-            Tree::List(items) if !items.is_empty() => {
+            _ if !self.is_multi_line() && spot.fits(&one_line) => return one_line,
+            Tree::List { items, .. } if !items.is_empty() => {
                 let lines: String = items.iter().map(|tree| line("", tree)).collect();
                 ('[', lines, ']')
             }
-            Tree::Table(entries) if !entries.is_empty() => {
+            Tree::Table { entries, .. } if !entries.is_empty() => {
                 let entries = entries.iter();
                 let lines: String = entries
                     .map(|(key, tree)| line(&format!("{key} = "), tree))
@@ -254,7 +320,7 @@ pub(super) enum Form {
     File,
     /// Tables. This is for inside a `[[…]]` block.
     Block,
-    /// None. This is for inside an entry of a map, such as a mouse.
+    /// None. This is for inside an entry of a map, such as a control.
     Inline,
 }
 
@@ -268,30 +334,36 @@ impl Form {
     }
 
     /// The form for inside the tables in a table that has this form and this [resolved](resolve)
-    /// shape.
-    pub fn in_entries(self, shape: &Shape) -> Form {
-        match shape {
-            Shape::Map { .. } => Form::Inline,
+    /// shape. `layout` is that of the field the table is in.
+    pub fn in_entries(self, shape: &Shape, layout: Layout) -> Form {
+        match (shape, layout) {
+            (Shape::Map { .. }, Layout::OwnSection) => self,
+            (Shape::Map { .. }, _) => Form::Inline,
             _ => self,
         }
     }
 }
 
 /// The sections for a new [minimal] value with this header name, or `None` if it goes in a line.
-/// `form` is that of the table it's in, whose [resolved](resolve) shape is `parent`.
+/// `layout` is that of its field. `form` is that of the table it's in, and `inside` the one for
+/// inside the value, from [`Form::in_entries`] of that table.
 pub(super) fn new_sections(
     name: &str,
     value: &Value,
     shape: &Shape,
+    layout: Layout,
     form: Form,
-    parent: &Shape,
+    inside: Form,
 ) -> Option<Vec<NewSection>> {
-    let inside = form.in_entries(parent);
+    if layout == Layout::Inline {
+        return None;
+    }
     let is_record = |shape: &Shape| matches!(shape, Shape::Table(_) | Shape::Map { .. });
     // A value that has several forms never gets a header.
     match (form, value, &without_name(shape)) {
         (Form::File | Form::Block, Value::Table(_), shape) if is_record(shape) => {
-            let mut sections = table_sections(format!("[{name}]\n"), name, value, shape, inside);
+            let header = format!("[{name}]\n");
+            let mut sections = table_sections(header, name, value, shape, layout, inside);
             // Only the tables inside it need headers.
             if sections.len() > 1 && sections[0].lines.is_empty() {
                 sections.remove(0);
@@ -312,7 +384,14 @@ pub(super) fn new_sections(
 /// for inside it.
 pub(super) fn new_block(name: &str, value: &Value, item: &Shape, form: Form) -> Vec<NewSection> {
     let shape = resolve(item, value);
-    table_sections(format!("[[{name}]]\n"), name, value, &shape, form)
+    table_sections(
+        format!("[[{name}]]\n"),
+        name,
+        value,
+        &shape,
+        Layout::Auto,
+        form,
+    )
 }
 
 fn without_name(shape: &Shape) -> Shape {
@@ -322,22 +401,26 @@ fn without_name(shape: &Shape) -> Shape {
     }
 }
 
-/// A table's section, then the ones for the tables inside it. `form` is for inside it.
+/// A table's section, then the ones for the tables inside it. `layout` is that of its field, and
+/// `form` is for inside it.
 fn table_sections(
     header: String,
     name: &str,
     value: &Value,
     shape: &Shape,
+    layout: Layout,
     form: Form,
 ) -> Vec<NewSection> {
     let mut lines = Vec::new();
     let mut inner = Vec::new();
+    let inside = form.in_entries(shape, layout);
     if let Value::Table(entries) = value {
         for (key, entry) in entries {
-            let entry_shape = entry_shape(shape, value, key).unwrap_or(Shape::Bool);
+            let found = entry_layout(shape, value, key);
+            let (entry_shape, entry_layout) = found.unwrap_or((Shape::Bool, Layout::Auto));
             let key = key_text(key);
             let entry_name = format!("{name}.{key}");
-            match new_sections(&entry_name, entry, &entry_shape, form, shape) {
+            match new_sections(&entry_name, entry, &entry_shape, entry_layout, form, inside) {
                 Some(sections) => inner.extend(sections),
                 None => {
                     let head = format!("{key} = ");

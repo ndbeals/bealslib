@@ -13,7 +13,10 @@ mod trivia;
 use toml_edit::{Array, DocumentMut, InlineTable, Key, Value as TomlValue};
 
 use crate::diagnostic::BYTE_ORDER_MARK;
-use crate::{KeyPath, PatchError, Seg, Shape, Value, locate, normalize};
+use crate::{
+    KeyPath, Layout, MapOptions, PatchError, Presence, Seg, Shape, TableShape, Value, locate,
+    normalize,
+};
 use layout::{Form, Spot, get, key_text, minimal, resolve, value_text};
 use trivia::{
     Container, Doc, Entries, LinePlace, Place, SectionPlace, TableKind, TablePlace, leading_space,
@@ -38,7 +41,14 @@ pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<Stri
         doc,
         path: KeyPath::default(),
     };
-    let patched = patcher.table(&root, old, new, &resolve(shape, new), Form::File);
+    let patched = patcher.table(
+        &root,
+        old,
+        new,
+        &resolve(shape, new),
+        Form::File,
+        Layout::Auto,
+    );
     match patched {
         Ok(()) => Ok(format!("{mark}{}", patcher.doc.render())),
         Err(Unsafe(path)) => {
@@ -72,6 +82,7 @@ struct Patcher {
 struct Step {
     key: String,
     shape: Shape,
+    layout: Layout,
     change: Change,
 }
 
@@ -126,8 +137,8 @@ impl Patcher {
         shape: &Shape,
         in_file: &[&str],
     ) -> Patched<Vec<Step>> {
-        if let Shape::Map { .. } = shape {
-            return self.map_steps(old, new, shape, in_file);
+        if let Shape::Map { options, .. } = shape {
+            return self.map_steps(old, new, shape, *options, in_file);
         }
         if let Shape::Tagged { tag, .. } = shape
             && in_file.contains(tag)
@@ -158,18 +169,21 @@ impl Patcher {
             steps.push(Step {
                 key: field.name.to_owned(),
                 shape: field.shape.clone(),
+                layout: field.layout,
                 change,
             });
         }
         Ok(steps)
     }
 
-    /// [`Patcher::steps`] for a map. Deleting an entry removes it.
+    /// [`Patcher::steps`] for a map. Deleting an entry removes it, unless a missing entry is the
+    /// same as a default one: then it's set back to its defaults, as with any other value.
     fn map_steps(
         &self,
         old: &Value,
         new: &Value,
         shape: &Shape,
+        options: MapOptions,
         in_file: &[&str],
     ) -> Patched<Vec<Step>> {
         let mut keys: Vec<&str> = Vec::new();
@@ -179,6 +193,10 @@ impl Patcher {
             }
         }
         keys.extend(in_file);
+        if let Some(order) = options.order {
+            keys.sort_by_key(|key| order(key));
+        }
+        let missing_is_default = options.missing_is_default;
         let mut steps: Vec<Step> = Vec::new();
         for key in keys {
             if steps.iter().any(|step| step.key == key) {
@@ -188,19 +206,34 @@ impl Patcher {
             let default = shape.default_value();
             let in_file = in_file.contains(&key);
             let old = get(old, key).or(default.as_ref().filter(|_| in_file));
-            let new = get(new, key);
+            let new = get(new, key).or(default.as_ref().filter(|_| missing_is_default));
             let change = match (old, new) {
                 (Some(old), Some(new)) if old == new => Change::Keep,
-                // An entry is there even when it's all defaults (an empty mouse).
-                (_, None) if in_file && old.is_some() => Change::Remove,
+                // An entry of a map whose missing entries aren't defaults is there even when it's
+                // all defaults (an empty mouse).
+                (_, None)
+                    if in_file
+                        && old.is_some()
+                        && (old != default.as_ref() || !missing_is_default) =>
+                {
+                    Change::Remove
+                }
                 (_, None) => Change::Keep,
                 (Some(old), Some(new)) if in_file => Change::Edit(old.clone(), new.clone()),
                 (None, Some(_)) if in_file => return Err(self.refuse()),
-                (_, Some(new)) => Change::Add(minimal(new, &shape)),
+                (_, Some(new)) => {
+                    let new = minimal(new, &shape);
+                    if missing_is_default && layout::is_empty(&new) {
+                        Change::Keep
+                    } else {
+                        Change::Add(new)
+                    }
+                }
             };
             steps.push(Step {
                 key: key.to_owned(),
                 shape,
+                layout: Layout::Auto,
                 change,
             });
         }
@@ -220,6 +253,7 @@ impl Patcher {
             item,
             id_key,
             kind_key,
+            fixed,
         } = shape
         else {
             return Err(self.refuse());
@@ -227,11 +261,19 @@ impl Patcher {
         if count != old.len() {
             return Err(self.refuse());
         }
-        Ok((list::plan(old, new, *id_key, *kind_key), &**item))
+        // Items of a fixed list mean something by their place, so they never move. When the length
+        // stays, each one is edited where it is.
+        let plan = if *fixed && old.len() == new.len() {
+            (0..new.len()).map(Some).collect()
+        } else {
+            list::plan(old, new, *id_key, *kind_key)
+        };
+        Ok((plan, &**item))
     }
 
     // ---- Lines and sections ----
 
+    /// `layout` is that of the value's field.
     fn place(
         &mut self,
         place: &Place,
@@ -239,13 +281,30 @@ impl Patcher {
         new: &Value,
         shape: &Shape,
         form: Form,
+        layout: Layout,
     ) -> Patched {
         if let Place::Line(id) = place {
             return self.line(*id, old, new, shape);
         }
+        if let Some((short, table)) = layout::short_form(shape) {
+            let old = full_table(old, table);
+            return match (place, new) {
+                (Place::Blocks(blocks), Value::List(new)) => {
+                    self.blocks(blocks, short_items(&old, table), new, short, form)
+                }
+                (Place::Table(place), _) => {
+                    let new = full_table(new, table);
+                    let shape = Shape::Table(table.clone());
+                    self.table(place, &old, &new, &shape, form, layout)
+                }
+                _ => Err(self.refuse()),
+            };
+        }
         let shape = resolve(shape, new);
         match (place, old, new) {
-            (Place::Table(place), _, Value::Table(_)) => self.table(place, old, new, &shape, form),
+            (Place::Table(place), _, Value::Table(_)) => {
+                self.table(place, old, new, &shape, form, layout)
+            }
             (Place::Blocks(blocks), Value::List(old), Value::List(new)) => {
                 self.blocks(blocks, old, new, &shape, form)
             }
@@ -264,8 +323,8 @@ impl Patcher {
         Ok(())
     }
 
-    /// Patches a table that isn't a `{ }`. `form` is for new values in it, and `shape` must be
-    /// [resolved](resolve).
+    /// Patches a table that isn't a `{ }`. `form` is for new values in it, `layout` is that of its
+    /// field, and `shape` must be [resolved](resolve).
     fn table(
         &mut self,
         place: &TablePlace,
@@ -273,13 +332,15 @@ impl Patcher {
         new: &Value,
         shape: &Shape,
         form: Form,
+        layout: Layout,
     ) -> Patched {
         let in_file: Vec<&str> = place.entries.iter().map(|(key, _)| key.as_str()).collect();
         let steps = self.steps(old, new, shape, &in_file)?;
 
         // A place doesn't include anything that's added in it. So add things before changing what's
         // in the places they go next to.
-        self.add_entries(place, &steps, shape, form)?;
+        self.add_entries(place, &steps, shape, form, layout)?;
+        let inside = form.in_entries(shape, layout);
         for step in &steps {
             let Some(entry) = place.get(&step.key) else {
                 continue;
@@ -287,7 +348,7 @@ impl Patcher {
             self.within_key(&step.key, |patcher| match &step.change {
                 Change::Keep | Change::Add(_) => Ok(()),
                 Change::Edit(old, new) => {
-                    patcher.place(entry, old, new, &step.shape, form.in_entries(shape))
+                    patcher.place(entry, old, new, &step.shape, inside, step.layout)
                 }
                 Change::Remove => patcher.remove(entry),
             })?;
@@ -295,13 +356,15 @@ impl Patcher {
         Ok(())
     }
 
-    /// Adds a table's new keys, each after the nearest earlier one.
+    /// Adds a table's new keys, each after the nearest earlier one. `layout` is that of the table's
+    /// field.
     fn add_entries(
         &mut self,
         place: &TablePlace,
         steps: &[Step],
         shape: &Shape,
         form: Form,
+        layout: Layout,
     ) -> Patched {
         let mut section = match place.kind {
             TableKind::Section(id) | TableKind::Dotted(id) => Some(id),
@@ -327,7 +390,9 @@ impl Patcher {
             };
             let key = key_text(&step.key);
             let name = format!("{}{key}", place.header_prefix);
-            if let Some(new) = layout::new_sections(&name, value, &step.shape, form, shape) {
+            let inside = form.in_entries(shape, layout);
+            let new = layout::new_sections(&name, value, &step.shape, step.layout, form, inside);
+            if let Some(new) = new {
                 let own = section.and_then(|id| self.doc.section_index(id));
                 let first = || self.doc.first_section(&place.sections());
                 let after = previous_section.or(own).map(SectionPlace::After);
@@ -438,7 +503,7 @@ impl Patcher {
             {
                 let shape = resolve(item, value);
                 self.within(Seg::Index(from), |patcher| {
-                    patcher.table(&blocks[from], &old[from], value, &shape, form)
+                    patcher.table(&blocks[from], &old[from], value, &shape, form, Layout::Auto)
                 })?;
             }
         }
@@ -466,6 +531,9 @@ impl Patcher {
         shape: &Shape,
         spot: &Spot,
     ) -> Patched {
+        if let Some(forms) = layout::short_form(shape) {
+            return self.short_form(value, old, new, forms, spot);
+        }
         let shape = resolve(shape, new);
         let is_blank = match &*value {
             TomlValue::Array(array) => array.is_empty() && is_blank(array.trailing().as_str()),
@@ -500,6 +568,54 @@ impl Patcher {
                 self.replace(value, &text)
             }
         }
+    }
+
+    /// Patches a value that has a [short form](TableShape::short_form), keeping its form unless
+    /// it's the short form, and the new value needs the table. `forms` has the shapes of both.
+    fn short_form(
+        &mut self,
+        value: &mut TomlValue,
+        old: &Value,
+        new: &Value,
+        forms: (&Shape, &TableShape),
+        spot: &Spot,
+    ) -> Patched {
+        let (short_shape, table_shape) = forms;
+        let old = full_table(old, table_shape);
+        let new_table = full_table(new, table_shape);
+        let shape = Shape::Table(table_shape.clone());
+        let TomlValue::Array(array) = &*value else {
+            return self.value(value, &old, &new_table, &shape, spot);
+        };
+        let is_blank = array.is_empty() && is_blank(array.trailing().as_str());
+        if is_blank && matches!(new, Value::Table(_)) {
+            let text = value_text(&minimal(&new_table, &shape), &shape, spot);
+            return self.replace(value, &text);
+        }
+
+        let list = |table: &Value| Value::List(short_items(table, table_shape).to_vec());
+        self.value(value, &list(&old), &list(&new_table), short_shape, spot)?;
+        let Value::Table(_) = new else {
+            return Ok(());
+        };
+        // The other fields go first, as in `{ run = "sequential", actions = [..] }`.
+        let short = table_shape.short_form.unwrap_or_default();
+        let mut parts = Vec::new();
+        for field in &table_shape.fields {
+            if let (false, Some(other)) = (field.name == short, get(&new_table, field.name)) {
+                let text = value_text(other, &field.shape, spot);
+                parts.push(format!("{} = {text}", key_text(field.name)));
+            }
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let array = trivia::bare_text(value.clone());
+        let parts = parts.join(", ");
+        self.replace(
+            value,
+            &format!("{{ {parts}, {} = {array} }}", key_text(short)),
+        )
     }
 
     fn array(
@@ -657,6 +773,33 @@ impl Patcher {
         }
         *container = edited;
         Ok(())
+    }
+}
+
+/// A value of a table with a [short form](TableShape::short_form), as that table: the short form
+/// becomes the table with every default and that value.
+fn full_table(value: &Value, table: &TableShape) -> Value {
+    if let Value::Table(_) = value {
+        return value.clone();
+    }
+    let mut entries = Vec::new();
+    for field in &table.fields {
+        let default = match &field.presence {
+            Presence::Default(default) => default.clone(),
+            Presence::Required | Presence::Optional => continue,
+        };
+        let is_short = Some(field.name) == table.short_form;
+        let value = if is_short { value.clone() } else { default };
+        entries.push((field.name.to_owned(), value));
+    }
+    Value::Table(entries)
+}
+
+/// The items of a [`full_table`]'s short field, which is a list.
+fn short_items<'a>(table: &'a Value, shape: &TableShape) -> &'a [Value] {
+    match shape.short_form.and_then(|short| get(table, short)) {
+        Some(Value::List(items)) => items,
+        _ => &[],
     }
 }
 

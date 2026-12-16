@@ -12,7 +12,10 @@
 //! - Versions of different forms (a list and a table, or two variants of a tagged table) are one
 //!   value too.
 //! - An optional field that's missing means none, so removing it is a change like any other.
-//! - A map entry that's missing is a value too: it isn't the same as one with every default.
+//! - A map entry that's missing is a value too: it isn't the same as one with every default,
+//!   unless the map's [`missing_is_default`](crate::MapOptions::missing_is_default) says so. Then
+//!   a missing entry is merged as one with every default, so the other side's changes to it aren't
+//!   lost, and a merged entry with every default is left out.
 //!
 //! **Lists with ids** match items by id. If the draft deleted an item, it's deleted, even if it was
 //! changed by hand. If only the hand edit deleted it, it stays deleted unless the draft changed it,
@@ -86,8 +89,8 @@ fn merge_slot(shape: &Shape, base: Slot, draft: Slot, current: Slot) -> Option<V
 fn merge_values(shape: &Shape, base: &Value, draft: &Value, current: &Value) -> Value {
     let shape = resolve(shape, draft);
     let merged = match (&shape, base, draft, current) {
-        (Shape::Map { .. }, Value::Table(b), Value::Table(d), Value::Table(c)) => {
-            Some(merge_map(&shape, b, d, c))
+        (Shape::Map { options, .. }, Value::Table(b), Value::Table(d), Value::Table(c)) => {
+            Some(merge_map(&shape, options.missing_is_default, b, d, c))
         }
         (
             Shape::Table(_) | Shape::Tagged { .. },
@@ -161,8 +164,15 @@ fn is_choice(fields: &[Field]) -> bool {
     !fields.is_empty() && fields.iter().all(is_optional)
 }
 
-/// A table with any keys, merged by key.
-fn merge_map(shape: &Shape, base: &Entries, draft: &Entries, current: &Entries) -> Value {
+/// A table with any keys, merged by key. If `missing_is_default`, a missing entry is the same as
+/// one with every default, so the other side's changes to it aren't lost.
+fn merge_map(
+    shape: &Shape,
+    missing_is_default: bool,
+    base: &Entries,
+    draft: &Entries,
+    current: &Entries,
+) -> Value {
     let leaf = Shape::Bool;
     let mut names: Vec<&str> = Vec::new();
     for (key, _) in draft.iter().chain(current).chain(base) {
@@ -172,13 +182,19 @@ fn merge_map(shape: &Shape, base: &Entries, draft: &Entries, current: &Entries) 
     }
     let merged = names.into_iter().filter_map(|key| {
         let entry_shape = shape.map_value(key);
+        let default = entry_shape
+            .as_ref()
+            .filter(|_| missing_is_default)
+            .and_then(Shape::default_value);
+        let or_default = |entries| entry(entries, key).or(default.as_ref());
         let value = merge_slot(
             entry_shape.as_ref().unwrap_or(&leaf),
-            entry(base, key),
-            entry(draft, key),
-            entry(current, key),
+            or_default(base),
+            or_default(draft),
+            or_default(current),
         )?;
-        Some((key.to_owned(), value))
+        // A default one is the same as a missing one.
+        (default.as_ref() != Some(&value)).then(|| (key.to_owned(), value))
     });
     Value::Table(merged.collect())
 }

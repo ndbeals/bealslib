@@ -1,0 +1,52 @@
+# The panel under the monitor
+
+# Don't rename this file
+version = 1
+model = "mini" # the small one
+name = "Desk panel"
+from_the_future = { a.b = 1, c = [ 1,2 ] } # unknown, so it stays
+
+# Games: loud and bright
+[[profiles]] # used most evenings
+id = "gaming"
+name = "Gaming"
+# starts with the game
+activate_for_apps = ["deadlock.exe"] # more later
+
+[profiles.lighting]
+solid = "#8a5cff" # purple
+
+# The launcher
+[profiles.controls.k1] # top left
+press = [
+  # turn the TV on
+  {
+    action = "run",
+    command = '"C:\Program Files\PowerShell\7\pwsh.exe" -f "C:\scripts\tv_on.ps1"',
+  }, # takes a while
+  # back to work
+  { action = "switch_profile", profile = "desktop" }, # quiet lights
+]
+
+# K2 sticks near the top, so cap it
+[profiles.controls.k2]
+trim = [0, 96]
+turn = [
+  {
+    action = "steps",
+    steps_per_turn = 10, # one per detent
+    up = [{ action = "media", key = "next" }],
+    down = [{ action = "media", key = "previous" }],
+  },
+]
+# response = "logarithmic"
+
+# The rest is for work
+
+# Work: quiet
+[[profiles]]
+id = "desktop"
+name = "Desktop"
+# is_main = true
+
+# Profile ideas: music, films
