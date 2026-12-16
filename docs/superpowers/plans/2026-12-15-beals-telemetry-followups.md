@@ -23,3 +23,4 @@ looked at and left as they are.
 - **Decided: kept as designed. A 3xx answer is classified `Reject`.** The agent doesn't follow redirects (`max_redirects(0)`, so the token can't go elsewhere), so a redirect won't change on a retry; `classify` says so.
 - **Decided: kept as designed. Real TLS delivery is untested.** Tests use a plain-HTTP local server; it needs a collector with a certificate, which only the apps' first release can give.
 - **`mise run fmt` reformats `crates/beals-otlp-file/src`.** The copy must stay byte-identical to upstream, so after fmt run `git checkout -- crates/beals-otlp-file/src`.
+- **`install_id` can still replace a valid id in one race.** A process that stalls between its last read of a stuck file and the removal can delete an id another process wrote in that gap; plain files can't close it, and it needs a file stuck for 200 ms and a stalled reader at once.

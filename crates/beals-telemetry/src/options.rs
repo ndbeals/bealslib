@@ -7,7 +7,8 @@ pub struct Options {
     /// `service.name`, and the start of the file names.
     pub service: &'static str,
     /// The prefix of this app's `tracing` targets (`my_app`, ...). A raw string prefix, not a path:
-    /// `app` also matches `apple::x`, so end it with `::` to match only `app` and its children.
+    /// `app` also matches `apple::x`; `app::` matches only app's modules, not events logged under
+    /// the crate-root target `app`.
     pub target_prefix: &'static str,
     /// The prefix of this app's environment variables (`MY_APP`, ...).
     pub env_prefix: &'static str,

@@ -923,7 +923,7 @@ mod tests {
         }
 
         fn delivering(dir: &Path) -> Options {
-            let mut delivery = Delivery::new("https://collector.example", "token", false);
+            let mut delivery = Delivery::new("https://127.0.0.1:9", "token", false);
             delivery.install_id_key = Some("install.id");
             Options {
                 delivery: Some(delivery),

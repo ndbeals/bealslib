@@ -27,9 +27,10 @@ pub enum FlushReport {
 static FLUSHED: AtomicBool = AtomicBool::new(false);
 
 /// Writes what's pending and stops recording: spans, logs, then the readable log's off-thread
-/// writers, then metrics (whose shutdown can stall, so nothing waits behind it). Returns within `limit` whatever they do. Only the first call after
-/// [`start`](crate::start) does anything; telemetry records nothing after it. Before `start` (or
-/// with telemetry off), it only drains the off-thread writers.
+/// writers, then metrics (whose shutdown can stall, so nothing waits behind it). Returns within
+/// `limit` whatever they do. Only the first call after [`start`](crate::start) does anything;
+/// telemetry records nothing after it. Before `start` (or with telemetry off), it only drains the
+/// off-thread writers.
 pub fn flush(limit: Duration) -> FlushReport {
     let providers = PROVIDERS.get();
     // Not set before `start`, so a later flush still shuts the providers down.
@@ -72,6 +73,8 @@ fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
     if let Some(providers) = providers {
+        // The guards are gone by now, so anything logged during this shutdown (the SDK's own
+        // warnings, the drain's) no longer reaches the readable file.
         // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
         let _ = providers.meters.shutdown();
     }
