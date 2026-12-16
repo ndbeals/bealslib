@@ -283,6 +283,7 @@ fn json_of(value: &Value) -> Json {
         Value::Int(n) => json!(n),
         Value::Float(f) => serde_json::Number::from_f64(*f).map_or(Json::Null, Json::Number),
         Value::Str(text) => json!(text),
+        Value::Datetime(value) => json!(value.to_string()),
         Value::List(items) => Json::Array(items.iter().map(json_of).collect()),
         Value::Table(entries) => Json::Object(
             entries

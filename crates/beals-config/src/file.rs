@@ -61,7 +61,6 @@ pub enum Entry<T> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raw {
     /// What the file has, which is what [`FileType::to_value`] gives, so a patch leaves it alone.
-    /// A date or time in it is an empty string.
     pub value: Value,
     /// The item's exact text, with LF line endings: an inline item's own text, or a `[[table]]`
     /// from its header to the end of the line of its last value.
@@ -122,9 +121,7 @@ pub(crate) fn value_of(node: &Node) -> Value {
         NodeKind::Int(value) => Value::Int(*value),
         NodeKind::Float(value) => Value::Float(*value),
         NodeKind::Str(text) => Value::Str(text.clone()),
-        // shortcut: `Value` has no date or time, so it's an empty string; give `Value` one if
-        // a raw item's value is ever written or shown.
-        NodeKind::Datetime => Value::Str(String::new()),
+        NodeKind::Datetime(value) => Value::Datetime(*value),
         NodeKind::List(items) => Value::List(items.iter().map(value_of).collect()),
         NodeKind::Table(entries) => {
             let entry = |(key, value): &(NodeKey, Node)| (key.name.clone(), value_of(value));

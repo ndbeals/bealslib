@@ -8,6 +8,9 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Str(String),
+    /// A date, a time or both, compared by value (`1979-05-27T07:32:00Z` is
+    /// `1979-05-27 07:32:00Z`). It's written in its RFC 3339 form.
+    Datetime(toml_edit::Datetime),
     List(Vec<Value>),
     /// The keys are unique and in Rust field order.
     Table(Vec<(String, Value)>),
@@ -20,6 +23,7 @@ impl PartialEq for Value {
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::Float(a), Value::Float(b)) => a == b,
             (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Datetime(a), Value::Datetime(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Table(a), Value::Table(b)) => {
                 a.len() == b.len() && a.iter().all(|entry| b.contains(entry))

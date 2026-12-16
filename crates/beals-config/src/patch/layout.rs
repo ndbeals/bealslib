@@ -32,6 +32,8 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
                 Value::Bool(_) => matches!(shape, Shape::Bool),
                 Value::Int(_) | Value::Float(_) => matches!(shape, Shape::Int(_) | Shape::Float(_)),
                 Value::Str(_) => matches!(shape, Shape::Choice { .. } | Shape::Str(_)),
+                // No typed shape holds a date.
+                Value::Datetime(_) => false,
             }
     };
     match shape {
@@ -250,9 +252,11 @@ impl Tree {
                     is_short_form: matches!(&shape, Shape::Table(table) if table.short_form.is_some()),
                 }
             }
-            Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
-                Tree::Scalar(scalar_text(value, &shape))
-            }
+            Value::Bool(_)
+            | Value::Int(_)
+            | Value::Float(_)
+            | Value::Str(_)
+            | Value::Datetime(_) => Tree::Scalar(scalar_text(value, &shape)),
         }
     }
 
@@ -480,7 +484,7 @@ pub(super) fn dotted<'a>(value: &'a Value, shape: &Shape) -> Option<(&'a str, &'
 
 // ---- Scalars ----
 
-/// The text of a new string or number. Anything else is empty. A whole number that's a
+/// The text of a new string, number or date. Anything else is empty. A whole number that's a
 /// [`Shape::Float`] is written without a fraction, as in `48`.
 fn scalar_text(value: &Value, shape: &Shape) -> String {
     match value {
@@ -497,6 +501,7 @@ fn scalar_text(value: &Value, shape: &Shape) -> String {
             format!("'{text}'")
         }
         Value::Str(text) => format!("\"{}\"", escape(text, false)),
+        Value::Datetime(value) => value.to_string(),
         Value::List(_) | Value::Table(_) => String::new(),
     }
 }

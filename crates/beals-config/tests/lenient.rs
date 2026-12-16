@@ -272,3 +272,27 @@ fn lenient_save_never_edits_a_table_that_fell_back() {
     let untouched: Vec<String> = saved.untouched.iter().map(ToString::to_string).collect();
     assert_eq!(untouched, ["gui"]);
 }
+
+#[test]
+fn lenient_keeps_a_date_in_a_raw_entry() {
+    let text = "wrap = false\n\n[[shortcut]]\nkeys = 1979-05-27 07:32:00Z  # a date\n";
+    let errors = Settings::read(text).unwrap_err();
+    let [error] = &errors[..] else {
+        panic!("{errors:#?}")
+    };
+    // The same message as for any other wrong type, without the file's value.
+    assert_eq!(error.message, "expected a string, found a date or time");
+
+    let [Entry::Raw(raw)] = &lenient(text).shortcuts[..] else {
+        panic!("not one raw shortcut")
+    };
+    let date = Value::Datetime("1979-05-27T07:32:00Z".parse().unwrap());
+    assert_eq!(raw.value, Value::Table(vec![("keys".into(), date)]));
+
+    // Saving another change leaves the date as it is.
+    let mut settings = lenient(text);
+    settings.wrap = true;
+    let mode = Mode::Lenient { on_problem: None };
+    let saved = settings.patch_with(text, &mode).unwrap();
+    assert_eq!(saved.text, text.replace("wrap = false", "wrap = true"));
+}

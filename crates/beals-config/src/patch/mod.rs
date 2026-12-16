@@ -939,6 +939,7 @@ fn is_same_scalar(value: &TomlValue, new: &Value) -> bool {
         (TomlValue::Integer(value), Value::Int(new)) => value.value() == new,
         (TomlValue::Float(value), Value::Float(new)) => value.value() == new,
         (TomlValue::String(value), Value::Str(new)) => value.value() == new,
+        (TomlValue::Datetime(value), Value::Datetime(new)) => value.value() == new,
         _ => false,
     }
 }

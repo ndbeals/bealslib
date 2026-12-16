@@ -123,6 +123,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 Value::Int(_) => "a whole number",
                 Value::Float(_) => "a decimal number",
                 Value::Str(_) => "a string",
+                Value::Datetime(_) => "a date or time",
                 Value::List(_) => "a list",
                 Value::Table(_) => "a table",
             };

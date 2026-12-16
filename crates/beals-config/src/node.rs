@@ -28,8 +28,8 @@ pub enum NodeKind {
     Int(i64),
     Float(f64),
     Str(String),
-    /// A date, a time or both. No setting uses these.
-    Datetime,
+    /// A date, a time or both. No typed setting uses these, only [`Shape::Any`](crate::Shape::Any).
+    Datetime(toml_edit::Datetime),
     List(Vec<Node>),
     Table(Vec<(NodeKey, Node)>),
 }
@@ -96,6 +96,7 @@ impl Node {
             Value::Int(v) => NodeKind::Int(*v),
             Value::Float(v) => NodeKind::Float(*v),
             Value::Str(v) => NodeKind::Str(v.clone()),
+            Value::Datetime(v) => NodeKind::Datetime(*v),
             Value::List(items) => NodeKind::List(items.iter().map(Node::from_value).collect()),
             Value::Table(entries) => {
                 let entries = entries.iter().map(|(name, value)| {
@@ -117,7 +118,7 @@ impl NodeKind {
             NodeKind::Int(_) => "a whole number",
             NodeKind::Float(_) => "a decimal number",
             NodeKind::Str(_) => "a string",
-            NodeKind::Datetime => "a date or time",
+            NodeKind::Datetime(_) => "a date or time",
             NodeKind::List(_) => "a list",
             NodeKind::Table(_) => "a table",
         }
@@ -252,7 +253,7 @@ fn from_toml_value(value: &toml_edit::Value, depth: usize) -> Result<Node, TooDe
             toml_edit::Value::Integer(v) => NodeKind::Int(*v.value()),
             toml_edit::Value::Float(v) => NodeKind::Float(*v.value()),
             toml_edit::Value::String(v) => NodeKind::Str(v.value().clone()),
-            toml_edit::Value::Datetime(_) => NodeKind::Datetime,
+            toml_edit::Value::Datetime(v) => NodeKind::Datetime(*v.value()),
             toml_edit::Value::Array(items) => {
                 let items = items.iter().map(|item| from_toml_value(item, depth + 1));
                 NodeKind::List(items.collect::<Result<_, _>>()?)

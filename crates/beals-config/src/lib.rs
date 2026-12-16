@@ -41,6 +41,8 @@ pub use patch::{patch, patch_from};
 #[cfg(feature = "json-schema")]
 pub use schema::{schema_for, schema_for_file};
 pub use shape::*;
+/// What a [`Value::Datetime`] holds.
+pub use toml_edit::Datetime;
 pub use value::*;
 
 /// What the derive's output uses. Not part of the API.

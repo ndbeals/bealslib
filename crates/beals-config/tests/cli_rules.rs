@@ -4,7 +4,7 @@
 
 use beals_config::{
     Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NodeKind, NoteKind, Seg, Shape,
-    Value, merge, patch_from,
+    Value, merge, patch, patch_from,
 };
 
 // ---- Helpers ----
@@ -17,7 +17,7 @@ fn value(text: &str) -> Value {
             NodeKind::Int(value) => Value::Int(*value),
             NodeKind::Float(value) => Value::Float(*value),
             NodeKind::Str(text) => Value::Str(text.clone()),
-            NodeKind::Datetime => panic!("no test has a date"),
+            NodeKind::Datetime(value) => Value::Datetime(*value),
             NodeKind::List(items) => Value::List(items.iter().map(of).collect()),
             NodeKind::Table(entries) => {
                 let entries = entries
@@ -243,4 +243,135 @@ fn by_default_the_drafts_deletions_happen() {
     );
     assert_eq!(merged.value, value("a = 1\n"));
     assert!(merged.notes.is_empty());
+}
+
+// ---- Dates ----
+
+/// A file with dates spelled in every way TOML allows, in every kind of place.
+const DATES: &str = "\
+a = 1
+when = 1979-05-27 07:32:00.500-07:00  # odd
+day = 1979-05-27
+time = 07:32:00
+local = 1979-05-27t07:32:00
+inline = { at = 1979-05-27T00:00:00Z }
+dotted.at = 1979-05-27
+list = [1979-05-27, 1]
+
+[[run]]
+at = 1979-05-27 07:32:00z
+";
+
+#[test]
+fn a_file_with_dates_keeps_their_text() {
+    let current = value(DATES);
+    assert_eq!(
+        patch(DATES, &current, &current, &Shape::Any).unwrap(),
+        DATES
+    );
+
+    // Changing something else leaves every date as it is.
+    let new = DATES.replace("a = 1", "a = 2");
+    let (text, notes) = m(DATES, DATES, &new);
+    assert_eq!(text, new);
+    assert!(notes.is_empty());
+}
+
+#[test]
+fn a_date_the_template_changed_is_updated() {
+    let (text, notes) = m(
+        "d = 1979-05-27
+",
+        "d = 1979-05-27  # day
+",
+        "d = 1980-01-01
+",
+    );
+    assert_eq!(
+        text,
+        "d = 1980-01-01  # day
+"
+    );
+    assert!(notes.is_empty());
+
+    // Dates are compared by value, not by how they're spelled.
+    let current = "d = 1979-05-27 07:32:00Z
+";
+    let (text, notes) = m(
+        "d = 1979-05-27T07:32:00Z
+",
+        current,
+        "d = 1979-05-27t07:32:00z
+",
+    );
+    assert_eq!(text, current);
+    assert!(notes.is_empty());
+}
+
+#[test]
+fn a_hand_changed_date_the_template_made_a_string_is_a_conflict() {
+    let (base, current, new) = (
+        "d = 1979-05-27
+",
+        "d = 1980-01-01
+",
+        "d = \"soon\"\n",
+    );
+    let (text, notes) = m(base, current, new);
+    assert_eq!(text, current);
+    assert_eq!(notes, [note("d", NoteKind::Conflict)]);
+
+    let merged = merge(
+        &value(base),
+        &value(new),
+        &value(current),
+        &Shape::Any,
+        &MergeRules::default(),
+    );
+    assert_eq!(merged.value, value(new));
+    assert_eq!(merged.notes, [note("d", NoteKind::Conflict)]);
+    let text = patch(current, &value(current), &merged.value, &Shape::Any).unwrap();
+    assert_eq!(text, new);
+}
+
+#[test]
+fn a_date_the_template_added_is_written_as_a_date() {
+    let current = "a = 1\nlist = [1979-05-27]\n";
+    let new = value(
+        "a = 1\nlist = [1979-05-27, 07:32:00]\nd = 1979-05-27T07:32:00Z\n[x]\ny.z = 1979-05-27\n",
+    );
+    let text = patch(current, &value(current), &new, &Shape::Any).unwrap();
+    assert_eq!(value(&text), new, "{text}");
+    for part in [
+        "list = [1979-05-27, 07:32:00]\n",
+        "d = 1979-05-27T07:32:00Z\n",
+    ] {
+        assert!(text.contains(part), "{part:?} missing in:\n{text}");
+    }
+
+    // With the template's text, its line is copied.
+    let (text, _) = m(
+        "a = 1\n",
+        "a = 1\n",
+        "a = 1\nd = 1979-05-27 07:32:00Z  # when\n",
+    );
+    assert_eq!(text, "a = 1\nd = 1979-05-27 07:32:00Z  # when\n");
+}
+
+#[test]
+fn dates_in_a_list_the_template_changed_are_kept() {
+    let base = "l = [1979-05-27 07:32:00Z, 1]\n";
+    let (text, notes) = m(base, base, "l = [1979-05-27 07:32:00Z, 2]\n");
+    assert_eq!(text, "l = [1979-05-27 07:32:00Z, 2]\n");
+    assert!(notes.is_empty());
+
+    // A whole list replaced by the template, as a list both changed is one value.
+    let merged = merge(
+        &value(base),
+        &value("l = [1980-01-01, 2]\n"),
+        &value("l = [1979-05-27 07:32:00Z, 3]\n"),
+        &Shape::Any,
+        &MergeRules::default(),
+    );
+    assert_eq!(merged.value, value("l = [1980-01-01, 2]\n"));
 }

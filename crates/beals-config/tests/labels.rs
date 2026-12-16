@@ -241,3 +241,18 @@ fn labels_changed_paths_compares_lists_with_ids_item_by_item() {
     new.plain.push(3);
     assert_eq!(path_texts(&changed(new)), ["plain"]);
 }
+
+#[test]
+fn labels_check_field_takes_a_date_only_as_any_toml() {
+    let path = key(&["when"]);
+    let date = Value::Datetime("1979-05-27".parse().unwrap());
+    assert_eq!(check_field(&Shape::Any, &path, &date), Ok(()));
+    let errors = check_field(&Shape::Int(1..=50), &path, &date).unwrap_err();
+    let [found] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert_eq!(
+        found.message,
+        "expected a whole number, found a date or time"
+    );
+}
