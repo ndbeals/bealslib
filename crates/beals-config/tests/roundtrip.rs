@@ -176,6 +176,7 @@ impl Make {
                 prop_oneof![simple, sequence].boxed()
             }
             Shape::Named(_, shape) => self.value(&shape()),
+            Shape::Any => unreachable!("no test type has any TOML"),
         }
     }
 

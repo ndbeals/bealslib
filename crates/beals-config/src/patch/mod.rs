@@ -13,8 +13,9 @@ mod trivia;
 use toml_edit::{Array, DocumentMut, InlineTable, Key, Value as TomlValue};
 
 use crate::diagnostic::BYTE_ORDER_MARK;
+use crate::file::value_of;
 use crate::{
-    KeyPath, Layout, MapOptions, PatchError, Presence, Seg, Shape, TableShape, Value, locate,
+    KeyPath, Layout, MapOptions, Node, PatchError, Presence, Seg, Shape, TableShape, Value, locate,
     normalize,
 };
 use layout::{Form, Spot, dotted, get, key_text, minimal, resolve, value_text};
@@ -26,17 +27,32 @@ use trivia::{
 /// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
 /// file's order.
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
-    patch_around(text, old, new, shape, &[])
+    patch_from(text, old, new, shape, None)
 }
 
-/// Like [`patch`]. `opaque` has the paths of the parts of the file that couldn't be read, such as
-/// raw list items: a list item there is only kept, moved or deleted, never edited into another.
+/// Like [`patch`]. A key that the patch adds is copied from `new_text`, such as a template, with
+/// its comments and formatting, if `new_text` has the same value at the same key path. Otherwise,
+/// or if `new_text` isn't TOML, it's written as [`patch`] would.
+pub fn patch_from(
+    text: &str,
+    old: &Value,
+    new: &Value,
+    shape: &Shape,
+    new_text: Option<&str>,
+) -> Result<String, PatchError> {
+    patch_around(text, old, new, shape, &[], new_text)
+}
+
+/// Like [`patch_from`]. `opaque` has the paths of the parts of the file that couldn't be read,
+/// such as raw list items: a list item there is only kept, moved or deleted, never edited into
+/// another.
 pub(crate) fn patch_around(
     text: &str,
     old: &Value,
     new: &Value,
     shape: &Shape,
     opaque: &[KeyPath],
+    new_text: Option<&str>,
 ) -> Result<String, PatchError> {
     let is_crlf = text.contains("\r\n");
     let text = normalize(text);
@@ -54,6 +70,7 @@ pub(crate) fn patch_around(
         doc,
         path: KeyPath::default(),
         opaque: opaque.to_vec(),
+        draft: new_text.and_then(Draft::parse),
     };
     let patched = patcher.table(
         &root,
@@ -100,6 +117,40 @@ struct Patcher {
     path: KeyPath,
     /// See [`patch_around`].
     opaque: Vec<KeyPath>,
+    /// What new keys are copied from, as [`patch_from`] says.
+    draft: Option<Draft>,
+}
+
+/// The `new_text` of [`patch_from`].
+struct Draft {
+    doc: Doc,
+    root: TablePlace,
+    value: Value,
+}
+
+impl Draft {
+    fn parse(text: &str) -> Option<Draft> {
+        let text = normalize(text);
+        let body = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&text);
+        let (doc, root) = Doc::parse(body)?;
+        let value = value_of(&Node::parse(body).ok()?);
+        Some(Draft { doc, root, value })
+    }
+
+    /// Where `key` of the table at `path` is, if it has `value` there, with that table.
+    fn find(&self, path: &KeyPath, key: &str, value: &Value) -> Option<(&TablePlace, &Place)> {
+        let (mut table, mut at) = (&self.root, &self.value);
+        for seg in &path.0 {
+            // shortcut: nothing inside a list is copied; match items by index if that's needed.
+            let Seg::Key(name) = seg else { return None };
+            let Some(Place::Table(inner)) = table.get(name) else {
+                return None;
+            };
+            (table, at) = (inner, get(at, name)?);
+        }
+        (get(at, key)? == value).then_some(())?;
+        Some((table, table.get(key)?))
+    }
 }
 
 /// What happens to one key of a table.
@@ -161,8 +212,12 @@ impl Patcher {
         shape: &Shape,
         in_file: &[&str],
     ) -> Patched<Vec<Step>> {
-        if let Shape::Map { options, .. } = shape {
-            return self.map_steps(old, new, shape, *options, in_file);
+        match shape {
+            Shape::Map { options, .. } => {
+                return self.map_steps(old, new, shape, *options, in_file);
+            }
+            Shape::Any => return self.map_steps(old, new, shape, MapOptions::default(), in_file),
+            _ => {}
         }
         if let Shape::Tagged { tag, .. } = shape
             && in_file.contains(tag)
@@ -418,6 +473,8 @@ impl Patcher {
             let Change::Add(value) = &step.change else {
                 continue;
             };
+            let draft = self.draft.as_ref();
+            let found = draft.and_then(|draft| draft.find(&self.path, &step.key, value));
             let key = key_text(&step.key);
             let name = format!("{}{key}", place.header_prefix);
             let inside = form.in_entries(shape, layout);
@@ -428,9 +485,24 @@ impl Patcher {
                 let after = previous_section.or(own).map(SectionPlace::After);
                 let at = after.or_else(|| first().map(SectionPlace::Before));
                 let at = at.ok_or_else(|| self.refuse())?;
-                previous_section = self.doc.add_sections(at, new);
+                // The draft's headers are spelled like this file's only if their table's are.
+                let copied = match (draft, found) {
+                    (Some(draft), Some((table, found)))
+                        if table.header_prefix == place.header_prefix
+                            && found.lines().is_empty()
+                            && !found.sections().is_empty() =>
+                    {
+                        self.doc.copy_sections(at, &draft.doc, &found.sections())
+                    }
+                    _ => None,
+                };
+                previous_section = copied.or_else(|| self.doc.add_sections(at, new));
                 continue;
             }
+            let draft_line = match (draft, found) {
+                (Some(draft), Some((_, Place::Line(id)))) => draft.doc.line(*id),
+                _ => None,
+            };
 
             let section_id = match section {
                 Some(id) => id,
@@ -446,9 +518,11 @@ impl Patcher {
                     id
                 }
             };
-            let (key, value, shape) = match dotted(value, &step.shape) {
-                Some((inner, value, shape)) => (format!("{key}.{}", key_text(inner)), value, shape),
-                None => (key, value, step.shape.clone()),
+            let (key, value, shape, draft_line) = match dotted(value, &step.shape) {
+                Some((inner, value, shape)) => {
+                    (format!("{key}.{}", key_text(inner)), value, shape, None)
+                }
+                None => (key, value, step.shape.clone(), draft_line),
             };
             let next_line = self.doc.first_line(&known_lines);
             let last_line = self.doc.last_line(&place.lines());
@@ -465,8 +539,13 @@ impl Patcher {
                 }
                 LinePlace::EndOf(_) => place.line_head("", &key),
             };
-            let text = value_text(value, &shape, &Spot::after_head(&head, 0));
-            previous_line = self.doc.add_line(at, head, text);
+            previous_line = match draft_line {
+                Some(line) => self.doc.copy_line(at, head, line),
+                None => {
+                    let text = value_text(value, &shape, &Spot::after_head(&head, 0));
+                    self.doc.add_line(at, head, text)
+                }
+            };
         }
         Ok(())
     }

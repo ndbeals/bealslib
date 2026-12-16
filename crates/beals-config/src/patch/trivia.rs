@@ -436,6 +436,7 @@ pub(super) struct Doc {
 }
 
 /// A header and everything up to what's before the next one. All its text is whole lines.
+#[derive(Clone)]
 struct Section {
     id: usize,
     /// Blank lines, and comments that aren't directly above the header. Like a [`Gap`], this
@@ -452,6 +453,7 @@ struct Section {
 }
 
 /// A `key = value`. The value can take several lines of text.
+#[derive(Clone)]
 pub(super) struct Line {
     id: usize,
     /// Blank lines, and comments that aren't directly above the key.
@@ -772,6 +774,22 @@ impl Doc {
 
     /// Adds a line and gives its id.
     pub fn add_line(&mut self, place: LinePlace, head: String, value: String) -> Option<usize> {
+        self.add_line_like(place, head, value, None)
+    }
+
+    /// Adds a line with `head` and a copy of the rest of `from`, another doc's line: its value
+    /// and the comments above it and on it. Gives its id.
+    pub fn copy_line(&mut self, place: LinePlace, head: String, from: &Line) -> Option<usize> {
+        self.add_line_like(place, head, from.value.clone(), Some(from))
+    }
+
+    fn add_line_like(
+        &mut self,
+        place: LinePlace,
+        head: String,
+        value: String,
+        from: Option<&Line>,
+    ) -> Option<usize> {
         let (section, index) = match place {
             LinePlace::Before(id) => self.line_index(id)?,
             LinePlace::After(id) => {
@@ -785,6 +803,10 @@ impl Doc {
         };
         let id = self.new_id();
         let mut line = Line::new(id, head, value);
+        if let Some(from) = from {
+            line.above = from.above.clone();
+            line.end = from.end.clone();
+        }
         let lines = &mut self.sections[section].lines;
         if let LinePlace::Before(_) = place {
             line.gap = std::mem::take(&mut lines[index].gap);
@@ -822,6 +844,39 @@ impl Doc {
 
     /// Adds sections, each with a blank line before it. Gives the last one's index.
     pub fn add_sections(&mut self, place: SectionPlace, new: Vec<NewSection>) -> Option<usize> {
+        let mut sections = Vec::new();
+        for NewSection { header, lines } in new {
+            let mut section = Section::new(self.new_id(), "\n".to_owned(), header);
+            for (head, value) in lines {
+                section.lines.push(Line::new(self.new_id(), head, value));
+            }
+            sections.push(section);
+        }
+        self.insert_sections(place, sections)
+    }
+
+    /// Adds copies of another doc's sections, with their comments, as [`Doc::add_sections`]
+    /// does. `ids` must be a block there, with nothing else in it.
+    pub fn copy_sections(
+        &mut self,
+        place: SectionPlace,
+        from: &Doc,
+        ids: &[usize],
+    ) -> Option<usize> {
+        let mut sections = Vec::new();
+        for section in &from.sections[from.range(ids)?] {
+            let mut copy = section.clone();
+            copy.id = self.new_id();
+            for line in &mut copy.lines {
+                line.id = self.new_id();
+            }
+            sections.push(copy);
+        }
+        self.insert_sections(place, sections)
+    }
+
+    /// The first section gets the gap at `place`, or a blank line. Gives the last one's index.
+    fn insert_sections(&mut self, place: SectionPlace, sections: Vec<Section>) -> Option<usize> {
         let blank_line = || "\n".to_owned();
         let mut first_gap = blank_line();
         let mut index = match place {
@@ -835,15 +890,12 @@ impl Doc {
                 index
             }
         };
-        let mut gap = first_gap;
-        for NewSection { header, lines } in new {
-            let mut section = Section::new(self.new_id(), gap, header);
-            for (head, value) in lines {
-                section.lines.push(Line::new(self.new_id(), head, value));
+        for (i, mut section) in sections.into_iter().enumerate() {
+            if i == 0 {
+                section.gap = std::mem::take(&mut first_gap);
             }
             self.sections.insert(index, section);
             index += 1;
-            gap = blank_line();
         }
         index.checked_sub(1)
     }

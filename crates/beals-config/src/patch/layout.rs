@@ -21,15 +21,18 @@ pub(crate) fn get<'a>(table: &'a Value, key: &str) -> Option<&'a Value> {
 /// What `shape` is for `value`. It's never [`Shape::Named`], and only [`Shape::OneOf`] if none of
 /// its shapes fit.
 pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
-    let fits = |shape: &Shape| match value {
-        Value::List(_) => matches!(shape, Shape::List { .. }),
-        Value::Table(_) => matches!(
-            shape,
-            Shape::Table(_) | Shape::Map { .. } | Shape::Tagged { .. }
-        ),
-        Value::Bool(_) => matches!(shape, Shape::Bool),
-        Value::Int(_) | Value::Float(_) => matches!(shape, Shape::Int(_) | Shape::Float(_)),
-        Value::Str(_) => matches!(shape, Shape::Choice { .. } | Shape::Str(_)),
+    let fits = |shape: &Shape| {
+        matches!(shape, Shape::Any)
+            || match value {
+                Value::List(_) => matches!(shape, Shape::List { .. }),
+                Value::Table(_) => matches!(
+                    shape,
+                    Shape::Table(_) | Shape::Map { .. } | Shape::Tagged { .. }
+                ),
+                Value::Bool(_) => matches!(shape, Shape::Bool),
+                Value::Int(_) | Value::Float(_) => matches!(shape, Shape::Int(_) | Shape::Float(_)),
+                Value::Str(_) => matches!(shape, Shape::Choice { .. } | Shape::Str(_)),
+            }
     };
     match shape {
         Shape::Named(_, shape) => resolve(&shape(), value),
@@ -37,6 +40,12 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
             let mut shapes = shapes.iter().map(|shape| resolve(shape, value));
             shapes.find(fits).unwrap_or_else(|| shape.clone())
         }
+        Shape::Any if matches!(value, Value::List(_)) => Shape::List {
+            item: Box::new(Shape::Any),
+            id_key: None,
+            kind_key: None,
+            fixed: false,
+        },
         _ => shape.clone(),
     }
 }
@@ -363,9 +372,18 @@ pub(super) fn new_sections(
     if layout == Layout::Inline || dotted(value, shape).is_some() {
         return None;
     }
-    let is_record = |shape: &Shape| matches!(shape, Shape::Table(_) | Shape::Map { .. });
+    let is_record =
+        |shape: &Shape| matches!(shape, Shape::Table(_) | Shape::Map { .. } | Shape::Any);
+    let is_table = |value: &Value| matches!(value, Value::Table(_));
+    let shape = match without_name(shape) {
+        // A list of tables of any TOML gets `[[…]]` blocks, as a typed one does.
+        Shape::Any if matches!(value, Value::List(items) if items.iter().all(is_table)) => {
+            resolve(&Shape::Any, value)
+        }
+        shape => shape,
+    };
     // A value that has several forms never gets a header.
-    match (form, value, &without_name(shape)) {
+    match (form, value, &shape) {
         (Form::File | Form::Block, Value::Table(_), shape) if is_record(shape) => {
             let header = format!("[{name}]\n");
             let mut sections = table_sections(header, name, value, shape, layout, inside);

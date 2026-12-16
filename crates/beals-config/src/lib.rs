@@ -26,7 +26,7 @@ pub use kinds::*;
 pub use labels::*;
 pub use merge::*;
 pub use node::*;
-pub use patch::patch;
+pub use patch::{patch, patch_from};
 pub use shape::*;
 pub use value::*;
 

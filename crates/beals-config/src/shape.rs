@@ -55,6 +55,9 @@ pub enum Shape {
     OneOf(Vec<Shape>),
     /// A shape with a name, made only when needed, so that shapes can contain themselves.
     Named(&'static str, fn() -> Shape),
+    /// Any TOML, for files without a type. Tables are merged and patched key by key, with any
+    /// keys. A list is one value that has no ids, and its items are any TOML too.
+    Any,
 }
 
 /// The text a string can hold.
@@ -349,18 +352,21 @@ impl Shape {
             | Shape::Choice { .. }
             | Shape::List { .. }
             | Shape::Tagged { .. }
-            | Shape::OneOf(_) => None,
+            | Shape::OneOf(_)
+            | Shape::Any => None,
         }
     }
 }
 
 impl Shape {
     /// For a [`Shape::Map`]: the shape of the entry under `key`, or `None` if the key isn't spelled
-    /// like one of the map's keys (or this isn't a map). It sees through [`Shape::Named`].
+    /// like one of the map's keys (or this isn't a map). It sees through [`Shape::Named`], and
+    /// [`Shape::Any`] has any key.
     pub fn map_value(&self, key: &str) -> Option<Shape> {
         match self {
             Shape::Map { keys, value, .. } => (keys.value_for)(key, value),
             Shape::Named(_, shape) => shape().map_value(key),
+            Shape::Any => Some(Shape::Any),
             _ => None,
         }
     }

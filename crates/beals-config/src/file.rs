@@ -116,7 +116,7 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for Entry<T> {
 }
 
 /// What `node` holds, without positions.
-fn value_of(node: &Node) -> Value {
+pub(crate) fn value_of(node: &Node) -> Value {
     match &node.kind {
         NodeKind::Bool(value) => Value::Bool(*value),
         NodeKind::Int(value) => Value::Int(*value),
@@ -243,7 +243,7 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
             )
         };
         let shape = file_shape::<Self>();
-        let patched = patch_around(&text, &old_value, &new_value, &shape, &opaque)?;
+        let patched = patch_around(&text, &old_value, &new_value, &shape, &opaque, None)?;
         match read_text::<Self>(&patched, mode) {
             Ok((read, untouched))
                 if read.value == new

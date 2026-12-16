@@ -360,7 +360,7 @@ fn a_missing_control_is_merged_as_a_default_one() {
     };
     let check = |base: &str, draft: &str, current: &str, expected: &str| {
         let merged = rebase(&device(base), &device(draft), &device(current));
-        assert_eq!(merged.expect("a valid result"), device(expected));
+        assert_eq!(merged.expect("a valid result").0, device(expected));
     };
 
     let base = profile(

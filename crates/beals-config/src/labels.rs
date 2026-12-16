@@ -105,6 +105,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 path.0.pop();
             }
         }
+        (Shape::Any, _) => {}
         // Nothing fits the value's form.
         (Shape::OneOf(_), _) => error(out, path, "not a form this field allows"),
         _ => {
@@ -115,7 +116,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 Shape::Str(_) | Shape::Choice { .. } => "a string",
                 Shape::List { .. } => "a list",
                 Shape::Table(_) | Shape::Tagged { .. } | Shape::Map { .. } => "a table",
-                Shape::OneOf(_) | Shape::Named(..) => "another kind of value",
+                Shape::OneOf(_) | Shape::Named(..) | Shape::Any => "another kind of value",
             };
             let found = match value {
                 Value::Bool(_) => "a boolean",

@@ -2,10 +2,15 @@
 
 mod common;
 
-use beals_config::{ConfigFile, rebase};
+use beals_config::{ConfigFile, FileType};
 use common::{MouseSettings, ProfileFile, Settings, SettingsFile};
 
 // ---- Helpers ----
+
+/// The merged value, without its notes.
+fn rebase<T: FileType>(base: &T, draft: &T, current: &T) -> Option<T> {
+    beals_config::rebase(base, draft, current).map(|(value, _)| value)
+}
 
 /// A profile's file with this name and whatever `extra` adds, as it would be read.
 fn profile(name: &str, extra: &str) -> ProfileFile {
