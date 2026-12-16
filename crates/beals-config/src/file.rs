@@ -347,9 +347,10 @@ fn read_text<T: ConfigFile>(
 }
 
 /// For [`save`](crate::save): [`rebase`](crate::rebase) onto the file `text` as read in `mode`.
-/// `None` if the result isn't a valid config. In lenient mode, the merged value is patched into
-/// `text` and read back from there, so raw items keep their text; it must read back as merged,
-/// with no problem that `text` didn't have.
+/// `None` if the result isn't a valid config. In lenient mode, when `rebase` can't read the result
+/// back (it holds raw items), the merged value is patched into `text` and read back from there, so
+/// raw items keep their text; it must read back as merged, with no problem that `text` didn't
+/// have.
 #[cfg(feature = "files")]
 pub(crate) fn rebase_text<T: ConfigFile>(
     base: &T,
@@ -358,8 +359,10 @@ pub(crate) fn rebase_text<T: ConfigFile>(
     mode: &Mode,
 ) -> Result<Option<(T, Vec<crate::MergeNote>)>, Vec<Diagnostic>> {
     let (current, opaque) = read_text::<T>(text, mode)?;
-    if matches!(mode, Mode::Strict) {
-        return Ok(crate::rebase(base, draft, &current.value));
+    let rebased = crate::rebase(base, draft, &current.value);
+    // Only a lenient read's raw items need the text: `rebase` reads them back strictly.
+    if rebased.is_some() || matches!(mode, Mode::Strict) {
+        return Ok(rebased);
     }
     let (base, draft) = (base.to_value(), draft.to_value());
     let old = current.value.to_value();
