@@ -2,5 +2,5 @@
 pub(crate) mod nofollow;
 #[cfg(unix)]
 pub(crate) mod unix;
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 pub(crate) mod windows;
