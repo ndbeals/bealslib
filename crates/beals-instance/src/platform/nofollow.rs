@@ -178,3 +178,32 @@ fn push(todo: &mut Vec<OsString>, path: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    /// A trusted link is followed only where nobody else can swap it: not in a folder others may
+    /// write, unless it's sticky.
+    #[test]
+    fn a_trusted_link_in_a_folder_others_can_write_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let me = rustix::process::geteuid().as_raw();
+        let holder = tmp.path().join("holder");
+        std::fs::create_dir(&holder).unwrap();
+        std::fs::create_dir(tmp.path().join("real")).unwrap();
+        symlink(tmp.path().join("real"), holder.join("link")).unwrap();
+        let mode = |bits| std::fs::set_permissions(&holder, std::fs::Permissions::from_mode(bits));
+
+        mode(0o777).unwrap();
+        let e = open_dir(&holder.join("link"), me, None).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        assert!(e.to_string().contains("symlink"), "{e}");
+        mode(0o1777).unwrap();
+        assert!(open_dir(&holder.join("link"), me, None).is_ok());
+        mode(0o755).unwrap();
+        assert!(open_dir(&holder.join("link"), me, None).is_ok());
+    }
+}
