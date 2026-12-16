@@ -1,0 +1,56 @@
+# alt-tab settings.
+# Comments and anything unknown stay when the app saves.
+
+[switch]
+show-delay-ms = 100 # a bit slower
+restore-minimized = false
+on-rule-error = "show"
+
+[layout]
+columns = 6
+
+[overlay]
+backdrop = "blurred"
+title-size = 14
+card-padding = { left = 8, top = 4 }
+
+[[overlay.element]]
+kind = "icon"
+
+[[overlay.element]]
+kind = "sparkles" # not a kind yet
+size = 3
+
+[[overlay.element]]
+kind = "title"
+size = 12
+
+[appearance]
+theme = "dark"
+
+[telemetry]
+enabled = false
+
+# Switch between all windows.
+[[shortcut]]
+keys = "Alt+Tab"
+action = "switch"
+
+# For a later version.
+[[shortcut]]
+keys = "Alt+Q"
+action = "launch"
+app = "notes"
+
+[[shortcut]]
+keys = "Alt+`"
+action = "switch"
+rule.cel = "window.app.key == current.app.key" # same app
+
+[[label]]
+name = "work"
+id = 1
+
+[[label]]
+name = "project"
+id = 2

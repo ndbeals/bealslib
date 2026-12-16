@@ -1,0 +1,654 @@
+//! The readable log: a daily file and, if asked, stderr, each with its own filter. Telemetry gets
+//! its events through [`Telemetry::layer`], so the readable filters never decide what it records.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use tracing::{Metadata, Subscriber};
+use tracing_appender::non_blocking::{ErrorCounter, NonBlockingBuilder, WorkerGuard};
+use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
+use tracing_subscriber::filter::{EnvFilter, FilterExt as _, ParseError, filter_fn};
+use tracing_subscriber::fmt::{self, writer::BoxMakeWriter};
+use tracing_subscriber::layer::{Filter as LayerFilter, Identity, Layer, SubscriberExt as _};
+use tracing_subscriber::registry::LookupSpan;
+use tracing_subscriber::reload;
+use tracing_subscriber::util::{SubscriberInitExt as _, TryInitError};
+
+use crate::daily::KEEP_DAYS;
+use crate::pipeline::{Telemetry, is_private, meter, not_metrics};
+
+/// What a process writes to its readable log, and how.
+#[derive(Debug, Clone)]
+pub struct Readable {
+    /// The file is `<file_prefix>.<date>` (`appd.log.2026-12-15`), in the log folder.
+    pub file_prefix: String,
+    /// The level, as `RUST_LOG` would say it. `None`: `RUST_LOG`, else [`default_level`].
+    pub level: Option<String>,
+    /// Used when neither `level` nor `RUST_LOG` is given.
+    pub default_level: &'static str,
+    /// The file takes only targets that start with the app's target prefix. Other crates' messages
+    /// can include paths.
+    pub file_own_only: bool,
+    pub stderr: Stderr,
+    /// Writes on another thread, so the caller never waits on a console or a disk. When its queue is
+    /// full, lines are dropped and counted (the `log.dropped` metric).
+    pub off_thread: bool,
+    /// Drops what it says yes to from every output, telemetry included: for lines that print
+    /// whole requests, which can carry passwords.
+    pub hide: Option<fn(&Metadata<'_>) -> bool>,
+}
+
+impl Readable {
+    /// A file only, at `info`, written on the calling thread.
+    pub fn new(file_prefix: impl Into<String>) -> Readable {
+        Readable {
+            file_prefix: file_prefix.into(),
+            level: None,
+            default_level: "info",
+            file_own_only: false,
+            stderr: Stderr::Off,
+            off_thread: false,
+            hide: None,
+        }
+    }
+}
+
+/// Whether the readable log also goes to stderr. Its private targets (see
+/// [`Options::private_targets`](crate::Options::private_targets)) show only here.
+#[derive(Debug, Clone)]
+pub enum Stderr {
+    Off,
+    /// The file's level (but not its own-targets-only rule).
+    SameAsFile,
+    /// Its own filter, in `RUST_LOG` syntax.
+    Directives(String),
+}
+
+/// Changes what the file (and a `SameAsFile` stderr) logs, to a level such as `debug`.
+pub type SetLevel = Box<dyn Fn(&str) + Send + Sync>;
+
+/// Why logging could not be set up.
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    #[error("invalid log filter: {0}")]
+    Filter(#[from] ParseError),
+    /// Not returned yet: [`init_logging`] reports a log folder it can't create on stderr and goes on
+    /// without the file.
+    #[error("could not create the log directory {}: {source}", dir.display())]
+    Dir { dir: PathBuf, source: io::Error },
+    /// Not returned yet: [`init_logging`] reports a log file it can't open on stderr and goes on
+    /// without it.
+    #[error("could not open the log file: {0}")]
+    File(#[from] InitError),
+    #[error(transparent)]
+    Init(#[from] TryInitError),
+}
+
+/// The off-thread writers' guards. Dropping them writes what is queued.
+pub(crate) static GUARDS: Mutex<Vec<WorkerGuard>> = Mutex::new(Vec::new());
+
+/// Installs the global subscriber: the readable file in the telemetry's log folder (created if
+/// missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
+/// the rest goes on, and the loss is a warning on stderr. Returns how to change the level later,
+/// but only when `level` and `RUST_LOG` were both absent.
+pub fn init_logging(
+    telemetry: &Telemetry,
+    readable: Readable,
+) -> Result<Option<SetLevel>, LogError> {
+    let (subscriber, parts) = subscriber(telemetry, readable, telemetry.log_dir(), io::stderr)?;
+    subscriber.try_init()?;
+    if let Some(lost) = &parts.lost {
+        tracing::warn!(target: "beals_telemetry::readable", "no readable log file: {lost}");
+    }
+    Ok(parts.keep())
+}
+
+/// What the subscriber needs kept alive or reported once it is installed.
+pub(crate) struct Parts {
+    set_level: Option<SetLevel>,
+    guards: Vec<WorkerGuard>,
+    dropped: Vec<ErrorCounter>,
+    /// Why there is no file.
+    lost: Option<LogError>,
+}
+
+impl Parts {
+    /// Keeps the guards in [`GUARDS`], reports the dropped lines as `log.dropped`.
+    fn keep(self) -> Option<SetLevel> {
+        let counters = self.dropped;
+        if !counters.is_empty() {
+            meter()
+                .u64_observable_counter("log.dropped")
+                .with_description("Readable log lines dropped because the writer's queue was full")
+                .with_callback(move |observer| {
+                    let total = counters.iter().map(|c| c.dropped_lines() as u64).sum();
+                    observer.observe(total, &[]);
+                })
+                .build();
+        }
+        GUARDS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(self.guards);
+        self.set_level
+    }
+}
+
+type Boxed<S> = Box<dyn Layer<S> + Send + Sync>;
+type Level<S> = Box<dyn LayerFilter<S> + Send + Sync>;
+
+/// Whether `RUST_LOG` says anything: an empty one counts as not set. An invalid one is set.
+fn rust_log_is_set() -> bool {
+    std::env::var_os(EnvFilter::DEFAULT_ENV).is_some_and(|value| !value.is_empty())
+}
+
+/// Makes the level filters, and the reload handles when the level may change later.
+struct Levels<'a> {
+    readable: &'a Readable,
+    reloadable: bool,
+    resets: Vec<SetLevel>,
+}
+
+impl Levels<'_> {
+    fn filter<S>(&mut self) -> Result<Level<S>, ParseError>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        let env = match &self.readable.level {
+            Some(level) => EnvFilter::try_new(level)?,
+            None if rust_log_is_set() => EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new(self.readable.default_level)),
+            None => EnvFilter::new(self.readable.default_level),
+        };
+        if !self.reloadable {
+            return Ok(Box::new(env));
+        }
+        // Only when needed: a reloadable filter can't cache which callsites are off.
+        let (filter, handle) = reload::Layer::<EnvFilter, S>::new(env);
+        self.resets.push(Box::new(move |level| {
+            // Fails only once the subscriber is gone.
+            let _ = handle.reload(EnvFilter::new(level));
+        }));
+        Ok(Box::new(filter))
+    }
+}
+
+/// One output's layer, or none when it has no writer. `directives` give it a level of its own;
+/// otherwise it takes the file's.
+fn text_layer<S>(
+    levels: &mut Levels<'_>,
+    directives: Option<&str>,
+    writer: Option<BoxMakeWriter>,
+    ansi: bool,
+    keep: impl Fn(&Metadata<'_>) -> bool + Send + Sync + 'static,
+) -> Result<Boxed<S>, ParseError>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
+    let Some(writer) = writer else {
+        // Not an Option layer: a None one would say every level is off.
+        return Ok(Box::new(Identity::new()));
+    };
+    let level: Level<S> = match directives {
+        Some(directives) => Box::new(EnvFilter::try_new(directives)?),
+        None => levels.filter()?,
+    };
+    let layer = fmt::layer().with_writer(writer);
+    // Without tracing-subscriber's ansi feature, asking for colour prints a warning.
+    let layer = if ansi { layer } else { layer.with_ansi(false) };
+    Ok(Box::new(layer.with_filter(level.and(filter_fn(keep)))))
+}
+
+/// A writer on a thread of its own, counting what it drops.
+fn off_thread(writer: impl Write + Send + 'static, parts: &mut Parts) -> BoxMakeWriter {
+    let (writer, guard) = NonBlockingBuilder::default().lossy(true).finish(writer);
+    parts.dropped.push(writer.error_counter());
+    parts.guards.push(guard);
+    BoxMakeWriter::new(writer)
+}
+
+fn open(dir: &Path, prefix: &str) -> Result<RollingFileAppender, LogError> {
+    std::fs::create_dir_all(dir).map_err(|source| LogError::Dir {
+        dir: dir.to_owned(),
+        source,
+    })?;
+    Ok(RollingFileAppender::builder()
+        .rotation(Rotation::DAILY)
+        .filename_prefix(prefix)
+        // Today's file and `KEEP_DAYS` before it, as for the OTLP files.
+        .max_log_files(KEEP_DAYS as usize + 1)
+        .build(dir)?)
+}
+
+/// The subscriber `init_logging` installs, with `stderr` as the stderr writer.
+pub(crate) fn subscriber<W, E>(
+    telemetry: &Telemetry,
+    readable: Readable,
+    dir: &Path,
+    stderr: E,
+) -> Result<(impl Subscriber + Send + Sync + use<W, E>, Parts), LogError>
+where
+    E: Fn() -> W + Send + Sync + 'static,
+    W: Write + Send + 'static,
+{
+    let mut parts = Parts {
+        set_level: None,
+        guards: Vec::new(),
+        dropped: Vec::new(),
+        lost: None,
+    };
+    let file = match open(dir, &readable.file_prefix) {
+        Ok(file) if readable.off_thread => Some(off_thread(file, &mut parts)),
+        Ok(file) => Some(BoxMakeWriter::new(file)),
+        Err(lost) => {
+            parts.lost = Some(lost);
+            None
+        }
+    };
+    let console = match readable.stderr {
+        Stderr::Off => None,
+        _ if readable.off_thread => Some(off_thread(stderr(), &mut parts)),
+        _ => Some(BoxMakeWriter::new(stderr)),
+    };
+
+    let (prefix, own_only) = (telemetry.target_prefix(), readable.file_own_only);
+    let private = telemetry.private_targets().to_vec();
+    // Telemetry takes its events from the registry, so this only decides what's readable.
+    let file_keep = move |meta: &Metadata<'_>| {
+        not_metrics(meta)
+            && !is_private(meta.target(), &private)
+            // The crate's own warnings and the panic hook's errors are the app's too.
+            && (!own_only
+                || meta.target().starts_with(prefix)
+                || meta.target().starts_with("beals_telemetry"))
+    };
+    let hide = readable.hide;
+    let not_hidden = filter_fn(move |meta: &Metadata<'_>| !hide.is_some_and(|hide| hide(meta)));
+    let directives = match &readable.stderr {
+        Stderr::Directives(directives) => Some(directives.as_str()),
+        _ => None,
+    };
+
+    let chosen = readable.level.is_some() || rust_log_is_set();
+    let mut levels = Levels {
+        readable: &readable,
+        reloadable: !chosen,
+        resets: Vec::new(),
+    };
+    // Each layer is made where it's added, so it knows the subscriber under it.
+    let subscriber = tracing_subscriber::registry()
+        .with(not_hidden)
+        .with(telemetry.layer())
+        .with(text_layer(&mut levels, None, file, false, file_keep)?)
+        .with(text_layer(
+            &mut levels,
+            directives,
+            console,
+            true,
+            not_metrics,
+        )?);
+    let resets = levels.resets;
+    parts.set_level = (!chosen).then(|| -> SetLevel {
+        Box::new(move |level| resets.iter().for_each(|reset| reset(level)))
+    });
+    Ok((subscriber, parts))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tracing::Level;
+
+    use super::*;
+    use crate::{METRICS, Options, in_memory};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buffer {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// An app whose target prefix is `app` and whose private target is `app::console`, without telemetry.
+    fn off(dir: &Path) -> Telemetry {
+        Telemetry::off(dir.to_owned(), "app", vec!["app::console"])
+    }
+
+    fn file_text(dir: &Path, prefix: &str) -> String {
+        let files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with(prefix))
+            .collect();
+        assert_eq!(files.len(), 1, "files starting with {prefix}: {files:?}");
+        std::fs::read_to_string(&files[0]).unwrap()
+    }
+
+    /// Runs `log` under the subscriber `readable` makes, and returns the file's text and stderr's.
+    fn run(
+        telemetry: &Telemetry,
+        dir: &Path,
+        readable: Readable,
+        log: impl FnOnce(),
+    ) -> (String, String) {
+        let prefix = readable.file_prefix.clone();
+        let stderr = Buffer::default();
+        let writer = stderr.clone();
+        let (subscriber, parts) =
+            subscriber(telemetry, readable, dir, move || writer.clone()).unwrap();
+        tracing::subscriber::with_default(subscriber, log);
+        drop(parts);
+        let file = if dir.is_dir() {
+            file_text(dir, &prefix)
+        } else {
+            String::new()
+        };
+        (file, stderr.text())
+    }
+
+    /// One event each: for the file, for telemetry, for stderr only, for another crate, and for metrics.
+    fn events() {
+        tracing::info!(target: "app::x", "from-x");
+        tracing::info!(target: "app::console", "from-console");
+        tracing::info!(target: "other::y", "from-y");
+        tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+    }
+
+    #[test]
+    fn readable_file_name_is_prefix_and_utc_date() {
+        // The file is named in UTC: take the date before and after, in case midnight passes.
+        let utc_today = || {
+            jiff::tz::TimeZone::UTC
+                .to_datetime(jiff::Timestamp::now())
+                .date()
+        };
+        for prefix in ["appd.log", "other.log"] {
+            let dir = tempfile::tempdir().unwrap();
+            let before = utc_today();
+            run(&off(dir.path()), dir.path(), Readable::new(prefix), events);
+            let after = utc_today();
+            let names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            let expected = [before, after].map(|day| vec![format!("{prefix}.{day}")]);
+            assert!(expected.contains(&names), "{names:?}, not {expected:?}");
+        }
+    }
+
+    #[test]
+    fn readable_keeps_today_and_14_days() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in 1..=20 {
+            std::fs::write(dir.path().join(format!("app.log.2020-01-{day:02}")), "").unwrap();
+        }
+        let (_, parts) = subscriber(
+            &off(dir.path()),
+            Readable::new("app.log"),
+            dir.path(),
+            io::sink,
+        )
+        .unwrap();
+        drop(parts);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, KEEP_DAYS as usize + 1);
+    }
+
+    #[test]
+    fn children_of_a_private_target_are_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (file, shown) = run(&off(dir.path()), dir.path(), readable, || {
+            tracing::info!(target: "app::console::x", "from-child");
+            tracing::info!(target: "app::consolex", "from-sibling");
+        });
+        assert!(!file.contains("from-child"), "{file}");
+        assert!(file.contains("from-sibling"), "{file}");
+        // Stderr shows private targets too.
+        assert!(shown.contains("from-child"), "{shown}");
+    }
+
+    #[test]
+    fn metrics_and_private_targets_never_reach_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
+        let (file, _) = run(&telemetry, dir.path(), Readable::new("app.log"), events);
+        assert!(file.contains("from-x"), "{file}");
+        assert!(file.contains("from-y"), "{file}");
+        assert!(!file.contains("from-console"), "{file}");
+        assert!(!file.contains("monotonic_counter"), "{file}");
+        // Telemetry gets only the app's own, and its metric.
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert_eq!(recorded.metric_names(), ["actions"]);
+    }
+
+    #[test]
+    fn private_target_reaches_stderr() {
+        for stderr in [Stderr::Directives("warn".into()), Stderr::SameAsFile] {
+            let dir = tempfile::tempdir().unwrap();
+            let warn = matches!(stderr, Stderr::Directives(_));
+            let readable = Readable {
+                stderr,
+                ..Readable::new("app.log")
+            };
+            let (file, shown) = run(&off(dir.path()), dir.path(), readable, || {
+                events();
+                tracing::warn!(target: "app::console", "warn-console");
+                tracing::warn!(target: "app::x", "warn-x");
+            });
+            assert!(shown.contains("warn-console"), "{shown}");
+            assert!(shown.contains("warn-x"), "{shown}");
+            assert!(!shown.contains("monotonic_counter"), "{shown}");
+            // Directives("warn") takes the warnings only; SameAsFile takes the file's info too.
+            assert_eq!(shown.contains("from-console"), !warn, "{shown}");
+            assert!(!file.contains("console"), "{file}");
+        }
+    }
+
+    #[test]
+    fn file_own_only_drops_other_crates() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            file_own_only: true,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (file, shown) = run(&off(dir.path()), dir.path(), readable, events);
+        assert!(file.contains("from-x"), "{file}");
+        assert!(!file.contains("from-y"), "{file}");
+        // Stderr isn't limited to the app: it also shows other crates' lines.
+        assert!(shown.contains("from-y"), "{shown}");
+    }
+
+    #[test]
+    fn file_own_only_keeps_panics_and_the_crates_own_warnings() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            file_own_only: true,
+            ..Readable::new("app.log")
+        };
+        let (file, _) = run(&off(dir.path()), dir.path(), readable, || {
+            tracing::error!(target: "beals_telemetry::panic", "from-panic");
+            tracing::warn!(target: "beals_telemetry", "from-own-warning");
+            tracing::info!(target: "other::y", "from-y");
+        });
+        assert!(file.contains("from-panic"), "{file}");
+        assert!(file.contains("from-own-warning"), "{file}");
+        assert!(!file.contains("from-y"), "{file}");
+    }
+
+    fn hide(meta: &Metadata<'_>) -> bool {
+        meta.target() == "app::secret"
+            || (meta.target().starts_with("jsonrpsee") && *meta.level() == Level::TRACE)
+    }
+
+    #[test]
+    fn hidden_events_reach_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
+        let readable = Readable {
+            level: Some("trace".into()),
+            stderr: Stderr::SameAsFile,
+            hide: Some(hide),
+            ..Readable::new("app.log")
+        };
+        let (file, shown) = run(&telemetry, dir.path(), readable, || {
+            tracing::info!(target: "app::x", "shown");
+            tracing::info!(target: "app::secret", "hidden-secret");
+            tracing::trace!(target: "jsonrpsee-client", "hidden-request");
+            tracing::debug!(target: "jsonrpsee-client", "visible-debug");
+        });
+        for text in [&file, &shown] {
+            assert!(
+                text.contains("shown") && text.contains("visible-debug"),
+                "{text}"
+            );
+            assert!(!text.contains("hidden"), "{text}");
+        }
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(!format!("{:?}", logs[0].record.body()).contains("hidden"));
+    }
+
+    #[test]
+    fn set_level_only_without_explicit_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = off(dir.path());
+        let build = |level: Option<&str>| {
+            let readable = Readable {
+                level: level.map(Into::into),
+                ..Readable::new("app.log")
+            };
+            subscriber(&telemetry, readable, dir.path(), io::sink).unwrap()
+        };
+        temp_env::with_var("RUST_LOG", Some("warn"), || {
+            assert!(build(None).1.set_level.is_none());
+        });
+        // Empty counts as not set: a level switch, and the default level.
+        temp_env::with_var("RUST_LOG", Some(""), || {
+            let (subscriber, parts) = build(None);
+            assert!(parts.set_level.is_some());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(target: "app::x", "default-info");
+            });
+            drop(parts);
+            assert!(file_text(dir.path(), "app.log").contains("default-info"));
+        });
+        temp_env::with_var("RUST_LOG", None::<&str>, || {
+            assert!(build(Some("debug")).1.set_level.is_none());
+            let (subscriber, parts) = build(None);
+            let set_level = parts.set_level.as_ref().unwrap();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug!(target: "app::x", "before");
+                set_level("debug");
+                tracing::debug!(target: "app::x", "after");
+            });
+            drop(parts);
+            let file = file_text(dir.path(), "app.log");
+            assert!(file.contains("after"), "{file}");
+            assert!(!file.contains("before"), "{file}");
+        });
+    }
+
+    #[test]
+    fn unwritable_log_dir_keeps_stderr() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("a file");
+        std::fs::write(&file, "").unwrap();
+        let dir = file.join("logs");
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
+        let readable = Readable {
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let stderr = Buffer::default();
+        let writer = stderr.clone();
+        let (subscriber, parts) =
+            subscriber(&telemetry, readable, &dir, move || writer.clone()).unwrap();
+        assert!(
+            matches!(parts.lost, Some(LogError::Dir { .. })),
+            "{:?}",
+            parts.lost
+        );
+        tracing::subscriber::with_default(subscriber, events);
+        assert!(stderr.text().contains("from-x"), "{}", stderr.text());
+        assert_eq!(recorded.logs().len(), 1);
+
+        // And through `init_logging`, which says so on stderr and still returns Ok. (The global
+        // subscriber is this test's own: nextest runs each test in a process.)
+        let telemetry = off(&dir);
+        assert!(init_logging(&telemetry, Readable::new("app.log")).is_ok());
+        assert!(matches!(
+            init_logging(&telemetry, Readable::new("app.log")),
+            Err(LogError::Init(_))
+        ));
+    }
+
+    #[test]
+    fn off_thread_lines_reach_the_file_after_flush() {
+        // Uses the global GUARDS: relies on nextest running each test in its own process.
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            off_thread: true,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (subscriber, parts) =
+            subscriber(&off(dir.path()), readable, dir.path(), io::sink).unwrap();
+        assert_eq!(parts.dropped.len(), 2);
+        let _ = parts.keep();
+        tracing::subscriber::with_default(subscriber, || {
+            for n in 0..100 {
+                tracing::info!(target: "app::x", "line {n}");
+            }
+        });
+        GUARDS.lock().unwrap().clear();
+        let file = file_text(dir.path(), "app.log");
+        assert_eq!(file.lines().count(), 100, "{file}");
+        assert!(file.contains("line 99"), "{file}");
+    }
+
+    #[test]
+    fn dropped_lines_are_a_metric() {
+        // Starts the global pipeline: relies on nextest running each test in its own process.
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::new(
+            "appd",
+            "app",
+            "APP",
+            "1.2.3",
+            dir.path(),
+            dir.path().join("data"),
+        );
+        let telemetry = crate::pipeline::start_with(options, |_| None).unwrap();
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
+        let (_subscriber, parts) = subscriber(&telemetry, readable, dir.path(), io::sink).unwrap();
+        let _ = parts.keep();
+        let providers = crate::pipeline::PROVIDERS.get().unwrap();
+        let _ = providers.meters.shutdown();
+        let metrics = file_text(dir.path(), "appd-metrics-");
+        assert!(metrics.contains("log.dropped"), "{metrics}");
+    }
+}

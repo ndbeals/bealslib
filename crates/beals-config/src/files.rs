@@ -1,0 +1,139 @@
+//! Loading and saving real files without overwriting what someone else changed.
+
+use std::io;
+use std::path::Path;
+
+use beals_files::{Fs, Replaced};
+
+use crate::file::rebase_text;
+use crate::{ConfigFile, Diagnostic, KeyPath, MergeNote, Mode, Parsed, PatchError, Severity};
+
+/// How many times [`save`] tries before it gives up with [`SaveError::Busy`].
+const ATTEMPTS: usize = 3;
+
+/// A file as it was read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loaded<T> {
+    pub read: Result<Parsed<T>, Vec<Diagnostic>>,
+    /// The exact bytes read, to pass to [`save`] as `seen`. `None`: there's no file, and it reads
+    /// as the type's default.
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// A saved file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedFile<T> {
+    /// What the file holds now: the draft, with any hand edits made since it was loaded.
+    pub value: T,
+    /// The bytes written, to pass to the next [`save`] as `seen`.
+    pub bytes: Vec<u8>,
+    /// Where a hand edit and the draft met (see [`rebase`](crate::rebase)). Empty when nothing changed meanwhile.
+    pub notes: Vec<MergeNote>,
+    /// In lenient mode, what was left as it was (see [`crate::Saved::untouched`]).
+    pub untouched: Vec<KeyPath>,
+}
+
+/// Why [`save`] failed. Nothing here holds the file's text.
+#[derive(Debug)]
+pub enum SaveError {
+    Io(io::Error),
+    Patch(PatchError),
+    /// The file was changed by hand in a way that can't be merged with the draft.
+    Unmergeable,
+    /// The file was still changing after [`ATTEMPTS`] attempts.
+    Busy,
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        SaveError::Io(error)
+    }
+}
+
+/// Reads the file at `path`. A missing one reads as an empty file (just its `version`, if it has
+/// one), so the type's own defaults apply; if it has required keys, `read` is an error.
+pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result<Loaded<T>> {
+    let bytes = fs.read(path)?;
+    let read = match &bytes {
+        None => {
+            let empty =
+                T::VERSION.map_or_else(String::new, |version| format!("version = {version}\n"));
+            T::read_with(&empty, mode)
+        }
+        Some(bytes) => text_of(bytes).and_then(|text| T::read_with(text, mode)),
+    };
+    Ok(Loaded { read, bytes })
+}
+
+/// Writes `draft` to `path`, keeping everything else in the file. `base` is the value that was
+/// loaded and `seen` its bytes ([`Loaded::bytes`]). If the file changed since, the draft's changes
+/// are merged into what's there now and the save is tried again, up to three times. A file that
+/// was deleted meanwhile is recreated with the draft.
+pub fn save<T: ConfigFile>(
+    fs: &impl Fs,
+    path: &Path,
+    base: &T,
+    draft: &T,
+    seen: Option<&[u8]>,
+    mode: &Mode,
+    private: bool,
+) -> Result<SavedFile<T>, SaveError> {
+    let mut expected = seen.map(<[u8]>::to_vec);
+    let (mut value, mut notes) = (draft.clone(), Vec::new());
+    for attempt in 1..=ATTEMPTS {
+        let (bytes, untouched) = render(&value, expected.as_deref(), mode)?;
+        if fs.replace(path, expected.as_deref(), Some(&bytes), private)? == Replaced::Done {
+            return Ok(SavedFile {
+                value,
+                bytes,
+                notes,
+                untouched,
+            });
+        }
+        if attempt == ATTEMPTS {
+            break;
+        }
+        expected = fs.read(path)?;
+        (value, notes) = match &expected {
+            // Deleted since: nothing to merge with.
+            None => (draft.clone(), Vec::new()),
+            Some(bytes) => {
+                let text = text_of(bytes).map_err(unreadable)?;
+                let rebased = rebase_text(base, draft, text, mode).map_err(unreadable)?;
+                rebased.ok_or(SaveError::Unmergeable)?
+            }
+        };
+    }
+    Err(SaveError::Busy)
+}
+
+/// The bytes that make `current` hold `value`: `current` itself if it already does.
+fn render<T: ConfigFile>(
+    value: &T,
+    current: Option<&[u8]>,
+    mode: &Mode,
+) -> Result<(Vec<u8>, Vec<KeyPath>), SaveError> {
+    let text = match current {
+        Some(bytes) => text_of(bytes).map_err(unreadable)?,
+        None => "",
+    };
+    // `patch_with` gives an unchanged file back byte for byte.
+    let saved = value.patch_with(text, mode).map_err(SaveError::Patch)?;
+    Ok((saved.text.into_bytes(), saved.untouched))
+}
+
+fn unreadable(diagnostics: Vec<Diagnostic>) -> SaveError {
+    SaveError::Patch(PatchError::Unreadable(diagnostics))
+}
+
+fn text_of(bytes: &[u8]) -> Result<&str, Vec<Diagnostic>> {
+    std::str::from_utf8(bytes).map_err(|_| {
+        vec![Diagnostic {
+            severity: Severity::Error,
+            line: 1,
+            column: 1,
+            path: KeyPath::default(),
+            message: "the file isn't UTF-8 text".to_owned(),
+        }]
+    })
+}

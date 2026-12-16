@@ -1,0 +1,542 @@
+//! What the file format allows, and the descriptions of its fields and values.
+
+use std::any::TypeId;
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+#[cfg(feature = "json-schema")]
+use schemars::{JsonSchema, SchemaGenerator};
+#[cfg(feature = "json-schema")]
+use serde_json::Value as Json;
+
+use crate::Value;
+
+/// What a value can be in a file.
+#[derive(Clone, Debug)]
+pub enum Shape {
+    Bool,
+    Int(RangeInclusive<i64>),
+    /// Finite numbers. Whole numbers are allowed too.
+    Float(RangeInclusive<f64>),
+    Str(StrRule),
+    /// One of these strings. Each has its description.
+    Choice {
+        choices: Vec<(&'static str, String)>,
+        /// Reading accepts any ASCII case, and gives the spelling in `choices`.
+        ignore_case: bool,
+    },
+    List {
+        item: Box<Shape>,
+        /// The key whose value identifies an item.
+        id_key: Option<&'static str>,
+        /// The key whose value says what kind of item it is. Items of different kinds never
+        /// match each other.
+        kind_key: Option<&'static str>,
+        /// Each item means something by its place, as in `[min, max]`: an edit that keeps the
+        /// length never moves or matches items, it changes each one where it is.
+        fixed: bool,
+    },
+    Table(TableShape),
+    /// A table whose keys aren't fixed.
+    Map {
+        keys: KeyRule,
+        value: Box<Shape>,
+        options: MapOptions,
+    },
+    /// A table whose `tag` key says which variant it is. Make the variants with
+    /// [`TableShape::variant`], so that each one's fields start with the tag, which holds the
+    /// variant's description.
+    Tagged {
+        tag: &'static str,
+        variants: Vec<(&'static str, TableShape)>,
+    },
+    OneOf(Vec<Shape>),
+    /// A shape with a name, made only when needed, so that shapes can contain themselves.
+    Named(&'static str, fn() -> Shape),
+    /// Any TOML, for files without a type. Tables are merged and patched key by key, with any
+    /// keys. A list is one value that has no ids, and its items are any TOML too.
+    Any,
+}
+
+/// The text a string can hold.
+#[derive(Clone, Debug, Default)]
+pub struct StrRule {
+    /// The fewest characters it can have, not counting space at either end.
+    pub min_len: usize,
+    pub check: Option<StrCheck>,
+    pub pattern: Option<Pattern>,
+}
+
+/// A function that says whether a string is allowed, and what's allowed, for messages.
+#[derive(Copy, Clone, Debug)]
+pub struct StrCheck {
+    pub valid: fn(&str) -> bool,
+    /// Says what's allowed. Never put a value from the file in it.
+    pub rule: &'static str,
+}
+
+/// A regular expression a string must match somewhere in it. It's compiled when first used, and
+/// a source that isn't valid panics then, so a type's tests catch it.
+#[derive(Copy, Clone, Debug)]
+pub struct Pattern {
+    pub source: &'static str,
+    pub dialect: Dialect,
+    /// Says what's allowed. Never put a value from the file in it.
+    pub rule: &'static str,
+}
+
+/// The syntax of a [`Pattern`]. Each one needs its feature, so there are none without them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Dialect {
+    /// The `regex` crate's, with Unicode classes: `\d` matches any script's digits.
+    #[cfg(feature = "regex")]
+    Rust,
+    /// ECMA-262's with the `u` flag, as in JSON Schema's `pattern`: `\d` is `0-9`.
+    #[cfg(feature = "regress")]
+    Ecma,
+}
+
+enum Compiled {
+    #[cfg(feature = "regex")]
+    Rust(regex::Regex),
+    #[cfg(feature = "regress")]
+    Ecma(regress::Regex),
+}
+
+impl Pattern {
+    /// Whether `text` matches.
+    #[cfg_attr(
+        not(any(feature = "regex", feature = "regress")),
+        allow(unused_variables)
+    )]
+    pub fn is_match(&self, text: &str) -> bool {
+        match compiled(self) {
+            #[cfg(feature = "regex")]
+            Compiled::Rust(regex) => regex.is_match(text),
+            #[cfg(feature = "regress")]
+            Compiled::Ecma(regex) => regex.find(text).is_some(),
+            // Without either feature, there are no patterns.
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
+}
+
+/// Each pattern's compiled form, made only once.
+#[cfg_attr(
+    not(any(feature = "regex", feature = "regress")),
+    allow(unreachable_code, unused_variables)
+)]
+fn compiled(pattern: &Pattern) -> &'static Compiled {
+    static CACHE: LazyLock<Mutex<HashMap<(Dialect, &'static str), &'static Compiled>>> =
+        LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let &mut compiled = cache
+        .entry((pattern.dialect, pattern.source))
+        .or_insert_with(|| {
+            let source = pattern.source;
+            let compiled: Option<Compiled> = match pattern.dialect {
+                #[cfg(feature = "regex")]
+                Dialect::Rust => regex::Regex::new(source).map(Compiled::Rust).ok(),
+                #[cfg(feature = "regress")]
+                Dialect::Ecma => regress::Regex::with_flags(source, "u")
+                    .map(Compiled::Ecma)
+                    .ok(),
+            };
+            let compiled = compiled.unwrap_or_else(|| panic!("invalid pattern `{source}`"));
+            Box::leak(Box::new(compiled))
+        });
+    compiled
+}
+
+impl StrRule {
+    /// Any text.
+    pub const ANY: StrRule = StrRule {
+        min_len: 0,
+        check: None,
+        pattern: None,
+    };
+
+    /// Text that passes `check`.
+    pub const fn checked(check: StrCheck) -> StrRule {
+        StrRule {
+            min_len: 0,
+            check: Some(check),
+            pattern: None,
+        }
+    }
+
+    /// What's wrong with `text`, in words that never include it, or `None` if it's allowed. It
+    /// must have `min_len` characters, pass `check` and match `pattern`, whichever are set.
+    pub fn problem(&self, text: &str) -> Option<String> {
+        if text.trim().chars().count() < self.min_len {
+            Some(format!("must have at least {} characters", self.min_len))
+        } else if let Some(check) = &self.check
+            && !(check.valid)(text)
+        {
+            Some(check.rule.to_owned())
+        } else if let Some(pattern) = &self.pattern
+            && !pattern.is_match(text)
+        {
+            Some(pattern.rule.to_owned())
+        } else {
+            None
+        }
+    }
+}
+
+impl StrCheck {
+    /// An id: 1 to 64 of a-z, 0-9, `_` and `-`.
+    pub const ID: StrCheck = StrCheck {
+        valid: is_valid_id,
+        rule: ID_RULE,
+    };
+
+    /// A colour as `#RRGGBB`, with either case of hex digit.
+    pub const HEX_COLOR: StrCheck = StrCheck {
+        valid: is_hex_color,
+        rule: "not a colour: use # and six hex digits, like #ff8800",
+    };
+}
+
+/// The keys of a [`Shape::Map`].
+#[derive(Copy, Clone, Debug)]
+pub struct KeyRule {
+    /// The shape of the entry under `key`, given the map's `value` shape, or `None` if `key`
+    /// isn't allowed.
+    pub value_for: fn(key: &str, value: &Shape) -> Option<Shape>,
+    /// Says which keys are allowed. Never put a value from the file in it.
+    pub rule: &'static str,
+}
+
+impl KeyRule {
+    /// Any key but an empty one.
+    pub const ANY: KeyRule = KeyRule {
+        value_for: |key, value| (!key.is_empty()).then(|| value.clone()),
+        rule: "the key can't be empty",
+    };
+
+    /// An id, as in [`StrCheck::ID`].
+    pub const ID: KeyRule = KeyRule {
+        value_for: |key, value| is_valid_id(key).then(|| value.clone()),
+        rule: ID_RULE,
+    };
+}
+
+/// How a [`Shape::Map`] behaves. All off by default.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct MapOptions {
+    /// A missing entry equals one with every default, and an all-default entry isn't written.
+    pub missing_is_default: bool,
+    /// The order new entries go in, by key: lower first.
+    pub order: Option<fn(&str) -> Option<u64>>,
+    /// The map must have exactly one entry.
+    pub exactly_one: bool,
+}
+
+/// What [`StrCheck::ID`] and [`KeyRule::ID`] allow.
+pub const ID_RULE: &str = "not a valid id: use 1 to 64 of a-z, 0-9, _ and -";
+
+/// 1 to 64 of `a-z 0-9 _ -`.
+pub fn is_valid_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+fn is_hex_color(text: &str) -> bool {
+    text.strip_prefix('#')
+        .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A table's fields, in Rust field order.
+#[derive(Clone, Debug, Default)]
+pub struct TableShape {
+    pub fields: Vec<Field>,
+    /// The type's doc comment.
+    pub doc: String,
+    pub labels: Labels,
+    /// The table may be written as just this field, a list, when its other fields have their
+    /// defaults: `press = [..]` for `press = { run = .., actions = [..] }`. The shape that holds
+    /// it is a [`Shape::OneOf`] of that list's shape, then this table. A patch keeps the form the
+    /// file has, unless the new value needs the table. A list of items with a kind key, there or
+    /// anywhere, that has more than one item is written over several lines.
+    pub short_form: Option<&'static str>,
+    pub unknown: Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// The key in the file.
+    pub name: &'static str,
+    /// The Rust doc comment, with its line breaks.
+    pub doc: String,
+    pub shape: Shape,
+    pub presence: Presence,
+    pub labels: Labels,
+    pub layout: Layout,
+}
+
+/// How a new value of a field is laid out in a file.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    /// Tables get sections of their own, except inside a map's entries, which are written in
+    /// lines.
+    #[default]
+    Auto,
+    /// For a map: its entries' tables and lists of tables get sections of their own too, as in
+    /// `[[looks.<id>.element]]`.
+    OwnSection,
+    /// Always on one line, as in `set = { "bar.fill" = "$muted" }`, never a section.
+    Inline,
+}
+
+/// What a UI or docs page shows for a field or table, besides its description.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Labels {
+    pub title: Option<String>,
+    pub group: Option<&'static str>,
+    pub icon: Option<&'static str>,
+    pub custom: Option<&'static str>,
+    pub wants: Option<&'static str>,
+}
+
+/// What reading does with a key that isn't a field of the table.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Unknown {
+    /// A warning.
+    #[default]
+    Warn,
+    /// An error.
+    Error,
+}
+
+/// What it means when a field is missing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Presence {
+    /// It's an error.
+    Required,
+    /// Its value is `None`.
+    Optional,
+    /// It has this value.
+    Default(Value),
+}
+
+impl Shape {
+    /// The value of an empty table, if that's allowed: every default, without the optional
+    /// fields. `None` for anything that isn't a table or map, or that has a required field. Those
+    /// have a default only as a field, in its [`Presence`].
+    pub fn default_value(&self) -> Option<Value> {
+        match self {
+            Shape::Table(table) => {
+                let mut entries = Vec::new();
+                for field in &table.fields {
+                    match &field.presence {
+                        Presence::Required => return None,
+                        Presence::Optional => {}
+                        Presence::Default(value) => {
+                            entries.push((field.name.to_owned(), value.clone()));
+                        }
+                    }
+                }
+                Some(Value::Table(entries))
+            }
+            Shape::Map { .. } => Some(Value::Table(Vec::new())),
+            Shape::Named(_, shape) => shape().default_value(),
+            Shape::Bool
+            | Shape::Int(_)
+            | Shape::Float(_)
+            | Shape::Str(_)
+            | Shape::Choice { .. }
+            | Shape::List { .. }
+            | Shape::Tagged { .. }
+            | Shape::OneOf(_)
+            | Shape::Any => None,
+        }
+    }
+}
+
+impl Shape {
+    /// For a [`Shape::Map`]: the shape of the entry under `key`, or `None` if the key isn't spelled
+    /// like one of the map's keys (or this isn't a map). It sees through [`Shape::Named`], and
+    /// [`Shape::Any`] has any key.
+    pub fn map_value(&self, key: &str) -> Option<Shape> {
+        match self {
+            Shape::Map { keys, value, .. } => (keys.value_for)(key, value),
+            Shape::Named(_, shape) => shape().map_value(key),
+            Shape::Any => Some(Shape::Any),
+            _ => None,
+        }
+    }
+}
+
+impl TableShape {
+    /// A variant for [`Shape::Tagged`]: its required `tag` field, described by `doc`, then
+    /// `fields`.
+    pub fn variant(
+        tag: &'static str,
+        name: &'static str,
+        doc: &str,
+        mut fields: Vec<Field>,
+    ) -> (&'static str, TableShape) {
+        let tag = Field {
+            name: tag,
+            doc: doc.to_owned(),
+            shape: Shape::Choice {
+                choices: vec![(name, doc.to_owned())],
+                ignore_case: false,
+            },
+            presence: Presence::Required,
+            labels: Labels::default(),
+            layout: Layout::Auto,
+        };
+        fields.insert(0, tag);
+        let table = TableShape {
+            fields,
+            ..TableShape::default()
+        };
+        (name, table)
+    }
+}
+
+/// A type's doc comments, taken from its JSON Schema. Everything is looked up by its Rust name,
+/// not its name in the file. Looking up something that doesn't have a description panics.
+///
+/// Only with the `json-schema` feature: without it, every description is empty.
+pub struct Docs {
+    type_name: Cow<'static, str>,
+    #[cfg(feature = "json-schema")]
+    schema: Json,
+}
+
+impl Docs {
+    /// Works out each type's schema only once.
+    #[cfg(feature = "json-schema")]
+    pub fn of<T: JsonSchema + 'static>() -> &'static Docs {
+        cached::<T>(|| Docs {
+            type_name: T::schema_name(),
+            schema: T::json_schema(&mut SchemaGenerator::default()).to_value(),
+        })
+    }
+
+    /// Empty docs: descriptions need the `json-schema` feature.
+    #[cfg(not(feature = "json-schema"))]
+    pub fn of<T: 'static>() -> &'static Docs {
+        cached::<T>(|| Docs {
+            type_name: Cow::Borrowed(std::any::type_name::<T>()),
+        })
+    }
+
+    /// The type's own description, or empty if it has none.
+    pub fn type_doc(&self) -> &str {
+        self.own_doc().unwrap_or_default()
+    }
+
+    /// A struct's field.
+    #[track_caller]
+    pub fn field(&self, field: &str) -> &str {
+        self.found(self.field_doc(field), field)
+    }
+
+    /// An enum's variant, with or without data.
+    #[track_caller]
+    pub fn variant(&self, variant: &str) -> &str {
+        self.found(self.variant_doc(variant, None), variant)
+    }
+
+    /// A field written directly in an enum's variant, such as `bands` in `Ranges { bands }`.
+    #[track_caller]
+    pub fn variant_field(&self, variant: &str, field: &str) -> &str {
+        let doc = self.variant_doc(variant, Some(field));
+        self.found(doc, &format!("{variant}::{field}"))
+    }
+
+    /// The [`Shape::Choice`] entry for a variant without data. Panics unless `value` matches the
+    /// variant's name, because these enums use the same text in files and elsewhere.
+    #[track_caller]
+    pub fn choice(&self, variant: &str, value: &'static str) -> (&'static str, String) {
+        let expected = snake_case(variant);
+        assert_eq!(value, expected, "{}::{variant} in files", self.type_name);
+        (value, self.variant(variant).to_owned())
+    }
+
+    #[cfg(feature = "json-schema")]
+    fn own_doc(&self) -> Option<&str> {
+        description(&self.schema)
+    }
+
+    #[cfg(feature = "json-schema")]
+    fn field_doc(&self, field: &str) -> Option<&str> {
+        description(&self.schema["properties"][field])
+    }
+
+    #[cfg(feature = "json-schema")]
+    fn variant_doc(&self, variant: &str, field: Option<&str>) -> Option<&str> {
+        let name = snake_case(variant);
+        let mut variants = self.schema["oneOf"].as_array()?.iter();
+        let schema =
+            variants.find(|v| v["const"] == name || v["properties"]["type"]["const"] == name)?;
+        match field {
+            Some(field) => description(&schema["properties"][field]),
+            None => description(schema),
+        }
+    }
+
+    #[cfg(not(feature = "json-schema"))]
+    fn own_doc(&self) -> Option<&str> {
+        None
+    }
+
+    #[cfg(not(feature = "json-schema"))]
+    fn field_doc(&self, _field: &str) -> Option<&str> {
+        None
+    }
+
+    #[cfg(not(feature = "json-schema"))]
+    fn variant_doc(&self, _variant: &str, _field: Option<&str>) -> Option<&str> {
+        None
+    }
+
+    #[track_caller]
+    fn found<'a>(&self, doc: Option<&'a str>, name: &str) -> &'a str {
+        if cfg!(not(feature = "json-schema")) {
+            return "";
+        }
+        doc.unwrap_or_else(|| {
+            panic!(
+                "no description for `{name}` in `{}`: it has no doc comment, the name is wrong, \
+                 or serde renames it",
+                self.type_name
+            )
+        })
+    }
+}
+
+/// Each type's [`Docs`], made only once.
+fn cached<T: 'static>(make: impl FnOnce() -> Docs) -> &'static Docs {
+    static CACHE: LazyLock<Mutex<HashMap<TypeId, &'static Docs>>> = LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let &mut docs = cache
+        .entry(TypeId::of::<T>())
+        .or_insert_with(|| Box::leak(Box::new(make())));
+    docs
+}
+
+#[cfg(feature = "json-schema")]
+fn description(schema: &Json) -> Option<&str> {
+    schema["description"].as_str().filter(|doc| !doc.is_empty())
+}
+
+/// A variant's name after serde's `rename_all = "snake_case"`.
+fn snake_case(variant: &str) -> String {
+    let mut name = String::new();
+    for (i, c) in variant.char_indices() {
+        if i > 0 && c.is_ascii_uppercase() {
+            name.push('_');
+        }
+        name.push(c.to_ascii_lowercase());
+    }
+    name
+}

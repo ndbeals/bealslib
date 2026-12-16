@@ -1,0 +1,31 @@
+[package]
+name = "beals-config-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "#[derive(FileType)] for beals-config"
+
+[lib]
+proc-macro = true
+
+[features]
+# Turned on by beals-config's features of the same names.
+json-schema = []
+regex = ["dep:regex-syntax"]
+regress = ["dep:regress"]
+
+[dependencies]
+darling.workspace = true
+proc-macro2.workspace = true
+quote.workspace = true
+regex-syntax = { workspace = true, optional = true }
+regress = { workspace = true, optional = true }
+syn = { workspace = true, features = ["full"] }
+
+[dev-dependencies]
+# Line and column of an error's span, in tests.
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+
+[lints]
+workspace = true

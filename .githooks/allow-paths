@@ -6,3 +6,10 @@ crates/beals-files/src/watch.rs
 crates/beals-instance/src/home.rs
 crates/beals/tests/lock.rs
 .githooks/test.sh
+crates/beals-config/src/patch/trivia.rs
+crates/beals-config/tests/fixtures/device.toml
+crates/beals-config/tests/fixtures/profile.toml
+crates/beals-config/tests/pcpanel.rs
+crates/beals-config/tests/patching.rs
+crates/beals-config/tests/toml_edit_behaviour.rs
+docs/superpowers/plans/2026-12-15-beals-config-followups.md
