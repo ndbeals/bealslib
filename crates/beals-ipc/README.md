@@ -1,0 +1,235 @@
+# beals-ipc
+
+Per-instance local IPC: where an app's daemon listens, how it binds and how a client connects,
+and JSON-RPC 2.0 over lines on top. It holds what the apps it was extracted from each used to copy. The
+crate holds no app names: the app's `Home` and instance name decide every address.
+
+- **An endpoint** (`Endpoint`): a named pipe on Windows (`\\.\pipe\<prefix>-<SID>-<instance>[-<role>]`,
+  reachable by you and SYSTEM only), a socket file on Unix (`<instance folder>/ipc.sock` or
+  `<role>.sock`, mode 0600, peers checked by user id).
+- **Binding and connecting**, sync (`bind`, `connect`) and, with `tokio`, async (`bind_async`,
+  `connect_async`).
+- **JSON-RPC** (feature `rpc`): a server (`rpc::serve`) and a client (`rpc::connect`), one message
+  per `\n`-terminated line.
+- **`rpc::RpcDaemon`**: [beals-daemon](../beals-daemon)'s `Daemon` over that client, so
+  `connect_or_start` works with no glue.
+- **An API table** (feature `schema`): one declaration that feeds the OpenRPC document and the JSON
+  Schema bundle.
+- **Test helpers** (feature `testing`): a fresh endpoint and server per test.
+
+Works on Windows, Linux and macOS. Not on crates.io: use a git dependency with a tag.
+
+```toml
+[dependencies]
+beals-ipc = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["rpc"] }
+```
+
+| feature | adds |
+|---|---|
+| `tokio` | `bind_async`, `connect_async` |
+| `rpc` (implies `tokio`) | the `rpc` module, including `RpcDaemon` |
+| `schema` | the `schema` module |
+| `testing` (implies `rpc`) | the `testing` module |
+
+The README below is checked as doc tests when `rpc`, `schema` and `testing` are all on
+(`mise run test`).
+
+## A daemon
+
+Take the instance lock first: it is what lets `bind_async` remove a socket a crashed daemon left
+behind (on Unix; on Windows the pipe vanishes with its process). Binding fails if a live daemon
+already owns the endpoint.
+
+```rust,no_run
+use beals_instance::{App, Home, Instance, acquire};
+use beals_ipc::rpc::{NoHooks, serve};
+use beals_ipc::{Endpoint, bind_async};
+use jsonrpsee::RpcModule;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
+let instance = Instance::default_instance();
+let lock = acquire(&home.paths(&instance)?, "myappd")?;
+let endpoint = Endpoint::for_instance(&home, &instance, None)?;
+let listener = bind_async(&endpoint, Some(&lock))?;
+
+let mut module = RpcModule::new(());
+// `RpcDaemon` (below) reads `protocol_version` from this and calls the shutdown method.
+module.register_method("daemon.info", |_, _, _| serde_json::json!({ "protocol_version": "1" }))?;
+let shutdown = CancellationToken::new();
+let stop = shutdown.clone();
+module.register_method("daemon.shutdown", move |_, _, _| stop.cancel())?;
+
+// Returns once `shutdown` fires and the connections have wound down.
+serve(listener, module, shutdown, Arc::new(NoHooks)).await;
+# Ok(())
+# }
+```
+
+Implement `rpc::Hooks` instead of `NoHooks` for telemetry: it sees the method name, the string
+members you name (a trace parent, say), the span it made (`finished` gets it back with the members,
+so it can record the outcome on it), the outcome and the duration, never params or results.
+A method declared `with_extensions` can read who is calling: `ext.get::<rpc::Peer>()`.
+
+The server takes lines up to 1 MiB, runs 16 calls at once per connection and queues 256 lines per
+connection and per subscription.
+
+## A client
+
+```rust,no_run
+use beals_instance::{App, Home, Instance};
+use beals_ipc::rpc::connect;
+use beals_ipc::{CONNECT_TIMEOUT, ConnectError, Endpoint};
+use jsonrpsee::core::client::ClientT;
+use jsonrpsee::core::rpc_params;
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
+let endpoint = Endpoint::for_instance(&home, &Instance::default_instance(), None)?;
+match connect(&endpoint, CONNECT_TIMEOUT, None).await {
+    Ok(client) => {
+        let info: serde_json::Value = client.request("daemon.info", rpc_params![]).await?;
+        println!("{info}");
+    }
+    // Nothing is listening: no daemon, or one that crashed and left its socket behind.
+    Err(ConnectError::NotRunning) => println!("not running"),
+    Err(e) => return Err(e.into()),
+}
+# Ok(())
+# }
+```
+
+The third argument adds string members to each request and batch (a trace parent, say): pass a
+closure in an `Arc`. The client takes lines of any length.
+
+## Start the daemon when it isn't running: `RpcDaemon`
+
+```rust,no_run
+use beals_daemon::{ExeSpec, StartOptions, connect_or_start};
+use beals_instance::{App, Home, Instance};
+use beals_ipc::rpc::RpcDaemon;
+
+const EXE: ExeSpec = ExeSpec { name: "myappd", env_var: "MYAPP_DAEMON_PATH" };
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
+let daemon = RpcDaemon::new(&home);
+let opts = StartOptions::new(EXE, "myappd"); // the lock file stem the daemon takes
+let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &opts).await?;
+// `client` is an `rpc::Client`.
+# let _ = client;
+# Ok(())
+# }
+```
+
+`RpcDaemon` asks for `daemon.info` (only `protocol_version` is read) and sends
+`daemon.shutdown`. Set its `timeout` and `members` fields to change the defaults.
+
+## Document the API: `schema::Api`
+
+```rust
+use beals_ipc::schema::{Api, ErrorDoc, method, param};
+
+let api = Api {
+    title: "My daemon",
+    bundle_title: "My daemon IPC types",
+    version: "1", // the protocol version
+    notification_key: "x-myapp-notification",
+    methods: vec![
+        method("daemon.info", "The daemon's version.", vec![], |g| g.subschema_for::<String>()),
+        method(
+            "profile.get",
+            "One profile by name.",
+            vec![param("name", |g| g.subschema_for::<String>())],
+            |g| g.subschema_for::<Vec<String>>(),
+        ),
+    ],
+    errors: &[ErrorDoc { name: "NotFound", code: -32001, description: "No such profile." }],
+};
+let openrpc = api.openrpc_document();      // serve it as `rpc.discover`
+let types = api.json_schema_bundle();      // for the typed clients
+assert_eq!(api.method_names(), ["daemon.info", "profile.get"]);
+# let _ = (openrpc, types);
+```
+
+Add a test that writes both documents to a file and compares them with the one in the repo, so a
+changed type fails the build until the file is regenerated. A method with a subscription takes a
+`MethodDoc` with `notification: Some(NotificationDoc { .. })`.
+
+## Only the endpoint layer: `Endpoint::raw`
+
+No JSON-RPC, no tokio: bind, accept and connect, as an app with its own protocol would. `raw`
+takes an exact address (a full `\\.\pipe\name` path on Windows, a socket path on Unix), so tests
+and tools can pick their own.
+
+```rust,no_run
+use beals_ipc::{CONNECT_TIMEOUT, Endpoint, bind, connect};
+use std::io::{BufRead, BufReader, Write};
+
+# fn run() -> Result<(), Box<dyn std::error::Error>> {
+# #[cfg(unix)]
+let address = std::env::temp_dir().join("myapp-demo.sock");
+# #[cfg(windows)]
+# let address = std::path::PathBuf::from(r"\\.\pipe\myapp-demo");
+let endpoint = Endpoint::raw(address)?;
+
+// Without a lock, a socket file already at the address is an error (the owner may be alive).
+let listener = bind(&endpoint, None)?;
+let server = std::thread::spawn(move || -> std::io::Result<()> {
+    let mut stream = BufReader::new(listener.accept()?);
+    let mut line = String::new();
+    stream.read_line(&mut line)?;
+    stream.get_mut().write_all(line.as_bytes())
+});
+
+let mut stream = connect(&endpoint, CONNECT_TIMEOUT)?;
+stream.write_all(b"hello\n")?;
+let mut reply = String::new();
+BufReader::new(stream).read_line(&mut reply)?;
+server.join().unwrap()?;
+# Ok(())
+# }
+```
+
+## Tests: `testing`
+
+`unique_endpoint` gives a fresh endpoint (a temporary folder on Unix, a unique pipe name on
+Windows), so tests leave nothing in the real data folder. `serve_for_test` binds one and serves a
+module on it; `LineClient` sends and reads raw lines.
+
+```rust
+use beals_ipc::testing::{LineClient, serve_for_test};
+use jsonrpsee::RpcModule;
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+let mut module = RpcModule::new(());
+module.register_method("ping", |_, _, _| "pong").unwrap();
+let (server, shutdown) = serve_for_test(module);
+
+let mut client = LineClient::connect(&server.endpoint).await;
+let reply = client.request(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+assert_eq!(reply["result"], "pong");
+shutdown.cancel();
+# }
+```
+
+## Limits and warnings
+
+- **jsonrpsee logs params at TRACE.** The client and the server both keep jsonrpsee's
+  `rpc_logger`, and at the TRACE level each prints requests and responses whole, secrets included.
+  Never enable TRACE for `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see
+  params or results.
+- **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
+  for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
+  daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).
+- **The socket lives in the home folder on Unix**, in the instance folder. A long home path can
+  push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
+  Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
+  and the limit. A short `XDG_*` base or a shorter instance name fixes it.
+- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. The
+  instance folder carries the protection.
+- A socket file left by a crashed daemon is removed only when you pass the instance lock to
+  `bind`; a file that is not a socket is never touched.
