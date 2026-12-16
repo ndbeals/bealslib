@@ -35,3 +35,5 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 4: `Sides` has a hand-written `JsonSchema` (number or object of numbers) under `json-schema`, so it compiles in derived types; Task 9 may refine it (`x-sides`, per-key range).
 - Task 4: `Shape::resolve` now matches scalars by kind (bool, number, string/choice) instead of treating every scalar as string-like, so a `OneOf` that has a number form resolves.
 - Task 4: a pattern that isn't valid panics on first use; the derive (Task 8) checks it at expansion.
+- Task 4: an invalid hand-written `Pattern` panics on first use (the derive checks patterns at expansion, hand-written types are not checked).
+- Ruling (Task 4 -> 6): CRLF must stay CRLF through `ConfigFile::patch` too. Task 6 changes it and edits only the CRLF cases of Task 1's `everything_else_in_the_file_stays` (it expected the L/ behaviour, LF out).
