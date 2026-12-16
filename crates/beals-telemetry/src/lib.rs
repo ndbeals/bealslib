@@ -4,7 +4,11 @@ mod daily;
 mod flush;
 mod options;
 mod panic;
+mod parent;
 mod pipeline;
+#[cfg(windows)]
+mod process_win;
+mod propagate;
 mod readable;
 mod tee;
 
@@ -12,7 +16,9 @@ pub use daily::KEEP_DAYS;
 pub use flush::{FlushReport, flush};
 pub use options::Options;
 pub use panic::{PanicMessages, install_panic_hook};
+pub use parent::{__take_parent, Parent, TRACEPARENT, take_traceparent};
 #[cfg(any(test, feature = "testing"))]
 pub use pipeline::{Recorded, in_memory};
 pub use pipeline::{METRICS, Telemetry, TelemetryError, meter, not_metrics, start};
+pub use propagate::{current_traceparent, pass_trace, set_parent, span_event};
 pub use readable::{LogError, Readable, SetLevel, Stderr, init_logging};

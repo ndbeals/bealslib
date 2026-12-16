@@ -256,6 +256,10 @@ pub(crate) fn start_with(
             .build(),
     });
     opentelemetry::global::set_meter_provider(providers.meters.clone());
+    #[cfg(windows)]
+    if options.process_gauges {
+        crate::process_win::register(&meter());
+    }
     Ok(Telemetry::on(providers.clone(), &options))
 }
 
@@ -703,6 +707,21 @@ mod tests {
         // Only "off" turns it off, and the prefix is the app's.
         assert!(start_with(options(dir.path()), env("on")).unwrap().is_on());
         shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_gauges_reach_the_metrics_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            process_gauges: true,
+            ..options(dir.path())
+        };
+        assert!(start_with(options, |_| None).unwrap().is_on());
+        shutdown();
+        let name = jsonl_files(dir.path()).into_iter().find(|n| n.contains("-metrics-"));
+        let metrics = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
+        assert!(metrics.contains("process.memory.working_set"), "{metrics}");
     }
 
     #[test]

@@ -157,6 +157,7 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "uuid",
+ "windows",
  "windows-registry",
 ]
 
