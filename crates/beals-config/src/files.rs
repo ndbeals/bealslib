@@ -117,14 +117,9 @@ fn render<T: ConfigFile>(
         Some(bytes) => text_of(bytes).map_err(unreadable)?,
         None => "",
     };
+    // `patch_with` gives an unchanged file back byte for byte.
     let saved = value.patch_with(text, mode).map_err(SaveError::Patch)?;
-    // Patching normalises the text, so an unchanged file is kept as it is.
-    let same = T::read_with(text, mode).is_ok_and(|read| read.value == value.as_loaded());
-    let bytes = match current {
-        Some(current) if same && !text.is_empty() => current.to_vec(),
-        _ => saved.text.into_bytes(),
-    };
-    Ok((bytes, saved.untouched))
+    Ok((saved.text.into_bytes(), saved.untouched))
 }
 
 fn unreadable(diagnostics: Vec<Diagnostic>) -> SaveError {
