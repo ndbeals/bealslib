@@ -16,12 +16,12 @@ use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt as _, TryInitError};
 
 use crate::daily::KEEP_DAYS;
-use crate::pipeline::{Telemetry, meter, not_metrics};
+use crate::pipeline::{Telemetry, is_private, meter, not_metrics};
 
 /// What a process writes to its readable log, and how.
 #[derive(Debug, Clone)]
 pub struct Readable {
-    /// The file is `<file_prefix>.<date>` (`tavod.log`, `pcpaneld.log`), in the log folder.
+    /// The file is `<file_prefix>.<date>` (`appd.log.2026-12-15`), in the log folder.
     pub file_prefix: String,
     /// The level, as `RUST_LOG` would say it. `None`: `RUST_LOG`, else [`default_level`].
     pub level: Option<String>,
@@ -73,8 +73,12 @@ pub type SetLevel = Box<dyn Fn(&str) + Send + Sync>;
 pub enum LogError {
     #[error("invalid log filter: {0}")]
     Filter(#[from] ParseError),
+    /// Not returned yet: [`init_logging`] reports a log folder it can't create on stderr and goes on
+    /// without the file.
     #[error("could not create the log directory {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: io::Error },
+    /// Not returned yet: [`init_logging`] reports a log file it can't open on stderr and goes on
+    /// without it.
     #[error("could not open the log file: {0}")]
     File(#[from] InitError),
     #[error(transparent)]
@@ -134,6 +138,11 @@ impl Parts {
 type Boxed<S> = Box<dyn Layer<S> + Send + Sync>;
 type Level<S> = Box<dyn LayerFilter<S> + Send + Sync>;
 
+/// Whether `RUST_LOG` says anything: an empty one counts as not set. An invalid one is set.
+fn rust_log_is_set() -> bool {
+    std::env::var_os(EnvFilter::DEFAULT_ENV).is_some_and(|value| !value.is_empty())
+}
+
 /// Makes the level filters, and the reload handles when the level may change later.
 struct Levels<'a> {
     readable: &'a Readable,
@@ -148,8 +157,9 @@ impl Levels<'_> {
     {
         let env = match &self.readable.level {
             Some(level) => EnvFilter::try_new(level)?,
-            None => EnvFilter::try_from_default_env()
+            None if rust_log_is_set() => EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| EnvFilter::new(self.readable.default_level)),
+            None => EnvFilter::new(self.readable.default_level),
         };
         if !self.reloadable {
             return Ok(Box::new(env));
@@ -206,7 +216,8 @@ fn open(dir: &Path, prefix: &str) -> Result<RollingFileAppender, LogError> {
     Ok(RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix(prefix)
-        .max_log_files(KEEP_DAYS as usize)
+        // Today's file and `KEEP_DAYS` before it, as for the OTLP files.
+        .max_log_files(KEEP_DAYS as usize + 1)
         .build(dir)?)
 }
 
@@ -246,7 +257,7 @@ where
     // Telemetry takes its events from the registry, so this only decides what's readable.
     let file_keep = move |meta: &Metadata<'_>| {
         not_metrics(meta)
-            && !private.iter().any(|target| *target == meta.target())
+            && !is_private(meta.target(), &private)
             // The crate's own warnings and the panic hook's errors are the app's too.
             && (!own_only
                 || meta.target().starts_with(prefix)
@@ -259,7 +270,7 @@ where
         _ => None,
     };
 
-    let chosen = readable.level.is_some() || std::env::var_os(EnvFilter::DEFAULT_ENV).is_some();
+    let chosen = readable.level.is_some() || rust_log_is_set();
     let mut levels = Levels {
         readable: &readable,
         reloadable: !chosen,
@@ -359,20 +370,60 @@ mod tests {
     }
 
     #[test]
-    fn readable_file_name_matches_tavo_and_pcpanel() {
-        let today = jiff::tz::TimeZone::UTC
-            .to_datetime(jiff::Timestamp::now())
-            .date();
-        for prefix in ["tavod.log", "pcpaneld.log"] {
+    fn readable_file_name_is_prefix_and_utc_date() {
+        // The file is named in UTC: take the date before and after, in case midnight passes.
+        let utc_today = || {
+            jiff::tz::TimeZone::UTC
+                .to_datetime(jiff::Timestamp::now())
+                .date()
+        };
+        for prefix in ["appd.log", "other.log"] {
             let dir = tempfile::tempdir().unwrap();
+            let before = utc_today();
             run(&off(dir.path()), dir.path(), Readable::new(prefix), events);
-            let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            let after = utc_today();
+            let names: Vec<_> = std::fs::read_dir(dir.path())
                 .unwrap()
                 .map(|e| e.unwrap().file_name().into_string().unwrap())
                 .collect();
-            names.sort();
-            assert_eq!(names, [format!("{prefix}.{today}")]);
+            let expected = [before, after].map(|day| vec![format!("{prefix}.{day}")]);
+            assert!(expected.contains(&names), "{names:?}, not {expected:?}");
         }
+    }
+
+    #[test]
+    fn readable_keeps_today_and_14_days() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in 1..=20 {
+            std::fs::write(dir.path().join(format!("app.log.2020-01-{day:02}")), "").unwrap();
+        }
+        let (_, parts) = subscriber(
+            &off(dir.path()),
+            Readable::new("app.log"),
+            dir.path(),
+            io::sink,
+        )
+        .unwrap();
+        drop(parts);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, KEEP_DAYS as usize + 1);
+    }
+
+    #[test]
+    fn children_of_a_private_target_are_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (file, shown) = run(&off(dir.path()), dir.path(), readable, || {
+            tracing::info!(target: "app::console::x", "from-child");
+            tracing::info!(target: "app::consolex", "from-sibling");
+        });
+        assert!(!file.contains("from-child"), "{file}");
+        assert!(file.contains("from-sibling"), "{file}");
+        // Stderr shows private targets too.
+        assert!(shown.contains("from-child"), "{shown}");
     }
 
     #[test]
@@ -491,6 +542,16 @@ mod tests {
         };
         temp_env::with_var("RUST_LOG", Some("warn"), || {
             assert!(build(None).1.set_level.is_none());
+        });
+        // Empty counts as not set: a level switch, and the default level.
+        temp_env::with_var("RUST_LOG", Some(""), || {
+            let (subscriber, parts) = build(None);
+            assert!(parts.set_level.is_some());
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::info!(target: "app::x", "default-info");
+            });
+            drop(parts);
+            assert!(file_text(dir.path(), "app.log").contains("default-info"));
         });
         temp_env::with_var("RUST_LOG", None::<&str>, || {
             assert!(build(Some("debug")).1.set_level.is_none());

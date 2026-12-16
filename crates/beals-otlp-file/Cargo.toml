@@ -10,7 +10,7 @@ readme = "README.md"
 
 [dependencies]
 opentelemetry.workspace = true
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk.workspace = true
 opentelemetry-proto = { workspace = true, features = ["gen-tonic-messages", "with-serde"] }
 serde.workspace = true
 serde_json.workspace = true

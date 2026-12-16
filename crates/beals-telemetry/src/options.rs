@@ -6,9 +6,10 @@ use std::path::PathBuf;
 pub struct Options {
     /// `service.name`, and the start of the file names.
     pub service: &'static str,
-    /// The prefix of this app's `tracing` targets (`pcpanel`, `alt_tab`, ...).
+    /// The prefix of this app's `tracing` targets (`my_app`, ...). A raw string prefix, not a path:
+    /// `app` also matches `apple::x`, so end it with `::` to match only `app` and its children.
     pub target_prefix: &'static str,
-    /// The prefix of this app's environment variables (`PCPANEL`, ...).
+    /// The prefix of this app's environment variables (`MY_APP`, ...).
     pub env_prefix: &'static str,
     /// `service.version`.
     pub version: &'static str,
@@ -18,7 +19,9 @@ pub struct Options {
     pub data_dir: PathBuf,
     /// Resource attributes added to every signal.
     pub attributes: Vec<opentelemetry::KeyValue>,
-    /// Targets whose events are kept out of the readable log's shared copies.
+    /// Targets whose events are kept out of the readable log's shared copies. A target is private
+    /// if it equals an entry or is a child of one: with `app::console` listed, `app::console::x` is
+    /// private and `app::consolex` is not.
     pub private_targets: Vec<&'static str>,
     /// Whether to write metrics: a process that ends before a collection doesn't.
     pub metrics: bool,

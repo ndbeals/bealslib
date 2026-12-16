@@ -14,28 +14,12 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 
 ## Found while building it (2026-12-15)
 
-Minors from the implementation and its reviews. None of them block the crate.
+Minors from the implementation and its reviews. The rest were fixed in the minors wave; these were
+looked at and left as they are.
 
-- **`Options::target_prefix` is a raw string prefix.** `app` also matches `apple`; matching on a `::` boundary would change what existing apps' prefixes (`alt_tab`) take, so it waits for the apps' switch.
-- **`private_targets` is an exact match.** `app::console::x` is not private when `app::console` is; apps list the targets they use today, so no one needs more yet.
-- **`prune` runs before the off-switch check.** Old files are deleted even when telemetry is off for the run; that is harmless (they are past `KEEP_DAYS` anyway) and moving it costs a reorder in `start_with`.
-- **Panic `LocationOnly` logs the source path as is.** A panic in a dependency shows an absolute path with the user name; alt-tab shortens such paths itself, and a shared fix needs a rule that works for all three apps.
-- **`install_id`'s last `remove_file` can return `NotFound`.** It happens only when another process removes a stuck empty file at the same moment; the next start recovers.
-- **Rejected spool files count their retention from the file's mtime.** A rename keeps the mtime, so a long-queued file can be pruned soon after it is rejected; a fix needs the rejection time kept somewhere.
-- **`Round::Empty` after a backoff doesn't reset the delay.** The next failure starts from the old delay; it only matters for a collector that flaps.
-- **A body the server keeps failing is re-posted every round, with no backoff of its own.** Good files beside it still go out; a per-file attempt count is more state than the spool keeps.
-- **An `HTTPS://` endpoint (uppercase scheme) counts as off.** Real endpoints are lowercase and it fails safe (no telemetry); matching case-insensitively is one line, left for a first real report.
-- **The spool opens before `create_dir_all(log_dir)` in `start_with`.** Harmless today, because the spool lives in `data_dir`; it matters only if the two ever overlap.
-- **`LogError::Dir` and `LogError::File` are never returned.** A lost log folder keeps stderr on purpose (the spec says so); the variants stay until an app wants the error.
-- **The readable file-name test uses the UTC date.** `tracing-appender` names files in UTC, so the test can fail in the second around UTC midnight; a clock hook is more than one flaky second is worth.
-- **Readable log guards are dropped after `meters.shutdown()`.** A stalled metrics shutdown loses the queued readable lines; dropping the guards first is the fix, left until a stall is seen.
-- **A 3xx answer is classified `Reject`.** `Retry` may be safer (a redirect can be a proxy hiccup); no collector redirects today.
-- **An empty or invalid `RUST_LOG` counts as chosen,** so no `SetLevel` is returned. That matches how `EnvFilter` reads the variable; a user who sets it wrong gets no level switch.
-- **Readable retention keeps 14 files including today, while the OTLP files keep 14 days besides today.** The one-day gap is harmless; unifying them changes what apps already see on disk.
-- **Three readable tests depend on nextest's process-per-test isolation** (each now has a one-line comment); plain `cargo test` can fail them through shared globals.
-- **`flush`'s under-10 ms assertion can flake on a slow runner.** It guards the fast path; loosening it needs a number from CI.
-- **A duplicate test in `daily.rs` (about lines 190 and 309).** Harmless, and deleting one needs a check of which covers more.
-- **PCPanel wording is left in `pipeline.rs` (line 44) and in doc comments in `options.rs` and `readable.rs` that name apps.** The comments are accurate for today's apps; a rewrite waits for the switch.
-- **Concurrent first `start()` calls could start two drains.** Apps call `start` once, early, on one thread.
-- **Purge under a data folder whose parent is a file warns on Unix.** A misconfigured folder only; the warning is correct, just noisy.
-- **Real TLS delivery is untested.** Tests use a plain-HTTP local server; it needs a collector with a certificate, which only the apps' first release can give.
+- **Decided: kept as designed. `Options::target_prefix` is a raw string prefix.** `app` also matches `apple`; the spec says "starts with", and matching on a `::` boundary would break apps that pass `app_`. The field's doc says so.
+- **Decided: kept as designed. A body the server keeps failing is re-posted every round, with no backoff of its own.** Retry is the spec's rule for 5xx and 401, and `Reject` takes the answers that never change; good files beside it still go out. The `Drainer` doc says so.
+- **Decided: kept as designed. `LogError::Dir` and `LogError::File` are never returned.** A lost log folder keeps stderr on purpose (the spec says so); the variants are planned public API, and their docs say what happens instead.
+- **Decided: kept as designed. A 3xx answer is classified `Reject`.** The agent doesn't follow redirects (`max_redirects(0)`, so the token can't go elsewhere), so a redirect won't change on a retry; `classify` says so.
+- **Decided: kept as designed. Real TLS delivery is untested.** Tests use a plain-HTTP local server; it needs a collector with a certificate, which only the apps' first release can give.
+- **`mise run fmt` reformats `crates/beals-otlp-file/src`.** The copy must stay byte-identical to upstream, so after fmt run `git checkout -- crates/beals-otlp-file/src`.

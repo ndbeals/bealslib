@@ -34,6 +34,8 @@ pub(crate) fn classify(status: u16) -> Outcome {
         200..=299 => Outcome::Sent,
         // 401 and 403: the token may have been rotated. Keep the files until a build has a good one.
         401 | 403 | 408 | 429 | 500..=599 => Outcome::Retry,
+        // 3xx is a Reject on purpose: the agent doesn't follow redirects (`max_redirects(0)`, so the
+        // token can't be sent elsewhere), so a redirect is an answer that won't change.
         _ => Outcome::Reject,
     }
 }
@@ -109,7 +111,9 @@ pub(crate) enum Round {
     Backoff,
 }
 
-/// Sends the spool in rounds, and remembers between rounds what each file needs.
+/// Sends the spool in rounds, and remembers between rounds what each file needs. A body the server
+/// keeps failing with a 5xx or 401 stays in the spool and is tried again every round (that is the
+/// retry rule; `Reject` is for the answers that will never change), behind the files that work.
 pub(crate) struct Drainer {
     pace: Duration,
     /// When the last post started: `pace` holds between rounds too.
@@ -235,6 +239,22 @@ impl Drain {
     }
 }
 
+/// How long to wait after `round`, and whether a wake may end it early. A backoff doubles `delay`;
+/// any other round resets it.
+fn next_wait(round: Round, delay: &mut Duration) -> (Duration, bool) {
+    match round {
+        Round::Backoff => {
+            let wait = *delay;
+            *delay = (*delay * 2).min(BACKOFF_MAX);
+            (wait, false)
+        }
+        Round::Done | Round::Empty => {
+            *delay = BACKOFF_MIN;
+            (IDLE, true)
+        }
+    }
+}
+
 fn run(spool: &Spool, sender: &dyn Sender, wake: &mpsc::Receiver<()>, mut drainer: Drainer) {
     let mut delay = BACKOFF_MIN;
     let mut pruned: Option<Instant> = None;
@@ -243,18 +263,7 @@ fn run(spool: &Spool, sender: &dyn Sender, wake: &mpsc::Receiver<()>, mut draine
             spool.prune_rejected(SystemTime::now());
             pruned = Some(Instant::now());
         }
-        let (wait, early) = match drainer.drain_once(spool, sender) {
-            Round::Backoff => {
-                let wait = delay;
-                delay = (delay * 2).min(BACKOFF_MAX);
-                (wait, false)
-            }
-            Round::Done => {
-                delay = BACKOFF_MIN;
-                (IDLE, true)
-            }
-            Round::Empty => (IDLE, true),
-        };
+        let (wait, early) = next_wait(drainer.drain_once(spool, sender), &mut delay);
         if !sleep(wake, wait, early) {
             return;
         }
@@ -331,6 +340,18 @@ mod tests {
         for s in [301, 400, 404, 413] {
             assert!(matches!(classify(s), Outcome::Reject), "{s}");
         }
+    }
+
+    #[test]
+    fn an_empty_round_resets_the_backoff() {
+        let mut delay = BACKOFF_MIN;
+        assert_eq!(next_wait(Round::Backoff, &mut delay).0, BACKOFF_MIN);
+        assert_eq!(next_wait(Round::Backoff, &mut delay).0, BACKOFF_MIN * 2);
+        assert_eq!(next_wait(Round::Empty, &mut delay), (IDLE, true));
+        assert_eq!(next_wait(Round::Backoff, &mut delay).0, BACKOFF_MIN);
+        next_wait(Round::Backoff, &mut delay);
+        assert_eq!(next_wait(Round::Done, &mut delay), (IDLE, true));
+        assert_eq!(delay, BACKOFF_MIN);
     }
 
     #[test]

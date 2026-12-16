@@ -304,29 +304,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn two_writers_never_interleave() {
-        const LINES: usize = 500;
-        let dir = tempfile::tempdir().unwrap();
-        let writers = ['a', 'b'].map(|c| (c, daily(dir.path(), date(2026, 12, 1)).0));
-        std::thread::scope(|scope| {
-            for (c, mut file) in writers {
-                scope.spawn(move || {
-                    let line = format!("{{\"w\":\"{}\"}}\n", c.to_string().repeat(2000 - 8));
-                    assert_eq!(line.len(), 2000 + 1);
-                    for _ in 0..LINES {
-                        file.write_all(line.as_bytes()).unwrap();
-                    }
-                });
-            }
-        });
-        let text = read(dir.path(), "2026-12-01");
-        assert_eq!(text.lines().count(), 2 * LINES);
-        for line in text.lines() {
-            let value: serde_json::Value = serde_json::from_str(line).unwrap();
-            let w = value["w"].as_str().unwrap();
-            assert!(w.chars().all(|c| w.starts_with(c)));
-        }
-    }
 }

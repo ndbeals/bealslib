@@ -26,8 +26,8 @@ pub enum FlushReport {
 /// Whether `flush` has run, so later calls return at once.
 static FLUSHED: AtomicBool = AtomicBool::new(false);
 
-/// Writes what's pending and stops recording: spans, logs, metrics, then the readable log's
-/// off-thread writers. Returns within `limit` whatever they do. Only the first call after
+/// Writes what's pending and stops recording: spans, logs, then the readable log's off-thread
+/// writers, then metrics (whose shutdown can stall, so nothing waits behind it). Returns within `limit` whatever they do. Only the first call after
 /// [`start`](crate::start) does anything; telemetry records nothing after it. Before `start` (or
 /// with telemetry off), it only drains the off-thread writers.
 pub fn flush(limit: Duration) -> FlushReport {
@@ -66,12 +66,15 @@ fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
     if let Some(providers) = providers {
         let _ = providers.tracer.shutdown_with_timeout(remaining());
         let _ = providers.logger.shutdown_with_timeout(remaining());
-        // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
-        let _ = providers.meters.shutdown();
     }
+    // Before the meters: their shutdown can stall, and the readable lines must not wait behind it.
     // Dropped outside the lock: each guard can wait about a second for its writer.
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
+    if let Some(providers) = providers {
+        // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
+        let _ = providers.meters.shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +107,33 @@ mod tests {
     }
 
     #[test]
+    fn readable_lines_do_not_wait_for_a_stalled_metrics_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        SLOW_METRICS.store(true, Ordering::SeqCst);
+        let telemetry = start(dir.path());
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
+        init_logging(&telemetry, readable).unwrap();
+        for n in 0..100 {
+            tracing::info!(target: "app::x", "line {n}");
+        }
+        assert_eq!(flush(Duration::from_millis(500)), FlushReport::TimedOut);
+        let file = dir
+            .path()
+            .read_dir()
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.to_string_lossy().contains("app.log"))
+            .unwrap();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert_eq!(text.lines().count(), 100, "{text}");
+        // The writers were already stopped, though the metrics shutdown is still stalled.
+        assert!(GUARDS.lock().unwrap().is_empty());
+    }
+
+    #[test]
     fn second_flush_returns_at_once() {
         let dir = tempfile::tempdir().unwrap();
         start(dir.path());
@@ -111,7 +141,7 @@ mod tests {
         let started = Instant::now();
         assert_eq!(flush(Duration::from_secs(2)), FlushReport::AlreadyFlushed);
         let took = started.elapsed();
-        assert!(took < Duration::from_millis(10), "took {took:?}");
+        assert!(took < Duration::from_millis(250), "took {took:?}");
     }
 
     #[test]

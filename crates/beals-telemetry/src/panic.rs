@@ -36,9 +36,27 @@ fn describe(info: &PanicHookInfo<'_>, messages: PanicMessages) -> String {
         PanicMessages::LocationOnly => "message withheld",
     };
     match info.location() {
-        Some(at) => format!("{message} at {}:{}:{}", at.file(), at.line(), at.column()),
+        Some(at) => {
+            let file = match messages {
+                PanicMessages::Full => at.file().to_owned(),
+                PanicMessages::LocationOnly => short_path(at.file()),
+            };
+            format!("{message} at {file}:{}:{}", at.line(), at.column())
+        }
         None => message.to_owned(),
     }
+}
+
+/// A source path from its last `src` folder on (`src/foo.rs`), or else just the file name: an
+/// absolute path can hold the user's name. Splits on `/` and `\`, and joins with `/`.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split(['/', '\\']).collect();
+    let last = parts.len() - 1;
+    let from = parts
+        .iter()
+        .rposition(|p| *p == "src")
+        .filter(|&i| i < last);
+    parts[from.unwrap_or(last)..].join("/")
 }
 
 #[cfg(test)]
@@ -66,8 +84,26 @@ mod tests {
             .unwrap()
             .path();
         let text = std::fs::read_to_string(file).unwrap();
-        assert!(text.contains(&format!("panic.rs:{line}:")), "{text}");
+        assert!(
+            text.contains(&format!(" at src/panic.rs:{line}:")),
+            "{text}"
+        );
         assert!(!text.contains("secret-123"), "{text}");
+    }
+
+    #[test]
+    fn short_path_keeps_from_the_last_src() {
+        for (path, short) in [
+            (r"C:\Users\bob\proj\src\foo.rs", "src/foo.rs"), // path-ok
+            ("/home/bob/proj/src/foo.rs", "src/foo.rs"),     // path-ok
+            ("/home/bob/.cargo/src/x/crate-1.0/src/de.rs", "src/de.rs"), // path-ok
+            ("src/foo.rs", "src/foo.rs"),
+            ("/home/bob/build.rs", "build.rs"),       // path-ok
+            (r"C:\Users\bob\mysrc\foo.rs", "foo.rs"), // path-ok
+            ("lib.rs", "lib.rs"),
+        ] {
+            assert_eq!(short_path(path), short, "{path}");
+        }
     }
 
     #[test]

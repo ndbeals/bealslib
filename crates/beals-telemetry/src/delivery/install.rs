@@ -19,7 +19,9 @@ const WAITS: u32 = 20;
 
 /// Reads `<dir>/install-id`, or makes a UUID v4 and writes it there. The file is created with
 /// `create_new`, so processes racing on an empty folder agree: the losers read the winner's id.
-/// A file that stays invalid for about 200 ms is replaced.
+/// A file that stays invalid for about 200 ms is replaced (the id is read once more just before it
+/// is removed, so one filled in the meantime is kept; a process that stalls between that read and
+/// the removal can still lose it, which plain files can't prevent).
 pub fn install_id(dir: &Path) -> io::Result<String> {
     fs::create_dir_all(dir)?;
     let path = dir.join(FILE);
@@ -39,7 +41,15 @@ pub fn install_id(dir: &Path) -> io::Result<String> {
                 }
                 // Empty or short: the winner may not have written yet. Still bad after a while: garbled.
                 if waited == WAITS {
-                    fs::remove_file(&path)?;
+                    // Another process may have removed it or filled it since the read above.
+                    match fs::read_to_string(&path) {
+                        Ok(text) if Uuid::parse_str(text.trim()).is_ok() => continue,
+                        Ok(_) => match fs::remove_file(&path) {
+                            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                            _ => {}
+                        },
+                        Err(_) => {}
+                    }
                     waited = 0;
                 } else {
                     waited += 1;
@@ -90,6 +100,23 @@ mod tests {
         let id = install_id(dir.path()).unwrap();
         assert!(Uuid::parse_str(&id).is_ok());
         assert_eq!(fs::read_to_string(dir.path().join(FILE)).unwrap(), id);
+    }
+
+    #[test]
+    fn install_id_keeps_an_id_written_during_the_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        fs::write(&path, "").unwrap();
+        let id = Uuid::new_v4().to_string();
+        let got = thread::scope(|s| {
+            s.spawn(|| {
+                thread::sleep(WAIT * 5);
+                fs::write(&path, &id).unwrap();
+            });
+            install_id(dir.path()).unwrap()
+        });
+        assert_eq!(got, id);
+        assert_eq!(fs::read_to_string(&path).unwrap(), id);
     }
 
     #[test]

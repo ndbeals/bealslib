@@ -62,12 +62,18 @@ impl fmt::Debug for Delivery {
 }
 
 /// Deletes what the spool holds unsent (`spool/*.json`, `spool/*.tmp` and `spool/rejected/`) and
-/// keeps `install-id`. A missing folder is fine.
+/// keeps `install-id`. A missing folder is fine, and so is one under a file: there is no spool.
 pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
+    let missing = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
     let dir = data_dir.join("spool");
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if missing(&e) => return Ok(()),
         Err(e) => return Err(e),
     };
     // Keeps going after a failure, so one stuck file doesn't keep the rest.
@@ -82,7 +88,7 @@ pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
         }
     }
     match fs::remove_dir_all(dir.join("rejected")) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => result.and(Err(e)),
+        Err(e) if !missing(&e) => result.and(Err(e)),
         _ => result,
     }
 }
@@ -106,6 +112,10 @@ pub(crate) fn warn(message: &str) {
 /// A wake sender kept for the process's life: `flush` shuts the exporters down, which drops
 /// every sink's sender, and the drain must outlive that (a caught panic flushes too).
 static KEEP_ALIVE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+/// How many drains `Sending::start` has started in this process, for tests.
+#[cfg(test)]
+pub(crate) static DRAINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// What `start` needs to deliver: the open spool, and the channel that wakes the drain.
 pub(crate) struct Sending {
@@ -177,8 +187,6 @@ impl Sending {
         let Sending {
             spool, wake, woken, ..
         } = self;
-        // A second `start` in one process (only tests) keeps the first's sender.
-        let _ = KEEP_ALIVE.set(wake);
         let bytes = spool.clone();
         meter
             .u64_observable_gauge("spool.bytes")
@@ -192,6 +200,11 @@ impl Sending {
         if !delivery.drain {
             return;
         }
+        // Only a process that drains needs its wake sender kept. A second `start` in one process
+        // (only tests) keeps the first's sender.
+        let _ = KEEP_ALIVE.set(wake);
+        #[cfg(test)]
+        DRAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
         if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
             warn(&format!(
@@ -260,5 +273,14 @@ mod tests {
     fn purge_of_a_missing_folder_is_ok() {
         let data = tempfile::tempdir().unwrap();
         purge(data.path()).unwrap();
+    }
+
+    #[test]
+    fn purge_under_a_file_is_ok() {
+        // A data folder that is a file: the spool folder is "not a directory", not "not found".
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("data");
+        fs::write(&file, "").unwrap();
+        purge(&file).unwrap();
     }
 }

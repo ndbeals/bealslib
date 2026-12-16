@@ -1,7 +1,7 @@
 //! The OpenTelemetry providers: spans, metrics and logs as OTLP JSON lines in the log folder.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use beals_otlp_file::{ExporterBuildError, LogExporter, MetricExporter, SpanExporter};
@@ -41,8 +41,8 @@ const EXPORT_EVERY: Duration = Duration::from_secs(2);
 const COLLECT_EVERY: Duration = Duration::from_secs(60);
 /// Keeps a line of spans or logs under the 1 MiB that readers cut at.
 const BATCH: usize = 256;
-/// A dial turned for a while has more events than the SDK's 128 per span. Several such spans in
-/// one batch (each turned for a minute or more) could pass 1 MiB.
+/// A span that lasts a while (a continuous user action, say) has more events than the SDK's 128.
+/// Several such spans in one batch (each a minute or more long) could pass 1 MiB.
 const EVENTS_PER_SPAN: u32 = 1024;
 /// For histograms in ms. The SDK's defaults are too coarse below 5 ms.
 const BUCKETS: [f64; 13] = [
@@ -154,21 +154,33 @@ pub fn not_metrics(meta: &Metadata<'_>) -> bool {
     meta.target() != METRICS
 }
 
+/// Whether `target` is one of the `private` targets or a child of one (`private::x`, but not
+/// `privatex`).
+pub(crate) fn is_private(target: &str, private: &[&str]) -> bool {
+    private.iter().any(|p| {
+        target
+            .strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
+}
+
 /// What telemetry takes: the app's targets, except its private ones, at `info` and above, and the
 /// panic hook's errors.
 fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
     let panic = meta.target() == PANIC_TARGET && *meta.level() == Level::ERROR;
     panic
         || (meta.target().starts_with(prefix)
-            && !private.contains(&meta.target())
+            && !is_private(meta.target(), private)
             && *meta.level() <= Level::INFO)
 }
 
 /// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and
 /// deletes this service's files older than [`KEEP_DAYS`]. A process has one pipeline: later calls
-/// return the first. With `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing.
+/// return the first. With `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing, and
+/// no file is deleted.
 ///
-/// With `options.delivery` (an `https://` endpoint, and not switched off) every batch also goes to
+/// With `options.delivery` (an `https://` endpoint, the scheme in any case, and not switched off)
+/// every batch also goes to
 /// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
 /// when it is off, the spool's unsent files are deleted. A spool that can't be opened is warned
 /// about, and the process goes on with local files only.
@@ -176,18 +188,14 @@ pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
     start_with(options, |name| std::env::var(name).ok())
 }
 
+/// Held for the whole of `start_with`, so two threads' first calls can't both start a pipeline.
+static STARTING: Mutex<()> = Mutex::new(());
+
 pub(crate) fn start_with(
     options: Options,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Telemetry, TelemetryError> {
-    if options.local_files {
-        prune(
-            &options.log_dir,
-            options.service,
-            jiff::ZonedDateTime::now().date(),
-            KEEP_DAYS,
-        );
-    }
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let off = format!("{}_TELEMETRY", options.env_prefix);
     if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
         purge_spool(&options);
@@ -197,24 +205,30 @@ pub(crate) fn start_with(
             options.private_targets,
         ));
     }
+    if options.local_files {
+        prune(
+            &options.log_dir,
+            options.service,
+            jiff::ZonedDateTime::now().date(),
+            KEEP_DAYS,
+        );
+    }
     if let Some(providers) = PROVIDERS.get() {
         return Ok(Telemetry::on(providers.clone(), &options));
     }
+    // Before the spool is opened or the install ID written: an unusable log folder stops the start
+    // before anything else is created.
+    if options.local_files {
+        std::fs::create_dir_all(&options.log_dir)?;
+    }
     #[cfg(feature = "delivery")]
-    let sending = match options
-        .delivery
-        .as_ref()
-        .filter(|d| d.endpoint.starts_with("https://"))
-    {
+    let sending = match options.delivery.as_ref().filter(|d| is_https(&d.endpoint)) {
         Some(delivery) => Sending::open(delivery, &options.data_dir),
         None => {
             purge_spool(&options);
             None
         }
     };
-    if options.local_files {
-        std::fs::create_dir_all(&options.log_dir)?;
-    }
     let service = options.service;
     #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
     let mut attributes = options.attributes.clone();
@@ -296,6 +310,14 @@ pub(crate) fn start_with(
         crate::process_win::register(&meter());
     }
     Ok(Telemetry::on(providers.clone(), &options))
+}
+
+/// Whether `endpoint` starts with `https://`, the scheme in any case.
+#[cfg(feature = "delivery")]
+fn is_https(endpoint: &str) -> bool {
+    endpoint
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
 }
 
 /// Deletes what the spool holds unsent: nothing is delivered, so nothing should wait. A failure is
@@ -650,6 +672,37 @@ mod tests {
     }
 
     #[test]
+    fn children_of_a_private_target_are_private() {
+        let private = ["app::console"];
+        assert!(is_private("app::console", &private));
+        assert!(is_private("app::console::x", &private));
+        assert!(!is_private("app::consolex", &private));
+        assert!(!is_private("app", &private));
+        assert!(!is_private("app::x", &[]));
+        let recorded = record(|| {
+            tracing::info!(target: "app::console::x", "from-child");
+            tracing::info!(target: "app::consolex", "from-sibling");
+        });
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(format!("{:?}", logs[0].record.body()).contains("from-sibling"));
+    }
+
+    #[test]
+    fn an_off_run_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("appd-logs-2020-01-01.jsonl");
+        std::fs::write(&stale, "").unwrap();
+        let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
+        assert!(!start_with(options(dir.path()), env).unwrap().is_on());
+        assert!(stale.exists());
+        // A run that records does delete it.
+        assert!(start_with(options(dir.path()), |_| None).unwrap().is_on());
+        assert!(!stale.exists());
+        shutdown();
+    }
+
+    #[test]
     fn version_and_attributes_are_on_the_resource() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = start_with(options(dir.path()), |_| None).unwrap();
@@ -865,6 +918,10 @@ mod tests {
         use super::*;
         use crate::delivery::{Delivery, Drainer, Outcome, Sender, Signal, Spool, install_id};
 
+        fn drains() -> usize {
+            crate::delivery::DRAINS.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
         fn delivering(dir: &Path) -> Options {
             let mut delivery = Delivery::new("https://collector.example", "token", false);
             delivery.install_id_key = Some("install.id");
@@ -1020,6 +1077,55 @@ mod tests {
             let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
             assert!(!start_with(delivering(dir.path()), env).unwrap().is_on());
             assert_eq!(files(dir.path()), 0);
+        }
+
+        #[test]
+        fn the_https_scheme_is_matched_in_any_case() {
+            for endpoint in ["HTTPS://collector.example", "Https://collector.example"] {
+                let dir = tempfile::tempdir().unwrap();
+                seeded(dir.path());
+                let mut options = delivering(dir.path());
+                options.delivery = Some(Delivery::new(endpoint, "token", false));
+                assert!(start_with(options, |_| None).unwrap().is_on());
+                // Delivery is on, so the spool is not purged.
+                assert_eq!(files(dir.path()), 3, "{endpoint}");
+            }
+            for endpoint in ["http://collector.example", "https:/x", "", "https"] {
+                assert!(!is_https(endpoint), "{endpoint}");
+            }
+        }
+
+        #[test]
+        fn an_unusable_log_folder_stops_before_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("logs");
+            std::fs::write(&file, "").unwrap();
+            let options = Options {
+                log_dir: file,
+                ..delivering(dir.path())
+            };
+            assert!(matches!(
+                start_with(options, |_| None),
+                Err(TelemetryError::Dir(_))
+            ));
+            assert!(!dir.path().join("data").exists());
+        }
+
+        #[test]
+        fn two_first_starts_at_once_start_one_drain() {
+            let dir = tempfile::tempdir().unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    s.spawn(|| {
+                        let mut options = delivering(dir.path());
+                        options.delivery.as_mut().unwrap().drain = true;
+                        barrier.wait();
+                        assert!(start_with(options, |_| None).unwrap().is_on());
+                    });
+                }
+            });
+            assert_eq!(drains(), 1);
         }
 
         #[test]

@@ -211,14 +211,22 @@ impl Spool {
             .file_name()
             .ok_or_else(|| io::Error::other("entry has no name"))?;
         let rejected = self.dir.join("rejected");
-        match fs::rename(&e.path, rejected.join(name)) {
+        let target = rejected.join(name);
+        match fs::rename(&e.path, &target) {
             // The folder was deleted: make it again, or the file stays pending and is sent again.
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 fs::create_dir_all(&rejected)?;
-                fs::rename(&e.path, rejected.join(name))
+                fs::rename(&e.path, &target)?;
             }
-            done => done,
+            done => done?,
         }
+        // A rename keeps the modified time, and `prune_rejected` counts its 14 days from it. The
+        // file is moved either way, so a failure here only shortens how long it is kept.
+        let _ = fs::File::options()
+            .write(true)
+            .open(&target)
+            .and_then(|f| f.set_modified(SystemTime::now()));
+        Ok(())
     }
 
     /// Deletes what `rejected/` has kept for more than 14 days as of `now`.
@@ -494,12 +502,16 @@ mod tests {
         let spool = open(&dir);
         spool.put(Signal::Logs, b"bad").unwrap();
         let entry = spool.pending().unwrap().remove(0);
+        // Queued for a month before the server refused it: the 14 days start at the rejection.
+        let day = Duration::from_secs(24 * 60 * 60);
+        let queued = fs::File::options().write(true).open(&entry.path).unwrap();
+        queued.set_modified(SystemTime::now() - 30 * day).unwrap();
+        drop(queued);
         spool.reject(&entry).unwrap();
         let moved = dir
             .path()
             .join("rejected")
             .join(entry.path.file_name().unwrap());
-        let day = Duration::from_secs(24 * 60 * 60);
         spool.prune_rejected(SystemTime::now() + 13 * day);
         assert!(moved.exists());
         assert_eq!(spool.bytes(), 3);
