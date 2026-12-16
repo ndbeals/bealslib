@@ -1062,31 +1062,31 @@ mod tests {
 
     use super::*;
 
-    /// The device file from the design's *Format* section, without its `#:schema` line.
+    /// A sample file with lists of tables and multi-line inline tables.
     const DOC: &str = r##"version = 1
-model = "mini"
-name = "Desk panel"
+model = "basic"
+name = "Front unit"
 
-[[profiles]]
+[[modes]]
 id = "gaming"
 name = "Gaming"
-activate_for_apps = ["deadlock.exe"]
+activate_for_apps = ["editor.exe"]
 
-[profiles.lighting]
+[modes.lighting]
 solid = "#8a5cff"
 
-[profiles.controls.k1]
+[modes.inputs.a]
 press = [
   {
     action = "run",
     command = '"C:\Program Files\PowerShell\7\pwsh.exe" -f "C:\scripts\tv_on.ps1"',
   },
-  { action = "switch_profile", profile = "desktop" },
+  { action = "switch_mode", mode = "desktop" },
 ]
 
-# K2 sticks near the top, so cap it
-[profiles.controls.k2]
-trim = [0, 96]
+# B sticks near the top, so cap it
+[modes.inputs.b]
+limits = [0, 96]
 turn = [
   {
     action = "steps",
@@ -1110,14 +1110,14 @@ dial = {
 after = 1 # untouched
 "#;
 
-    const PRESS: &str = r#"# what K1 does
+    const PRESS: &str = r#"# what A does
 press = [
   # skip the song
   { action = "media", key = "next" }, # next song
   # start the game
   { action = "run", command = "game.exe" }, # takes a while
   # back to work
-  { action = "switch_profile", profile = "desktop" }, # quiet lights
+  { action = "switch_mode", mode = "desktop" }, # quiet lights
 ]
 after = 1 # untouched
 "#;
@@ -1132,11 +1132,11 @@ after = 1 # untouched
         container.set_entries(entries);
     }
 
-    /// Swaps two blocks in `text`'s `profiles`.
-    fn swap_profiles(text: &str, a: usize, b: usize) -> String {
+    /// Swaps two blocks in `text`'s `modes`.
+    fn swap_modes(text: &str, a: usize, b: usize) -> String {
         let (mut doc, root) = Doc::parse(text).unwrap();
-        let Some(Place::Blocks(blocks)) = root.get("profiles") else {
-            panic!("no profiles")
+        let Some(Place::Blocks(blocks)) = root.get("modes") else {
+            panic!("no modes")
         };
         let sections: Vec<Vec<usize>> = blocks.iter().map(TablePlace::sections).collect();
         let mut order: Vec<usize> = (0..sections.len()).collect();
@@ -1148,7 +1148,7 @@ after = 1 # untouched
     /// Edits `DOC`'s `turn[0]` table.
     fn edit_steps(edit: impl FnOnce(&mut InlineTable)) -> String {
         let mut doc = parse(DOC);
-        let steps = &mut doc["profiles"][0]["controls"]["k2"]["turn"][0];
+        let steps = &mut doc["modes"][0]["inputs"]["b"]["turn"][0];
         edit(steps.as_inline_table_mut().unwrap());
         doc.to_string()
     }
@@ -1179,8 +1179,8 @@ after = 1 # untouched
     #[test]
     fn array_change_keeps_header_comment() {
         let mut doc = parse(DOC);
-        let trim = &mut doc["profiles"][0]["controls"]["k2"]["trim"];
-        set_value(trim[1].as_value_mut().unwrap(), 90);
+        let limits = &mut doc["modes"][0]["inputs"]["b"]["limits"];
+        set_value(limits[1].as_value_mut().unwrap(), 90);
         assert_eq!(doc.to_string(), DOC.replace("[0, 96]", "[0, 90]"));
     }
 
@@ -1276,7 +1276,7 @@ after = 1 # untouched
   { action = "run", command = "game.exe" }, # takes a while
 "#,
             r#"  # back to work
-  { action = "switch_profile", profile = "desktop" }, # quiet lights
+  { action = "switch_mode", mode = "desktop" }, # quiet lights
 "#,
         ]
         .into_iter()
@@ -1292,14 +1292,14 @@ after = 1 # untouched
         let neighbours = edit_press(|items| items.reorder(&[1, 0, 2]));
         assert_eq!(
             neighbours,
-            r#"# what K1 does
+            r#"# what A does
 press = [
   # start the game
   { action = "run", command = "game.exe" }, # takes a while
   # skip the song
   { action = "media", key = "next" }, # next song
   # back to work
-  { action = "switch_profile", profile = "desktop" }, # quiet lights
+  { action = "switch_mode", mode = "desktop" }, # quiet lights
 ]
 after = 1 # untouched
 "#
@@ -1308,10 +1308,10 @@ after = 1 # untouched
         let ends = edit_press(|items| items.reorder(&[2, 1, 0]));
         assert_eq!(
             ends,
-            r#"# what K1 does
+            r#"# what A does
 press = [
   # back to work
-  { action = "switch_profile", profile = "desktop" }, # quiet lights
+  { action = "switch_mode", mode = "desktop" }, # quiet lights
   # start the game
   { action = "run", command = "game.exe" }, # takes a while
   # skip the song
@@ -1323,32 +1323,32 @@ after = 1 # untouched
     }
 
     #[test]
-    fn swapping_profiles_moves_their_subtables_and_comments() {
-        let start = "# Desk panel\nversion = 1\n\n";
+    fn swapping_modes_moves_their_subtables_and_comments() {
+        let start = "# Front unit\nversion = 1\n\n";
         let gaming = r##"# Gaming: loud and bright
-[[profiles]] # used most evenings
+[[modes]] # used most evenings
 id = "gaming"
 
 # purple
-[profiles.lighting] # solid only
+[modes.lighting] # solid only
 solid = "#8a5cff"
 
-[profiles.controls.k1]
+[modes.inputs.a]
 press = [] # nothing yet
 # is_main = true
 "##;
         let desktop = r#"# Desktop: quiet
-[[profiles]] # used for work
+[[modes]] # used for work
 id = "desktop"
 
-# K2 sticks near the top, so cap it
-[profiles.controls.k2]
-trim = [0, 96]
+# B sticks near the top, so cap it
+[modes.inputs.b]
+limits = [0, 96]
 # response = "logarithmic"
 "#;
         let music = r#"
 # Music
-[[profiles]]
+[[modes]]
 id = "music"
 # is_base_layer = true
 
@@ -1356,10 +1356,10 @@ id = "music"
 
         // Everything between and after the swapped blocks stays where it is.
         for (between, last) in [("\n", 1), ("\n# For work\n\n", 1), (music, 2)] {
-            for end in ["", "\n# Profile ideas\n"] {
+            for end in ["", "\n# Mode ideas\n"] {
                 let text = format!("{start}{gaming}{between}{desktop}{end}");
                 assert_eq!(
-                    swap_profiles(&text, 0, last),
+                    swap_modes(&text, 0, last),
                     format!("{start}{desktop}{between}{gaming}{end}")
                 );
             }
@@ -1368,7 +1368,7 @@ id = "music"
         // A comment that touches the next header belongs to it, so a moved ending needs a blank line.
         let gaming = gaming.strip_suffix("# is_main = true\n").unwrap();
         assert_eq!(
-            swap_profiles(&format!("{start}{gaming}{desktop}"), 0, 1),
+            swap_modes(&format!("{start}{gaming}{desktop}"), 0, 1),
             format!("{start}{desktop}\n{gaming}")
         );
     }

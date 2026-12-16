@@ -20,7 +20,7 @@ pub enum Seg {
     Index(usize),
 }
 
-/// Where a value is in its file, such as `mice.g502-lightspeed.dpi.stages.2`. Empty for the whole
+/// Where a value is in its file, such as `devices.front-left.stages.2`. Empty for the whole
 /// file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeyPath(pub Vec<Seg>);

@@ -853,8 +853,8 @@ pub fn read_list<'a, T>(
 /// ```ignore
 /// read_map(node, cx, |key, value, cx| {
 ///     let stage = stage_number(key, cx);
-///     let dpi = u16::from_node(value, cx);
-///     Some((stage?, dpi?))
+///     let level = u16::from_node(value, cx);
+///     Some((stage?, level?))
 /// })
 /// ```
 pub fn read_map<'a, T>(

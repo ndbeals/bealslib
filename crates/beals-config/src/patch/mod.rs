@@ -301,7 +301,7 @@ impl Patcher {
                 _ if self.is_opaque(key) => Change::Keep,
                 (Some(old), Some(new)) if old == new => Change::Keep,
                 // An entry of a map whose missing entries aren't defaults is there even when it's
-                // all defaults (an empty mouse).
+                // all defaults (an entry with nothing set).
                 (_, None)
                     if in_file
                         && old.is_some()
