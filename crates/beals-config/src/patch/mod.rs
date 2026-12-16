@@ -26,6 +26,10 @@ use trivia::{
 /// Changes `text` by whatever differs between `old`, its current value, and `new`. They can leave
 /// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
 /// file's order.
+///
+/// The result ends with a newline. Line endings follow `text`: all LF or all CRLF stays so. In a
+/// file with both, each line the patch didn't touch keeps its own, and each new or changed line gets
+/// the one more of the file's lines have (CRLF on a tie).
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
     patch_from(text, old, new, shape, None)
 }
@@ -54,7 +58,7 @@ pub(crate) fn patch_around(
     opaque: &[KeyPath],
     new_text: Option<&str>,
 ) -> Result<String, PatchError> {
-    let is_crlf = text.contains("\r\n");
+    let original = text;
     let text = normalize(text);
     let (mark, body) = match text.strip_prefix(BYTE_ORDER_MARK) {
         Some(body) => (&text[..text.len() - body.len()], body),
@@ -83,18 +87,92 @@ pub(crate) fn patch_around(
     match patched {
         Ok(()) => {
             let patched = format!("{mark}{}", patcher.doc.render());
-            // Rendered with LF only (`toml_edit` mixes the two inside multi-line strings).
-            Ok(if is_crlf {
-                patched.replace('\n', "\r\n")
-            } else {
-                patched
-            })
+            Ok(restore_endings(original, patched))
         }
         Err(Unsafe(path)) => {
             let (line, _) = locate(body, &path);
             Err(PatchError::Layout { line })
         }
     }
+}
+
+/// Gives `patched`, made from `original` with its line endings changed to LF, `original`'s line
+/// endings, as [`patch`] says.
+pub(crate) fn restore_endings(original: &str, patched: String) -> String {
+    let crlf = original.matches("\r\n").count();
+    let lf = original.matches('\n').count() - crlf;
+    if crlf == 0 {
+        return patched;
+    }
+    // Rendered with LF only (`toml_edit` mixes the two inside multi-line strings).
+    if lf == 0 {
+        return patched.replace('\n', "\r\n");
+    }
+    let most = if crlf >= lf { "\r\n" } else { "\n" };
+    let content = |line: &str| -> usize {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_suffix('\r').unwrap_or(line).len()
+    };
+    let old: Vec<&str> = original.split_inclusive('\n').collect();
+    let new: Vec<&str> = patched.split_inclusive('\n').collect();
+    let same = |i: usize, j: usize| old[i][..content(old[i])] == new[j][..content(new[j])];
+    let mut out = String::with_capacity(patched.len() + crlf);
+    for (line, at) in new.iter().zip(matching_lines(old.len(), new.len(), same)) {
+        let text = &line[..content(line)];
+        out.push_str(text);
+        let ending = match at {
+            Some(i) if old[i].ends_with('\n') => &old[i][content(old[i])..],
+            _ if line.ends_with('\n') => most,
+            _ => "",
+        };
+        out.push_str(ending);
+    }
+    out
+}
+
+/// For each of `m` new lines, the one of `n` old lines it is, by a longest common subsequence
+/// of lines where `same(old, new)`.
+fn matching_lines(n: usize, m: usize, same: impl Fn(usize, usize) -> bool) -> Vec<Option<usize>> {
+    let mut at = vec![None; m];
+    let prefix = (0..n.min(m)).take_while(|&i| same(i, i)).count();
+    let suffix = (0..n.min(m) - prefix)
+        .take_while(|&k| same(n - 1 - k, m - 1 - k))
+        .count();
+    for (i, slot) in at.iter_mut().enumerate().take(prefix) {
+        *slot = Some(i);
+    }
+    for k in 0..suffix {
+        at[m - 1 - k] = Some(n - 1 - k);
+    }
+    let (a, b) = (n - prefix - suffix, m - prefix - suffix);
+    // shortcut: a huge changed middle gets no matches (every line there takes the common ending);
+    // use a linear-space diff if files that big with both endings matter.
+    if a.saturating_mul(b) > 1 << 22 {
+        return at;
+    }
+    // `longest[i * (b + 1) + j]`: the longest common subsequence of old `i..` and new `j..`.
+    let mut longest = vec![0u32; (a + 1) * (b + 1)];
+    for i in (0..a).rev() {
+        for j in (0..b).rev() {
+            longest[i * (b + 1) + j] = if same(prefix + i, prefix + j) {
+                longest[(i + 1) * (b + 1) + j + 1] + 1
+            } else {
+                longest[(i + 1) * (b + 1) + j].max(longest[i * (b + 1) + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a && j < b {
+        if same(prefix + i, prefix + j) {
+            at[prefix + j] = Some(prefix + i);
+            (i, j) = (i + 1, j + 1);
+        } else if longest[(i + 1) * (b + 1) + j] >= longest[i * (b + 1) + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    at
 }
 
 /// The first line that isn't the same in both texts.

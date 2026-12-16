@@ -251,15 +251,66 @@ fn everything_else_in_the_file_stays() {
         } else {
             normalize(text).into_owned()
         };
-        // The unknown key has a layout that can't be edited, which doesn't matter.
+        // The unknown key has a layout that can't be edited, which doesn't matter. Nothing changed,
+        // so the text comes back byte for byte, even without a final newline.
         let unchanged = try_change(text, |_| ()).unwrap();
-        assert_text(&unchanged, &expected);
+        assert_text(&unchanged, text);
         assert_change(
             text,
             |profile| profile.name = "CS".into(),
             &replaced(&expected, &[("\"Counter-Strike 2\"", "\"CS\"")]),
         );
     }
+}
+
+#[test]
+fn mixed_line_endings_stay_where_nothing_changed() {
+    // Nothing changed: byte for byte, with or without a final newline.
+    for text in [
+        "version = 1\r\nname = \"A\"\nauto_switch = true\r\n",
+        "version = 1\r\nname = \"A\"\nauto_switch = true",
+        "version = 1\nname = \"A\"\r\nauto_switch = true",
+    ] {
+        assert_text(&try_change(text, |_| ()).unwrap(), text);
+    }
+
+    // A changed line takes the ending more lines have, CRLF on a tie; the others keep theirs.
+    let name_b = |profile: &mut Profile| profile.name = "B".into();
+    for (text, expected) in [
+        (
+            "version = 1\r\nname = \"A\"\nparent = \"p\"\r\nauto_switch = true\r\n",
+            "version = 1\r\nname = \"B\"\r\nparent = \"p\"\r\nauto_switch = true\r\n",
+        ),
+        (
+            "version = 1\nname = \"A\"\r\nparent = \"p\"\nauto_switch = true\n",
+            "version = 1\nname = \"B\"\nparent = \"p\"\nauto_switch = true\n",
+        ),
+        (
+            "version = 1\r\nname = \"A\"\n",
+            "version = 1\r\nname = \"B\"\r\n",
+        ),
+        // The last line had no ending: a changed file always ends with one.
+        (
+            "version = 1\nname = \"A\"\nparent = \"p\"\r\nauto_switch = true",
+            "version = 1\nname = \"B\"\nparent = \"p\"\r\nauto_switch = true\n",
+        ),
+    ] {
+        assert_change(text, name_b, expected);
+    }
+
+    // New lines and tables take the common ending (a tie here); the blank line before the
+    // comment and the `[mice.g502]` line between the new tables keep LF.
+    assert_change(
+        "version = 1\r\nname = \"A\"\nauto_switch = true\r\n\n[mice.g502]\nreport_rate = 1000\r\n\n# the end\r\n",
+        |profile| {
+            profile.parent = Some("p".into());
+            mouse(profile, "g100").report_rate = Some(500);
+            mouse(profile, "g903").report_rate = Some(250);
+        },
+        "version = 1\r\nname = \"A\"\nparent = \"p\"\r\nauto_switch = true\r\n\n\
+         [mice.g100]\r\nreport_rate = 500\r\n\r\n[mice.g502]\nreport_rate = 1000\r\n\r\n\
+         [mice.g903]\r\nreport_rate = 250\r\n\n# the end\r\n",
+    );
 }
 
 #[test]

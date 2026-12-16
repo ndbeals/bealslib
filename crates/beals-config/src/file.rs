@@ -1,6 +1,6 @@
 //! Whole files. They work on text in memory only; reading and writing real files is the app's job.
 
-use crate::patch::patch_around;
+use crate::patch::{patch_around, restore_endings};
 use crate::{
     Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence,
     ReadCx, Seg, Severity, Shape, TableShape, Value, normalize,
@@ -195,8 +195,8 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     }
 
     /// Changes `text` (normalised first) to hold `self`, and nothing else in it. `""` makes a new
-    /// file. If `text` already holds `self`, this gives it back without any changes. CRLF line
-    /// endings stay CRLF.
+    /// file. If `text` already holds `self`, this gives it back byte for byte. Otherwise its line
+    /// endings are as [`patch`](crate::patch) says.
     ///
     /// The result is always read back, so it's an error if it wouldn't load as `self` (except for
     /// what [`ConfigFile::as_loaded`] leaves out).
@@ -209,16 +209,7 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     /// [`Raw::value`], so the parts that can't be read are left as they are. Its result must read
     /// back (leniently) as `self`, with no problem that `text` didn't have.
     fn patch_with(&self, text: &str, mode: &Mode) -> Result<Saved, PatchError> {
-        let is_crlf = text.contains("\r\n");
-        let saved = |text: String, untouched| Saved {
-            // Patched with LF only (`toml_edit` mixes the two inside multi-line strings).
-            text: if is_crlf {
-                text.replace('\n', "\r\n")
-            } else {
-                text
-            },
-            untouched,
-        };
+        let original = text;
         let text = normalize(text);
         let new = self.as_loaded();
         let (old_value, new_value, old_problems, opaque) = if text.is_empty() {
@@ -227,7 +218,11 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
         } else {
             let (old, opaque) = read_text::<Self>(&text, mode).map_err(PatchError::Unreadable)?;
             if old.value == new {
-                return Ok(saved(text.into_owned(), opaque));
+                let text = original.to_owned();
+                return Ok(Saved {
+                    text,
+                    untouched: opaque,
+                });
             }
             let file = Node::parse(&text).map_err(|_| PatchError::Mismatch)?;
             let (old_value, new_value) = self.values_to_patch(&old.value, &file)?;
@@ -247,7 +242,10 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
                     && (matches!(mode, Mode::Strict)
                         || has_no_new_problems(&read.problems, &old_problems)) =>
             {
-                Ok(saved(patched, untouched))
+                Ok(Saved {
+                    text: restore_endings(original, patched),
+                    untouched,
+                })
             }
             _ => Err(PatchError::Mismatch),
         }
