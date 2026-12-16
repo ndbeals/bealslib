@@ -8,11 +8,12 @@ description = "Per-instance local IPC endpoints: addresses, binding, connecting 
 
 [features]
 tokio = ["dep:tokio", "interprocess/tokio"]
-rpc = ["tokio", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "tokio-util/codec"]
+rpc = ["tokio", "dep:beals-daemon", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "tokio-util/codec"]
 schema = []
 testing = ["rpc", "dep:tempfile"]
 
 [dependencies]
+beals-daemon = { path = "../beals-daemon", optional = true }
 beals-instance = { path = "../beals-instance" }
 futures-lite = { workspace = true, optional = true }
 interprocess.workspace = true

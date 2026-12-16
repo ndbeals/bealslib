@@ -95,6 +95,7 @@ dependencies = [
 name = "beals-ipc"
 version = "0.1.0"
 dependencies = [
+ "beals-daemon",
  "beals-instance",
  "futures-lite",
  "interprocess",
