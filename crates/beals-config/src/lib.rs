@@ -1,0 +1,27 @@
+//! The config file format: reading, checking and patching TOML text in memory.
+//!
+//! Every public function that takes file text [normalises](normalize) it first, and spans are
+//! byte offsets in the normalised text.
+
+// The derive is re-exported once it exists.
+use beals_config_derive as _;
+
+mod check;
+mod diagnostic;
+mod file;
+mod file_type;
+mod merge;
+mod node;
+mod patch;
+mod shape;
+mod value;
+
+pub use check::*;
+pub use diagnostic::*;
+pub use file::*;
+pub use file_type::*;
+pub use merge::*;
+pub use node::*;
+pub use patch::patch;
+pub use shape::*;
+pub use value::*;

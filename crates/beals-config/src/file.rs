@@ -1,0 +1,235 @@
+//! Whole files. They work on text in memory only; reading and writing real files is the app's job.
+
+use crate::patch::patch;
+use crate::{
+    Diagnostic, Field, FileType, KeyPath, Node, NodeKind, Presence, ReadCx, Seg, Severity, Shape,
+    TableShape, Value, normalize,
+};
+
+/// A file's value, and the warnings it gave.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed<T> {
+    pub value: T,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Why a file couldn't be patched. `Debug` never includes any of the file's text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatchError {
+    /// The file has errors, so it's left alone.
+    Unreadable(Vec<Diagnostic>),
+    /// The file's layout can't be kept. If `toml_edit` can't write it back unchanged, this is the
+    /// first line that differs. Otherwise, it's where the part that can't be edited safely is.
+    Layout { line: u32 },
+    /// Patching didn't give the config that was asked for.
+    Mismatch,
+}
+
+/// The message of the error from [`ConfigFile::check`] when nothing more specific is known.
+const NOT_SAVABLE: &str = "this config can't be saved as it is: reading it back from a file \
+                           gives something different";
+
+/// A whole file.
+pub trait ConfigFile: FileType + Clone + PartialEq {
+    /// The `version` it's written with, and the newest one this program can read. With one, the
+    /// file must start with `version`, which is checked before anything else, and isn't part of
+    /// [`FileType::shape`] or [`FileType::to_value`]. `None` for a file without one.
+    const VERSION: Option<i64> = None;
+
+    /// Reads `text` (normalised first). `Err` has every diagnostic, errors and warnings, if
+    /// there's any error.
+    fn read(text: &str) -> Result<Parsed<Self>, Vec<Diagnostic>> {
+        let text = normalize(text);
+        let node = match Node::parse(&text) {
+            Ok(node) => node,
+            Err(diagnostics) => return Err(Self::clean_diagnostics(diagnostics, true)),
+        };
+        let mut cx = ReadCx::new();
+        let value = read_file::<Self>(&node, &mut cx);
+        let mut diagnostics = Self::clean_diagnostics(cx.into_diagnostics(&text), false);
+        let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        match value {
+            Some(value) if !has_error => Ok(Parsed {
+                value,
+                warnings: diagnostics,
+            }),
+            _ => {
+                if !has_error {
+                    diagnostics.push(unexpected());
+                }
+                Err(diagnostics)
+            }
+        }
+    }
+
+    /// Changes `text` (normalised first) to hold `self`, and nothing else in it. `""` makes a new
+    /// file. If `text` already holds `self`, this gives it back without any changes.
+    ///
+    /// The result is always read back, so it's an error if it wouldn't load as `self` (except for
+    /// what [`ConfigFile::as_loaded`] leaves out).
+    fn patch(&self, text: &str) -> Result<String, PatchError> {
+        let text = normalize(text);
+        let new = self.as_loaded();
+        let (old_value, new_value) = if text.is_empty() {
+            (
+                Value::Table(Vec::new()),
+                with_version::<Self>(self.to_value()),
+            )
+        } else {
+            let old = Self::read(&text).map_err(PatchError::Unreadable)?.value;
+            if old == new {
+                return Ok(text.into_owned());
+            }
+            let file = Node::parse(&text).map_err(|_| PatchError::Mismatch)?;
+            let (old, new) = self.values_to_patch(&old, &file)?;
+            (with_version::<Self>(old), with_version::<Self>(new))
+        };
+        let patched = patch(&text, &old_value, &new_value, &file_shape::<Self>())?;
+        match Self::read(&patched) {
+            Ok(read) if read.value == new => Ok(patched),
+            _ => Err(PatchError::Mismatch),
+        }
+    }
+
+    /// What [`ConfigFile::patch`] changes from and to. `old` is what's in `file`. Each list in the
+    /// first value must have an item for each one in the file, in the same order.
+    fn values_to_patch(&self, old: &Self, file: &Node) -> Result<(Value, Value), PatchError> {
+        let _ = file;
+        Ok((old.to_value(), self.to_value()))
+    }
+
+    /// Whether `self` can be written and read back as it is, with exactly the rules used for
+    /// loading. Positions mean nothing here, so only the paths and messages do.
+    fn check(&self) -> Result<(), Vec<Diagnostic>> {
+        let node = Node::from_value(&self.to_value());
+        let mut cx = ReadCx::new();
+        let value = Self::from_node(&node, &mut cx);
+        let mut diagnostics = Self::clean_diagnostics(cx.into_diagnostics(""), false);
+        let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        if value.as_ref() == Some(&self.as_loaded()) && !has_error {
+            return Ok(());
+        }
+        if !has_error {
+            diagnostics.push(Diagnostic {
+                severity: Severity::Error,
+                line: 1,
+                column: 1,
+                path: KeyPath::default(),
+                message: NOT_SAVABLE.to_owned(),
+            });
+        }
+        Err(diagnostics)
+    }
+
+    /// What reading this config's file gives back, when that isn't `self` itself. Only what the
+    /// loader treats as the same as missing differs: see each file's docs.
+    fn as_loaded(&self) -> Self {
+        self.clone()
+    }
+
+    /// Every diagnostic of this file's goes through here before anyone sees it. `broken_toml` is
+    /// for the one that says the text isn't TOML. It's for a file that mustn't show what's in it.
+    fn clean_diagnostics(diagnostics: Vec<Diagnostic>, broken_toml: bool) -> Vec<Diagnostic> {
+        let _ = broken_toml;
+        diagnostics
+    }
+}
+
+/// Reads a whole file: its `version` first, if it has one, then the rest with `T`'s reader.
+fn read_file<T: ConfigFile>(node: &Node, cx: &mut ReadCx) -> Option<T> {
+    let Some(supported) = T::VERSION else {
+        return T::from_node(node, cx);
+    };
+    read_version(node, cx, supported)?;
+    let mut rest = node.clone();
+    if let NodeKind::Table(entries) = &mut rest.kind {
+        entries.retain(|(key, _)| key.name != "version");
+    }
+    T::from_node(&rest, cx)
+}
+
+/// A whole file's value: `value`, with `version` first if it has one.
+fn with_version<T: ConfigFile>(mut value: Value) -> Value {
+    if let (Some(version), Value::Table(entries)) = (T::VERSION, &mut value) {
+        entries.insert(0, version_entry(version));
+    }
+    value
+}
+
+/// A whole file's shape: `T`'s, with `version` first if it has one.
+fn file_shape<T: ConfigFile>() -> Shape {
+    let mut shape = T::shape();
+    let Some(version) = T::VERSION else {
+        return shape;
+    };
+    while let Shape::Named(_, named) = shape {
+        shape = named();
+    }
+    if let Shape::Table(TableShape { fields }) = &mut shape {
+        fields.insert(0, version_field(version));
+    }
+    shape
+}
+
+fn unexpected() -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Error,
+        line: 1,
+        column: 1,
+        path: KeyPath::default(),
+        message: "the file couldn't be read".to_owned(),
+    }
+}
+
+/// The `version` field of a whole file's shape.
+fn version_field(version: i64) -> Field {
+    Field {
+        name: "version",
+        doc: "The version of this file's format, which only changes when older files need \
+              converting. It's always the first line."
+            .to_owned(),
+        shape: Shape::Int(1..=version),
+        presence: Presence::Required,
+    }
+}
+
+/// Checks `version` of a whole file, before anything else in it. Only this problem is reported
+/// if there is one. The file's own number is never repeated.
+fn read_version(node: &Node, cx: &mut ReadCx, supported: i64) -> Option<()> {
+    let NodeKind::Table(entries) = &node.kind else {
+        cx.wrong_type(node, "a table");
+        return None;
+    };
+    let version = entries.iter().find(|(key, _)| key.name == "version");
+    let Some((_, version)) = version else {
+        let message = format!("missing `version`: add `version = {supported}`");
+        cx.within(Seg::Key("version".into()), |cx| {
+            cx.error(&node.span, message)
+        });
+        return None;
+    };
+    cx.within(Seg::Key("version".into()), |cx| match version.kind {
+        NodeKind::Int(found) if found < 1 => {
+            cx.error(&version.span, "`version` must be 1 or more");
+            None
+        }
+        NodeKind::Int(found) if found > supported => {
+            let message = format!(
+                "this file is from a newer version of the program: this one supports \
+                 `version` up to {supported}"
+            );
+            cx.error(&version.span, message);
+            None
+        }
+        NodeKind::Int(_) => Some(()),
+        _ => {
+            cx.wrong_type(version, "a whole number");
+            None
+        }
+    })
+}
+
+/// A whole file's `version` entry, which is written first.
+fn version_entry(version: i64) -> (String, Value) {
+    ("version".to_owned(), Value::Int(version))
+}

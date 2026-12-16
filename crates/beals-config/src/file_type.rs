@@ -1,0 +1,1047 @@
+//! Converts config types to and from their file form.
+//!
+//! - A struct: [`file_struct!`](crate::file_struct).
+//! - An enum without data: [`file_enum!`](crate::file_enum).
+//! - Anything else: implement [`FileType`] by hand, with the `read_*` functions and, for tables,
+//!   [`TableReader`]. A field can also use [`Defaulted`], [`Required`], [`Optional`] or
+//!   [`Flatten`] through [`FieldKind`], as the macros do.
+
+use std::ops::{Range, RangeInclusive};
+
+use crate::diagnostic::line_and_column;
+use crate::{
+    Diagnostic, Field, ID_RULE, KeyPath, Node, NodeKey, NodeKind, Presence, Seg, Severity, Shape,
+    StrCheck, StrRule, Value, closest_name, is_valid_id, normalize,
+};
+
+/// The problems found so far while reading a file.
+#[derive(Default)]
+pub struct ReadCx {
+    path: KeyPath,
+    findings: Vec<Finding>,
+}
+
+struct Finding {
+    severity: Severity,
+    offset: usize,
+    path: KeyPath,
+    message: String,
+}
+
+impl ReadCx {
+    pub fn new() -> ReadCx {
+        ReadCx::default()
+    }
+
+    /// Where in the file the value being read is.
+    pub fn path(&self) -> &KeyPath {
+        &self.path
+    }
+
+    /// Reports an error at the start of `span`, about the value being read. Never put a value
+    /// from the file in `message`, because it could be a secret. Core's parse errors include the
+    /// value, so don't use their text.
+    pub fn error(&mut self, span: &Range<usize>, message: impl Into<String>) {
+        self.report(Severity::Error, span, message.into());
+    }
+
+    /// Like [`ReadCx::error`], but the file still loads.
+    pub fn warning(&mut self, span: &Range<usize>, message: impl Into<String>) {
+        self.report(Severity::Warning, span, message.into());
+    }
+
+    /// Runs `f` with the errors it reports turned into warnings, so the file still loads; its
+    /// value is dropped if it had any. For one bad entry that shouldn't fail the whole file.
+    pub fn leniently<T>(&mut self, f: impl FnOnce(&mut ReadCx) -> Option<T>) -> Option<T> {
+        let start = self.findings.len();
+        let value = f(self);
+        let mut failed = false;
+        for finding in &mut self.findings[start..] {
+            if finding.severity == Severity::Error {
+                finding.severity = Severity::Warning;
+                failed = true;
+            }
+        }
+        value.filter(|_| !failed)
+    }
+
+    /// Reports that `node` isn't what was expected ("a string").
+    pub fn wrong_type(&mut self, node: &Node, expected: &str) {
+        let found = node.kind.type_name();
+        self.error(&node.span, format!("expected {expected}, found {found}"));
+    }
+
+    /// Runs `f` with `seg` added to the path of whatever it reports.
+    pub fn within<T>(&mut self, seg: Seg, f: impl FnOnce(&mut ReadCx) -> T) -> T {
+        self.path.0.push(seg);
+        let result = f(self);
+        self.path.0.pop();
+        result
+    }
+
+    /// Everything reported, in file order. `text` is the text that was read.
+    pub fn into_diagnostics(mut self, text: &str) -> Vec<Diagnostic> {
+        let text = &*normalize(text);
+        self.findings.sort_by_key(|finding| finding.offset);
+        let diagnostic = |finding: Finding| {
+            let (line, column) = line_and_column(text, finding.offset);
+            Diagnostic {
+                severity: finding.severity,
+                line,
+                column,
+                path: finding.path,
+                message: finding.message,
+            }
+        };
+        self.findings.into_iter().map(diagnostic).collect()
+    }
+
+    fn report(&mut self, severity: Severity, span: &Range<usize>, message: String) {
+        self.findings.push(Finding {
+            severity,
+            offset: span.start,
+            path: self.path.clone(),
+            message,
+        });
+    }
+}
+
+/// A type that can be stored in a config file.
+pub trait FileType: Sized {
+    /// In a list of these, the key that identifies an item, such as `id`.
+    const ID_KEY: Option<&'static str> = None;
+    /// In a list of these, the key that says what kind of item it is, such as `type`.
+    const KIND_KEY: Option<&'static str> = None;
+
+    /// A type that can contain itself must give a [`Shape::Named`].
+    fn shape() -> Shape;
+
+    /// Includes every field, except those that are `None`.
+    fn to_value(&self) -> Value;
+
+    /// Gives `None` if it reports an error, after checking everything else too. Bad values are
+    /// never replaced with defaults.
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self>;
+}
+
+/// A struct whose fields can go in a table of their own or directly in another type's table.
+pub trait FileFields: Sized {
+    fn fields() -> Vec<Field>;
+
+    /// Like [`FileType::to_value`], but adds the fields to `out`.
+    fn write_fields(&self, out: &mut Vec<(String, Value)>);
+
+    /// Like [`FileType::from_node`], but for an open table.
+    fn read_fields(table: &mut TableReader<'_>, cx: &mut ReadCx) -> Option<Self>;
+}
+
+/// Implements [`FileFields`] and [`FileType`] for a struct. List every field in Rust order, or it
+/// doesn't compile. Descriptions come from the fields' doc comments.
+///
+/// ```ignore
+/// file_struct!(Sample, default = Sample::default(), {
+///     name: required,
+///     size in 0..=10,
+///     note: optional,
+/// });
+/// ```
+///
+/// `default` gives the values of missing fields. It must have every field, but required fields
+/// ignore their value there. `id_key` is optional: it's [`FileType::ID_KEY`]. `ignored` is
+/// optional too: keys that aren't settings (not in the shape, and not unknown ones) and get a
+/// warning with that message, such as `ignored = ["start_with_windows" => "…"],`.
+///
+/// Each field is `name => "file_key": kind in values`, where only the name is needed:
+///
+/// - **File key:** the key in the file, if it isn't the field's name.
+/// - **Kind:** with no kind, a missing field has its value from `default`.
+///     - `required`: a missing field is an error.
+///     - `optional`: for an `Option`, where missing means `None`. It must be `None` in `default`.
+///     - `flatten`: the field's own fields (it must be [`FileFields`]) go directly in this table.
+///       Missing ones have *that* type's defaults, not the ones in this `default`. It can't have
+///       a file key or values.
+///     - `custom in kind`: `kind` is a [`FieldKind`] of its own, for a field that needs more than
+///       the others.
+///     - `sized`: for a table whose default is what an empty table reads as. Its default is an
+///       empty table, and a missing one is read as an empty one.
+/// - **Values:** a range narrower than the type's, or any other [`Values`], such as
+///   [`ValidIds`]. For an `optional` field, it applies to the value inside the `Option`.
+///
+/// When a field without a kind is itself a table, its value in `default` must equal its own
+/// type's default. Otherwise, adding an empty table for it would change its value.
+#[macro_export]
+macro_rules! file_struct {
+    (@key $field:ident) => { stringify!($field) };
+    (@key $field:ident $key:literal) => { $key };
+
+    (@kind [flatten] []) => { $crate::Flatten };
+    (@kind [custom] [$values:expr]) => { $values };
+    (@kind [$($kind:ident)?] []) => {
+        $crate::file_struct!(@kind [$($kind)?] [$crate::AnyValue])
+    };
+    (@kind [] [$values:expr]) => { $crate::Defaulted($values) };
+    (@kind [required] [$values:expr]) => { $crate::Required($values) };
+    (@kind [optional] [$values:expr]) => { $crate::Optional($values) };
+    (@kind [sized] [$values:expr]) => { $crate::EmptyDefault($values) };
+
+    ($ty:ident, default = $default:expr, $(id_key = $id_key:literal,)?
+        $(ignored = [$($ignored:literal => $why:literal),+ $(,)?],)? {
+        $($field:ident $(=> $key:literal)? $(: $kind:ident)? $(in $values:expr)?),+ $(,)?
+    }) => {
+        impl $crate::FileFields for $ty {
+            fn fields() -> Vec<$crate::Field> {
+                let docs = $crate::Docs::of::<Self>();
+                let default: Self = $default;
+                let mut out = Vec::new();
+                $($crate::FieldKind::describe(
+                    &$crate::file_struct!(@kind [$($kind)?] [$($values)?]),
+                    $crate::file_struct!(@key $field $($key)?),
+                    docs.field(stringify!($field)),
+                    &default.$field,
+                    &mut out,
+                );)+
+                out
+            }
+
+            fn write_fields(&self, out: &mut Vec<(String, $crate::Value)>) {
+                let Self { $($field),+ } = self;
+                $($crate::FieldKind::write(
+                    &$crate::file_struct!(@kind [$($kind)?] [$($values)?]),
+                    $crate::file_struct!(@key $field $($key)?),
+                    $field,
+                    out,
+                );)+
+            }
+
+            fn read_fields(
+                table: &mut $crate::TableReader<'_>,
+                cx: &mut $crate::ReadCx,
+            ) -> Option<Self> {
+                let default: Self = $default;
+                $($(
+                    table.misplaced($ignored, cx, $crate::Severity::Warning, $why);
+                )+)?
+                // Reads every field before giving up on any of them.
+                $(let $field = $crate::FieldKind::read(
+                    &$crate::file_struct!(@kind [$($kind)?] [$($values)?]),
+                    $crate::file_struct!(@key $field $($key)?),
+                    default.$field,
+                    table,
+                    cx,
+                );)+
+                Some(Self { $($field: $field?),+ })
+            }
+        }
+
+        impl $crate::FileType for $ty {
+            $(const ID_KEY: Option<&'static str> = Some($id_key);)?
+
+            fn shape() -> $crate::Shape {
+                $crate::Shape::Named(stringify!($ty), || {
+                    let fields = <$ty as $crate::FileFields>::fields();
+                    $crate::Shape::Table($crate::TableShape { fields })
+                })
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                let mut entries = Vec::new();
+                $crate::FileFields::write_fields(self, &mut entries);
+                $crate::Value::Table(entries)
+            }
+
+            fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
+                $crate::read_table(node, cx, <Self as $crate::FileFields>::read_fields)
+            }
+        }
+    };
+}
+
+/// Implements [`FileType`] for an enum without data. List every variant, or it doesn't compile.
+/// Each needs the same text as its `snake_case` name, or its shape panics. Descriptions come
+/// from the variants' doc comments, with the `json-schema` feature.
+///
+/// ```ignore
+/// file_enum!(MuteMode { Toggle => "toggle", Mute => "mute", Unmute => "unmute" });
+/// ```
+#[macro_export]
+macro_rules! file_enum {
+    ($ty:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        impl $crate::FileType for $ty {
+            fn shape() -> $crate::Shape {
+                $crate::Shape::Named(stringify!($ty), || {
+                    let docs = $crate::Docs::of::<$ty>();
+                    $crate::Shape::Choice(vec![$(docs.choice(stringify!($variant), $value)),+])
+                })
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                let value = match self {
+                    $(Self::$variant => $value),+
+                };
+                $crate::Value::Str(value.to_owned())
+            }
+
+            fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
+                $crate::read_choice(node, cx, [$(($value, Self::$variant)),+])
+            }
+        }
+    };
+}
+
+/// Which values a field allows, when its type alone doesn't say. A range is one too.
+pub trait Values<T> {
+    fn shape(&self) -> Shape;
+    /// Follows the same rules as [`FileType::from_node`].
+    fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<T>;
+}
+
+/// Anything the field's type allows.
+pub struct AnyValue;
+
+impl<T: FileType> Values<T> for AnyValue {
+    fn shape(&self) -> Shape {
+        T::shape()
+    }
+
+    fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<T> {
+        T::from_node(node, cx)
+    }
+}
+
+impl<T: Number> Values<T> for RangeInclusive<T::Limit> {
+    fn shape(&self) -> Shape {
+        T::shape_in(self.clone())
+    }
+
+    fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<T> {
+        T::from_node_in(node, self.clone(), cx)
+    }
+}
+
+/// Valid ids, for ids that are a plain `String`.
+pub struct ValidIds;
+
+impl Values<String> for ValidIds {
+    fn shape(&self) -> Shape {
+        Shape::Str(StrRule::checked(StrCheck::ID))
+    }
+
+    fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<String> {
+        parse_str(node, cx, ID_RULE, |text| {
+            is_valid_id(text).then(|| text.to_owned())
+        })
+    }
+}
+
+/// How a struct's field is stored in a table. `T` is the field's type.
+pub trait FieldKind<T> {
+    /// Adds the field to a shape. `default` is its value in the struct's default.
+    fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>);
+
+    fn write(&self, key: &'static str, value: &T, out: &mut Vec<(String, Value)>);
+
+    /// Follows the same rules as [`FileType::from_node`].
+    fn read(
+        &self,
+        key: &'static str,
+        default: T,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<T>;
+}
+
+/// A field that has a default.
+pub struct Defaulted<V>(pub V);
+
+impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
+    fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>) {
+        out.push(Field {
+            name: key,
+            doc: doc.to_owned(),
+            shape: self.0.shape(),
+            presence: Presence::Default(default.to_value()),
+        });
+    }
+
+    fn write(&self, key: &'static str, value: &T, out: &mut Vec<(String, Value)>) {
+        out.push((key.to_owned(), value.to_value()));
+    }
+
+    fn read(
+        &self,
+        key: &'static str,
+        default: T,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<T> {
+        let value = table.optional(key, cx, |node, cx| self.0.read(node, cx))?;
+        Some(value.unwrap_or(default))
+    }
+}
+
+/// A field that can't be missing.
+pub struct Required<V>(pub V);
+
+impl<T: FileType, V: Values<T>> FieldKind<T> for Required<V> {
+    fn describe(&self, key: &'static str, doc: &str, _default: &T, out: &mut Vec<Field>) {
+        out.push(Field {
+            name: key,
+            doc: doc.to_owned(),
+            shape: self.0.shape(),
+            presence: Presence::Required,
+        });
+    }
+
+    fn write(&self, key: &'static str, value: &T, out: &mut Vec<(String, Value)>) {
+        out.push((key.to_owned(), value.to_value()));
+    }
+
+    fn read(
+        &self,
+        key: &'static str,
+        _default: T,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<T> {
+        table.required(key, cx, |node, cx| self.0.read(node, cx))
+    }
+}
+
+/// A field that's `None` when it's missing.
+pub struct Optional<V>(pub V);
+
+impl<T: FileType, V: Values<T>> FieldKind<Option<T>> for Optional<V> {
+    fn describe(&self, key: &'static str, doc: &str, default: &Option<T>, out: &mut Vec<Field>) {
+        assert!(
+            default.is_none(),
+            "`{key}` is optional, so it must be `None` by default"
+        );
+        out.push(Field {
+            name: key,
+            doc: doc.to_owned(),
+            shape: self.0.shape(),
+            presence: Presence::Optional,
+        });
+    }
+
+    fn write(&self, key: &'static str, value: &Option<T>, out: &mut Vec<(String, Value)>) {
+        if let Some(value) = value {
+            out.push((key.to_owned(), value.to_value()));
+        }
+    }
+
+    fn read(
+        &self,
+        key: &'static str,
+        _default: Option<T>,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<Option<T>> {
+        table.optional(key, cx, |node, cx| self.0.read(node, cx))
+    }
+}
+
+/// A field whose own fields go directly in the table. Its key and default aren't used.
+pub struct Flatten;
+
+impl<T: FileFields> FieldKind<T> for Flatten {
+    fn describe(&self, _key: &'static str, _doc: &str, _default: &T, out: &mut Vec<Field>) {
+        out.extend(T::fields());
+    }
+
+    fn write(&self, _key: &'static str, value: &T, out: &mut Vec<(String, Value)>) {
+        value.write_fields(out);
+    }
+
+    fn read(
+        &self,
+        _key: &'static str,
+        _default: T,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<T> {
+        T::read_fields(table, cx)
+    }
+}
+
+/// A field that's a table, whose default is what an empty table reads as. Missing means empty.
+pub struct EmptyDefault<V>(pub V);
+
+impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
+    fn describe(&self, key: &'static str, doc: &str, _default: &T, out: &mut Vec<Field>) {
+        out.push(Field {
+            name: key,
+            doc: doc.to_owned(),
+            shape: self.0.shape(),
+            presence: Presence::Default(Value::Table(Vec::new())),
+        });
+    }
+
+    fn write(&self, key: &'static str, value: &T, out: &mut Vec<(String, Value)>) {
+        out.push((key.to_owned(), value.to_value()));
+    }
+
+    fn read(
+        &self,
+        key: &'static str,
+        _default: T,
+        table: &mut TableReader<'_>,
+        cx: &mut ReadCx,
+    ) -> Option<T> {
+        match table.get(key) {
+            Some(node) => cx.within(Seg::Key(key.to_owned()), |cx| self.0.read(node, cx)),
+            None => {
+                let kind = NodeKind::Table(Vec::new());
+                self.0.read(&Node { span: 0..0, kind }, cx)
+            }
+        }
+    }
+}
+
+/// A table being read by [`read_table`]. It keeps track of the keys it's asked for, since those
+/// are the known ones.
+pub struct TableReader<'a> {
+    /// Where to report something that's missing from the table.
+    span: Range<usize>,
+    entries: &'a [(NodeKey, Node)],
+    known: Vec<&'static str>,
+    warn_unknown: bool,
+}
+
+/// Reads a table with `read`, then warns about each key that `read` didn't ask for. So ask for
+/// every key before using `?` on any of the results.
+pub fn read_table<'a, T>(
+    node: &'a Node,
+    cx: &mut ReadCx,
+    read: impl FnOnce(&mut TableReader<'a>, &mut ReadCx) -> Option<T>,
+) -> Option<T> {
+    let NodeKind::Table(entries) = &node.kind else {
+        cx.wrong_type(node, "a table");
+        return None;
+    };
+    let mut table = TableReader {
+        span: node.span.clone(),
+        entries,
+        known: Vec::new(),
+        warn_unknown: true,
+    };
+    let result = read(&mut table, cx);
+    if table.warn_unknown {
+        table.report_unknown(cx);
+    }
+    result
+}
+
+impl<'a> TableReader<'a> {
+    /// A key's value, if it's there. This doesn't add the key to the path, so use
+    /// [`ReadCx::within`] to report anything about the value.
+    pub fn get(&mut self, key: &'static str) -> Option<&'a Node> {
+        self.known.push(key);
+        let mut entries = self.entries.iter();
+        entries.find(|(k, _)| k.name == key).map(|(_, node)| node)
+    }
+
+    /// Reads a key that must be there.
+    pub fn required<T>(
+        &mut self,
+        key: &'static str,
+        cx: &mut ReadCx,
+        read: impl FnOnce(&'a Node, &mut ReadCx) -> Option<T>,
+    ) -> Option<T> {
+        let value = self.optional(key, cx, read)?;
+        if value.is_none() {
+            self.missing(key, cx, format!("missing `{key}`"));
+        }
+        value
+    }
+
+    /// Reads a key that can be missing, which gives `Some(None)`. An error gives `None`.
+    pub fn optional<T>(
+        &mut self,
+        key: &'static str,
+        cx: &mut ReadCx,
+        read: impl FnOnce(&'a Node, &mut ReadCx) -> Option<T>,
+    ) -> Option<Option<T>> {
+        match self.get(key) {
+            Some(node) => cx
+                .within(Seg::Key(key.to_owned()), |cx| read(node, cx))
+                .map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// Reads the required key that says which variant a table is, such as `effect`. `choices`
+    /// are its possible values and what each one gives.
+    ///
+    /// ```ignore
+    /// read_table(node, cx, |table, cx| {
+    ///     // These are in every variant, so read them before using `?` on the tag.
+    ///     let name = table.required("name", cx, String::from_node);
+    ///     let light = match table.tag("effect", cx, [("off", Effect::Off), ("fixed", Effect::Fixed)])? {
+    ///         Effect::Off => Some(Light::Off),
+    ///         Effect::Fixed => table.required("rgb", cx, read_rgb).map(|rgb| Light::Fixed { rgb }),
+    ///     };
+    ///     Some(Zone { name: name?, light: light? })
+    /// })
+    /// ```
+    ///
+    /// If the tag is missing or wrong, there's no way to tell which other keys are allowed, so
+    /// none of them get a warning.
+    pub fn tag<T>(
+        &mut self,
+        key: &'static str,
+        cx: &mut ReadCx,
+        choices: impl IntoIterator<Item = (&'static str, T)>,
+    ) -> Option<T> {
+        let tag = self.required(key, cx, |node, cx| read_choice(node, cx, choices));
+        if tag.is_none() {
+            self.allow_unknown();
+        }
+        tag
+    }
+
+    /// Reports `key` if the table has it, for a key that doesn't belong in the file, at the key,
+    /// and says whether it was there. It isn't an unknown key, so it gets no warning of that kind.
+    /// Never put its value in `message`.
+    pub fn misplaced(
+        &mut self,
+        key: &'static str,
+        cx: &mut ReadCx,
+        severity: Severity,
+        message: &str,
+    ) -> bool {
+        self.known.push(key);
+        let Some((found, _)) = self.entries.iter().find(|(k, _)| k.name == key) else {
+            return false;
+        };
+        let span = found.span.clone();
+        cx.within(Seg::Key(key.to_owned()), |cx| {
+            cx.report(severity, &span, message.to_owned());
+        });
+        true
+    }
+
+    /// Stops unknown keys from getting a warning. [`TableReader::tag`] does this when needed. Code
+    /// that reads a tag another way must do it too.
+    pub fn allow_unknown(&mut self) {
+        self.warn_unknown = false;
+    }
+
+    /// Reports an error about a missing key, at the start of the table. This is for when
+    /// [`TableReader::required`] needs a better message.
+    pub fn missing(&self, key: &str, cx: &mut ReadCx, message: impl Into<String>) {
+        cx.within(Seg::Key(key.to_owned()), |cx| cx.error(&self.span, message));
+    }
+
+    fn report_unknown(&self, cx: &mut ReadCx) {
+        let is_used = |known: &str| self.entries.iter().any(|(key, _)| key.name == known);
+        let mut unused = self.known.clone();
+        unused.retain(|known| !is_used(known));
+        for (key, _) in self.entries {
+            if self.known.contains(&key.name.as_str()) {
+                continue;
+            }
+            let message = match closest_name(&key.name, unused.iter().copied()) {
+                Some(name) => format!("unknown setting; did you mean `{name}`?"),
+                None => "unknown setting".to_owned(),
+            };
+            cx.within(Seg::Key(key.name.clone()), |cx| {
+                cx.warning(&key.span, message);
+            });
+        }
+    }
+}
+
+/// Reads every item of a list, even after an error.
+pub fn read_list<'a, T>(
+    node: &'a Node,
+    cx: &mut ReadCx,
+    mut read: impl FnMut(&'a Node, &mut ReadCx) -> Option<T>,
+) -> Option<Vec<T>> {
+    let NodeKind::List(items) = &node.kind else {
+        cx.wrong_type(node, "a list");
+        return None;
+    };
+    let mut results = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        results.push(cx.within(Seg::Index(i), |cx| read(item, cx)));
+    }
+    results.into_iter().collect()
+}
+
+/// Reads every entry of a table whose keys aren't fixed (a [`Shape::Map`]), even after an error.
+/// `read` also checks the key, and reports a bad one at the key's span.
+///
+/// ```ignore
+/// read_map(node, cx, |key, value, cx| {
+///     let stage = stage_number(key, cx);
+///     let dpi = u16::from_node(value, cx);
+///     Some((stage?, dpi?))
+/// })
+/// ```
+pub fn read_map<'a, T>(
+    node: &'a Node,
+    cx: &mut ReadCx,
+    mut read: impl FnMut(&'a NodeKey, &'a Node, &mut ReadCx) -> Option<T>,
+) -> Option<Vec<T>> {
+    let NodeKind::Table(entries) = &node.kind else {
+        cx.wrong_type(node, "a table");
+        return None;
+    };
+    let mut results = Vec::new();
+    for (key, value) in entries {
+        let seg = Seg::Key(key.name.clone());
+        results.push(cx.within(seg, |cx| read(key, value, cx)));
+    }
+    results.into_iter().collect()
+}
+
+/// Reads a string.
+pub fn read_str<'a>(node: &'a Node, cx: &mut ReadCx) -> Option<&'a str> {
+    if let NodeKind::Str(text) = &node.kind {
+        Some(text)
+    } else {
+        cx.wrong_type(node, "a string");
+        None
+    }
+}
+
+/// Reads a string with `parse`. If that gives `None`, reports `rule`, which says what's allowed.
+pub fn parse_str<T>(
+    node: &Node,
+    cx: &mut ReadCx,
+    rule: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let value = parse(read_str(node, cx)?);
+    if value.is_none() {
+        cx.error(&node.span, rule);
+    }
+    value
+}
+
+/// Reads one of a fixed set of strings. `choices` has each string and what it gives.
+pub fn read_choice<T>(
+    node: &Node,
+    cx: &mut ReadCx,
+    choices: impl IntoIterator<Item = (&'static str, T)>,
+) -> Option<T> {
+    let text = read_str(node, cx)?;
+    let mut names = Vec::new();
+    for (name, value) in choices {
+        if name == text {
+            return Some(value);
+        }
+        names.push(name);
+    }
+    let message = match closest_name(text, names.iter().copied()) {
+        Some(name) => format!("unknown value; did you mean `{name}`?"),
+        None => format!("unknown value; use one of `{}`", names.join("`, `")),
+    };
+    cx.error(&node.span, message);
+    None
+}
+
+impl FileType for String {
+    fn shape() -> Shape {
+        Shape::Str(StrRule::ANY)
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Str(self.clone())
+    }
+
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        read_str(node, cx).map(str::to_owned)
+    }
+}
+
+impl FileType for bool {
+    fn shape() -> Shape {
+        Shape::Bool
+    }
+
+    fn to_value(&self) -> Value {
+        Value::Bool(*self)
+    }
+
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        if let NodeKind::Bool(value) = node.kind {
+            Some(value)
+        } else {
+            cx.wrong_type(node, "`true` or `false`");
+            None
+        }
+    }
+}
+
+impl<T: FileType> FileType for Vec<T> {
+    fn shape() -> Shape {
+        Shape::List {
+            item: Box::new(T::shape()),
+            id_key: T::ID_KEY,
+            kind_key: T::KIND_KEY,
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        Value::List(self.iter().map(T::to_value).collect())
+    }
+
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        read_list(node, cx, T::from_node)
+    }
+}
+
+/// A number, which a field can limit to a range. A number outside the range is an error.
+pub trait Number: FileType {
+    type Limit: Clone;
+
+    fn shape_in(range: RangeInclusive<Self::Limit>) -> Shape;
+
+    fn from_node_in(
+        node: &Node,
+        range: RangeInclusive<Self::Limit>,
+        cx: &mut ReadCx,
+    ) -> Option<Self>;
+}
+
+/// Implements [`FileType`] for a [`Number`]. Without a field's own range, it uses `$range`.
+macro_rules! number_type {
+    ($ty:ty, $range:expr, |$value:ident| $to_value:expr) => {
+        impl FileType for $ty {
+            fn shape() -> Shape {
+                Self::shape_in($range)
+            }
+
+            fn to_value(&self) -> Value {
+                let $value = *self;
+                $to_value
+            }
+
+            fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+                Self::from_node_in(node, $range, cx)
+            }
+        }
+    };
+}
+
+macro_rules! integer_types {
+    ($($ty:ty),+) => {$(
+        number_type!($ty, <$ty>::MIN..=<$ty>::MAX, |value| Value::Int(value.into()));
+
+        impl Number for $ty {
+            type Limit = $ty;
+
+            fn shape_in(range: RangeInclusive<$ty>) -> Shape {
+                let (min, max) = range.into_inner();
+                Shape::Int(min.into()..=max.into())
+            }
+
+            fn from_node_in(
+                node: &Node,
+                range: RangeInclusive<$ty>,
+                cx: &mut ReadCx,
+            ) -> Option<Self> {
+                let NodeKind::Int(value) = node.kind else {
+                    cx.wrong_type(node, "a whole number");
+                    return None;
+                };
+                let value = <$ty>::try_from(value).ok().filter(|v| range.contains(v));
+                if value.is_none() {
+                    let (min, max) = range.into_inner();
+                    cx.error(&node.span, format!("must be from {min} to {max}"));
+                }
+                value
+            }
+        }
+    )+};
+}
+
+integer_types!(u8, u16, u32, i8, i16, i32);
+
+number_type!(f32, f32::MIN..=f32::MAX, |value| Value::Float(
+    shortest_f64(value)
+));
+
+impl Number for f32 {
+    type Limit = f32;
+
+    fn shape_in(range: RangeInclusive<f32>) -> Shape {
+        let (min, max) = range.into_inner();
+        Shape::Float(shortest_f64(min)..=shortest_f64(max))
+    }
+
+    fn from_node_in(node: &Node, range: RangeInclusive<f32>, cx: &mut ReadCx) -> Option<Self> {
+        let value = match node.kind {
+            NodeKind::Float(value) => value,
+            NodeKind::Int(value) => value as f64,
+            _ => {
+                cx.wrong_type(node, "a number");
+                return None;
+            }
+        };
+        if !value.is_finite() {
+            cx.error(&node.span, "must be an ordinary number, not `inf` or `nan`");
+            return None;
+        }
+        // Checked before it's rounded to an `f32`, which could bring it into range.
+        let (min, max) = range.into_inner();
+        if !(shortest_f64(min)..=shortest_f64(max)).contains(&value) {
+            cx.error(&node.span, format!("must be from {min} to {max}"));
+            return None;
+        }
+        Some(value as f32)
+    }
+}
+
+/// The `f64` with the fewest digits that's still `value` as an `f32`, so 0.1 stays 0.1 and
+/// doesn't become 0.10000000149011612.
+fn shortest_f64(value: f32) -> f64 {
+    let shortest = value.to_string().parse().ok();
+    shortest
+        .filter(|&v: &f64| v as f32 == value)
+        .unwrap_or(value.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Severity::{Error, Warning};
+
+    /// A struct with each kind of field.
+    #[derive(Debug, PartialEq)]
+    #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+    struct Sample {
+        /// The name.
+        name: String,
+        /// The size.
+        size: u8,
+        /// The speed.
+        mode: Mode,
+        /// A note.
+        note: Option<String>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    #[cfg_attr(
+        feature = "json-schema",
+        derive(schemars::JsonSchema),
+        schemars(rename_all = "snake_case")
+    )]
+    enum Mode {
+        /// Slow.
+        Slow,
+        /// Fast.
+        Fast,
+    }
+
+    crate::file_enum!(Mode { Slow => "slow", Fast => "fast" });
+
+    crate::file_struct!(
+        Sample,
+        default = Sample {
+            name: String::new(),
+            size: 5,
+            mode: Mode::Slow,
+            note: None,
+        },
+        {
+            name: required,
+            size in 0..=10,
+            mode,
+            note: optional,
+        }
+    );
+
+    fn read(text: &str) -> (Option<Sample>, Vec<Diagnostic>) {
+        match Node::parse(text) {
+            Ok(node) => {
+                let mut cx = ReadCx::new();
+                let sample = Sample::from_node(&node, &mut cx);
+                (sample, cx.into_diagnostics(text))
+            }
+            Err(diagnostics) => (None, diagnostics),
+        }
+    }
+
+    #[test]
+    fn mistakes_are_reported_where_they_are() {
+        for (text, severity, line, column, message) in [
+            ("name = 3", Error, 1, 8, "expected a string"),
+            ("name = \"ゲーム\"\nsize = 11", Error, 2, 8, "0 to 10"),
+            (
+                "name = \"a\"\nsiez = 4",
+                Warning,
+                2,
+                1,
+                "did you mean `size`?",
+            ),
+            (
+                "name = \"a\"\nmode = \"fsat\"",
+                Error,
+                2,
+                8,
+                "did you mean `fast`?",
+            ),
+            ("size = 1", Error, 1, 1, "missing `name`"),
+            // The second `=`. In bytes, it would be column 30.
+            ("o = { x = \"ゲーム\", y = 1 = 2 }", Error, 1, 24, ""),
+            ("a = 1\n<<<<<<< HEAD\n", Error, 2, 1, "Git merge"),
+            (
+                "press = [\n<<<<<<< HEAD\n  { action = \"media\", key = \"next\" },\n=======\n",
+                Error,
+                2,
+                1,
+                "Git merge",
+            ),
+            (
+                "press = [\n<<<<<<< HEAD\n=======\n  { action = \"open_ui\" },\n>>>>>>> other\n]\n",
+                Error,
+                2,
+                1,
+                "Git merge",
+            ),
+            // The marker is in a string. The error is the second `=` after it.
+            (
+                "note = \"\"\"\n<<<<<<< HEAD\n\"\"\"\nname = = 3\n",
+                Error,
+                4,
+                8,
+                "extra `=`",
+            ),
+        ] {
+            let (sample, diagnostics) = read(text);
+            let [found] = &diagnostics[..] else {
+                panic!("{text:?}: {diagnostics:?}");
+            };
+            assert_eq!(
+                (found.severity, found.line, found.column),
+                (severity, line, column),
+                "{text:?}: {found:?}"
+            );
+            assert!(found.message.contains(message), "{text:?}: {found:?}");
+            let mentions_git = found.message.contains("Git");
+            assert_eq!(mentions_git, message.contains("Git"), "{text:?}: {found:?}");
+            assert_eq!(sample.is_none(), severity == Error, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn two_mistakes_give_two_diagnostics() {
+        let (sample, diagnostics) = read("size = 11\nmode = \"fsat\"\nname = \"a\"\n");
+        assert_eq!(sample, None);
+        let paths: Vec<_> = diagnostics.iter().map(|d| d.path.to_string()).collect();
+        assert_eq!(paths, ["size", "mode"]);
+    }
+
+    #[test]
+    fn line_endings_in_multi_line_strings_dont_matter() {
+        let lf = "name = \"a\"\nnote = \"\"\"\none\ntwo\"\"\"\n";
+        let (sample, diagnostics) = read(lf);
+        assert_eq!(diagnostics, []);
+        let note = sample.as_ref().and_then(|sample| sample.note.as_deref());
+        assert_eq!(note, Some("one\ntwo"));
+        assert_eq!(read(&lf.replace('\n', "\r\n")).0, sample);
+    }
+}

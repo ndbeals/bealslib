@@ -1,0 +1,725 @@
+//! Changes values in a file's text, and nothing else.
+//!
+//! A [`Patcher`] goes through the old and new values together with what's in the file. It only
+//! stops at differences, so anything that's in the file but not in the old value (such as unknown
+//! keys) stays as it is. Nothing here checks the result: [`ConfigFile::patch`] reads it back.
+//!
+//! [`ConfigFile::patch`]: crate::ConfigFile::patch
+
+pub(crate) mod layout;
+mod list;
+mod trivia;
+
+use toml_edit::{Array, DocumentMut, InlineTable, Key, Value as TomlValue};
+
+use crate::diagnostic::BYTE_ORDER_MARK;
+use crate::{KeyPath, PatchError, Seg, Shape, Value, locate, normalize};
+use layout::{Form, Spot, get, key_text, minimal, resolve, value_text};
+use trivia::{
+    Container, Doc, Entries, LinePlace, Place, SectionPlace, TableKind, TablePlace, leading_space,
+};
+
+/// Changes `text` by whatever differs between `old`, its current value, and `new`. They can leave
+/// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
+/// file's order.
+pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
+    let text = normalize(text);
+    let (mark, body) = match text.strip_prefix(BYTE_ORDER_MARK) {
+        Some(body) => (&text[..text.len() - body.len()], body),
+        None => ("", &*text),
+    };
+    let document: DocumentMut = body.parse().map_err(|_| PatchError::Mismatch)?;
+    if let Some(line) = first_difference(body, &document.to_string()) {
+        return Err(PatchError::Layout { line });
+    }
+
+    let (doc, root) = Doc::parse(body).ok_or(PatchError::Mismatch)?;
+    let mut patcher = Patcher {
+        doc,
+        path: KeyPath::default(),
+    };
+    let patched = patcher.table(&root, old, new, &resolve(shape, new), Form::File);
+    match patched {
+        Ok(()) => Ok(format!("{mark}{}", patcher.doc.render())),
+        Err(Unsafe(path)) => {
+            let (line, _) = locate(body, &path);
+            Err(PatchError::Layout { line })
+        }
+    }
+}
+
+/// The first line that isn't the same in both texts.
+fn first_difference(a: &str, b: &str) -> Option<u32> {
+    if a == b {
+        return None;
+    }
+    let same = a.lines().zip(b.lines()).take_while(|(a, b)| a == b).count();
+    Some(same as u32 + 1)
+}
+
+/// The layout of what's at this path can't be edited safely. The path is the file's own, before
+/// any changes.
+struct Unsafe(KeyPath);
+
+type Patched<T = ()> = Result<T, Unsafe>;
+
+struct Patcher {
+    doc: Doc,
+    path: KeyPath,
+}
+
+/// What happens to one key of a table.
+struct Step {
+    key: String,
+    shape: Shape,
+    change: Change,
+}
+
+enum Change {
+    Keep,
+    /// From the first value to the second.
+    Edit(Value, Value),
+    /// A [`minimal`] value.
+    Add(Value),
+    Remove,
+}
+
+impl Step {
+    fn adds(&self) -> bool {
+        matches!(self.change, Change::Add(_))
+    }
+
+    fn removes(&self) -> bool {
+        matches!(self.change, Change::Remove)
+    }
+}
+
+impl Patcher {
+    fn refuse(&self) -> Unsafe {
+        Unsafe(self.path.clone())
+    }
+
+    /// Runs `f` with `seg` added to the path.
+    fn within<T>(&mut self, seg: Seg, f: impl FnOnce(&mut Patcher) -> Patched<T>) -> Patched<T> {
+        self.path.0.push(seg);
+        let result = f(self);
+        self.path.0.pop();
+        result
+    }
+
+    fn within_key<T>(
+        &mut self,
+        key: &str,
+        f: impl FnOnce(&mut Patcher) -> Patched<T>,
+    ) -> Patched<T> {
+        self.within(Seg::Key(key.to_owned()), f)
+    }
+
+    // ---- What changes ----
+
+    /// What happens to each key of a table, in the order new keys go in. `in_file` has the keys it
+    /// has in the file. `shape` must be [resolved](resolve).
+    fn steps(
+        &self,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        in_file: &[&str],
+    ) -> Patched<Vec<Step>> {
+        if let Shape::Map { .. } = shape {
+            return self.map_steps(old, new, shape, in_file);
+        }
+        if let Shape::Tagged { tag, .. } = shape
+            && in_file.contains(tag)
+            && get(old, tag) != get(new, tag)
+        {
+            // Lists never match items of different kinds, so nothing should ask for this.
+            return Err(self.refuse());
+        }
+        let fields = layout::fields(shape, new).ok_or_else(|| self.refuse())?;
+        let mut steps = Vec::new();
+        for field in fields {
+            let in_file = in_file.contains(&field.name);
+            let change = match (get(old, field.name), get(new, field.name)) {
+                (Some(old), Some(new)) if old == new => Change::Keep,
+                (_, None) if in_file => Change::Remove,
+                (_, None) => Change::Keep,
+                (Some(old), Some(new)) if in_file => Change::Edit(old.clone(), new.clone()),
+                (None, Some(_)) if in_file => return Err(self.refuse()),
+                (_, Some(new)) => {
+                    let new = minimal(new, &field.shape);
+                    if layout::is_default(&new, field) {
+                        Change::Keep
+                    } else {
+                        Change::Add(new)
+                    }
+                }
+            };
+            steps.push(Step {
+                key: field.name.to_owned(),
+                shape: field.shape.clone(),
+                change,
+            });
+        }
+        Ok(steps)
+    }
+
+    /// [`Patcher::steps`] for a map. Deleting an entry removes it.
+    fn map_steps(
+        &self,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        in_file: &[&str],
+    ) -> Patched<Vec<Step>> {
+        let mut keys: Vec<&str> = Vec::new();
+        for table in [new, old] {
+            if let Value::Table(entries) = table {
+                keys.extend(entries.iter().map(|(key, _)| key.as_str()));
+            }
+        }
+        keys.extend(in_file);
+        let mut steps: Vec<Step> = Vec::new();
+        for key in keys {
+            if steps.iter().any(|step| step.key == key) {
+                continue;
+            }
+            let shape = shape.map_value(key).ok_or_else(|| self.refuse())?;
+            let default = shape.default_value();
+            let in_file = in_file.contains(&key);
+            let old = get(old, key).or(default.as_ref().filter(|_| in_file));
+            let new = get(new, key);
+            let change = match (old, new) {
+                (Some(old), Some(new)) if old == new => Change::Keep,
+                // An entry is there even when it's all defaults (an empty mouse).
+                (_, None) if in_file && old.is_some() => Change::Remove,
+                (_, None) => Change::Keep,
+                (Some(old), Some(new)) if in_file => Change::Edit(old.clone(), new.clone()),
+                (None, Some(_)) if in_file => return Err(self.refuse()),
+                (_, Some(new)) => Change::Add(minimal(new, &shape)),
+            };
+            steps.push(Step {
+                key: key.to_owned(),
+                shape,
+                change,
+            });
+        }
+        Ok(steps)
+    }
+
+    /// Matches the items of a list. `count` is how many the file has, and `shape` must be
+    /// [resolved](resolve). Gives the shape of an item too.
+    fn plan<'a>(
+        &self,
+        old: &[Value],
+        new: &[Value],
+        shape: &'a Shape,
+        count: usize,
+    ) -> Patched<(list::Plan, &'a Shape)> {
+        let Shape::List {
+            item,
+            id_key,
+            kind_key,
+        } = shape
+        else {
+            return Err(self.refuse());
+        };
+        if count != old.len() {
+            return Err(self.refuse());
+        }
+        Ok((list::plan(old, new, *id_key, *kind_key), &**item))
+    }
+
+    // ---- Lines and sections ----
+
+    fn place(
+        &mut self,
+        place: &Place,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        form: Form,
+    ) -> Patched {
+        if let Place::Line(id) = place {
+            return self.line(*id, old, new, shape);
+        }
+        let shape = resolve(shape, new);
+        match (place, old, new) {
+            (Place::Table(place), _, Value::Table(_)) => self.table(place, old, new, &shape, form),
+            (Place::Blocks(blocks), Value::List(old), Value::List(new)) => {
+                self.blocks(blocks, old, new, &shape, form)
+            }
+            _ => Err(self.refuse()),
+        }
+    }
+
+    fn line(&mut self, id: usize, old: &Value, new: &Value, shape: &Shape) -> Patched {
+        let line = self.doc.line(id).ok_or_else(|| self.refuse())?;
+        let mut value = self.parse(&line.value)?;
+        let spot = Spot::after_head(&line.head, 0);
+        self.value(&mut value, old, new, shape, &spot)?;
+        if let Some(line) = self.doc.line_mut(id) {
+            line.value = trivia::bare_text(value);
+        }
+        Ok(())
+    }
+
+    /// Patches a table that isn't a `{ }`. `form` is for new values in it, and `shape` must be
+    /// [resolved](resolve).
+    fn table(
+        &mut self,
+        place: &TablePlace,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        form: Form,
+    ) -> Patched {
+        let in_file: Vec<&str> = place.entries.iter().map(|(key, _)| key.as_str()).collect();
+        let steps = self.steps(old, new, shape, &in_file)?;
+
+        // A place doesn't include anything that's added in it. So add things before changing what's
+        // in the places they go next to.
+        self.add_entries(place, &steps, shape, form)?;
+        for step in &steps {
+            let Some(entry) = place.get(&step.key) else {
+                continue;
+            };
+            self.within_key(&step.key, |patcher| match &step.change {
+                Change::Keep | Change::Add(_) => Ok(()),
+                Change::Edit(old, new) => {
+                    patcher.place(entry, old, new, &step.shape, form.in_entries(shape))
+                }
+                Change::Remove => patcher.remove(entry),
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Adds a table's new keys, each after the nearest earlier one.
+    fn add_entries(
+        &mut self,
+        place: &TablePlace,
+        steps: &[Step],
+        shape: &Shape,
+        form: Form,
+    ) -> Patched {
+        let mut section = match place.kind {
+            TableKind::Section(id) | TableKind::Dotted(id) => Some(id),
+            TableKind::Implicit => None,
+        };
+        let form = match place.kind {
+            TableKind::Section(_) | TableKind::Implicit => form,
+            TableKind::Dotted(_) => Form::Inline,
+        };
+        let known = || steps.iter().filter_map(|step| place.get(&step.key));
+        let known_lines: Vec<usize> = known().flat_map(Place::lines).collect();
+        let mut previous_line = None;
+        // This is an index, so adding a section before it changes it.
+        let mut previous_section: Option<usize> = None;
+        for step in steps {
+            if let Some(entry) = place.get(&step.key) {
+                previous_line = self.doc.last_line(&entry.lines()).or(previous_line);
+                let sections = entry.sections();
+                previous_section = self.doc.last_section(&sections).or(previous_section);
+            }
+            let Change::Add(value) = &step.change else {
+                continue;
+            };
+            let key = key_text(&step.key);
+            let name = format!("{}{key}", place.header_prefix);
+            if let Some(new) = layout::new_sections(&name, value, &step.shape, form, shape) {
+                let own = section.and_then(|id| self.doc.section_index(id));
+                let first = || self.doc.first_section(&place.sections());
+                let after = previous_section.or(own).map(SectionPlace::After);
+                let at = after.or_else(|| first().map(SectionPlace::Before));
+                let at = at.ok_or_else(|| self.refuse())?;
+                previous_section = self.doc.add_sections(at, new);
+                continue;
+            }
+
+            let section_id = match section {
+                Some(id) => id,
+                None => {
+                    // The table needs a header now.
+                    let first = self.doc.first_section(&place.sections());
+                    let first = first.ok_or_else(|| self.refuse())?;
+                    let added = self.doc.add_header(first, &place.name);
+                    let id = added.ok_or_else(|| self.refuse())?;
+                    section = Some(id);
+                    previous_section = previous_section
+                        .map(|index| if index >= first { index + 1 } else { index });
+                    id
+                }
+            };
+            let next_line = self.doc.first_line(&known_lines);
+            let last_line = self.doc.last_line(&place.lines());
+            let at = match (previous_line, next_line, last_line) {
+                (Some(line), _, _) | (None, None, Some(line)) => LinePlace::After(line),
+                (None, Some(line), _) => LinePlace::Before(line),
+                (None, None, None) => LinePlace::EndOf(section_id),
+            };
+            let head = match at {
+                LinePlace::Before(id) | LinePlace::After(id) => {
+                    let line = self.doc.line(id);
+                    let indent = line.map_or("", |line| leading_space(&line.head));
+                    place.line_head(indent, &key)
+                }
+                LinePlace::EndOf(_) => place.line_head("", &key),
+            };
+            let text = value_text(value, &step.shape, &Spot::after_head(&head, 0));
+            previous_line = self.doc.add_line(at, head, text);
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, place: &Place) -> Patched {
+        for line in place.lines() {
+            self.doc.remove_line(line);
+        }
+        self.remove_block(&place.sections())
+    }
+
+    fn remove_block(&mut self, sections: &[usize]) -> Patched {
+        if sections.is_empty() {
+            return Ok(());
+        }
+        let removed = self.doc.remove_block(sections);
+        removed.ok_or_else(|| self.refuse())
+    }
+
+    /// Patches a list of `[[…]]` blocks. `form` is for new values in the table it's in, and
+    /// `shape` must be [resolved](resolve).
+    fn blocks(
+        &mut self,
+        blocks: &[TablePlace],
+        old: &[Value],
+        new: &[Value],
+        shape: &Shape,
+        form: Form,
+    ) -> Patched {
+        let (plan, item) = self.plan(old, new, shape, blocks.len())?;
+        let form = form.in_block();
+        let is_table = |value: &Value| matches!(value, Value::Table(_));
+        let (Some(name), true) = (
+            blocks.first().map(|block| &block.name),
+            new.iter().all(is_table),
+        ) else {
+            return Err(self.refuse());
+        };
+
+        // As in `table`, everything else comes before the changes inside the blocks.
+        let sections: Vec<Vec<usize>> = blocks.iter().map(TablePlace::sections).collect();
+        let order = list::order(&plan, blocks.len());
+        let reordered = self.doc.reorder_blocks(&sections, &order);
+        reordered.ok_or_else(|| self.refuse())?;
+
+        let mut previous = None;
+        for (value, from) in new.iter().zip(&plan) {
+            if let Some(old) = *from {
+                previous = self.doc.last_section(&sections[old]);
+                continue;
+            }
+            let block = layout::new_block(name, &minimal(value, item), item, form);
+            let first = || self.doc.first_section(&sections[order[0]]);
+            let after = previous.map(SectionPlace::After);
+            let at = after.or_else(|| first().map(SectionPlace::Before));
+            let at = at.ok_or_else(|| self.refuse())?;
+            previous = self.doc.add_sections(at, block);
+        }
+        for (index, sections) in sections.iter().enumerate() {
+            if !plan.contains(&Some(index)) {
+                self.within(Seg::Index(index), |patcher| patcher.remove_block(sections))?;
+            }
+        }
+
+        for (value, from) in new.iter().zip(&plan) {
+            if let Some(from) = *from
+                && old[from] != *value
+            {
+                let shape = resolve(item, value);
+                self.within(Seg::Index(from), |patcher| {
+                    patcher.table(&blocks[from], &old[from], value, &shape, form)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Values ----
+
+    /// Text that's either from the file or made by [`layout`], so it should always be valid.
+    fn parse(&self, text: &str) -> Patched<TomlValue> {
+        text.parse().map_err(|_| self.refuse())
+    }
+
+    /// Replaces the whole value, keeping what's around it.
+    fn replace(&self, value: &mut TomlValue, text: &str) -> Patched {
+        trivia::set_value(value, self.parse(text)?);
+        Ok(())
+    }
+
+    fn value(
+        &mut self,
+        value: &mut TomlValue,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        spot: &Spot,
+    ) -> Patched {
+        let shape = resolve(shape, new);
+        let is_blank = match &*value {
+            TomlValue::Array(array) => array.is_empty() && is_blank(array.trailing().as_str()),
+            TomlValue::InlineTable(table) => {
+                table.is_empty() && is_blank(table.trailing().as_str())
+            }
+            _ => false,
+        };
+        let is_same = is_same_scalar(value, new);
+        let has_loose_comments = trivia::has_loose_comments(value);
+        match (&mut *value, old, new) {
+            _ if is_blank => {
+                let text = value_text(&minimal(new, &shape), &shape, spot);
+                self.replace(value, &text)
+            }
+            (TomlValue::Array(array), Value::List(old), Value::List(new)) => {
+                self.array(array, old, new, &shape, spot)
+            }
+            (TomlValue::InlineTable(table), Value::Table(_), Value::Table(_)) => {
+                self.inline_table(table, old, new, &shape, spot)
+            }
+            // A different kind of value replaces the old one's entries, so their comments go too.
+            // Any other comments have to stay, but there's nowhere to put them.
+            _ if has_loose_comments => Err(self.refuse()),
+            (_, _, Value::List(_) | Value::Table(_)) => {
+                let text = value_text(&minimal(new, &shape), &shape, spot);
+                self.replace(value, &text)
+            }
+            _ if is_same => Ok(()),
+            _ => {
+                let text = layout::replacement_text(&trivia::bare_text(value.clone()), new);
+                self.replace(value, &text)
+            }
+        }
+    }
+
+    fn array(
+        &mut self,
+        array: &mut Array,
+        old: &[Value],
+        new: &[Value],
+        shape: &Shape,
+        spot: &Spot,
+    ) -> Patched {
+        let (plan, item) = self.plan(old, new, shape, array.len())?;
+        for (new, from) in new.iter().zip(&plan) {
+            if let Some(from) = *from
+                && old[from] != *new
+            {
+                let texts = array.iter().map(|value| value.to_string()).collect();
+                let refused = self.refuse();
+                let value = array.get_mut(from).ok_or(refused)?;
+                let spot = spot_inside(spot, texts, from, "", value);
+                self.within(Seg::Index(from), |patcher| {
+                    patcher.value(value, &old[from], new, item, &spot)
+                })?;
+            }
+        }
+        if list::keeps_all(&plan, old.len()) {
+            return Ok(());
+        }
+
+        let adds = plan.contains(&None);
+        self.restructure(array, spot, adds, |entries| {
+            let mut current = list::order(&plan, old.len());
+            entries.reorder(&current);
+            // New entries aren't in the plan, so this is what they're called in `current`.
+            const NEW: usize = usize::MAX;
+            let mut next = 0;
+            for (value, from) in new.iter().zip(&plan) {
+                match from {
+                    Some(old) => {
+                        let at = current.iter().position(|index| index == old);
+                        next = at.map_or(next, |at| at + 1);
+                    }
+                    None => {
+                        let spot = new_spot(entries, next, "", spot);
+                        let text = value_text(&minimal(value, item), item, &spot);
+                        entries.insert(next, self.parse(&text)?);
+                        current.insert(next, NEW);
+                        next += 1;
+                    }
+                }
+            }
+            for index in (0..current.len()).rev() {
+                let old = current[index];
+                if old != NEW && !plan.contains(&Some(old)) {
+                    entries.remove(index);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// `shape` must be [resolved](resolve).
+    fn inline_table(
+        &mut self,
+        table: &mut InlineTable,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+        spot: &Spot,
+    ) -> Patched {
+        if trivia::has_dotted_keys(table) {
+            return Err(self.refuse());
+        }
+        let in_file: Vec<&str> = table.iter().map(|(key, _)| key).collect();
+        let steps = self.steps(old, new, shape, &in_file)?;
+        for step in &steps {
+            let Change::Edit(old, new) = &step.change else {
+                continue;
+            };
+            let refused = self.refuse();
+            let keys = table.iter().map(|(name, value)| {
+                let key = table.key(name).map(key_with_decor).unwrap_or_default();
+                (name.to_owned(), key, value.to_string())
+            });
+            let entries: Vec<(String, String, String)> = keys.collect();
+            let index = entries.iter().position(|(name, _, _)| *name == step.key);
+            let (Some(index), Some(value)) = (index, table.get_mut(&step.key)) else {
+                return Err(refused);
+            };
+            let head = format!("{}=", entries[index].1);
+            let texts = entries
+                .iter()
+                .map(|(_, key, value)| format!("{key}={value}"))
+                .collect();
+            let spot = spot_inside(spot, texts, index, &head, value);
+            self.within_key(&step.key, |patcher| {
+                patcher.value(value, old, new, &step.shape, &spot)
+            })?;
+        }
+
+        let adds = steps.iter().any(Step::adds);
+        if !adds && !steps.iter().any(Step::removes) {
+            return Ok(());
+        }
+        self.restructure(table, spot, adds, |entries| {
+            let first = steps.iter().filter_map(|step| entries.index_of(&step.key));
+            let mut next = first.min();
+            for step in &steps {
+                if let Some(index) = entries.index_of(&step.key) {
+                    next = Some(index + 1);
+                }
+                if let Change::Add(value) = &step.change {
+                    let index = next.unwrap_or(entries.len());
+                    let head = format!("{} = ", key_text(&step.key));
+                    let spot = new_spot(entries, index, &head, spot);
+                    let mut value = self.parse(&value_text(value, &step.shape, &spot))?;
+                    value.decor_mut().set_prefix(" ");
+                    let mut key = Key::new(&*step.key);
+                    key.leaf_decor_mut().set_suffix(" ");
+                    entries.insert(index, (key, value));
+                    next = Some(index + 1);
+                }
+            }
+            for step in steps.iter().filter(|step| step.removes()) {
+                if let Some(index) = entries.index_of(&step.key) {
+                    entries.remove(index);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds, deletes and moves a container's entries with `edit`. If that adds to a container on
+    /// one line, which then doesn't fit there, each entry gets its own line instead.
+    fn restructure<C: Container>(
+        &self,
+        container: &mut C,
+        spot: &Spot,
+        adds: bool,
+        edit: impl Fn(&mut Entries<C::Entry>) -> Patched,
+    ) -> Patched {
+        let mut entries = container.entries();
+        if entries.has_comment_before_comma() {
+            return Err(self.refuse());
+        }
+        edit(&mut entries)?;
+        let mut edited = container.clone();
+        edited.set_entries(entries);
+
+        let text = |container: &C| trivia::bare_text(container.clone().into());
+        if adds && !text(container).contains('\n') && !spot.fits(&text(&edited)) {
+            let mut entries = container.entries();
+            entries.one_per_line(&spot.indent);
+            edit(&mut entries)?;
+            edited.set_entries(entries);
+        }
+        *container = edited;
+        Ok(())
+    }
+}
+
+/// Whether the text inside an empty container has no comments.
+fn is_blank(text: Option<&str>) -> bool {
+    text.is_some_and(|text| !text.contains('#'))
+}
+
+fn is_same_scalar(value: &TomlValue, new: &Value) -> bool {
+    match (value, new) {
+        (TomlValue::Boolean(value), Value::Bool(new)) => value.value() == new,
+        (TomlValue::Integer(value), Value::Int(new)) => value.value() == new,
+        (TomlValue::Float(value), Value::Float(new)) => value.value() == new,
+        (TomlValue::String(value), Value::Str(new)) => value.value() == new,
+        _ => false,
+    }
+}
+
+/// A key's text, with what's around it.
+fn key_with_decor(key: &Key) -> String {
+    let decor = key.leaf_decor();
+    let (before, after) = (trivia::text(decor.prefix()), trivia::text(decor.suffix()));
+    format!("{before}{}{after}", key.display_repr())
+}
+
+/// The spot of `value`, the entry at `index` in a container. `texts` has the text of each entry
+/// and what's around it. `head` is what comes before the entry's value.
+fn spot_inside(
+    spot: &Spot,
+    texts: Vec<String>,
+    index: usize,
+    head: &str,
+    value: &TomlValue,
+) -> Spot {
+    let decor = value.decor();
+    let mut before = "[".to_owned();
+    for text in &texts[..index] {
+        before.push_str(text);
+        before.push(',');
+    }
+    before.push_str(head);
+    before.push_str(&trivia::text(decor.prefix()));
+    let mut after = trivia::text(decor.suffix());
+    for text in &texts[index + 1..] {
+        after.push(',');
+        after.push_str(text);
+    }
+    after.push(']');
+    spot.inside(&before, &after)
+}
+
+/// The spot of a new entry's value in a container that's at `spot`. `head` is what comes before
+/// the value.
+fn new_spot<T: trivia::Decorated>(
+    entries: &Entries<T>,
+    index: usize,
+    head: &str,
+    spot: &Spot,
+) -> Spot {
+    let indent = if entries.starts_line(index) {
+        entries.line_indent()
+    } else {
+        spot.indent.clone()
+    };
+    Spot::after_head(&format!("{indent}{head}"), 1)
+}

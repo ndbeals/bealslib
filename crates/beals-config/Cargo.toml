@@ -1,0 +1,23 @@
+[package]
+name = "beals-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Comment-preserving TOML settings: shapes, reading, patching and merging"
+
+[features]
+json-schema = ["dep:schemars", "dep:serde_json", "beals-config-derive/json-schema"]
+
+[dependencies]
+beals-config-derive = { path = "../beals-config-derive" }
+schemars = { workspace = true, optional = true }
+serde_json = { version = "1", optional = true }
+strsim.workspace = true
+toml_edit.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

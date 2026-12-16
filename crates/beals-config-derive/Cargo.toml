@@ -1,0 +1,18 @@
+[package]
+name = "beals-config-derive"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "#[derive(FileType)] for beals-config"
+
+[lib]
+proc-macro = true
+
+[features]
+json-schema = []
+regex = []
+regress = []
+
+[lints]
+workspace = true
