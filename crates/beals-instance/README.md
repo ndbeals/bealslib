@@ -41,6 +41,8 @@ to pass to `RealFs::with_owner`). Root then follows none of that user's symlinks
 the instance folder or as the folder, lock or PID file, and refuses (`PermissionDenied`) instead.
 Only root's own symlinks in root's own folders, such as `/home -> /usr/home`, are followed. The
 cost: a user whose data folder is a symlink they made (a dotfile manager, say) is refused.
+`Paths::hand_over` then also refuses a relative path, a symlink, and anything but a folder or a
+regular file with one name (a socket, a FIFO, a file with a hard link).
 
 Prefer not to run as root at all: a udev rule that gives the logged-in user access to the device
 (for example `TAG+="uaccess"`) lets the daemon run unprivileged, so `ActFor::Me` is enough.

@@ -51,8 +51,9 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
         std::thread::sleep(Duration::from_millis(ms));
         return Ok(ExitCode::SUCCESS);
     }
+    // Acting for a user, RealFs follows none of their symlinks (see RealFs::with_owner).
+    let fs = RealFs::new("test").with_owner(home.owner());
     if invoker {
-        let fs = RealFs::new("test").with_owner(home.owner());
         fs.create_dir(home.config_base(), false)?;
         fs.replace(
             &home.config_base().join("saved.toml"),
@@ -63,14 +64,19 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     }
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port_file = paths.instance_dir.join(PORT_FILE);
-    std::fs::write(&port_file, listener.local_addr()?.port().to_string())?;
+    fs.remove(&port_file)?; // a stale one from a daemon that was killed
+    fs.write_new(
+        &port_file,
+        listener.local_addr()?.port().to_string().as_bytes(),
+        false,
+    )?;
     // One connection at a time is enough: the tests open one per request.
     for stream in listener.incoming() {
         if serve(stream?)? {
             break;
         }
     }
-    let _ = std::fs::remove_file(&port_file);
+    let _ = fs.remove(&port_file);
     drop(lock);
     Ok(ExitCode::SUCCESS)
 }
