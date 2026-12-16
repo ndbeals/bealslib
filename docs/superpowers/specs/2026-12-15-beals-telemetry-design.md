@@ -1,6 +1,6 @@
 # beals-telemetry: design
 
-2026-12-15. Status: draft, waiting for approval. Candidate #7 in [candidates.md](../../candidates.md).
+2026-12-15. Status: approved 2026-12-15. Candidate #7 in [candidates.md](../../candidates.md).
 
 ## Intent
 
