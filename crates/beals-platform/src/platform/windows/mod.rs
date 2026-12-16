@@ -1,6 +1,8 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
 mod console;
+#[cfg(feature = "focus")]
+mod focus;
 #[cfg(feature = "windows-list")]
 mod hook;
 #[cfg(feature = "windows-list")]
@@ -17,6 +19,8 @@ use std::io;
 use crate::WindowId;
 
 pub use console::attach_parent_console;
+#[cfg(feature = "focus")]
+pub(crate) use focus::{focused, watch_focus};
 #[cfg(feature = "windows-list")]
 pub use hook::WindowEventHook;
 #[cfg(feature = "windows-list")]

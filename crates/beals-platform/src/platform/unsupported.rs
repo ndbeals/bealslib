@@ -4,6 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[cfg(feature = "focus")]
+use crate::{FocusFilter, Focused};
 #[cfg(feature = "processes")]
 use crate::{ProcessEntry, Unsupported};
 #[cfg(feature = "windows-list")]
@@ -43,6 +45,19 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
 #[cfg(feature = "windows-list")]
 pub(crate) fn watch_windows(
     _on: impl FnMut(WindowEvent) + Send + 'static,
+) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn watch_focus(
+    _filter: FocusFilter,
+    _on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }

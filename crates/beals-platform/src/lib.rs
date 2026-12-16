@@ -4,6 +4,8 @@
 //! [`user_id`] and [`is_elevated`]. No `windows`-crate type appears in a public signature.
 
 mod backend;
+#[cfg(feature = "focus")]
+mod focus;
 mod platform;
 #[cfg(feature = "priority")]
 mod priority;
@@ -15,6 +17,8 @@ mod watch;
 mod windows_list;
 
 pub use backend::{Backends, backends};
+#[cfg(feature = "focus")]
+pub use focus::{FocusFilter, Focused, focused, watch_focus};
 #[cfg(windows)]
 pub use platform::windows;
 #[cfg(feature = "priority")]

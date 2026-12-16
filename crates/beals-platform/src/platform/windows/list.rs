@@ -114,7 +114,10 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
 
 /// The window at the end of `window`'s chain of owners (itself if it has none); the null window
 /// once `window` has closed.
-#[expect(dead_code, reason = "the focus watch's filter uses it")]
+#[cfg_attr(
+    not(feature = "focus"),
+    expect(dead_code, reason = "the focus watch's filter uses it")
+)]
 pub(crate) fn root_owner(window: WindowId) -> WindowId {
     // SAFETY: a plain query.
     window_id(unsafe { GetAncestor(raw(window), GA_ROOTOWNER) }.0 as isize)

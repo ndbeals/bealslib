@@ -60,7 +60,8 @@ pub(crate) fn translate(event: u32) -> Option<fn(WindowId) -> WindowEvent> {
 }
 
 /// Hooks each event range on the calling thread, which must pump messages; `on` runs there, from
-/// its message loop, with each event of a top-level window (and a destroy of any window). Out of
+/// its message loop, with each event of a top-level window (and a destroy of any window, and a
+/// foreground change to no window, whose id is 0). Out of
 /// context, so no code is loaded into other processes. `skip_own` leaves out this process's
 /// windows. Dropping the hooks unhooks them. A panic in `on` posts `WM_QUIT` to this thread and
 /// drops `on`'s later events.
@@ -109,12 +110,17 @@ unsafe extern "system" fn on_event(
     _: u32,
     _: u32,
 ) {
-    if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || window.is_invalid() {
+    if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 {
         return;
     }
-    // Only top-level windows. A destroyed window has no ancestor any more, so it isn't checked.
+    // A change of the foreground can name no window: nothing is in front. Any other event needs
+    // one, and only top-level windows count. A destroyed window has no ancestor any more, so
+    // it isn't checked.
+    let nothing_in_front = window.is_invalid() && event == EVENT_SYSTEM_FOREGROUND;
     // SAFETY: a plain query; a window closed since gives null, which drops the event.
-    if event != EVENT_OBJECT_DESTROY && unsafe { GetAncestor(window, GA_ROOT) } != window {
+    let top_level =
+        || event == EVENT_OBJECT_DESTROY || unsafe { GetAncestor(window, GA_ROOT) } == window;
+    if !nothing_in_front && (window.is_invalid() || !top_level()) {
         return;
     }
     // As the thread ends its locals may be gone already: then there is nothing to call.
@@ -148,7 +154,10 @@ impl WindowEventHook {
     /// from its message loop. Only top-level windows, never this process's own. A panic in `on`
     /// posts `WM_QUIT` to this thread, and `on` gets no more events.
     pub fn install(mut on: impl FnMut(WindowEvent) + 'static) -> io::Result<WindowEventHook> {
-        let on = move |event, window| {
+        let on = move |event, window: WindowId| {
+            if window.0 == 0 {
+                return; // nothing in front: only the focus watch cares
+            }
             if let Some(make) = translate(event) {
                 on(make(window));
             }
