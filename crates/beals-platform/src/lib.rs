@@ -5,6 +5,8 @@
 
 mod backend;
 mod platform;
+#[cfg(feature = "priority")]
+mod priority;
 mod process;
 mod types;
 mod user;
@@ -13,6 +15,8 @@ mod watch;
 pub use backend::{Backends, backends};
 #[cfg(windows)]
 pub use platform::windows;
+#[cfg(feature = "priority")]
+pub use priority::{make_thread_urgent, raise_process};
 #[cfg(feature = "processes")]
 pub use process::processes;
 pub use process::{Process, ProcessEntry};

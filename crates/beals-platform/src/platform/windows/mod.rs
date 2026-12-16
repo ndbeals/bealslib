@@ -3,6 +3,8 @@
 mod console;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
 mod msgloop;
+#[cfg(feature = "priority")]
+pub(crate) mod priority;
 mod process;
 mod user;
 
@@ -11,6 +13,8 @@ use std::io;
 use crate::WindowId;
 
 pub use console::attach_parent_console;
+#[cfg(feature = "priority")]
+pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;
 #[cfg(feature = "processes")]
 pub(crate) use process::entries;
