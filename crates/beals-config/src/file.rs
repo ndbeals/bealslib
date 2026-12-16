@@ -346,6 +346,40 @@ fn read_text<T: ConfigFile>(
     }
 }
 
+/// For [`save`](crate::save): [`rebase`](crate::rebase) onto the file `text` as read in `mode`.
+/// `None` if the result isn't a valid config. In lenient mode, the merged value is patched into
+/// `text` and read back from there, so raw items keep their text; it must read back as merged,
+/// with no problem that `text` didn't have.
+#[cfg(feature = "files")]
+pub(crate) fn rebase_text<T: ConfigFile>(
+    base: &T,
+    draft: &T,
+    text: &str,
+    mode: &Mode,
+) -> Result<Option<(T, Vec<crate::MergeNote>)>, Vec<Diagnostic>> {
+    let (current, opaque) = read_text::<T>(text, mode)?;
+    if matches!(mode, Mode::Strict) {
+        return Ok(crate::rebase(base, draft, &current.value));
+    }
+    let (base, draft) = (base.to_value(), draft.to_value());
+    let old = current.value.to_value();
+    let rules = crate::MergeRules::default();
+    let merged = crate::merge(&base, &draft, &old, &T::shape(), &rules);
+    let (old, new) = (
+        with_version::<T>(old),
+        with_version::<T>(merged.value.clone()),
+    );
+    let text = normalize(text);
+    let Ok(patched) = patch_around(&text, &old, &new, &file_shape::<T>(), &opaque, None) else {
+        return Ok(None);
+    };
+    let read = read_text::<T>(&patched, mode).ok().filter(|(read, _)| {
+        read.value.to_value() == merged.value
+            && has_no_new_problems(&read.problems, &current.problems)
+    });
+    Ok(read.map(|(read, _)| (read.value, merged.notes)))
+}
+
 /// Whether each of `new`'s problems is one of `old`'s, by path and message, counting each old one
 /// once. Indexes in paths don't count, since a list's items move when one before them is deleted.
 // shortcut: a problem that moves to another item with the same message passes; match items through

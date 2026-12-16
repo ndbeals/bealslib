@@ -5,9 +5,8 @@ use std::path::Path;
 
 use beals_files::{Fs, Replaced};
 
-use crate::{
-    ConfigFile, Diagnostic, KeyPath, MergeNote, Mode, Parsed, PatchError, Severity, rebase,
-};
+use crate::file::rebase_text;
+use crate::{ConfigFile, Diagnostic, KeyPath, MergeNote, Mode, Parsed, PatchError, Severity};
 
 /// How many times [`save`] tries before it gives up with [`SaveError::Busy`].
 const ATTEMPTS: usize = 3;
@@ -28,7 +27,7 @@ pub struct SavedFile<T> {
     pub value: T,
     /// The bytes written, to pass to the next [`save`] as `seen`.
     pub bytes: Vec<u8>,
-    /// Where a hand edit and the draft met (see [`rebase`]). Empty when nothing changed meanwhile.
+    /// Where a hand edit and the draft met (see [`rebase`](crate::rebase)). Empty when nothing changed meanwhile.
     pub notes: Vec<MergeNote>,
     /// In lenient mode, what was left as it was (see [`crate::Saved::untouched`]).
     pub untouched: Vec<KeyPath>,
@@ -99,10 +98,9 @@ pub fn save<T: ConfigFile>(
             // Deleted since: nothing to merge with.
             None => (draft.clone(), Vec::new()),
             Some(bytes) => {
-                let current = T::read_with(text_of(bytes).map_err(unreadable)?, mode)
-                    .map_err(unreadable)?
-                    .value;
-                rebase(base, draft, &current).ok_or(SaveError::Unmergeable)?
+                let text = text_of(bytes).map_err(unreadable)?;
+                let rebased = rebase_text(base, draft, text, mode).map_err(unreadable)?;
+                rebased.ok_or(SaveError::Unmergeable)?
             }
         };
     }

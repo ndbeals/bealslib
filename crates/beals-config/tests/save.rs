@@ -216,6 +216,42 @@ fn lenient_save_reports_what_it_left_alone() {
 }
 
 #[test]
+fn lenient_save_merges_a_hand_edit_around_a_raw_entry() {
+    use common::alt_tab;
+    let (_tmp, path) = folder();
+    let original = include_str!("fixtures/alt-tab.toml");
+    let raw = "# For a later version.\r\n[[shortcut]]\r\nkeys = \"Alt+Q\"\r\naction = \"launch\"\r\napp = \"notes\"\r\n";
+    assert!(original.contains(raw));
+    std::fs::write(&path, original).unwrap();
+    let fs = TestFs::new();
+    let mode = Mode::Lenient { on_problem: None };
+    let loaded = load::<alt_tab::Settings>(&fs, &path, &mode).unwrap();
+    let base = loaded.read.unwrap().value;
+    let mut draft = base.clone();
+    draft.switch.show_delay_ms = 200;
+    std::fs::write(&path, original.replace("columns = 6", "columns = 7")).unwrap();
+    let saved = save(
+        &fs,
+        &path,
+        &base,
+        &draft,
+        loaded.bytes.as_deref(),
+        &mode,
+        false,
+    )
+    .unwrap_or_else(|error| panic!("{error:?}"));
+    let expected = original
+        .replace("columns = 6", "columns = 7")
+        .replace("show-delay-ms = 100 #", "show-delay-ms = 200 #");
+    assert_eq!(text(&path), expected);
+    assert!(text(&path).contains(raw));
+    let read = alt_tab::Settings::read_with(&expected, &mode)
+        .unwrap()
+        .value;
+    assert_eq!(saved.value, read);
+}
+
+#[test]
 fn a_load_of_a_bad_file_gives_its_diagnostics_and_bytes() {
     let (_tmp, path) = folder();
     std::fs::write(&path, "version = 1\nswitch_delay_ms = 99999\n").unwrap();
