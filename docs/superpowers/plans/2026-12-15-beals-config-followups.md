@@ -99,3 +99,5 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 
 - Delete A (`file_struct!` and `file_enum!`) once the apps use B (`#[derive(FileType)]`). B generates the trait impls itself, so deleting A doesn't touch it. The test types still using A (`tests/common`) move to the derive first.
 - Switch the beals CLI's `merge_toml` to `Shape::Any`, after `Value` has date and time variants and there is a public text-to-`Value` conversion (see Task 7's notes).
+- Final re-review: removing a parent (`Option<Table>` set to `None`) in a lenient save deletes the text of a fallen-back child under it and reports nothing in `untouched`. Arguably intended (the user removed the parent) and older than the fix wave; decide before the alt-tab switch.
+- Merge note: main's path guard (`.githooks/`, CI) scans every commit on the branch and flags 9 generic Windows-path lines in test data and fixtures. Squash-merge, or list those files in `.githooks/allow-paths`. Main has also changed `mise.toml`, `Cargo.lock`, `CLAUDE.md` and `.github/workflows/test.yml` since this branch started.
