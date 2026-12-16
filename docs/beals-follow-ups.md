@@ -4,9 +4,9 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 
 ## Not verified yet
 
-- [ ] **Hooks in a live session.** The mise PATH hooks (`SessionStart`, `CwdChanged`, `FileChanged`, PowerShell `PreToolUse`), `mise trust` and `worktree.baseRef = "head"` were committed but never run in a session started after they existed. Check that `cargo`, `mise`, `jq` and `graphify` resolve in the Bash tool, and that `EnterWorktree` works in a repo with no `origin`.
-- [ ] **New-project end to end, again.** The empty-directory run (`beals apply rust`, then `mise run test` and `mise run lint`) predates the hooks, line-ending, TOML and baseRef changes. Repeat it for gui = false and gui = true.
-- [ ] **jq on the system PATH.** The PowerShell hook needs `jq` outside the mise environment. Pinning it in `mise.toml` does not provide that. Without it the hook silently does nothing.
+- [x] **Hooks in a live session.** Verified 2026-12-15/16. The Bash tool's login profile rebuilt PATH without mise, so the env file's `eval "$(mise env -s bash)"` failed; fixed in `d14c567` (the env file puts mise's own folder first). The PowerShell hook, `CwdChanged` and `mise trust` work. `EnterWorktree` (with `path` and with `name`, no `origin`) failed when Claude Code was started from an MSYS2 shell: it ran MSYS2's git, which prints `/h/...` paths and drops the braces from `^{commit}`. Fixed outside the repo by starting Claude with Git for Windows' `cmd` folder first on PATH; a second session confirmed everything passes.
+- [x] **New-project end to end, again.** Passed 2026-12-15 for gui = false and gui = true: apply, `cargo new`, `mise run test` and `lint`, and `beals diff` / `update` changed nothing. The empty-directory run (`beals apply rust`, then `mise run test` and `mise run lint`) predates the hooks, line-ending, TOML and baseRef changes. Repeat it for gui = false and gui = true.
+- [x] **jq on the system PATH.** jq is only available through mise on this machine. The PowerShell hook now falls back to `mise exec -- jq` when jq isn't on PATH.
 
 ## Tests skipped under the "no TDD, few tests" rules
 
@@ -32,9 +32,9 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 - [ ] A target tracked under a different case (`Mise.toml` vs `mise.toml`) is refused with a misleading "commit first".
 - [ ] Hard links to files outside the project are written through; a disk error mid-write can leave a partial apply.
 - [ ] With gui = true and no GPUI dependencies, cargo warns about 10 unmatched profile specs.
-- [ ] Scratch projects `t9-cli` and `t9-gui` remain in the session scratchpad, and mise trusts both.
+- [ ] Scratch projects `t9-cli`, `t9-gui`, `e2e-cli` and `e2e-gui` remain in session scratchpads, and mise trusts them.
 
 ## Deferred
 
-- [ ] A hook for `EnterWorktree` (a `PostToolUse` hook, which would not override worktree creation). Only needed if `CwdChanged` turns out not to fire on entering a worktree. A `WorktreeCreate` hook was rejected: it replaces Claude Code's own worktree creation and cannot write `CLAUDE_ENV_FILE`.
+- [x] A hook for `EnterWorktree`. Not needed: `CwdChanged` fires on entering a worktree. A `WorktreeCreate` hook was also tested against the MSYS2 git problem and doesn't help: Claude Code checks every worktree with its own git afterwards.
 - [ ] Adopting the template in alt-tab, PCPanel-rs and lghub-rs (a separate request; they were read-only here).
