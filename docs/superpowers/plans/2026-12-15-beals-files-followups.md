@@ -1,0 +1,84 @@
+# beals-files: follow-ups, shortcuts and deferred items
+
+Written 2026-12-16 at the end of the beals-files session. Spec:
+[the design](../specs/2026-12-15-beals-files-design.md). Plan: [the plan](2026-12-15-beals-files.md).
+
+## Needs the owner
+
+1. **Cut the `v0.1.0` tag.** The README's dependency line points at it.
+2. **Push `main`.** Several local commits are not on the remote (publish = false, CLAUDE.md,
+   `mise run test` running the path-guard test). Watch the macOS job: it runs the path-guard test
+   on macOS's own `awk` for the first time.
+3. **Fresh clones need `mise run hooks` once.** Git does not copy hooks. CI's `paths` job is the
+   backstop. Not decided: making it automatic (a mise hook or the beals template; neither checked).
+4. **Scan the commits other sessions added** on `symlink-fix` and `beals-config` (PR #4). I did
+   not audit them for paths or emails; the pre-commit hook should have caught new ones.
+5. **Old branches left alone:** `instance-daemon` (merged; local and remote) and
+   `worktree-wt-12152159` belong to other sessions.
+6. **A 700 MB build folder in the WSL home** (`beals-target`, outside the repo) is mine. Delete it
+   when WSL runs are no longer needed.
+7. **GitHub may serve the old, pre-rewrite commits by hash for a while.** Accepted. A purge needs
+   GitHub Support.
+
+## Publishing to crates.io
+
+`publish = false` is set in `crates/beals-files/Cargo.toml`, with a comment. To publish: remove
+it, add `description` (present), `repository` and `readme`, check the name `beals-files` is free,
+run `cargo publish --dry-run`. The README's git-tag dependency line then changes too.
+
+## Shortcuts and known limits in the code
+
+- **Unix no-clobber move** is a hard link plus remove. It needs a file system with hard links (not
+  FAT or exFAT). If the remove fails after the link, the caller gets an error although the file is
+  in place. `renameat2` (Linux) and `renamex_np` (macOS) were not used.
+- **Directory sync after a rename** ignores its own errors (the file is already in place). macOS
+  relies on std's `sync_all` doing `F_FULLFSYNC`; no `libc` call.
+- **Compare-then-rename race:** another program can change a file in that instant. Documented; no
+  crate closes it.
+- **Windows:** paths over 260 characters fail; read-only files are refused first.
+- **Mode on replace (Unix):** a replace always keeps the old file's mode, so a `private` replace
+  does not tighten a hand-made `0644` file. Windows re-applies the private ACL. The spec says
+  "keeps its mode", the plan said otherwise; I followed the spec.
+- **Backups:** `BackupRules.files` entries must end in `.toml` (other files are backed up but never
+  listed); `keep = 0` behaves as 1; `BackupFolder.valid` is a plain function pointer, so it cannot
+  capture state.
+- **Watcher:** it resolves links in the watched folders on every `refresh`, so macOS FSEvents paths
+  match. That fix has no failing test of its own: the symptom only shows on macOS. The real-notify
+  test uses 30 s timeouts and may flake on a slow macOS runner. Names are compared in lower case
+  everywhere, which on a case-sensitive file system only causes extra hints. The app must call
+  `refresh` after each hint (documented).
+- **`TestFs`** always uses the app name `test`.
+- **Apps not switched yet:** PCPanel-rs, lghub-rs and alt-tab still hold their own copies. That is a
+  separate request. The golden tests prove the crate makes the names those apps expect.
+
+## Path guard (`.githooks/`)
+
+- It reads only added lines. A path that appears only in a merge-conflict resolution is not seen
+  (`git log -p` shows no diff for merges).
+- An escaped UNC path inside a string literal (four backslashes) is not matched.
+- The user-name check runs only on the machine, never in CI.
+- Files in `allow-paths` are never checked for new lines: `CLAUDE.md`, `watch.rs`, `home.rs`,
+  `crates/beals/tests/lock.rs` and the guard's own test. Fake home-folder fixtures live there.
+- A scan of all old history still flags one old line in the instance-daemon plan (a fake home
+  folder in a test description). Harmless, and not rescanned because the hooks look at new commits
+  only.
+- `core.hooksPath` is set in this clone's shared config, so every worktree of it is checked, other
+  sessions' commits included.
+- Tested with gawk (Windows, WSL) and the Ubuntu runner's awk. macOS's awk is untested until CI.
+
+## History rewrite
+
+- History was rewritten three times (emails to the noreply address, local paths to relative ones,
+  a leftover `/mnt` mention). Every hash before the last rewrite is gone locally: reflogs were
+  expired, the objects pruned, and the backup bundles deleted. There is no way back, by intent.
+- The copyright and the `beals.lock` holder keep the name "Nathan Beals" by choice. Dependabot's
+  squash commits carry GitHub's own addresses.
+
+## Process shortcuts
+
+- The final review (Fable) was not repeated after its fixes. The fixes were checked by tests and
+  clippy instead, as the executing-plans process says.
+- WSL runs used plain `cargo test` with the pinned toolchain on PATH and the compiler wrapper off:
+  mise's shims and sccache fail inside WSL, and nextest is not installed there.
+- The Windows `windows` crate bump to 0.101 passed CI, but nobody read its release notes for
+  behaviour changes in the Win32 calls.
