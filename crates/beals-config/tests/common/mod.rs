@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod alt_tab;
 pub mod pcpanel;
 
 use std::collections::BTreeMap;
@@ -303,7 +304,7 @@ impl FileType for ProfileFile {
     }
 }
 
-fn read_onboard(node: &Node, cx: &mut ReadCx) -> Option<u8> {
+pub fn read_onboard(node: &Node, cx: &mut ReadCx) -> Option<u8> {
     let NodeKind::Int(n) = node.kind else {
         cx.wrong_type(node, "a whole number");
         return None;
@@ -721,7 +722,7 @@ fn rgb_text(rgb: [u8; 3]) -> String {
 
 /// Reads a table keyed by ids, such as a mouse's zones, with `read` for each value. A key that
 /// isn't an id is an error.
-fn read_id_map<T>(
+pub fn read_id_map<T>(
     node: &Node,
     cx: &mut ReadCx,
     read: fn(&Node, &mut ReadCx) -> Option<T>,
@@ -838,7 +839,7 @@ fn read_text(node: &Node, cx: &mut ReadCx) -> Option<Value> {
     String::from_node(node, cx).map(Value::Str)
 }
 
-fn read_macros(node: &Node, cx: &mut ReadCx) -> Option<BTreeMap<String, MacroDef>> {
+pub fn read_macros(node: &Node, cx: &mut ReadCx) -> Option<BTreeMap<String, MacroDef>> {
     let entries = read_map(node, cx, |key, value, cx| {
         let name = is_macro_name(&key.name).then(|| key.name.clone());
         if name.is_none() {
@@ -1248,7 +1249,7 @@ const GUI_DOC: &str = "How the window looks.";
 const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
 
 /// One of [`LOG_LEVELS`].
-struct LogLevel;
+pub struct LogLevel;
 
 impl Values<String> for LogLevel {
     fn shape(&self) -> Shape {

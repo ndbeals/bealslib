@@ -1,5 +1,7 @@
 //! Converts config types to and from their file form.
 //!
+//! - A struct, an enum without data or a tagged enum: `#[derive(FileType)]`, whose attributes are
+//!   listed on the derive.
 //! - A struct: [`file_struct!`](crate::file_struct).
 //! - An enum without data: [`file_enum!`](crate::file_enum).
 //! - Anything else: implement [`FileType`] by hand, with the `read_*` functions and, for tables,
@@ -352,6 +354,7 @@ macro_rules! file_struct {
                     let fields = <$ty as $crate::FileFields>::fields();
                     $crate::Shape::Table($crate::TableShape {
                         fields,
+                        doc: $crate::Docs::of::<$ty>().type_doc().to_owned(),
                         $(labels: $crate::file_struct!(@labels $($table_label: $table_value),*),)?
                         $(unknown: $crate::file_struct!(@unknown $unknown),)?
                         ..$crate::TableShape::default()

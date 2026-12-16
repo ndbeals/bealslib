@@ -3,15 +3,19 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.dependencies]
+darling = "0.24"
 directories = "6"
 jiff = "1"
 libc = "0.2"
 libproc = "0.15"
 notify = "9.0"
+proc-macro2 = "1"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+quote = "1"
 rustix = "1"
 schemars = "1.2"
 strsim = "0.11"
+syn = "3"
 tempfile = "3"
 tokio = "1"
 tokio-util = "0.7"

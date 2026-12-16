@@ -3,8 +3,7 @@
 //! Every public function that takes file text [normalises](normalize) it first, and spans are
 //! byte offsets in the normalised text.
 
-// The derive is re-exported once it exists.
-use beals_config_derive as _;
+pub use beals_config_derive::FileType;
 
 mod check;
 mod diagnostic;
@@ -16,6 +15,7 @@ mod merge;
 mod node;
 mod patch;
 mod shape;
+mod tuned;
 mod value;
 
 pub use check::*;
@@ -33,6 +33,7 @@ pub use value::*;
 /// What the derive's output uses. Not part of the API.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::tuned::Tuned;
     #[cfg(feature = "regex")]
     pub use regex;
     #[cfg(feature = "regress")]

@@ -429,6 +429,11 @@ impl Docs {
         })
     }
 
+    /// The type's own description, or empty if it has none.
+    pub fn type_doc(&self) -> &str {
+        self.own_doc().unwrap_or_default()
+    }
+
     /// A struct's field.
     #[track_caller]
     pub fn field(&self, field: &str) -> &str {
@@ -458,6 +463,11 @@ impl Docs {
     }
 
     #[cfg(feature = "json-schema")]
+    fn own_doc(&self) -> Option<&str> {
+        description(&self.schema)
+    }
+
+    #[cfg(feature = "json-schema")]
     fn field_doc(&self, field: &str) -> Option<&str> {
         description(&self.schema["properties"][field])
     }
@@ -472,6 +482,11 @@ impl Docs {
             Some(field) => description(&schema["properties"][field]),
             None => description(schema),
         }
+    }
+
+    #[cfg(not(feature = "json-schema"))]
+    fn own_doc(&self) -> Option<&str> {
+        None
     }
 
     #[cfg(not(feature = "json-schema"))]
