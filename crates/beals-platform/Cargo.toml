@@ -1,0 +1,31 @@
+[package]
+name = "beals-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "OS-neutral focus, window lists, session events, processes, user and priority"
+
+[features]
+# None on by default; each builds alone.
+focus = ["windows-list", "priority"]
+session = ["processes"]
+windows-list = ["processes"]
+processes = []
+priority = []
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

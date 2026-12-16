@@ -81,6 +81,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-platform"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "windows",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

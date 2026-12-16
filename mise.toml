@@ -68,6 +68,13 @@ run = [
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
     "cargo check -p beals-instance --lib",
     "cargo check -p beals-daemon --lib",
+    "cargo check -p beals-platform --no-default-features --all-targets",
+    "cargo check -p beals-platform --no-default-features --features focus --all-targets",
+    "cargo check -p beals-platform --no-default-features --features session --all-targets",
+    "cargo check -p beals-platform --no-default-features --features windows-list --all-targets",
+    "cargo check -p beals-platform --no-default-features --features processes --all-targets",
+    "cargo check -p beals-platform --no-default-features --features priority --all-targets",
+    "cargo check -p beals-platform --lib",
 ]
 
 # nextest doesn't run doc tests, and the README's examples are doc tests.
