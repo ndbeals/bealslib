@@ -566,12 +566,15 @@ impl FileType for Lighting {
                     Field {
                         name: "effect",
                         doc: EFFECT_DOC.to_owned(),
-                        shape: Shape::Choice(vec![
-                            ("off", "No light.".to_owned()),
-                            ("fixed", "One colour, always on.".to_owned()),
-                            ("cycle", "Through all the colours.".to_owned()),
-                            ("breathing", "One colour fading in and out.".to_owned()),
-                        ]),
+                        shape: Shape::Choice {
+                            choices: vec![
+                                ("off", "No light.".to_owned()),
+                                ("fixed", "One colour, always on.".to_owned()),
+                                ("cycle", "Through all the colours.".to_owned()),
+                                ("breathing", "One colour fading in and out.".to_owned()),
+                            ],
+                            ignore_case: false,
+                        },
                         presence: Presence::Required,
                         labels: Labels::default(),
                         layout: Layout::Auto,
@@ -772,7 +775,10 @@ const KINDS: [(&str, &str); 4] = [
 
 fn choice(entries: &[(&'static str, &str)]) -> Shape {
     let entries = entries.iter().map(|(name, doc)| (*name, (*doc).to_owned()));
-    Shape::Choice(entries.collect())
+    Shape::Choice {
+        choices: entries.collect(),
+        ignore_case: false,
+    }
 }
 
 fn read_in(node: &Node, cx: &mut ReadCx, entries: &[(&'static str, &str)]) -> Option<Value> {
@@ -856,10 +862,13 @@ impl FileType for ButtonAction {
     fn shape() -> Shape {
         Shape::Named("ButtonAction", || {
             Shape::OneOf(vec![
-                Shape::Choice(vec![
-                    ("off", "Does nothing.".to_owned()),
-                    ("battery", "Shows the battery level.".to_owned()),
-                ]),
+                Shape::Choice {
+                    choices: vec![
+                        ("off", "Does nothing.".to_owned()),
+                        ("battery", "Shows the battery level.".to_owned()),
+                    ],
+                    ignore_case: false,
+                },
                 one_of(&[
                     (
                         "mouse",
@@ -1243,7 +1252,10 @@ struct LogLevel;
 
 impl Values<String> for LogLevel {
     fn shape(&self) -> Shape {
-        Shape::Choice(LOG_LEVELS.map(|l| (l, format!("Log `{l}`."))).to_vec())
+        Shape::Choice {
+            choices: LOG_LEVELS.map(|l| (l, format!("Log `{l}`."))).to_vec(),
+            ignore_case: false,
+        }
     }
 
     fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<String> {

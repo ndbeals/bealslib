@@ -8,9 +8,13 @@ description = "Comment-preserving TOML settings: shapes, reading, patching and m
 
 [features]
 json-schema = ["dep:schemars", "dep:serde_json", "beals-config-derive/json-schema"]
+regex = ["dep:regex", "beals-config-derive/regex"]
+regress = ["dep:regress", "beals-config-derive/regress"]
 
 [dependencies]
 beals-config-derive = { path = "../beals-config-derive" }
+regex = { version = "1.13", optional = true }
+regress = { version = "0.12", optional = true }
 schemars = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 strsim.workspace = true

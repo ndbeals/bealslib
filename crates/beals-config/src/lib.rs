@@ -29,3 +29,12 @@ pub use node::*;
 pub use patch::patch;
 pub use shape::*;
 pub use value::*;
+
+/// What the derive's output uses. Not part of the API.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "regex")]
+    pub use regex;
+    #[cfg(feature = "regress")]
+    pub use regress;
+}

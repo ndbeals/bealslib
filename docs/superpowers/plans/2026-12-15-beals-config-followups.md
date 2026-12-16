@@ -30,3 +30,8 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 3: `check_field` doesn't check a string's `pattern` (Task 4 compiles patterns), id uniqueness in a list, or `MapOptions.exactly_one`; its diagnostics have line 1, column 1, and an unknown key is always an error.
 - Task 3: `changed_paths` treats a missing key and a key with its default as different, and reports a list with ids whose shared items moved as one change at the list.
 - Task 3: `file_struct!` labels sit after the kind and before `in` (`delay labels = { title: "Delay" } in 1..=50`); a `secret` field's labels are ignored, and a `flatten` field's go on its first field.
+- Task 4: `ConfigFile::patch` still normalises to LF before patching, so a CRLF file comes back as LF there; only the free `patch` keeps CRLF. Fixing it means changing Task 1's `everything_else_in_the_file_stays` (it expects `normalize(text)`), so it was left for a ruling.
+- Task 4: `file_enum!` has no `ignore_case` form (its variants must equal their snake_case names anyway); the derive (Task 8) builds `Shape::Choice { ignore_case: true }` and reads with `read_choice_ignoring_case`.
+- Task 4: `Sides` has a hand-written `JsonSchema` (number or object of numbers) under `json-schema`, so it compiles in derived types; Task 9 may refine it (`x-sides`, per-key range).
+- Task 4: `Shape::resolve` now matches scalars by kind (bool, number, string/choice) instead of treating every scalar as string-like, so a `OneOf` that has a number form resolves.
+- Task 4: a pattern that isn't valid panics on first use; the derive (Task 8) checks it at expansion.

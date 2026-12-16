@@ -22,7 +22,11 @@ pub enum Shape {
     Float(RangeInclusive<f64>),
     Str(StrRule),
     /// One of these strings. Each has its description.
-    Choice(Vec<(&'static str, String)>),
+    Choice {
+        choices: Vec<(&'static str, String)>,
+        /// Reading accepts any ASCII case, and gives the spelling in `choices`.
+        ignore_case: bool,
+    },
     List {
         item: Box<Shape>,
         /// The key whose value identifies an item.
@@ -56,7 +60,7 @@ pub enum Shape {
 /// The text a string can hold.
 #[derive(Clone, Debug, Default)]
 pub struct StrRule {
-    /// The fewest characters it can have.
+    /// The fewest characters it can have, not counting space at either end.
     pub min_len: usize,
     pub check: Option<StrCheck>,
     pub pattern: Option<Pattern>,
@@ -70,7 +74,8 @@ pub struct StrCheck {
     pub rule: &'static str,
 }
 
-/// A regular expression a string must match. Task 4 compiles and checks it.
+/// A regular expression a string must match somewhere in it. It's compiled when first used, and
+/// a source that isn't valid panics then, so a type's tests catch it.
 #[derive(Copy, Clone, Debug)]
 pub struct Pattern {
     pub source: &'static str,
@@ -79,13 +84,68 @@ pub struct Pattern {
     pub rule: &'static str,
 }
 
-/// The syntax of a [`Pattern`].
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// The syntax of a [`Pattern`]. Each one needs its feature, so there are none without them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Dialect {
-    /// The `regex` crate's.
+    /// The `regex` crate's, with Unicode classes: `\d` matches any script's digits.
+    #[cfg(feature = "regex")]
     Rust,
-    /// ECMA-262's, as in JSON Schema's `pattern`.
+    /// ECMA-262's with the `u` flag, as in JSON Schema's `pattern`: `\d` is `0-9`.
+    #[cfg(feature = "regress")]
     Ecma,
+}
+
+enum Compiled {
+    #[cfg(feature = "regex")]
+    Rust(regex::Regex),
+    #[cfg(feature = "regress")]
+    Ecma(regress::Regex),
+}
+
+impl Pattern {
+    /// Whether `text` matches.
+    #[cfg_attr(
+        not(any(feature = "regex", feature = "regress")),
+        allow(unused_variables)
+    )]
+    pub fn is_match(&self, text: &str) -> bool {
+        match compiled(self) {
+            #[cfg(feature = "regex")]
+            Compiled::Rust(regex) => regex.is_match(text),
+            #[cfg(feature = "regress")]
+            Compiled::Ecma(regex) => regex.find(text).is_some(),
+            // Without either feature, there are no patterns.
+            #[allow(unreachable_patterns)]
+            _ => false,
+        }
+    }
+}
+
+/// Each pattern's compiled form, made only once.
+#[cfg_attr(
+    not(any(feature = "regex", feature = "regress")),
+    allow(unreachable_code, unused_variables)
+)]
+fn compiled(pattern: &Pattern) -> &'static Compiled {
+    static CACHE: LazyLock<Mutex<HashMap<(Dialect, &'static str), &'static Compiled>>> =
+        LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let &mut compiled = cache
+        .entry((pattern.dialect, pattern.source))
+        .or_insert_with(|| {
+            let source = pattern.source;
+            let compiled: Option<Compiled> = match pattern.dialect {
+                #[cfg(feature = "regex")]
+                Dialect::Rust => regex::Regex::new(source).map(Compiled::Rust).ok(),
+                #[cfg(feature = "regress")]
+                Dialect::Ecma => regress::Regex::with_flags(source, "u")
+                    .map(Compiled::Ecma)
+                    .ok(),
+            };
+            let compiled = compiled.unwrap_or_else(|| panic!("invalid pattern `{source}`"));
+            Box::leak(Box::new(compiled))
+        });
+    compiled
 }
 
 impl StrRule {
@@ -102,6 +162,24 @@ impl StrRule {
             min_len: 0,
             check: Some(check),
             pattern: None,
+        }
+    }
+
+    /// What's wrong with `text`, in words that never include it, or `None` if it's allowed. It
+    /// must have `min_len` characters, pass `check` and match `pattern`, whichever are set.
+    pub fn problem(&self, text: &str) -> Option<String> {
+        if text.trim().chars().count() < self.min_len {
+            Some(format!("must have at least {} characters", self.min_len))
+        } else if let Some(check) = &self.check
+            && !(check.valid)(text)
+        {
+            Some(check.rule.to_owned())
+        } else if let Some(pattern) = &self.pattern
+            && !pattern.is_match(text)
+        {
+            Some(pattern.rule.to_owned())
+        } else {
+            None
         }
     }
 }
@@ -268,7 +346,7 @@ impl Shape {
             | Shape::Int(_)
             | Shape::Float(_)
             | Shape::Str(_)
-            | Shape::Choice(_)
+            | Shape::Choice { .. }
             | Shape::List { .. }
             | Shape::Tagged { .. }
             | Shape::OneOf(_) => None,
@@ -300,7 +378,10 @@ impl TableShape {
         let tag = Field {
             name: tag,
             doc: doc.to_owned(),
-            shape: Shape::Choice(vec![(name, doc.to_owned())]),
+            shape: Shape::Choice {
+                choices: vec![(name, doc.to_owned())],
+                ignore_case: false,
+            },
             presence: Presence::Required,
             labels: Labels::default(),
             layout: Layout::Auto,

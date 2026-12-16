@@ -20,7 +20,7 @@ impl TableShape {
 /// that start with `path`. The diagnostics have no position (line 1, column 1), since the
 /// value isn't in a file yet. Their messages say what's allowed, never what the value is.
 ///
-/// Unknown keys are errors here. A string's pattern isn't checked yet.
+/// Unknown keys are errors here.
 pub fn check_field(shape: &Shape, path: &KeyPath, value: &Value) -> Result<(), Vec<Diagnostic>> {
     let mut found = Vec::new();
     check(shape, &mut path.clone(), value, &mut found);
@@ -63,8 +63,16 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
             }
         }
         (Shape::Str(rule), Value::Str(text)) => check_str(rule, text, path, out),
-        (Shape::Choice(choices), Value::Str(text)) => {
-            if !choices.iter().any(|(name, _)| name == text) {
+        (
+            Shape::Choice {
+                choices,
+                ignore_case,
+            },
+            Value::Str(text),
+        ) => {
+            let is_same =
+                |name: &str| name == text || (*ignore_case && name.eq_ignore_ascii_case(text));
+            if !choices.iter().any(|(name, _)| is_same(name)) {
                 let names: Vec<&str> = choices.iter().map(|(name, _)| *name).collect();
                 error(out, path, format!("use one of `{}`", names.join("`, `")));
             }
@@ -104,7 +112,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 Shape::Bool => "a boolean",
                 Shape::Int(_) => "a whole number",
                 Shape::Float(_) => "a number",
-                Shape::Str(_) | Shape::Choice(_) => "a string",
+                Shape::Str(_) | Shape::Choice { .. } => "a string",
                 Shape::List { .. } => "a list",
                 Shape::Table(_) | Shape::Tagged { .. } | Shape::Map { .. } => "a table",
                 Shape::OneOf(_) | Shape::Named(..) => "another kind of value",
@@ -123,16 +131,8 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
 }
 
 fn check_str(rule: &StrRule, text: &str, path: &KeyPath, out: &mut Vec<Diagnostic>) {
-    if text.chars().count() < rule.min_len {
-        error(
-            out,
-            path,
-            format!("must have at least {} characters", rule.min_len),
-        );
-    } else if let Some(check) = &rule.check
-        && !(check.valid)(text)
-    {
-        error(out, path, check.rule);
+    if let Some(problem) = rule.problem(text) {
+        error(out, path, problem);
     }
 }
 

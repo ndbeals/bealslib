@@ -66,7 +66,7 @@ impl Make {
                 value.prop_map(Value::Float).boxed()
             }
             Shape::Str(rule) => self.string(rule).prop_map(Value::Str).boxed(),
-            Shape::Choice(choices) => {
+            Shape::Choice { choices, .. } => {
                 let names: Vec<&str> = choices.iter().map(|(name, _)| *name).collect();
                 let name = select(names);
                 name.prop_map(|name| Value::Str(name.to_owned())).boxed()

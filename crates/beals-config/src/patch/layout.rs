@@ -27,9 +27,9 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
             shape,
             Shape::Table(_) | Shape::Map { .. } | Shape::Tagged { .. }
         ),
-        Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
-            matches!(shape, Shape::Choice(_) | Shape::Str(_))
-        }
+        Value::Bool(_) => matches!(shape, Shape::Bool),
+        Value::Int(_) | Value::Float(_) => matches!(shape, Shape::Int(_) | Shape::Float(_)),
+        Value::Str(_) => matches!(shape, Shape::Choice { .. } | Shape::Str(_)),
     };
     match shape {
         Shape::Named(_, shape) => resolve(&shape(), value),
@@ -237,7 +237,7 @@ impl Tree {
                 }
             }
             Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) => {
-                Tree::Scalar(scalar_text(value))
+                Tree::Scalar(scalar_text(value, &shape))
             }
         }
     }
@@ -437,11 +437,18 @@ fn table_sections(
 
 // ---- Scalars ----
 
-/// The text of a new string or number. Anything else is empty.
-fn scalar_text(value: &Value) -> String {
+/// The text of a new string or number. Anything else is empty. A whole number that's a
+/// [`Shape::Float`] is written without a fraction, as in `48`.
+fn scalar_text(value: &Value, shape: &Shape) -> String {
     match value {
         Value::Bool(value) => value.to_string(),
         Value::Int(value) => value.to_string(),
+        // Below 2^53, every whole `f64` is exact as an `i64`.
+        Value::Float(value)
+            if matches!(shape, Shape::Float(_)) && value.fract() == 0.0 && value.abs() < 9e15 =>
+        {
+            (*value as i64).to_string()
+        }
         Value::Float(value) => TomlValue::from(*value).to_string(),
         Value::Str(text) if text.contains(['\\', '"']) && fits_literal(text) => {
             format!("'{text}'")
@@ -452,9 +459,9 @@ fn scalar_text(value: &Value) -> String {
 }
 
 /// The text of a string or number that replaces `old`. A string keeps its style if it can.
-pub(super) fn replacement_text(old: &str, value: &Value) -> String {
+pub(super) fn replacement_text(old: &str, value: &Value, shape: &Shape) -> String {
     let Value::Str(text) = value else {
-        return scalar_text(value);
+        return scalar_text(value, shape);
     };
     let is_control = |c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n');
     if let Some(old) = old.strip_prefix("'''")
@@ -481,7 +488,7 @@ pub(super) fn replacement_text(old: &str, value: &Value) -> String {
     } else if old.starts_with(['\'', '"']) {
         format!("\"{}\"", escape(text, false))
     } else {
-        scalar_text(value)
+        scalar_text(value, shape)
     }
 }
 

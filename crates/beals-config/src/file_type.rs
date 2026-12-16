@@ -310,7 +310,10 @@ macro_rules! file_enum {
             fn shape() -> $crate::Shape {
                 $crate::Shape::Named(stringify!($ty), || {
                     let docs = $crate::Docs::of::<$ty>();
-                    $crate::Shape::Choice(vec![$(docs.choice(stringify!($variant), $value)),+])
+                    $crate::Shape::Choice {
+                        choices: vec![$(docs.choice(stringify!($variant), $value)),+],
+                        ignore_case: false,
+                    }
                 })
             }
 
@@ -355,6 +358,22 @@ impl<T: Number> Values<T> for RangeInclusive<T::Limit> {
 
     fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<T> {
         T::from_node_in(node, self.clone(), cx)
+    }
+}
+
+/// A string with these rules: the minimum length, check and pattern of a [`StrRule`].
+impl Values<String> for StrRule {
+    fn shape(&self) -> Shape {
+        Shape::Str(self.clone())
+    }
+
+    fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<String> {
+        let text = read_str(node, cx)?;
+        if let Some(problem) = self.problem(text) {
+            cx.error(&node.span, problem);
+            return None;
+        }
+        Some(text.to_owned())
     }
 }
 
@@ -774,13 +793,39 @@ pub fn read_choice<T>(
     cx: &mut ReadCx,
     choices: impl IntoIterator<Item = (&'static str, T)>,
 ) -> Option<T> {
+    read_choice_with(node, cx, choices, false)
+}
+
+/// Like [`read_choice`], but in any ASCII case: `"ESC"` gives what `"Esc"` does. An exact match
+/// wins over one in another case.
+pub fn read_choice_ignoring_case<T>(
+    node: &Node,
+    cx: &mut ReadCx,
+    choices: impl IntoIterator<Item = (&'static str, T)>,
+) -> Option<T> {
+    read_choice_with(node, cx, choices, true)
+}
+
+fn read_choice_with<T>(
+    node: &Node,
+    cx: &mut ReadCx,
+    choices: impl IntoIterator<Item = (&'static str, T)>,
+    ignore_case: bool,
+) -> Option<T> {
     let text = read_str(node, cx)?;
     let mut names = Vec::new();
+    let mut other_case = None;
     for (name, value) in choices {
         if name == text {
             return Some(value);
         }
+        if ignore_case && other_case.is_none() && name.eq_ignore_ascii_case(text) {
+            other_case = Some(value);
+        }
         names.push(name);
+    }
+    if other_case.is_some() {
+        return other_case;
     }
     let message = match closest_name(text, names.iter().copied()) {
         Some(name) => format!("unknown value; did you mean `{name}`?"),

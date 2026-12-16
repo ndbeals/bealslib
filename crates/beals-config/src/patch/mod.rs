@@ -26,6 +26,7 @@ use trivia::{
 /// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
 /// file's order.
 pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<String, PatchError> {
+    let is_crlf = text.contains("\r\n");
     let text = normalize(text);
     let (mark, body) = match text.strip_prefix(BYTE_ORDER_MARK) {
         Some(body) => (&text[..text.len() - body.len()], body),
@@ -50,7 +51,15 @@ pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<Stri
         Layout::Auto,
     );
     match patched {
-        Ok(()) => Ok(format!("{mark}{}", patcher.doc.render())),
+        Ok(()) => {
+            let patched = format!("{mark}{}", patcher.doc.render());
+            // Rendered with LF only (`toml_edit` mixes the two inside multi-line strings).
+            Ok(if is_crlf {
+                patched.replace('\n', "\r\n")
+            } else {
+                patched
+            })
+        }
         Err(Unsafe(path)) => {
             let (line, _) = locate(body, &path);
             Err(PatchError::Layout { line })
@@ -564,7 +573,7 @@ impl Patcher {
             }
             _ if is_same => Ok(()),
             _ => {
-                let text = layout::replacement_text(&trivia::bare_text(value.clone()), new);
+                let text = layout::replacement_text(&trivia::bare_text(value.clone()), new, &shape);
                 self.replace(value, &text)
             }
         }
