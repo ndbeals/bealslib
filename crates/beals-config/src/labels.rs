@@ -1,6 +1,7 @@
 //! Helpers for a settings UI: the group a field belongs to, whether a value fits a shape, and
 //! which values an edit changed.
 
+use crate::file_type::NOT_EXACTLY_ONE;
 use crate::merge::ids;
 use crate::patch::layout::{fields, get, resolve};
 use crate::{Diagnostic, Field, KeyPath, Seg, Severity, Shape, StrRule, TableShape, Value};
@@ -20,7 +21,8 @@ impl TableShape {
 /// that start with `path`. The diagnostics have no position (line 1, column 1), since the
 /// value isn't in a file yet. Their messages say what's allowed, never what the value is.
 ///
-/// Unknown keys are errors here.
+/// Unknown keys are errors here, and so is a map without the one entry that
+/// [`MapOptions::exactly_one`](crate::MapOptions::exactly_one) asks for.
 pub fn check_field(shape: &Shape, path: &KeyPath, value: &Value) -> Result<(), Vec<Diagnostic>> {
     let mut found = Vec::new();
     check(shape, &mut path.clone(), value, &mut found);
@@ -95,7 +97,7 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                 path.0.pop();
             }
         },
-        (Shape::Map { keys, .. }, Value::Table(entries)) => {
+        (Shape::Map { keys, options, .. }, Value::Table(entries)) => {
             for (key, value) in entries {
                 path.0.push(Seg::Key(key.clone()));
                 match shape.map_value(key) {
@@ -103,6 +105,9 @@ fn check(shape: &Shape, path: &mut KeyPath, value: &Value, out: &mut Vec<Diagnos
                     None => error(out, path, keys.rule),
                 }
                 path.0.pop();
+            }
+            if options.exactly_one && entries.len() != 1 {
+                error(out, path, NOT_EXACTLY_ONE);
             }
         }
         (Shape::Any, _) => {}

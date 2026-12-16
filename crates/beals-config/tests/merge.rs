@@ -2,7 +2,10 @@
 
 mod common;
 
-use beals_config::{ConfigFile, FileType};
+use beals_config::{
+    ConfigFile, Conflicts, Deletions, FileType, KeyPath, KeyRule, MapOptions, MergeNote,
+    MergeRules, NoteKind, Shape, Value, merge,
+};
 use common::{MouseSettings, ProfileFile, Settings, SettingsFile};
 
 // ---- Helpers ----
@@ -178,6 +181,46 @@ fn an_unchanged_side_gives_the_other_whole() {
         for other in &all {
             assert_eq!(rebase(base, base, other).as_ref(), Some(other));
             assert_eq!(rebase(base, other, base).as_ref(), Some(other));
+        }
+    }
+}
+
+#[test]
+fn a_map_with_exactly_one_entry_is_one_value() {
+    let shape = Shape::Map {
+        keys: KeyRule::ANY,
+        value: Box::new(String::shape()),
+        options: MapOptions {
+            exactly_one: true,
+            ..MapOptions::default()
+        },
+    };
+    let rule = |language: &str, text: &str| {
+        Value::Table(vec![(language.to_owned(), Value::Str(text.to_owned()))])
+    };
+    let (base, cel, lua) = (rule("cel", "a"), rule("cel", "b"), rule("lua", "c"));
+    let conflict = [MergeNote {
+        path: KeyPath::default(),
+        kind: NoteKind::Conflict,
+    }];
+    for deletions in [Deletions::Apply, Deletions::Report] {
+        let rules = |conflicts| MergeRules {
+            conflicts,
+            deletions,
+        };
+        // Both changed it: the rule picks one side, whole.
+        for (conflicts, expected) in [(Conflicts::DraftWins, &cel), (Conflicts::KeepCurrent, &lua)]
+        {
+            let merged = merge(&base, &cel, &lua, &shape, &rules(conflicts));
+            assert_eq!(&merged.value, expected);
+            assert_eq!(merged.notes, conflict);
+        }
+        // One side changed it: that side's, whole, with no note.
+        let rules = rules(Conflicts::DraftWins);
+        for (draft, current) in [(&lua, &base), (&base, &lua)] {
+            let merged = merge(&base, draft, current, &shape, &rules);
+            assert_eq!(merged.value, lua);
+            assert_eq!(merged.notes, []);
         }
     }
 }

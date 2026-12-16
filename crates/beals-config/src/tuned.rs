@@ -72,7 +72,7 @@ impl<T, V: Values<T>> Values<T> for Tuned<V> {
             && let NodeKind::Table(entries) = &node.kind
             && entries.len() != 1
         {
-            cx.error(&node.span, "must have exactly one entry");
+            cx.error(&node.span, crate::file_type::NOT_EXACTLY_ONE);
             return None;
         }
         Some(value)

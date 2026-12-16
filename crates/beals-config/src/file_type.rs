@@ -874,6 +874,9 @@ pub fn read_map<'a, T>(
     results.into_iter().collect()
 }
 
+/// The error for a map with [`MapOptions::exactly_one`] that hasn't one entry.
+pub(crate) const NOT_EXACTLY_ONE: &str = "must have exactly one entry";
+
 /// Like [`read_map`], for a map with these [`MapOptions`]: with `exactly_one`, a map without
 /// exactly one entry is an error.
 pub fn read_map_with<'a, T>(
@@ -884,7 +887,7 @@ pub fn read_map_with<'a, T>(
 ) -> Option<Vec<T>> {
     let entries = read_map(node, cx, read)?;
     if options.exactly_one && entries.len() != 1 {
-        cx.error(&node.span, "must have exactly one entry");
+        cx.error(&node.span, NOT_EXACTLY_ONE);
         return None;
     }
     Some(entries)

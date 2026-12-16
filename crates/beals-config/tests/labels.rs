@@ -1,8 +1,8 @@
 //! Labels on fields and tables, `check_field` and `changed_paths`.
 
 use beals_config::{
-    FileFields, FileType, KeyPath, Presence, Seg, Severity, Shape, ValidIds, Value, changed_paths,
-    check_field, file_struct,
+    FileFields, FileType, KeyPath, KeyRule, MapOptions, Presence, Seg, Severity, Shape, ValidIds,
+    Value, changed_paths, check_field, file_struct,
 };
 #[cfg(feature = "json-schema")]
 use schemars::JsonSchema;
@@ -255,4 +255,31 @@ fn labels_check_field_takes_a_date_only_as_any_toml() {
         found.message,
         "expected a whole number, found a date or time"
     );
+}
+
+#[test]
+fn labels_check_field_wants_exactly_one_entry_where_the_map_says_so() {
+    let shape = Shape::Map {
+        keys: KeyRule::ANY,
+        value: Box::new(String::shape()),
+        options: MapOptions {
+            exactly_one: true,
+            ..MapOptions::default()
+        },
+    };
+    let path = key(&["shortcut", "rule"]);
+    let rule = |keys: &[&str]| {
+        let entry = |key: &&str| ((*key).to_owned(), Value::Str("secret".into()));
+        Value::Table(keys.iter().map(entry).collect())
+    };
+    assert_eq!(check_field(&shape, &path, &rule(&["cel"])), Ok(()));
+    for keys in [&[][..], &["cel", "lua"]] {
+        let errors = check_field(&shape, &path, &rule(keys)).unwrap_err();
+        let [found] = &errors[..] else {
+            panic!("{errors:?}");
+        };
+        assert_eq!(found.path, path);
+        // The same words as reading it from a file.
+        assert_eq!(found.message, "must have exactly one entry");
+    }
 }

@@ -8,7 +8,8 @@
 //!   gives `current`, and a `current` equal to `base` gives the draft.
 //! - If both changed a value, the draft's version wins. Only the parts that can be told apart are
 //!   merged: tables field by field, maps key by key and lists with ids item by item. Any other
-//!   list is one value, so a pair of values is never mixed from two sides.
+//!   list is one value, so a pair of values is never mixed from two sides. So is a map that must
+//!   have [exactly one](crate::MapOptions::exactly_one) entry.
 //! - Versions of different forms (a list and a table, or two variants of a tagged table) are one
 //!   value too.
 //! - An optional field that's missing means none, so removing it is a change like any other.
@@ -226,7 +227,10 @@ impl Merger {
     fn values(&mut self, shape: &Shape, base: &Value, draft: &Value, current: &Value) -> Value {
         let shape = resolve(shape, draft);
         let merged = match (&shape, base, draft, current) {
-            (Shape::Map { options, .. }, Value::Table(b), Value::Table(d), Value::Table(c)) => {
+            // A map that must have exactly one entry is one value, so it keeps one.
+            (Shape::Map { options, .. }, Value::Table(b), Value::Table(d), Value::Table(c))
+                if !options.exactly_one =>
+            {
                 Some(self.map(&shape, options.missing_is_default, b, d, c))
             }
             (Shape::Any, Value::Table(b), Value::Table(d), Value::Table(c)) => {
