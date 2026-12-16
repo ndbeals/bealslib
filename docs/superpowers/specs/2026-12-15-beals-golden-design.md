@@ -1,6 +1,6 @@
 # beals-golden: design
 
-2026-12-15. Status: draft, awaiting approval. Candidate #2 in [candidates.md](../../candidates.md).
+2026-12-15. Status: approved 2026-12-15. Candidate #2 in [candidates.md](../../candidates.md).
 
 ## Intent
 
