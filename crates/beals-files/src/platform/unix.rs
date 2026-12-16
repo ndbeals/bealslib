@@ -40,7 +40,7 @@ pub(crate) fn copy_mode(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// True when the process is root, the only user who may hand a file to someone else.
-fn is_root() -> bool {
+pub(crate) fn is_root() -> bool {
     rustix::process::geteuid().is_root()
 }
 

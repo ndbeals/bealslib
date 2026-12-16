@@ -51,7 +51,9 @@ assert!(!is_temp_name(".settings.toml.12-3.otherapp-tmp", "myapp"));
 # }
 ```
 
-Running as root for a user: pass `home.owner()` from beals-instance to `RealFs::with_owner`.
+Running as root for a user: pass `home.owner()` from beals-instance to `RealFs::with_owner`. Then
+no symlink of that user's is followed, not even a folder or file they linked on purpose (a dotfile
+manager): it is refused (`PermissionDenied`). Only root's own symlinks in root's own folders count.
 
 ## Backups: `BackupRules`
 

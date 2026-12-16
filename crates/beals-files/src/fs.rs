@@ -4,7 +4,7 @@
 //! what the caller last saw, so a hand edit made in the meantime is never overwritten. Nothing
 //! here reads the clock or retries; callers pass in the time and decide what to retry.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -51,7 +51,8 @@ pub trait Fs: Send + 'static {
     ///   a new `private` file is `0600`, and a replace always keeps the old file's mode (a file
     ///   the user made as `0644` stays so).
     /// - If `path` is a symlink, the file it points to is replaced and the link stays. A broken
-    ///   link is an error. Deleting removes the link, not the file it points to.
+    ///   link is an error. Deleting removes the link, not the file it points to. Acting for
+    ///   another user ([`RealFs::with_owner`]), a symlink is refused instead.
     /// - A read-only file is refused (`PermissionDenied`). Other errors, including a file that
     ///   another program holds locked, are returned as they are and leave the original untouched.
     /// - Nothing is left behind on failure, unless the temporary file can't be removed. Folders
@@ -83,11 +84,24 @@ pub trait Fs: Send + 'static {
 pub struct RealFs {
     app: &'static str,
     owner: Option<(u32, u32)>,
+    /// Besides root, the uid whose symlinks are followed when acting for another user (tests set
+    /// their own; see `platform::nofollow`).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    trust: u32,
 }
 
 impl RealFs {
     pub const fn new(app: &'static str) -> RealFs {
-        RealFs { app, owner: None }
+        RealFs {
+            app,
+            owner: None,
+            trust: 0,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    const fn trusting(self, trust: u32) -> RealFs {
+        RealFs { trust, ..self }
     }
 
     /// Running as root for a user: new files and folders get this `(uid, gid)`, and a replaced
@@ -95,17 +109,43 @@ impl RealFs {
     ///
     /// The owner is the user's: when root acts for one, `XDG_*` variables are ignored (see
     /// `ActFor` in beals-instance), so a user with custom XDG folders won't find these files.
+    ///
+    /// With an owner (Unix), no symlink that user could have planted is followed, on the way to a
+    /// file or as the file itself: only root's own symlinks in root's own folders are, such as
+    /// `/home -> /usr/home`. Anything else is refused with `PermissionDenied`, so a user whose
+    /// config folder is a symlink they made (a dotfile manager, say) can't be served this way.
+    /// Paths must be absolute. Every call then works through handles on the folder it checked.
     pub const fn with_owner(self, owner: Option<(u32, u32)>) -> RealFs {
         RealFs { owner, ..self }
     }
 }
 
+impl RealFs {
+    /// Acting for another user (Unix): see `for_user`.
+    #[cfg(unix)]
+    fn for_user(&self) -> Option<crate::for_user::ForUser> {
+        self.owner.map(|owner| crate::for_user::ForUser {
+            app: self.app,
+            owner,
+            trust: self.trust,
+        })
+    }
+}
+
 impl Fs for RealFs {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.read(path);
+        }
         read_if_exists(path)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.list(dir);
+        }
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -126,6 +166,10 @@ impl Fs for RealFs {
     }
 
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.create_dir(dir, private);
+        }
         // Parents that don't exist yet, nearest first; they are made top-down so each can be
         // handed to the owner (create_dir_all would leave them to root).
         let missing: Vec<&Path> = dir
@@ -172,6 +216,10 @@ impl Fs for RealFs {
         new: Option<&[u8]>,
         private: bool,
     ) -> io::Result<Replaced> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.replace(path, expected, new, private);
+        }
         // Find the real file first: a broken link must fail before anything is written.
         let target = resolve_link(path)?;
         match new {
@@ -191,6 +239,10 @@ impl Fs for RealFs {
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.remove(path);
+        }
         match fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -327,6 +379,21 @@ fn sync_folder(target: &Path) {
     let _ = target;
 }
 
+/// Numbers the temporary files of this process.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A new temporary name for the file `name`: `.<name>.<pid>-<n>.<app>-tmp`.
+pub(crate) fn temp_name(name: &OsStr, app: &str) -> OsString {
+    let mut temp = OsString::from(".");
+    temp.push(name);
+    temp.push(format!(
+        ".{}-{}.{app}-tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    temp
+}
+
 /// A temporary file beside its target, removed on drop unless [`TempFile::moved`] says it has
 /// been moved into place.
 struct TempFile {
@@ -338,18 +405,10 @@ impl TempFile {
     /// Creates `.<file>.<pid>-<n>.<app>-tmp` next to `target`, writes `bytes` and flushes them
     /// to disk. A failure removes the file again.
     fn write(target: &Path, bytes: &[u8], private: bool, app: &str) -> io::Result<TempFile> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = target.file_name().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name")
         })?;
-        let mut temp_name = OsString::from(".");
-        temp_name.push(name);
-        temp_name.push(format!(
-            ".{}-{}.{app}-tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let path = target.with_file_name(temp_name);
+        let path = target.with_file_name(temp_name(name, app));
         // Never reuses a name: if it exists, that file isn't ours to overwrite.
         let file = if private {
             platform::create_private_file(&path)?
@@ -737,6 +796,108 @@ mod tests {
         );
         assert_eq!(fs::read(&target).unwrap(), b"new");
         assert_eq!(names(tmp.path()), ["link.toml", "real.toml"]);
+    }
+
+    #[cfg(unix)]
+    fn refused<T: std::fmt::Debug>(result: io::Result<T>) {
+        let e = result.unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        assert!(e.to_string().contains("symlink"), "{e}");
+    }
+
+    /// Acting for a user (who is really us, so no root is needed): none of their symlinks is
+    /// followed, on the way, as the folder or the file, or where the temporary file goes, and
+    /// nothing behind one changes. One the trusted uid owns, in its own folder, is followed on the
+    /// way.
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_never_follows_their_symlinks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+        if platform::is_root() {
+            return; // root's own symlinks are always followed
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let me = fs::metadata(root).unwrap();
+        let for_me = FS.with_owner(Some((me.uid(), me.gid())));
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("settings.toml"), b"old").unwrap();
+        let link = root.join("link");
+        symlink(&real, &link).unwrap();
+
+        // A folder on the way, and the folder itself.
+        let via = link.join("settings.toml");
+        refused(for_me.read(&via));
+        refused(for_me.list(&link));
+        refused(for_me.create_dir(&link.join("sub"), false));
+        refused(for_me.create_dir(&link, false));
+        refused(for_me.replace(&via, Some(b"old"), Some(b"new"), false));
+        refused(for_me.replace(&via, Some(b"old"), None, false));
+        refused(for_me.write_new(&link.join("new.toml"), b"x", false));
+        refused(for_me.remove(&via));
+
+        // The file itself.
+        let file_link = root.join("settings.toml");
+        symlink(real.join("settings.toml"), &file_link).unwrap();
+        refused(for_me.read(&file_link));
+        refused(for_me.replace(&file_link, Some(b"old"), Some(b"new"), false));
+        refused(for_me.replace(&file_link, Some(b"old"), None, false));
+
+        // Where the temporary file goes (the next names this process would use).
+        let plain = root.join("plain.toml");
+        fs::write(&plain, b"old").unwrap();
+        let next = NEXT.load(Ordering::Relaxed);
+        let temps: Vec<PathBuf> = (next..next + 64)
+            .map(|n| root.join(format!(".plain.toml.{}-{n}.test-tmp", std::process::id())))
+            .collect();
+        for temp in &temps {
+            symlink(real.join("settings.toml"), temp).unwrap();
+        }
+        refused(for_me.replace(&plain, Some(b"old"), Some(b"new"), false));
+        assert_eq!(fs::read(&plain).unwrap(), b"old");
+        for temp in &temps {
+            fs::remove_file(temp).unwrap();
+        }
+
+        // Nothing behind the links changed.
+        assert_eq!(names(&real), ["settings.toml"]);
+        assert_eq!(fs::read(real.join("settings.toml")).unwrap(), b"old");
+
+        // A link the trusted uid owns is followed on the way, never as the file.
+        let trusted = for_me.trusting(me.uid());
+        assert_eq!(trusted.read(&via).unwrap(), Some(b"old".to_vec()));
+        let done = trusted.replace(&via, Some(b"old"), Some(b"new"), false);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        trusted.create_dir(&link.join("sub"), false).unwrap();
+        assert_eq!(names(&real), ["settings.toml", "sub"]);
+        refused(trusted.read(&file_link));
+
+        // Without links it all works as before.
+        let own = root.join("own").join("deep");
+        for_me.create_dir(&own, true).unwrap();
+        assert_eq!(mode_of(&own), 0o700);
+        let file = own.join("a.toml");
+        for_me.write_new(&file, b"1", true).unwrap();
+        assert_eq!(mode_of(&file), 0o600);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        assert_eq!(for_me.read(&file).unwrap(), Some(b"1".to_vec()));
+        let done = for_me.replace(&file, Some(b"1"), Some(b"2"), false);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        assert_eq!(mode_of(&file), 0o640);
+        let stale = for_me.replace(&file, Some(b"1"), Some(b"3"), false);
+        assert_eq!(stale.unwrap(), Replaced::Changed);
+        let again = for_me.replace(&file, None, Some(b"4"), false);
+        assert_eq!(again.unwrap(), Replaced::Changed);
+        assert_eq!(for_me.list(&own).unwrap(), Some(vec!["a.toml".to_owned()]));
+        assert_eq!(for_me.list(&own.join("none")).unwrap(), None);
+        assert_eq!(for_me.read(&own.join("none").join("a")).unwrap(), None);
+        let deleted = for_me.replace(&file, Some(b"2"), None, false);
+        assert_eq!(deleted.unwrap(), Replaced::Done);
+        for_me.remove(&file).unwrap();
+        assert!(names(&own).is_empty());
+        assert_eq!(fs::read(&via).unwrap(), b"new");
     }
 
     /// The names the apps' own tests expect: `.<file>.<pid>-<n>.<app>-tmp`, next to the target.
