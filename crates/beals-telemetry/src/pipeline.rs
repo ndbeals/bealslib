@@ -293,7 +293,25 @@ fn resource(service: &'static str, version: &'static str, attributes: &[KeyValue
             KeyValue::new("build.profile", profile),
         ])
         .with_attributes(attributes.iter().cloned())
+        .with_attributes(os_build())
         .build()
+}
+
+/// The Windows build number as `os.build` (0 when unreadable). Other systems have none.
+#[cfg(windows)]
+fn os_build() -> Option<KeyValue> {
+    let build = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuildNumber"))
+        .ok()
+        .and_then(|build| build.parse::<i64>().ok())
+        .unwrap_or(0);
+    Some(KeyValue::new("os.build", build))
+}
+
+#[cfg(not(windows))]
+fn os_build() -> Option<KeyValue> {
+    None
 }
 
 /// Every span is kept, whatever `OTEL_TRACES_SAMPLER` or a caller's trace flags say.
@@ -497,6 +515,7 @@ mod tests {
             assert!(get(key).is_some(), "no {key}");
         }
         assert_eq!(get("host.name"), None);
+        assert_eq!(get("os.build").is_some(), cfg!(windows));
     }
 
     #[test]

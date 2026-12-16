@@ -33,5 +33,8 @@ opentelemetry_sdk = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+
 [lints]
 workspace = true
