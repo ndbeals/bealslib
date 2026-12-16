@@ -236,6 +236,10 @@ pub(crate) fn start_with(
                 .build(),
         );
     }
+    #[cfg(test)]
+    if slow::SLOW_METRICS.load(std::sync::atomic::Ordering::SeqCst) {
+        meters = meters.with_reader(PeriodicReader::builder(slow::Slow).build());
+    }
 
     let providers = PROVIDERS.get_or_init(|| Providers {
         tracer: tracer_builder(resource.clone())
@@ -334,6 +338,46 @@ fn buckets(instrument: &Instrument) -> Option<Stream> {
         record_min_max: true,
     };
     Stream::builder().with_aggregation(aggregation).build().ok()
+}
+
+/// A metric exporter that blocks, for testing `flush`'s deadline.
+#[cfg(test)]
+pub(crate) mod slow {
+    use std::sync::atomic::AtomicBool;
+
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::data::ResourceMetrics;
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+
+    use super::*;
+
+    /// Makes `start_with` add a reader whose exporter takes 10 s to export and to shut down.
+    pub(crate) static SLOW_METRICS: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) struct Slow;
+
+    impl PushMetricExporter for Slow {
+        fn export(
+            &self,
+            _: &ResourceMetrics,
+        ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+            std::thread::sleep(Duration::from_secs(10));
+            std::future::ready(Ok(()))
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+            std::thread::sleep(Duration::from_secs(10));
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]

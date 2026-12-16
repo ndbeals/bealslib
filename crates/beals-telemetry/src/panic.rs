@@ -1,0 +1,61 @@
+//! Sends panics to the log, then flushes.
+
+use std::panic::PanicHookInfo;
+use std::time::Duration;
+
+use crate::flush::flush;
+
+/// How much of a panic the log shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanicMessages {
+    /// The message and where it happened.
+    Full,
+    /// Where it happened only: a message can hold private data, such as config text.
+    LocationOnly,
+}
+
+/// Replaces the panic hook: each panic is logged at `error`, with its thread, then [`flush`]es
+/// within `flush_limit`, because a panic can end the process right after. Telemetry records
+/// nothing after the first panic, even one that is caught.
+pub fn install_panic_hook(messages: PanicMessages, flush_limit: Duration) {
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        tracing::error!(thread = ?thread.name(), "panic: {}", describe(info, messages));
+        flush(flush_limit);
+    }));
+}
+
+/// What a panic says: its message (unless withheld) and where it happened.
+fn describe(info: &PanicHookInfo<'_>, messages: PanicMessages) -> String {
+    let message = match messages {
+        PanicMessages::Full => info.payload_as_str().unwrap_or("no message"),
+        PanicMessages::LocationOnly => "message withheld",
+    };
+    match info.location() {
+        Some(at) => format!("{message} at {}:{}:{}", at.file(), at.line(), at.column()),
+        None => message.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // The panic hook and the global subscriber are process-wide, so each test relies on nextest
+    // running it in a process of its own.
+    use super::*;
+    use crate::{Readable, Telemetry, init_logging};
+
+    #[test]
+    fn location_only_panic_hides_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::off(dir.path().to_owned(), "app", vec![]);
+        init_logging(&telemetry, Readable::new("app.log")).unwrap();
+        install_panic_hook(PanicMessages::LocationOnly, Duration::from_secs(1));
+        let line = line!() + 1;
+        let _ = std::panic::catch_unwind(|| panic!("secret-123"));
+        let _ = std::panic::take_hook();
+        let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(text.contains(&format!("panic.rs:{line}:")), "{text}");
+        assert!(!text.contains("secret-123"), "{text}");
+    }
+}
