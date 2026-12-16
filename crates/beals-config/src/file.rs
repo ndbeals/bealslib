@@ -2,15 +2,156 @@
 
 use crate::patch::patch;
 use crate::{
-    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKind, Presence, ReadCx, Seg,
-    Severity, Shape, TableShape, Value, normalize,
+    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence,
+    ReadCx, Seg, Severity, Shape, TableShape, Value, normalize,
 };
 
-/// A file's value, and the warnings it gave.
+/// A file's value, and the problems it had, which are all warnings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parsed<T> {
     pub value: T,
-    pub warnings: Vec<Diagnostic>,
+    pub problems: Vec<Diagnostic>,
+}
+
+/// How [`ConfigFile::read_with`] treats a problem.
+#[derive(Clone, Copy, Default)]
+pub enum Mode<'a> {
+    /// Any error fails the read.
+    #[default]
+    Strict,
+    /// Reads what it can. A bad field with a default takes its default, a bad item of a `Vec` is
+    /// dropped and a bad [`Entry`] is kept as [`Entry::Raw`]. Their errors become warnings. Text
+    /// that isn't TOML, a bad `version`, and an error with nothing to fall back on (such as a
+    /// missing required or optional key's bad value) still fail the read, or the table holding it.
+    ///
+    /// `on_problem` sees each warning, after [`ConfigFile::clean_diagnostics`], and can make it
+    /// an error again, which fails the read. Its message stays as it is.
+    Lenient {
+        on_problem: Option<&'a dyn Fn(&Diagnostic) -> OnProblem>,
+    },
+}
+
+/// What a lenient read does with a problem.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OnProblem {
+    /// Keep the warning, and the default the value fell back to.
+    UseDefault,
+    /// Make it an error, so the read fails.
+    Fail,
+}
+
+/// A list item that's kept even when it can't be read: in lenient mode, as [`Raw`], so an app can
+/// show it and pass it back unchanged. In strict mode, an item that can't be read is an error.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry<T> {
+    Read(T),
+    Raw(Raw),
+}
+
+/// A list item that couldn't be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raw {
+    /// What the file has, which is what [`FileType::to_value`] gives, so a patch leaves it alone.
+    /// A date or time in it is an empty string.
+    pub value: Value,
+    /// The item's exact text, with LF line endings: an inline item's own text, or a `[[table]]`
+    /// from its header to the end of the line of its last value.
+    pub text: String,
+}
+
+impl<T: FileType> FileType for Entry<T> {
+    const ID_KEY: Option<&'static str> = T::ID_KEY;
+    const KIND_KEY: Option<&'static str> = T::KIND_KEY;
+
+    fn shape() -> Shape {
+        T::shape()
+    }
+
+    fn to_value(&self) -> Value {
+        match self {
+            Entry::Read(value) => value.to_value(),
+            Entry::Raw(raw) => raw.value.clone(),
+        }
+    }
+
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        if !cx.is_lenient() {
+            return T::from_node(node, cx).map(Entry::Read);
+        }
+        let value = cx.leniently(|cx| T::from_node(node, cx));
+        Some(value.map_or_else(
+            || {
+                Entry::Raw(Raw {
+                    value: value_of(node),
+                    text: raw_text(cx.text(), node),
+                })
+            },
+            Entry::Read,
+        ))
+    }
+}
+
+#[cfg(feature = "json-schema")]
+impl<T: schemars::JsonSchema> schemars::JsonSchema for Entry<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        T::schema_name()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        T::schema_id()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        T::json_schema(generator)
+    }
+}
+
+/// What `node` holds, without positions.
+fn value_of(node: &Node) -> Value {
+    match &node.kind {
+        NodeKind::Bool(value) => Value::Bool(*value),
+        NodeKind::Int(value) => Value::Int(*value),
+        NodeKind::Float(value) => Value::Float(*value),
+        NodeKind::Str(text) => Value::Str(text.clone()),
+        // shortcut: `Value` has no date or time, so it's an empty string; give `Value` one if
+        // a raw item's value is ever written or shown.
+        NodeKind::Datetime => Value::Str(String::new()),
+        NodeKind::List(items) => Value::List(items.iter().map(value_of).collect()),
+        NodeKind::Table(entries) => {
+            let entry = |(key, value): &(NodeKey, Node)| (key.name.clone(), value_of(value));
+            Value::Table(entries.iter().map(entry).collect())
+        }
+    }
+}
+
+/// The text of an item, as [`Raw::text`] says, in `text`, the normalised text it was read from.
+fn raw_text(text: &str, node: &Node) -> String {
+    let mut end = last_end(node);
+    // A `[[table]]`'s own span is only its header.
+    let has_header = text
+        .get(node.span.clone())
+        .is_some_and(|t| t.starts_with('['));
+    if has_header && matches!(node.kind, NodeKind::Table(_)) {
+        end = text
+            .get(end..)
+            .and_then(|rest| rest.find('\n'))
+            .map_or(text.len(), |i| end + i);
+    }
+    let text = text.get(node.span.start..end);
+    text.unwrap_or_default().to_owned()
+}
+
+/// Where the last key or value in `node` ends.
+fn last_end(node: &Node) -> usize {
+    let inner = match &node.kind {
+        NodeKind::List(items) => items.iter().map(last_end).max(),
+        NodeKind::Table(entries) => entries
+            .iter()
+            .map(|(key, value)| key.span.end.max(last_end(value)))
+            .max(),
+        _ => None,
+    };
+    inner.unwrap_or(0).max(node.span.end)
 }
 
 /// Why a file couldn't be patched. `Debug` never includes any of the file's text.
@@ -39,19 +180,39 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     /// Reads `text` (normalised first). `Err` has every diagnostic, errors and warnings, if
     /// there's any error.
     fn read(text: &str) -> Result<Parsed<Self>, Vec<Diagnostic>> {
+        Self::read_with(text, &Mode::Strict)
+    }
+
+    /// Like [`ConfigFile::read`], in either [`Mode`].
+    fn read_with(text: &str, mode: &Mode) -> Result<Parsed<Self>, Vec<Diagnostic>> {
         let text = normalize(text);
         let node = match Node::parse(&text) {
             Ok(node) => node,
             Err(diagnostics) => return Err(Self::clean_diagnostics(diagnostics, true)),
         };
-        let mut cx = ReadCx::new();
+        let mut cx = match mode {
+            Mode::Strict => ReadCx::new(),
+            Mode::Lenient { .. } => ReadCx::lenient(&text),
+        };
         let value = read_file::<Self>(&node, &mut cx);
         let mut diagnostics = Self::clean_diagnostics(cx.into_diagnostics(&text), false);
+        if let Mode::Lenient {
+            on_problem: Some(on_problem),
+        } = mode
+        {
+            for diagnostic in &mut diagnostics {
+                if diagnostic.severity == Severity::Warning
+                    && on_problem(diagnostic) == OnProblem::Fail
+                {
+                    diagnostic.severity = Severity::Error;
+                }
+            }
+        }
         let has_error = diagnostics.iter().any(|d| d.severity == Severity::Error);
         match value {
             Some(value) if !has_error => Ok(Parsed {
                 value,
-                warnings: diagnostics,
+                problems: diagnostics,
             }),
             _ => {
                 if !has_error {

@@ -9,9 +9,10 @@
 use std::ops::{Range, RangeInclusive};
 
 use crate::diagnostic::line_and_column;
+use crate::patch::layout::one_line_text;
 use crate::{
     Diagnostic, Field, ID_RULE, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence, Seg,
-    Severity, Shape, StrCheck, StrRule, Value, closest_name, is_valid_id, normalize,
+    Severity, Shape, StrCheck, StrRule, Unknown, Value, closest_name, is_valid_id, normalize,
 };
 
 /// The problems found so far while reading a file.
@@ -19,6 +20,9 @@ use crate::{
 pub struct ReadCx {
     path: KeyPath,
     findings: Vec<Finding>,
+    lenient: bool,
+    /// The normalised text being read, in lenient mode, for [`Raw::text`](crate::Raw::text).
+    text: String,
 }
 
 struct Finding {
@@ -31,6 +35,25 @@ struct Finding {
 impl ReadCx {
     pub fn new() -> ReadCx {
         ReadCx::default()
+    }
+
+    /// For [`Mode::Lenient`](crate::Mode::Lenient). `text` is the normalised text being read.
+    pub(crate) fn lenient(text: &str) -> ReadCx {
+        ReadCx {
+            lenient: true,
+            text: text.to_owned(),
+            ..ReadCx::default()
+        }
+    }
+
+    /// Whether a bad value falls back to its default, as in [`Mode::Lenient`](crate::Mode::Lenient).
+    pub fn is_lenient(&self) -> bool {
+        self.lenient
+    }
+
+    /// The text being read, in lenient mode. Empty otherwise.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
     }
 
     /// Where in the file the value being read is.
@@ -63,6 +86,34 @@ impl ReadCx {
             }
         }
         value.filter(|_| !failed)
+    }
+
+    /// In lenient mode, if `read` reports an error, its errors become warnings ending in the text
+    /// `fallback` gives, and the value is the one it gives. In strict mode, this is just `read`.
+    pub(crate) fn falling_back<T>(
+        &mut self,
+        read: impl FnOnce(&mut ReadCx) -> Option<T>,
+        fallback: impl FnOnce() -> (T, String),
+    ) -> Option<T> {
+        if !self.lenient {
+            return read(self);
+        }
+        let start = self.findings.len();
+        let value = read(self);
+        let is_error = |finding: &&mut Finding| finding.severity == Severity::Error;
+        let mut errors = self.findings[start..]
+            .iter_mut()
+            .filter(is_error)
+            .peekable();
+        if errors.peek().is_none() {
+            return value;
+        }
+        let (fallback, suffix) = fallback();
+        for finding in errors {
+            finding.severity = Severity::Warning;
+            finding.message.push_str(&suffix);
+        }
+        Some(fallback)
     }
 
     /// Reports that `node` isn't what was expected ("a string").
@@ -149,7 +200,9 @@ pub trait FileFields: Sized {
 /// `default` gives the values of missing fields. It must have every field, but required fields
 /// ignore their value there. `id_key` is optional: it's [`FileType::ID_KEY`]. `ignored` is
 /// optional too: keys that aren't settings (not in the shape, and not unknown ones) and get a
-/// warning with that message, such as `ignored = ["start_with_windows" => "…"],`.
+/// warning with that message, such as `ignored = ["start_with_windows" => "…"],`. `unknown` is
+/// optional as well: `unknown = error,` makes a key that isn't a field an error instead of a
+/// warning (see [`Unknown`](crate::Unknown)).
 ///
 /// Each field is `name => "file_key": kind in values`, where only the name is needed:
 ///
@@ -195,6 +248,9 @@ macro_rules! file_struct {
     (@kind [optional] [$values:expr]) => { $crate::Optional($values) };
     (@kind [sized] [$values:expr]) => { $crate::EmptyDefault($values) };
 
+    (@unknown warn) => { $crate::Unknown::Warn };
+    (@unknown error) => { $crate::Unknown::Error };
+
     // The labels of a field or table: `title` is text, the others are `&'static str`.
     (@label title $value:literal) => { Some($value.to_owned()) };
     (@label $label:ident $value:literal) => { Some($value) };
@@ -211,6 +267,7 @@ macro_rules! file_struct {
 
     ($ty:ident, default = $default:expr, $(id_key = $id_key:literal,)?
         $(ignored = [$($ignored:literal => $why:literal),+ $(,)?],)?
+        $(unknown = $unknown:ident,)?
         $(labels = { $($table_label:ident : $table_value:literal),* $(,)? },)? {
         $($field:ident $(=> $key:literal)? $(: $kind:ident)?
             $(labels = { $($label:ident : $value:literal),* $(,)? })?
@@ -278,6 +335,7 @@ macro_rules! file_struct {
                     $crate::Shape::Table($crate::TableShape {
                         fields,
                         $(labels: $crate::file_struct!(@labels $($table_label: $table_value),*),)?
+                        $(unknown: $crate::file_struct!(@unknown $unknown),)?
                         ..$crate::TableShape::default()
                     })
                 })
@@ -290,7 +348,10 @@ macro_rules! file_struct {
             }
 
             fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
-                $crate::read_table(node, cx, <Self as $crate::FileFields>::read_fields)
+                $crate::read_table(node, cx, |table, cx| {
+                    $(table.set_unknown($crate::file_struct!(@unknown $unknown));)?
+                    <Self as $crate::FileFields>::read_fields(table, cx)
+                })
             }
         }
     };
@@ -435,7 +496,13 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
         table: &mut TableReader<'_>,
         cx: &mut ReadCx,
     ) -> Option<T> {
-        let value = table.optional(key, cx, |node, cx| self.0.read(node, cx))?;
+        let value = cx.falling_back(
+            |cx| table.optional(key, cx, |node, cx| self.0.read(node, cx)),
+            || {
+                let text = one_line_text(&default.to_value(), &self.0.shape());
+                (None, format!(", so using {text}"))
+            },
+        )?;
         Some(value.unwrap_or(default))
     }
 }
@@ -551,17 +618,18 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
     fn read(
         &self,
         key: &'static str,
-        _default: T,
+        default: T,
         table: &mut TableReader<'_>,
         cx: &mut ReadCx,
     ) -> Option<T> {
-        match table.get(key) {
+        let read = |cx: &mut ReadCx| match table.get(key) {
             Some(node) => cx.within(Seg::Key(key.to_owned()), |cx| self.0.read(node, cx)),
             None => {
                 let kind = NodeKind::Table(Vec::new());
                 self.0.read(&Node { span: 0..0, kind }, cx)
             }
-        }
+        };
+        cx.falling_back(read, || (default, ", so using {}".to_owned()))
     }
 }
 
@@ -573,10 +641,12 @@ pub struct TableReader<'a> {
     entries: &'a [(NodeKey, Node)],
     known: Vec<&'static str>,
     warn_unknown: bool,
+    unknown: Unknown,
 }
 
-/// Reads a table with `read`, then warns about each key that `read` didn't ask for. So ask for
-/// every key before using `?` on any of the results.
+/// Reads a table with `read`, then warns about each key that `read` didn't ask for (or reports an
+/// error, after [`TableReader::set_unknown`], and gives `None`). So ask for every key before using
+/// `?` on any of the results.
 pub fn read_table<'a, T>(
     node: &'a Node,
     cx: &mut ReadCx,
@@ -591,10 +661,11 @@ pub fn read_table<'a, T>(
         entries,
         known: Vec::new(),
         warn_unknown: true,
+        unknown: Unknown::Warn,
     };
     let result = read(&mut table, cx);
-    if table.warn_unknown {
-        table.report_unknown(cx);
+    if table.warn_unknown && table.report_unknown(cx) {
+        return None;
     }
     result
 }
@@ -694,13 +765,24 @@ impl<'a> TableReader<'a> {
         self.warn_unknown = false;
     }
 
+    /// What a key that wasn't asked for gives: a warning (the default) or an error.
+    pub fn set_unknown(&mut self, unknown: Unknown) {
+        self.unknown = unknown;
+    }
+
     /// Reports an error about a missing key, at the start of the table. This is for when
     /// [`TableReader::required`] needs a better message.
     pub fn missing(&self, key: &str, cx: &mut ReadCx, message: impl Into<String>) {
         cx.within(Seg::Key(key.to_owned()), |cx| cx.error(&self.span, message));
     }
 
-    fn report_unknown(&self, cx: &mut ReadCx) {
+    /// Gives whether it reported an error.
+    fn report_unknown(&self, cx: &mut ReadCx) -> bool {
+        let severity = match self.unknown {
+            Unknown::Warn => Severity::Warning,
+            Unknown::Error => Severity::Error,
+        };
+        let mut any = false;
         let is_used = |known: &str| self.entries.iter().any(|(key, _)| key.name == known);
         let mut unused = self.known.clone();
         unused.retain(|known| !is_used(known));
@@ -713,9 +795,11 @@ impl<'a> TableReader<'a> {
                 None => "unknown setting".to_owned(),
             };
             cx.within(Seg::Key(key.name.clone()), |cx| {
-                cx.warning(&key.span, message);
+                cx.report(severity, &key.span, message);
             });
+            any = true;
         }
+        any && severity == Severity::Error
     }
 }
 
@@ -882,8 +966,14 @@ impl<T: FileType> FileType for Vec<T> {
         Value::List(self.iter().map(T::to_value).collect())
     }
 
+    /// In lenient mode, an item that can't be read is left out.
     fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
-        read_list(node, cx, T::from_node)
+        if !cx.is_lenient() {
+            return read_list(node, cx, T::from_node);
+        }
+        let item = |item, cx: &mut ReadCx| Some(cx.leniently(|cx| T::from_node(item, cx)));
+        let items = read_list(node, cx, item)?;
+        Some(items.into_iter().flatten().collect())
     }
 }
 

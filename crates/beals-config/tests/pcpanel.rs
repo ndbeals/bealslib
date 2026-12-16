@@ -29,7 +29,7 @@ fn read_ok<T: ConfigFile>(text: &str) -> Parsed<T> {
 fn read_err<T: ConfigFile + std::fmt::Debug>(text: &str) -> Vec<Diagnostic> {
     match T::read(text) {
         Err(diagnostics) => diagnostics,
-        Ok(parsed) => panic!("read fine, with warnings {:?}", parsed.warnings),
+        Ok(parsed) => panic!("read fine, with warnings {:?}", parsed.problems),
     }
 }
 

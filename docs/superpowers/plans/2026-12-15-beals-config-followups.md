@@ -37,3 +37,10 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Task 4: a pattern that isn't valid panics on first use; the derive (Task 8) checks it at expansion.
 - Task 4: an invalid hand-written `Pattern` panics on first use (the derive checks patterns at expansion, hand-written types are not checked).
 - Ruling (Task 4 -> 6): CRLF must stay CRLF through `ConfigFile::patch` too. Task 6 changes it and edits only the CRLF cases of Task 1's `everything_else_in_the_file_stays` (it expected the L/ behaviour, LF out).
+- Task 5: a lenient read whose top-level table can't be read (say a required key is missing) is still `Err`: `ConfigFile` has no default to fall back on. A struct falls back to its default only where it's a field with a default.
+- Task 5: in lenient mode, `Required`, `Optional`, `Flatten` and `Secret` fields and map entries don't fall back: their error fails the table that holds them, which is then dropped, kept raw, or falls back where it's a defaulted field. `sized` falls back to `{}`.
+- Task 5: inside a `Vec` item or `Entry`, a bad defaulted field falls back like anywhere else, so the item is kept; only an item that still can't be read is dropped or raw.
+- Task 5: `Raw.value` has a date or time as an empty string (`Value` has none). `Raw.text` has LF line endings.
+- Task 5: `ConfigFile::check` (strict) fails on a value with an `Entry::Raw` item; `patch` still reads strictly. Both are Task 6's.
+- Task 5: the lenient hook sees every warning (unknown keys too), after `clean_diagnostics`; one it fails keeps its ", so using …" text.
+- Task 5: a version that's missing, bad or too new still fails a lenient read.

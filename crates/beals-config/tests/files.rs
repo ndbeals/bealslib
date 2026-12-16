@@ -36,7 +36,7 @@ fn path(segs: &[&str]) -> KeyPath {
 fn read_err<T: ConfigFile>(text: &str) -> Vec<Diagnostic> {
     match T::read(text) {
         Err(diagnostics) => diagnostics,
-        Ok(parsed) => panic!("read fine, with warnings {:?}", parsed.warnings),
+        Ok(parsed) => panic!("read fine, with warnings {:?}", parsed.problems),
     }
 }
 

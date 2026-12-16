@@ -197,6 +197,11 @@ pub(super) fn value_text(value: &Value, shape: &Shape, spot: &Spot) -> String {
     Tree::new(value, shape).render(spot)
 }
 
+/// A value's text on one line, as a new value would be written, for messages.
+pub(crate) fn one_line_text(value: &Value, shape: &Shape) -> String {
+    Tree::new(value, shape).one_line()
+}
+
 /// A new value whose scalars are already text.
 enum Tree {
     Scalar(String),
