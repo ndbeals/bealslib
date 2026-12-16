@@ -5,7 +5,9 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 ## What this is
 
-(Fill in: one line on what this project does and who it is for.)
+bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share: the `beals`
+CLI that applies and updates project templates, and the libraries `beals-files` (safe config files),
+`beals-instance` and `beals-daemon`. A personal dev tool, used by those apps through git tags.
 
 ## Toolchain
 
