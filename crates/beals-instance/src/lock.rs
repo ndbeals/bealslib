@@ -4,7 +4,7 @@
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::Paths;
@@ -13,12 +13,101 @@ use crate::Paths;
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: File,
-    pid_file: PathBuf,
+    folder: Folder,
+    pid_name: String,
 }
 
 impl Drop for InstanceLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.pid_file);
+        let _ = self.folder.remove(&self.pid_name);
+    }
+}
+
+/// How [`Folder::open`] opens a file.
+#[derive(Debug, Clone, Copy)]
+enum Access {
+    Read,
+    /// Read and write, created if missing.
+    Lock,
+    /// Write, created if missing, emptied.
+    Pid,
+}
+
+/// The instance folder: by path, or held open when acting for another user (Unix, see
+/// [`Paths::open_dir`]), so every file is opened in the folder that was checked.
+#[derive(Debug)]
+struct Folder {
+    paths: Paths,
+    #[cfg(unix)]
+    fd: Option<rustix::fd::OwnedFd>,
+}
+
+impl Folder {
+    fn new(paths: &Paths) -> io::Result<Folder> {
+        Ok(Folder {
+            paths: paths.clone(),
+            #[cfg(unix)]
+            fd: paths.open_dir(false)?,
+        })
+    }
+
+    /// Opens `name`, never through a symlink. Acting for another user, a lock or PID file must
+    /// also be a plain file with one name (see `platform::unix::plain`), as root hands it over.
+    fn open(&self, name: &str, access: Access) -> io::Result<File> {
+        let path = self.paths.instance_dir.join(name);
+        #[cfg(unix)]
+        if let Some(dir) = &self.fd {
+            use rustix::fs::{Mode, OFlags};
+            let flags = match access {
+                Access::Read => OFlags::RDONLY,
+                Access::Lock => OFlags::RDWR | OFlags::CREATE,
+                Access::Pid => OFlags::WRONLY | OFlags::CREATE, // emptied once checked
+            };
+            let mode = Mode::from_raw_mode(0o666);
+            let file = crate::platform::nofollow::open_in(dir, name.as_ref(), flags, mode, &path)?;
+            if !matches!(access, Access::Read) {
+                crate::platform::unix::plain(&file, &path)?;
+            }
+            if matches!(access, Access::Pid) {
+                file.set_len(0)?;
+            }
+            return Ok(file);
+        }
+        let mut opts = OpenOptions::new();
+        match access {
+            Access::Read => opts.read(true),
+            Access::Lock => opts.read(true).write(true).create(true).truncate(false),
+            Access::Pid => opts.write(true).create(true).truncate(true),
+        };
+        no_follow(&mut opts).open(path)
+    }
+
+    /// Gives the open `file` to the owner when acting for another user.
+    fn hand_over(&self, file: &File) -> io::Result<()> {
+        match self.paths.owner {
+            #[cfg(unix)]
+            Some(owner) => crate::platform::unix::give(file, owner),
+            _ => {
+                let _ = file;
+                Ok(())
+            }
+        }
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(dir) = &self.fd {
+            return rustix::fs::unlinkat(dir, name, rustix::fs::AtFlags::empty())
+                .map_err(io::Error::from);
+        }
+        std::fs::remove_file(self.paths.instance_dir.join(name))
+    }
+
+    /// The PID in `name`, if it exists and parses.
+    fn read_pid(&self, name: &str) -> Option<u32> {
+        let mut text = String::new();
+        io::Read::read_to_string(&mut self.open(name, Access::Read).ok()?, &mut text).ok()?;
+        text.trim().parse().ok()
     }
 }
 
@@ -64,22 +153,30 @@ pub enum LockState {
 
 /// `<instance_dir>/<stem>.lock`.
 pub fn lock_file(paths: &Paths, stem: &str) -> PathBuf {
-    paths.instance_dir.join(format!("{stem}.lock"))
+    paths.instance_dir.join(lock_name(stem))
 }
 
 /// `<instance_dir>/<stem>.pid`.
 pub fn pid_file(paths: &Paths, stem: &str) -> PathBuf {
-    paths.instance_dir.join(format!("{stem}.pid"))
+    paths.instance_dir.join(pid_name(stem))
+}
+
+fn lock_name(stem: &str) -> String {
+    format!("{stem}.lock")
+}
+
+fn pid_name(stem: &str) -> String {
+    format!("{stem}.pid")
 }
 
 /// The PID the lock's holder recorded, if the file exists and parses.
 pub fn read_pid(paths: &Paths, stem: &str) -> Option<u32> {
-    read_pid_at(&pid_file(paths, stem))
+    Folder::new(paths).ok()?.read_pid(&pid_name(stem))
 }
 
 /// Opens without following a symlink on Unix: root acting for a user must not be led to another
-/// file by a link the user planted in the instance folder. (Windows: not needed, creating a
-/// link there takes a privilege.)
+/// file by a link the user planted in the instance folder (and see [`Folder`] for the folders on
+/// the way). (Windows: not needed, creating a link there takes a privilege.)
 fn no_follow(opts: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     {
@@ -87,18 +184,6 @@ fn no_follow(opts: &mut OpenOptions) -> &mut OpenOptions {
         opts.custom_flags(libc::O_NOFOLLOW);
     }
     opts
-}
-
-fn read_pid_at(pid_file: &Path) -> Option<u32> {
-    let mut text = String::new();
-    io::Read::read_to_string(
-        &mut no_follow(OpenOptions::new().read(true))
-            .open(pid_file)
-            .ok()?,
-        &mut text,
-    )
-    .ok()?;
-    text.trim().parse().ok()
 }
 
 /// How long [`acquire`] keeps retrying a lock that only [`probe`]s hold.
@@ -120,9 +205,9 @@ fn acquire_with_retry(paths: &Paths, stem: &str) -> Result<InstanceLock, LockErr
 }
 
 fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<InstanceLock, LockError> {
-    let lock_path = lock_file(paths, stem);
-    let pid_path = pid_file(paths, stem);
-    let file = open_lock(&lock_path)?;
+    let folder = Folder::new(paths)?;
+    let pid_name = pid_name(stem);
+    let file = folder.open(&lock_name(stem), Access::Lock)?;
     let deadline = Instant::now() + retry;
     loop {
         match file.try_lock() {
@@ -141,38 +226,27 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
         };
         if !only_probes || Instant::now() >= deadline {
             return Err(LockError::AlreadyRunning {
-                pid: read_pid_at(&pid_path),
+                pid: folder.read_pid(&pid_name),
             });
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Through the handle, never by path again: a symlink here is refused, not followed.
-    no_follow(OpenOptions::new().write(true).create(true).truncate(true))
-        .open(&pid_path)?
-        .write_all(std::process::id().to_string().as_bytes())?;
-    if let Err(e) = paths
-        .hand_over(&lock_path)
-        .and_then(|()| paths.hand_over(&pid_path))
+    // Handed over through the handles, never by path again.
+    let mut pid = folder.open(&pid_name, Access::Pid)?;
+    pid.write_all(std::process::id().to_string().as_bytes())?;
+    if let Err(e) = folder
+        .hand_over(&file)
+        .and_then(|()| folder.hand_over(&pid))
     {
         // No stale PID for a lock nobody holds.
-        let _ = std::fs::remove_file(&pid_path);
+        let _ = folder.remove(&pid_name);
         return Err(e.into());
     }
     Ok(InstanceLock {
         _file: file,
-        pid_file: pid_path,
+        folder,
+        pid_name,
     })
-}
-
-fn open_lock(lock_file: &Path) -> io::Result<File> {
-    no_follow(
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false),
-    )
-    .open(lock_file)
 }
 
 /// Checks whether the lock is held without keeping it.
@@ -182,7 +256,8 @@ fn open_lock(lock_file: &Path) -> io::Result<File> {
 /// for a user who cannot write the lock file (a missing file is free). A symlinked lock file is
 /// an error on Unix.
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
-    let file = match no_follow(OpenOptions::new().read(true)).open(lock_file(paths, stem)) {
+    let folder = Folder::new(paths);
+    let file = match folder.and_then(|f| f.open(&lock_name(stem), Access::Read)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockState::Free),
         Err(e) => return Err(e),
@@ -202,6 +277,20 @@ pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::path::Path;
+
+    /// Opens the lock file by path, as [`acquire`] does when not acting for another user.
+    fn open_lock(lock_file: &Path) -> io::Result<File> {
+        no_follow(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )
+        .open(lock_file)
+    }
 
     fn temp_dir() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().unwrap();
@@ -263,6 +352,106 @@ mod tests {
         assert!(probe(&paths, "appd").is_err());
         assert!(!pid_file(&paths, "appd").exists());
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    /// Acting for a user (really us, so no root is needed): no symlink of theirs is followed, on
+    /// the way to the instance folder, as the folder or as the lock or PID file, and a lock file
+    /// with a second name (a hard link) is refused. Nothing behind them changes.
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_refuses_their_symlinks_and_hard_links() {
+        use std::os::unix::fs::symlink;
+
+        if crate::is_elevated() {
+            return; // root's own symlinks are always followed
+        }
+        let t = tempfile::tempdir().unwrap();
+        let me = crate::Owner {
+            uid: rustix::process::geteuid().as_raw(),
+            gid: rustix::process::getegid().as_raw(),
+        };
+        let for_me = |dir: PathBuf| {
+            let mut paths = Paths::for_dir(dir);
+            paths.owner = Some(me);
+            paths
+        };
+        let real = t.path().join("real");
+        std::fs::create_dir_all(real.join("inst")).unwrap();
+        let victim = t.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let link = t.path().join("link");
+        symlink(&real, &link).unwrap();
+        let refused = |paths: &Paths| {
+            match acquire(paths, "appd") {
+                Err(LockError::Io(e)) => {
+                    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+                }
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            assert!(probe(paths, "appd").is_err());
+        };
+        let untouched = || {
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+            let made: Vec<_> = std::fs::read_dir(real.join("inst")).unwrap().collect();
+            assert!(made.is_empty(), "{made:?}");
+        };
+
+        // A folder on the way, and the instance folder itself.
+        refused(&for_me(link.join("inst")));
+        let inst_link = t.path().join("inst-link");
+        symlink(real.join("inst"), &inst_link).unwrap();
+        refused(&for_me(inst_link.clone()));
+        assert_eq!(read_pid(&for_me(inst_link), "appd"), None);
+        untouched();
+
+        // The PID file, then the lock file, as a symlink; then the lock file as a hard link.
+        let paths = for_me(t.path().join("own"));
+        std::fs::create_dir(&paths.instance_dir).unwrap();
+        symlink(&victim, pid_file(&paths, "appd")).unwrap();
+        refused_acquire(&paths);
+        std::fs::remove_file(pid_file(&paths, "appd")).unwrap();
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
+        symlink(&victim, lock_file(&paths, "appd")).unwrap();
+        refused(&paths);
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
+        std::fs::hard_link(&victim, lock_file(&paths, "appd")).unwrap();
+        refused_acquire(&paths);
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
+        assert!(!pid_file(&paths, "appd").exists());
+        untouched();
+
+        // Without them it works; a symlink the trusted uid owns is followed.
+        let held = acquire(&paths, "appd").unwrap();
+        assert_eq!(read_pid(&paths, "appd"), Some(std::process::id()));
+        drop(held);
+        assert!(!pid_file(&paths, "appd").exists());
+        let mut trusted = for_me(link.join("inst"));
+        trusted.trust = me.uid;
+        let held = acquire(&trusted, "appd").unwrap();
+        assert!(real.join("inst").join("appd.pid").exists());
+        assert!(matches!(
+            probe(&trusted, "appd").unwrap(),
+            LockState::Held { .. }
+        ));
+        drop(held);
+        assert!(!real.join("inst").join("appd.pid").exists());
+        assert!(
+            trusted
+                .hand_over(&real.join("inst").join("appd.lock"))
+                .is_ok()
+        );
+        let e = for_me(link.join("inst"))
+            .hand_over(&link.join("inst").join("appd.lock"))
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+    }
+
+    #[cfg(unix)]
+    fn refused_acquire(paths: &Paths) {
+        match acquire(paths, "appd") {
+            Err(LockError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     /// The names other programs look for, spelt out.

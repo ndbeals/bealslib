@@ -183,6 +183,11 @@ impl Home {
         };
         let mut paths = Paths::for_dir(dir);
         paths.owner = self.owner;
+        #[cfg(unix)]
+        if paths.owner.is_some() {
+            paths.open_dir(true)?;
+            return Ok(paths);
+        }
         let missing: Vec<PathBuf> = paths
             .instance_dir
             .ancestors()
@@ -204,6 +209,10 @@ pub struct Paths {
     pub instance_dir: PathBuf,
     pub log_dir: PathBuf,
     pub(crate) owner: Option<Owner>,
+    /// Besides root, the uid whose symlinks are followed when acting for another user (tests set
+    /// their own; see `platform::nofollow`).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(crate) trust: u32,
 }
 
 impl Paths {
@@ -213,19 +222,40 @@ impl Paths {
             log_dir: instance_dir.join("logs"),
             instance_dir,
             owner: None,
+            trust: 0,
         }
     }
 
-    /// Gives `path` to the owner when acting for another user; otherwise does nothing.
+    /// Gives `path` to the owner when acting for another user; otherwise does nothing. It is
+    /// reached without following a symlink the user could have planted, and must be a folder or a
+    /// plain file with one name (Unix; see `platform::nofollow`).
     pub fn hand_over(&self, path: &Path) -> io::Result<()> {
         match self.owner {
             #[cfg(unix)]
-            Some(owner) => crate::platform::unix::chown(path, owner),
+            Some(owner) => crate::platform::unix::hand_over(path, owner, self.trust),
             _ => {
                 let _ = path;
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(unix)]
+impl Paths {
+    /// The instance folder, held open, when acting for another user: reached without following a
+    /// symlink the user could have planted (see `platform::nofollow`). `create` makes the missing
+    /// folders and hands each over. `None` when not acting for another user.
+    pub(crate) fn open_dir(&self, create: bool) -> io::Result<Option<rustix::fd::OwnedFd>> {
+        use crate::platform::nofollow::{Create, open_dir};
+        let Some(owner) = self.owner else {
+            return Ok(None);
+        };
+        let create = create.then_some(Create {
+            owner: Some((owner.uid, owner.gid)),
+            last_mode: rustix::fs::Mode::from_raw_mode(0o777),
+        });
+        open_dir(&self.instance_dir, self.trust, create.as_ref()).map(Some)
     }
 }
 
@@ -391,6 +421,63 @@ mod tests {
         assert!(p.instance_dir.is_dir());
         let d = home.paths(&Instance::default_instance()).unwrap();
         assert_eq!(d.instance_dir, tmp.path().join("d"));
+    }
+
+    /// Acting for a user (who is really us, so no root is needed): none of their symlinks is
+    /// followed, not as a folder on the way and not as the instance folder, and nothing is made
+    /// behind one.
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_never_follows_their_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        if crate::is_elevated() {
+            return; // root's own symlinks are always followed
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let mut home = test_home(tmp.path());
+        home.owner = Some(Owner {
+            uid: rustix::process::geteuid().as_raw(),
+            gid: rustix::process::getegid().as_raw(),
+        });
+        let elsewhere = tmp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("canary"), "keep").unwrap();
+        let named = Instance::new("x").unwrap();
+        let refused = |home: &Home, instance: &Instance| {
+            let e = home.paths(instance).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+            assert!(e.to_string().contains("symlink"), "{e}");
+        };
+        let untouched = || {
+            let names: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().collect();
+            assert_eq!(names.len(), 1, "{names:?}");
+            assert_eq!(
+                std::fs::read_to_string(elsewhere.join("canary")).unwrap(),
+                "keep"
+            );
+        };
+
+        // The data folder, a folder on the way to a named instance.
+        let data = tmp.path().join("d");
+        symlink(&elsewhere, &data).unwrap();
+        refused(&home, &named);
+        refused(&home, &Instance::default_instance());
+        untouched();
+
+        // The instance folder itself.
+        std::fs::remove_file(&data).unwrap();
+        std::fs::create_dir_all(data.join("instances")).unwrap();
+        symlink(&elsewhere, data.join("instances").join("x")).unwrap();
+        refused(&home, &named);
+        untouched();
+
+        // Without the link, it works, and the folders are made.
+        std::fs::remove_file(data.join("instances").join("x")).unwrap();
+        let p = home.paths(&named).unwrap();
+        assert!(p.instance_dir.is_dir());
+        let deeper = home.paths(&Instance::new("y").unwrap()).unwrap();
+        assert!(deeper.instance_dir.is_dir());
     }
 
     #[cfg(windows)]
