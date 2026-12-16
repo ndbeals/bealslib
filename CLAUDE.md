@@ -5,10 +5,19 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 ## What this is
 
-bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share: the `beals`
-CLI that applies and updates project templates, and the libraries `beals-files` (safe config files),
-`beals-instance`, `beals-daemon` and `beals-telemetry` (traces, metrics and logs as OTLP files, with
-optional delivery to a collector). A personal dev tool, used by those apps through git tags.
+bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share. A personal dev
+tool, used by those apps through git tags. Crates (each `Cargo.toml` `description` says more; most
+have a README):
+
+- `beals`: CLI that applies and updates project templates (`templates/`)
+- `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
+- `beals-files`: safe config saves, watching, backups, undo history
+- `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
+- `beals-ipc`: local IPC endpoints and JSON-RPC over lines
+- `beals-platform`: focus, window lists, session events, processes (Windows only so far)
+- `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
+- `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
+- `beals-golden`: golden-file checks for tests
 
 ## Toolchain
 
@@ -38,7 +47,8 @@ optional delivery to a collector). A personal dev tool, used by those apps throu
 |---|---|
 | `build` / `check` | build / type-check the workspace |
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
-| `features` | each `beals-files` and `beals-config` feature builds alone; `beals-instance`, `beals-daemon`, `beals-otlp-file` and `beals-telemetry` build as libraries without dev-dependencies, and `beals-telemetry` with `delivery` and with `testing` alone |
+| `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc` and `beals-telemetry` builds alone; library crates build without dev-dependencies |
+| `install` | install the `beals` binary to cargo's bin dir |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
 | `hooks` | turn on the path-guard git hooks (once per clone) |
@@ -50,7 +60,10 @@ Machine-specific tweaks (linkers, env) go in uncommitted local config.
 
 ## Running it safely
 
-(Add what this project can do to the PC it runs on, and which commands agents may run.)
+What the code can do to the PC: take focus and hook window events (`beals-platform`), open named
+pipes and sockets (`beals-ipc`), spawn and force-stop processes (`beals-daemon`), and send
+telemetry over the network (`beals-telemetry` `delivery`). Normal tests stay inside temp folders
+and their own processes.
 
 - **Agents ask before running anything that acts on the user's real system:** input hooks or
   injected input, focus changes, hardware, the user's real config or data, or sending data over the
@@ -80,6 +93,12 @@ Tests that use the real desktop, devices or services are named `live_*` and mark
 
 - By default, they only read, or act on things the test created.
 - A test that changes anything else also needs an opt-in environment variable. Agents never set it.
+  Current ones: `BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`.
+
+Golden files and snapshots: rerun the failing test with its update variable set
+(`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for
+`beals-daemon`'s `plan_fail`), then review the diff. Compile-fail snapshots need the `rust-src`
+component.
 
 ## Docs and worktrees
 
