@@ -54,6 +54,11 @@ Machine-specific tweaks (linkers, env) go in uncommitted local config.
   steps in a script for the user to read and run.
 - **Keep secrets and personal details out of commits:** names, usernames, PC names, local user
   paths and tokens.
+- **Only relative paths in committed files** (docs, plans, comments, scripts, examples). Point at
+  another repo from this repo's root (`../other-repo/src/x.rs`), never with a drive letter or an
+  absolute path (`H:/…`, `C:\Users\…`, `/home/…`, `/mnt/…`). Before committing, check
+  `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` (a hit in a
+  Windows-path regex or an `https://` URL is fine).
 - Windows locks a running `.exe`, so stop the program before rebuilding it.
 
 ## Testing
