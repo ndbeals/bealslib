@@ -334,9 +334,9 @@ fn protocol_compatibility_follows_semver_with_0x_minors_breaking() {
 }
 
 /// Real root, real `sudo`: the daemon runs as root with `--act-for-invoker` and everything it
-/// makes still belongs to us. Skips itself unless `BEALS_SUDO_TESTS=1` and `sudo -n` works. Its
-/// config folder is the real one for the test app (`beals-test-daemon`), and it removes
-/// `saved.toml` again.
+/// makes still belongs to us. Skips itself unless `BEALS_SUDO_TESTS=1`; with it set, a missing
+/// `sudo -n` fails the test. Its config folder is the real one for the test app
+/// (`beals-test-daemon`), and it removes `saved.toml` again.
 #[cfg(unix)]
 #[tokio::test]
 #[ignore = "runs a daemon as root through sudo"]
@@ -353,10 +353,11 @@ async fn live_root_daemon_acts_for_the_user() {
         .args(["-n", "true"])
         .stderr(Stdio::null())
         .status();
-    if !sudo_ok.is_ok_and(|s| s.success()) {
-        eprintln!("skipped: passwordless sudo is not available");
-        return;
-    }
+    // Asked to run (CI sets the variable) but unable to: fail, so a green run proves it ran.
+    assert!(
+        sudo_ok.is_ok_and(|s| s.success()),
+        "BEALS_SUDO_TESTS=1 is set but passwordless sudo is not available"
+    );
     let t = TestInstance::new();
     let home = home();
     let mut child = Command::new("sudo")
