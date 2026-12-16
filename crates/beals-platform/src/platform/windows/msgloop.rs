@@ -14,7 +14,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Spawns thread `name`, runs `setup` on it and returns its error, or the thread's id and handle
 /// once it is ready; the thread then pumps messages until `quit`, and drops what `setup` returned
 /// (hooks, COM) only after that.
-#[allow(dead_code)] // built for each watch's feature, but a feature alone may not use it (`session`)
 pub(crate) fn spawn_loop<T>(
     name: &str,
     setup: impl FnOnce() -> io::Result<T> + Send + 'static,
@@ -53,7 +52,13 @@ pub(crate) fn spawn_loop<T>(
 }
 
 /// Asks the loop on thread `id` to end. Harmless if it already has.
-#[allow(dead_code)] // as `spawn_loop`
+#[cfg_attr(
+    not(any(test, feature = "windows-list")),
+    expect(
+        dead_code,
+        reason = "the session and flash watches post WM_CLOSE instead"
+    )
+)]
 pub(crate) fn quit(id: u32) {
     // SAFETY: plain call; posting to a thread that has ended just fails.
     let _ = unsafe { PostThreadMessageW(id, WM_QUIT, Default::default(), Default::default()) };

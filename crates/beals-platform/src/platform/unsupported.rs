@@ -4,12 +4,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[cfg(feature = "session")]
+use crate::SessionEvent;
+#[cfg(any(feature = "session", feature = "windows-list"))]
+use crate::Watch;
 #[cfg(feature = "focus")]
 use crate::{FocusFilter, Focused};
 #[cfg(feature = "processes")]
 use crate::{ProcessEntry, Unsupported};
 #[cfg(feature = "windows-list")]
-use crate::{Watch, Window, WindowEvent};
+use crate::{Window, WindowEvent};
 
 /// No process can be opened here, so there is no value to call the methods on.
 pub(crate) enum Process {}
@@ -34,6 +38,13 @@ impl Process {
 
 #[cfg(feature = "processes")]
 pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "session")]
+pub(crate) fn watch_session(
+    _on: impl FnMut(SessionEvent) + Send + 'static,
+) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 

@@ -23,8 +23,10 @@ pub struct Watch {
     thread: Option<JoinHandle<()>>,
 }
 
-// Only the feature-gated watches call these; with no feature on, only tests do.
-#[allow(dead_code)]
+#[cfg_attr(
+    not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
+    expect(dead_code, reason = "only the Windows watches make one")
+)]
 impl Watch {
     pub(crate) fn new(
         backend: &'static str,
@@ -76,10 +78,16 @@ type Released = Arc<(Mutex<bool>, Condvar)>;
 pub struct Hold(Released);
 
 /// The OS's side of a `Hold`: waits for it to be dropped.
-#[allow(dead_code)] // only the session watch (feature `session`) uses it; with no feature, only tests do
+#[cfg_attr(
+    not(any(test, all(windows, feature = "session"))),
+    expect(dead_code, reason = "only the session watch uses it")
+)]
 pub(crate) struct Release(Released);
 
-#[allow(dead_code)] // as `Release`
+#[cfg_attr(
+    not(any(test, all(windows, feature = "session"))),
+    expect(dead_code, reason = "only the session watch uses it")
+)]
 impl Hold {
     pub(crate) fn new() -> (Hold, Release) {
         let released = Arc::new((Mutex::new(false), Condvar::new()));
@@ -95,7 +103,10 @@ impl Drop for Hold {
     }
 }
 
-#[allow(dead_code)] // as `Release`
+#[cfg_attr(
+    not(any(test, all(windows, feature = "session"))),
+    expect(dead_code, reason = "only the session watch uses it")
+)]
 impl Release {
     /// Waits until the `Hold` is dropped (true) or `limit` has passed (false).
     pub(crate) fn wait(&self, limit: Duration) -> bool {
@@ -109,7 +120,10 @@ impl Release {
 }
 
 /// Runs app code, catching a panic: `None` means it panicked, and the watch's thread ends.
-#[allow(dead_code)] // only the feature-gated watches call it; with no feature on, only tests do
+#[cfg_attr(
+    not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
+    expect(dead_code, reason = "only the Windows watches call it")
+)]
 pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     catch_unwind(AssertUnwindSafe(f)).ok()
 }

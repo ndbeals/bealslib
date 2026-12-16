@@ -1,6 +1,8 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
 mod console;
+#[cfg(feature = "session")]
+mod flash;
 #[cfg(feature = "focus")]
 mod focus;
 #[cfg(feature = "windows-list")]
@@ -12,6 +14,8 @@ mod msgloop;
 #[cfg(feature = "priority")]
 pub(crate) mod priority;
 mod process;
+#[cfg(feature = "session")]
+mod session;
 mod user;
 
 use std::io;
@@ -19,6 +23,8 @@ use std::io;
 use crate::WindowId;
 
 pub use console::attach_parent_console;
+#[cfg(feature = "session")]
+pub use flash::watch_flash;
 #[cfg(feature = "focus")]
 pub(crate) use focus::{focused, watch_focus};
 #[cfg(feature = "windows-list")]
@@ -34,6 +40,8 @@ pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;
 #[cfg(feature = "processes")]
 pub(crate) use process::entries;
+#[cfg(feature = "session")]
+pub(crate) use session::watch_session;
 pub(crate) use user::{is_elevated, user_id};
 
 /// The raw window handle of `id`, for the app's own `windows` crate version's `HWND`.

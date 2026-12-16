@@ -10,6 +10,8 @@ mod platform;
 #[cfg(feature = "priority")]
 mod priority;
 mod process;
+#[cfg(feature = "session")]
+mod session;
 mod types;
 mod user;
 mod watch;
@@ -26,6 +28,8 @@ pub use priority::{make_thread_urgent, raise_process};
 #[cfg(feature = "processes")]
 pub use process::processes;
 pub use process::{Process, ProcessEntry};
+#[cfg(feature = "session")]
+pub use session::{SessionEvent, watch_session};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
 pub use user::{is_elevated, user_id};
 pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};

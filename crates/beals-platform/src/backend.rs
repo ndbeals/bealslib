@@ -23,7 +23,10 @@ impl<B: Copy> Choice<B> {
 
     /// The first call runs `probes` in order and keeps the first `Ok`, or `Unsupported` naming
     /// each probe and why it failed; later calls return that without probing.
-    #[allow(dead_code)] // only the feature-gated watches call it; with no feature on, only tests do
+    #[cfg_attr(
+        not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
+        expect(dead_code, reason = "only the Windows watches call it")
+    )]
     pub(crate) fn get_or_probe(&self, probes: &[Probe<'_, B>]) -> Result<B, Unsupported> {
         self.0
             .get_or_init(|| {
