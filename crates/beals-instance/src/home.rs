@@ -343,6 +343,22 @@ mod tests {
         assert_eq!(home.owner(), None);
     }
 
+    #[test]
+    fn endpoint_names_are_golden() {
+        for (prefix, literal) in [
+            ("lghub", "lghub-S-1-default"),
+            ("pcpanel", "pcpanel-S-1-default"),
+        ] {
+            let mut home = test_home(Path::new("x"));
+            home.app = App::new("t", prefix, "T");
+            assert_eq!(home.endpoint_name(&Instance::default_instance()), literal);
+        }
+        assert_eq!(
+            test_home(Path::new("x")).endpoint_name(&Instance::new("work").unwrap()),
+            "lghub-S-1-work"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn endpoint_matches_lghub() {

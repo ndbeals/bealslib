@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -77,8 +77,28 @@ pub fn read_pid(paths: &Paths, stem: &str) -> Option<u32> {
     read_pid_at(&pid_file(paths, stem))
 }
 
+/// Opens without following a symlink on Unix: root acting for a user must not be led to another
+/// file by a link the user planted in the instance folder. (Windows: not needed, creating a
+/// link there takes a privilege.)
+fn no_follow(opts: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    opts
+}
+
 fn read_pid_at(pid_file: &Path) -> Option<u32> {
-    std::fs::read_to_string(pid_file).ok()?.trim().parse().ok()
+    let mut text = String::new();
+    io::Read::read_to_string(
+        &mut no_follow(OpenOptions::new().read(true))
+            .open(pid_file)
+            .ok()?,
+        &mut text,
+    )
+    .ok()?;
+    text.trim().parse().ok()
 }
 
 /// How long [`acquire`] keeps retrying a lock that only [`probe`]s hold.
@@ -94,7 +114,7 @@ pub fn acquire(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
 }
 
 /// [`acquire`] with a longer wait for probes (the 30 s variant of the PCPanel-rs daemon).
-#[allow(dead_code)]
+#[cfg(test)]
 fn acquire_with_retry(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
     acquire_within(paths, stem, Duration::from_secs(30))
 }
@@ -126,7 +146,10 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::fs::write(&pid_path, std::process::id().to_string())?;
+    // Through the handle, never by path again: a symlink here is refused, not followed.
+    no_follow(OpenOptions::new().write(true).create(true).truncate(true))
+        .open(&pid_path)?
+        .write_all(std::process::id().to_string().as_bytes())?;
     if let Err(e) = paths
         .hand_over(&lock_path)
         .and_then(|()| paths.hand_over(&pid_path))
@@ -142,21 +165,24 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
 }
 
 fn open_lock(lock_file: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_file)
+    no_follow(
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false),
+    )
+    .open(lock_file)
 }
 
 /// Checks whether the lock is held without keeping it.
 ///
 /// Takes a *shared* lock for an instant: concurrent probes never see each other as a holder,
 /// only an exclusive lock counts. Opens the file read-only and never creates it, so it works
-/// for a user who cannot write the lock file (a missing file is free).
+/// for a user who cannot write the lock file (a missing file is free). A symlinked lock file is
+/// an error on Unix.
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
-    let file = match OpenOptions::new().read(true).open(lock_file(paths, stem)) {
+    let file = match no_follow(OpenOptions::new().read(true)).open(lock_file(paths, stem)) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockState::Free),
         Err(e) => return Err(e),
@@ -214,6 +240,44 @@ mod tests {
         assert!(!pid_file(&paths, "appd").exists());
         paths.owner = None;
         assert!(acquire(&paths, "appd").is_ok());
+    }
+
+    /// A link planted where root will write must stop it, and leave the target alone.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_pid_and_lock_files_are_refused() {
+        use std::os::unix::fs::symlink;
+
+        let (t, paths) = temp_dir();
+        let victim = t.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+
+        symlink(&victim, pid_file(&paths, "appd")).unwrap();
+        assert!(matches!(acquire(&paths, "appd"), Err(LockError::Io(_))));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        std::fs::remove_file(pid_file(&paths, "appd")).unwrap();
+
+        std::fs::remove_file(lock_file(&paths, "appd")).unwrap(); // the first acquire made it
+        symlink(&victim, lock_file(&paths, "appd")).unwrap();
+        assert!(matches!(acquire(&paths, "appd"), Err(LockError::Io(_))));
+        assert!(probe(&paths, "appd").is_err());
+        assert!(!pid_file(&paths, "appd").exists());
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    }
+
+    /// The names other programs look for, spelt out.
+    #[test]
+    fn lock_and_pid_file_names_are_golden() {
+        let paths = Paths::for_dir(PathBuf::from("d"));
+        for (stem, lock, pid) in [
+            ("lghubd", "lghubd.lock", "lghubd.pid"),
+            ("lghub-tray", "lghub-tray.lock", "lghub-tray.pid"),
+            ("lghub-gui", "lghub-gui.lock", "lghub-gui.pid"),
+            ("pcpaneld", "pcpaneld.lock", "pcpaneld.pid"),
+        ] {
+            assert_eq!(lock_file(&paths, stem), PathBuf::from("d").join(lock));
+            assert_eq!(pid_file(&paths, stem), PathBuf::from("d").join(pid));
+        }
     }
 
     #[test]

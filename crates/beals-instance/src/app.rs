@@ -36,6 +36,9 @@ pub enum MacLayout {
 }
 
 /// Whose files a Unix process works on.
+///
+/// When root acts for a user, `XDG_*` variables (and `<PREFIX>_CONFIG_DIR`) are ignored, so a
+/// user with custom XDG folders won't find the root daemon's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActFor {
     /// The user the process runs as.
