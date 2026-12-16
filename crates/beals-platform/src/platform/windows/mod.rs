@@ -1,6 +1,10 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
 mod console;
+#[cfg(feature = "windows-list")]
+mod hook;
+#[cfg(feature = "windows-list")]
+mod list;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
 mod msgloop;
 #[cfg(feature = "priority")]
@@ -13,6 +17,14 @@ use std::io;
 use crate::WindowId;
 
 pub use console::attach_parent_console;
+#[cfg(feature = "windows-list")]
+pub use hook::WindowEventHook;
+#[cfg(feature = "windows-list")]
+pub(crate) use hook::watch_windows;
+#[cfg(feature = "windows-list")]
+pub(crate) use list::app_windows;
+#[cfg(feature = "windows-list")]
+pub use list::{Facts, facts, listed};
 #[cfg(feature = "priority")]
 pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;

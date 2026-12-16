@@ -11,6 +11,8 @@ mod process;
 mod types;
 mod user;
 mod watch;
+#[cfg(feature = "windows-list")]
+mod windows_list;
 
 pub use backend::{Backends, backends};
 #[cfg(windows)]
@@ -23,3 +25,5 @@ pub use process::{Process, ProcessEntry};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
 pub use user::{is_elevated, user_id};
 pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};
+#[cfg(feature = "windows-list")]
+pub use windows_list::{Window, WindowEvent, app_windows, watch_windows};

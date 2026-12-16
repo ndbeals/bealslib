@@ -18,6 +18,7 @@ priority = []
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Diagnostics_ToolHelp",
@@ -26,6 +27,13 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Wdk_Graphics_Direct3D",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Storage_EnhancedStorage",
 ] }
 
 [target.'cfg(unix)'.dependencies]

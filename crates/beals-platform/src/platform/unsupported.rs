@@ -6,6 +6,8 @@ use std::time::SystemTime;
 
 #[cfg(feature = "processes")]
 use crate::{ProcessEntry, Unsupported};
+#[cfg(feature = "windows-list")]
+use crate::{Watch, Window, WindowEvent};
 
 /// No process can be opened here, so there is no value to call the methods on.
 pub(crate) enum Process {}
@@ -30,5 +32,17 @@ impl Process {
 
 #[cfg(feature = "processes")]
 pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "windows-list")]
+pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "windows-list")]
+pub(crate) fn watch_windows(
+    _on: impl FnMut(WindowEvent) + Send + 'static,
+) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }

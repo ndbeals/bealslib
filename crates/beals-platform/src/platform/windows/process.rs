@@ -151,8 +151,8 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
 // Nothing outside the tests calls it until the window list and focus (features windows-list, focus).
 #[cfg(feature = "processes")]
 #[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later tasks' windows and focus")
+    all(not(test), not(feature = "windows-list")),
+    expect(dead_code, reason = "used by the window list and focus")
 )]
 pub(crate) fn app_of_pid(pid: u32) -> crate::App {
     let exe = Process::open(pid).and_then(|p| p.exe()).ok();

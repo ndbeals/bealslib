@@ -12,11 +12,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Spawns thread `name`, runs `setup` on it and returns its error, or the thread's id and handle
-/// once it is ready; the thread then pumps messages until `quit`.
+/// once it is ready; the thread then pumps messages until `quit`, and drops what `setup` returned
+/// (hooks, COM) only after that.
 #[allow(dead_code)] // the module is built only for the watches' features, but no watch uses it yet
-pub(crate) fn spawn_loop(
+pub(crate) fn spawn_loop<T>(
     name: &str,
-    setup: impl FnOnce() -> io::Result<()> + Send + 'static,
+    setup: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<(u32, JoinHandle<()>)> {
     let (ready_tx, ready) = mpsc::channel();
     let thread = thread::Builder::new().name(name.into()).spawn(move || {
@@ -24,13 +25,17 @@ pub(crate) fn spawn_loop(
         // SAFETY: `msg` is a live local the call fills in. Peeking creates this thread's message
         // queue, so a `quit` posted as soon as the caller has the id is not lost.
         let _ = unsafe { PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE) };
-        let result = setup();
-        let started = result.is_ok();
+        let kept = match setup() {
+            Ok(kept) => kept,
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+                return;
+            }
+        };
         // SAFETY: plain call, no arguments.
-        let _ = ready_tx.send(result.map(|()| unsafe { GetCurrentThreadId() }));
-        if started {
-            pump_messages();
-        }
+        let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
+        pump_messages();
+        drop(kept);
     })?;
     match ready.recv() {
         Ok(Ok(id)) => Ok((id, thread)),
@@ -84,7 +89,7 @@ mod tests {
 
     #[test]
     fn a_failed_setup_is_returned() {
-        let e = spawn_loop("beals-test-loop", || Err(io::Error::other("x"))).unwrap_err();
+        let e = spawn_loop("beals-test-loop", || Err::<(), _>(io::Error::other("x"))).unwrap_err();
         assert_eq!(e.to_string(), "x");
     }
 }

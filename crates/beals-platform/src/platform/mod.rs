@@ -13,7 +13,11 @@ pub(crate) use unix::{is_elevated, user_id};
 pub(crate) use unsupported::Process;
 #[cfg(all(not(windows), feature = "processes"))]
 pub(crate) use unsupported::entries;
+#[cfg(all(not(windows), feature = "windows-list"))]
+pub(crate) use unsupported::{app_windows, watch_windows};
 #[cfg(all(windows, feature = "processes"))]
 pub(crate) use windows::entries;
 #[cfg(windows)]
 pub(crate) use windows::{Process, is_elevated, user_id};
+#[cfg(all(windows, feature = "windows-list"))]
+pub(crate) use windows::{app_windows, watch_windows};
