@@ -1,0 +1,1141 @@
+//! The OpenTelemetry providers: spans, metrics and logs as OTLP JSON lines in the log folder.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::Duration;
+
+use beals_otlp_file::{ExporterBuildError, LogExporter, MetricExporter, SpanExporter};
+use opentelemetry::KeyValue;
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::logs::{self, BatchLogProcessor, SdkLoggerProvider};
+use opentelemetry_sdk::metrics::{
+    Aggregation, Instrument, InstrumentKind, PeriodicReader, SdkMeterProvider, Stream, Temporality,
+};
+use opentelemetry_sdk::trace::{
+    self, BatchSpanProcessor, IdGenerator as _, RandomIdGenerator, Sampler, SdkTracerProvider,
+};
+use tracing::{Level, Metadata, Subscriber};
+use tracing_opentelemetry::{MetricsLayer, OpenTelemetryLayer};
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::Layer;
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::daily::{Daily, KEEP_DAYS, prune};
+#[cfg(feature = "delivery")]
+use crate::delivery::Sending;
+use crate::options::Options;
+use crate::panic::PANIC_TARGET;
+use crate::tee::Tee;
+
+/// The target for events that only feed metrics:
+/// `tracing::event!(target: METRICS, Level::INFO, monotonic_counter.x = 1_u64, …)`. The prefix is
+/// `monotonic_counter.`, `histogram.` or `gauge.`, and the other fields are attributes.
+pub const METRICS: &str = "metrics";
+
+/// The scope name of the tracer and the meter.
+const SCOPE: &str = "beals-telemetry";
+
+const EXPORT_EVERY: Duration = Duration::from_secs(2);
+const COLLECT_EVERY: Duration = Duration::from_secs(60);
+/// Keeps a line of spans or logs under the 1 MiB that readers cut at.
+const BATCH: usize = 256;
+/// A span that lasts a while (a continuous user action, say) has more events than the SDK's 128.
+/// Several such spans in one batch (each a minute or more long) could pass 1 MiB.
+const EVENTS_PER_SPAN: u32 = 1024;
+/// For histograms in ms. The SDK's defaults are too coarse below 5 ms.
+const BUCKETS: [f64; 13] = [
+    0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0,
+];
+/// For the other histograms, which count things.
+const COUNTS: [f64; 13] = [
+    0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0, 50.0,
+];
+
+/// Why telemetry couldn't start. The process goes on without it.
+#[derive(Debug, thiserror::Error)]
+pub enum TelemetryError {
+    #[error("could not create the telemetry folder: {0}")]
+    Dir(#[from] std::io::Error),
+    #[error("could not start an exporter: {0}")]
+    Exporter(#[from] ExporterBuildError),
+}
+
+#[derive(Clone)]
+pub(crate) struct Providers {
+    pub(crate) tracer: SdkTracerProvider,
+    pub(crate) meters: SdkMeterProvider,
+    pub(crate) logger: SdkLoggerProvider,
+}
+
+pub(crate) static PROVIDERS: OnceLock<Providers> = OnceLock::new();
+
+/// A process's telemetry: [`Telemetry::layer`] feeds it.
+pub struct Telemetry {
+    /// `None` when off.
+    providers: Option<Providers>,
+    log_dir: PathBuf,
+    target_prefix: &'static str,
+    private_targets: Vec<&'static str>,
+}
+
+impl Telemetry {
+    /// Records nothing.
+    pub fn off(
+        log_dir: PathBuf,
+        target_prefix: &'static str,
+        private_targets: Vec<&'static str>,
+    ) -> Telemetry {
+        Telemetry {
+            providers: None,
+            log_dir,
+            target_prefix,
+            private_targets,
+        }
+    }
+
+    fn on(providers: Providers, options: &Options) -> Telemetry {
+        Telemetry {
+            providers: Some(providers),
+            ..Telemetry::off(
+                options.log_dir.clone(),
+                options.target_prefix,
+                options.private_targets.clone(),
+            )
+        }
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.providers.is_some()
+    }
+
+    pub(crate) fn log_dir(&self) -> &Path {
+        &self.log_dir
+    }
+
+    pub(crate) fn target_prefix(&self) -> &'static str {
+        self.target_prefix
+    }
+
+    pub(crate) fn private_targets(&self) -> &[&'static str] {
+        &self.private_targets
+    }
+
+    /// The layer that records spans, logs and metrics. It takes only targets that start with the
+    /// app's target prefix, minus its private targets, at `info` and above: other crates' messages
+    /// can include paths, and the SDK's own events would loop back into it.
+    ///
+    /// For that to hold whatever the readable log's filter says, the binary's `EnvFilter` must
+    /// filter its readable layer (`.with_filter`), not the registry, and that layer also takes
+    /// [`not_metrics`].
+    pub fn layer<S>(&self) -> impl Layer<S> + use<S>
+    where
+        S: Subscriber + for<'a> LookupSpan<'a>,
+    {
+        let filter = |telemetry: &Telemetry| {
+            let (prefix, private) = (telemetry.target_prefix, telemetry.private_targets.clone());
+            filter_fn(move |meta: &Metadata<'_>| ours(meta, prefix, &private))
+        };
+        self.providers.as_ref().map(|p| {
+            OpenTelemetryLayer::new(p.tracer.tracer(SCOPE))
+                .with_filter(filter(self))
+                .and_then(OpenTelemetryTracingBridge::new(&p.logger).with_filter(filter(self)))
+                .and_then(
+                    MetricsLayer::new(p.meters.clone())
+                        .with_filter(filter_fn(|m| m.target() == METRICS)),
+                )
+        })
+    }
+}
+
+/// False for the events that only feed metrics, which a readable log leaves out.
+pub fn not_metrics(meta: &Metadata<'_>) -> bool {
+    meta.target() != METRICS
+}
+
+/// Whether `target` is one of the `private` targets or a child of one (`private::x`, but not
+/// `privatex`).
+pub(crate) fn is_private(target: &str, private: &[&str]) -> bool {
+    private.iter().any(|p| {
+        target
+            .strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
+}
+
+/// What telemetry takes: the app's targets, except its private ones, at `info` and above, and the
+/// panic hook's errors.
+fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
+    let panic = meta.target() == PANIC_TARGET && *meta.level() == Level::ERROR;
+    panic
+        || (meta.target().starts_with(prefix)
+            && !is_private(meta.target(), private)
+            && *meta.level() <= Level::INFO)
+}
+
+/// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and
+/// deletes this service's files older than [`KEEP_DAYS`]. A process has one pipeline: later calls
+/// return the first. With `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing, and
+/// no file is deleted.
+///
+/// With `options.delivery` (an `https://` endpoint, the scheme in any case, and not switched off)
+/// every batch also goes to
+/// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
+/// when it is off, the spool's unsent files are deleted. A spool that can't be opened is warned
+/// about, and the process goes on with local files only.
+pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
+    start_with(options, |name| std::env::var(name).ok())
+}
+
+/// Held for the whole of `start_with`, so two threads' first calls can't both start a pipeline.
+static STARTING: Mutex<()> = Mutex::new(());
+
+pub(crate) fn start_with(
+    options: Options,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<Telemetry, TelemetryError> {
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let off = format!("{}_TELEMETRY", options.env_prefix);
+    if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
+        purge_spool(&options);
+        return Ok(Telemetry::off(
+            options.log_dir,
+            options.target_prefix,
+            options.private_targets,
+        ));
+    }
+    if options.local_files {
+        prune(
+            &options.log_dir,
+            options.service,
+            jiff::ZonedDateTime::now().date(),
+            KEEP_DAYS,
+        );
+    }
+    if let Some(providers) = PROVIDERS.get() {
+        return Ok(Telemetry::on(providers.clone(), &options));
+    }
+    // Before the spool is opened or the install ID written: an unusable log folder stops the start
+    // before anything else is created.
+    if options.local_files {
+        std::fs::create_dir_all(&options.log_dir)?;
+    }
+    #[cfg(feature = "delivery")]
+    let sending = match options.delivery.as_ref().filter(|d| is_https(&d.endpoint)) {
+        Some(delivery) => Sending::open(delivery, &options.data_dir),
+        None => {
+            purge_spool(&options);
+            None
+        }
+    };
+    let service = options.service;
+    #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
+    let mut attributes = options.attributes.clone();
+    #[cfg(feature = "delivery")]
+    attributes.extend(sending.as_ref().and_then(Sending::install_id));
+    let resource = resource(service, options.version, &attributes);
+    // One writer per signal: a `Tee` holding the day's file when local files are on, and a sink
+    // of its own for the spool when delivering.
+    let writer = |signal: &str| -> std::io::Result<Tee> {
+        let file = options
+            .local_files
+            .then(|| daily(&options.log_dir, service, signal))
+            .transpose()?;
+        #[cfg(feature = "delivery")]
+        return Ok(Tee::new(
+            file,
+            sending.as_ref().and_then(|s| s.sink(signal)),
+        ));
+        #[cfg(not(feature = "delivery"))]
+        Ok(Tee::new(file))
+    };
+
+    let spans = SpanExporter::builder()
+        .with_writer(writer("traces")?)
+        .build()?;
+    let records = LogExporter::builder()
+        .with_writer(writer("logs")?)
+        .build()?;
+    let every = trace::BatchConfigBuilder::default()
+        .with_scheduled_delay(EXPORT_EVERY)
+        .with_max_export_batch_size(BATCH);
+    let spans = BatchSpanProcessor::builder(spans)
+        .with_batch_config(every.build())
+        .build();
+    let every = logs::BatchConfigBuilder::default()
+        .with_scheduled_delay(EXPORT_EVERY)
+        .with_max_export_batch_size(BATCH);
+    let records = BatchLogProcessor::builder(records)
+        .with_batch_config(every.build())
+        .build();
+
+    let mut meters = SdkMeterProvider::builder()
+        .with_resource(resource.clone())
+        .with_view(buckets);
+    if options.metrics {
+        // Set here so OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE can't break the queries.
+        let metrics = MetricExporter::builder()
+            .with_writer(writer("metrics")?)
+            .with_temporality(Temporality::Cumulative)
+            .build()?;
+        meters = meters.with_reader(
+            PeriodicReader::builder(metrics)
+                .with_interval(COLLECT_EVERY)
+                .build(),
+        );
+    }
+    #[cfg(test)]
+    if slow::SLOW_METRICS.load(std::sync::atomic::Ordering::SeqCst) {
+        meters = meters.with_reader(PeriodicReader::builder(slow::Slow).build());
+    }
+
+    let providers = PROVIDERS.get_or_init(|| Providers {
+        tracer: tracer_builder(resource.clone())
+            .with_span_processor(spans)
+            .build(),
+        meters: meters.build(),
+        logger: SdkLoggerProvider::builder()
+            .with_resource(resource)
+            .with_log_processor(records)
+            .build(),
+    });
+    opentelemetry::global::set_meter_provider(providers.meters.clone());
+    #[cfg(feature = "delivery")]
+    if let (Some(sending), Some(delivery)) = (sending, options.delivery.as_ref()) {
+        sending.start(delivery, &meter());
+    }
+    #[cfg(windows)]
+    if options.process_gauges {
+        crate::process_win::register(&meter());
+    }
+    Ok(Telemetry::on(providers.clone(), &options))
+}
+
+/// Whether `endpoint` starts with `https://`, the scheme in any case.
+#[cfg(feature = "delivery")]
+fn is_https(endpoint: &str) -> bool {
+    endpoint
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Deletes what the spool holds unsent: nothing is delivered, so nothing should wait. A failure is
+/// warned about.
+fn purge_spool(options: &Options) {
+    #[cfg(feature = "delivery")]
+    if let Err(e) = crate::delivery::purge(&options.data_dir) {
+        crate::delivery::warn(&format!("cannot clear the spool: {e}"));
+    }
+    #[cfg(not(feature = "delivery"))]
+    let _ = options;
+}
+
+/// The meter for observable instruments. Does nothing before [`start`].
+pub fn meter() -> opentelemetry::metrics::Meter {
+    opentelemetry::global::meter(SCOPE)
+}
+
+/// One signal's file for today, deleting this service's old files when the day changes.
+fn daily(dir: &Path, service: &'static str, signal: &str) -> std::io::Result<Daily> {
+    let folder = dir.to_owned();
+    let mut last = jiff::ZonedDateTime::now().date();
+    let today = Box::new(move || {
+        let day = jiff::ZonedDateTime::now().date();
+        if day != last {
+            last = day;
+            prune(&folder, service, day, KEEP_DAYS);
+        }
+        day
+    });
+    Daily::with_clock(dir, format!("{service}-{signal}"), today)
+}
+
+fn resource(service: &'static str, version: &'static str, attributes: &[KeyValue]) -> Resource {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    // Empty: `builder` also reads `OTEL_RESOURCE_ATTRIBUTES`, which could add a host name.
+    Resource::builder_empty()
+        .with_service_name(service)
+        .with_attributes([
+            KeyValue::new("service.version", version),
+            // Tells separate runs apart.
+            KeyValue::new(
+                "service.instance.id",
+                RandomIdGenerator::default().new_span_id().to_string(),
+            ),
+            KeyValue::new("build.profile", profile),
+        ])
+        .with_attributes(attributes.iter().cloned())
+        .with_attributes(os_build())
+        .build()
+}
+
+/// The Windows build number as `os.build` (0 when unreadable). Other systems have none.
+#[cfg(windows)]
+fn os_build() -> Option<KeyValue> {
+    let build = windows_registry::LOCAL_MACHINE
+        .open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|key| key.get_string("CurrentBuildNumber"))
+        .ok()
+        .and_then(|build| build.parse::<i64>().ok())
+        .unwrap_or(0);
+    Some(KeyValue::new("os.build", build))
+}
+
+#[cfg(not(windows))]
+fn os_build() -> Option<KeyValue> {
+    None
+}
+
+/// Every span is kept, whatever `OTEL_TRACES_SAMPLER` or a caller's trace flags say.
+fn tracer_builder(resource: Resource) -> trace::TracerProviderBuilder {
+    SdkTracerProvider::builder()
+        .with_resource(resource)
+        .with_sampler(Sampler::AlwaysOn)
+        .with_max_events_per_span(EVENTS_PER_SPAN)
+}
+
+/// Finer buckets for histograms in ms, and small whole numbers for the others.
+fn buckets(instrument: &Instrument) -> Option<Stream> {
+    if instrument.kind() != InstrumentKind::Histogram {
+        return None;
+    }
+    let boundaries = if instrument.name().ends_with("_ms") {
+        BUCKETS
+    } else {
+        COUNTS
+    };
+    let aggregation = Aggregation::ExplicitBucketHistogram {
+        boundaries: boundaries.to_vec(),
+        record_min_max: true,
+    };
+    Stream::builder().with_aggregation(aggregation).build().ok()
+}
+
+/// A metric exporter that blocks, for testing `flush`'s deadline.
+#[cfg(test)]
+pub(crate) mod slow {
+    use std::sync::atomic::AtomicBool;
+
+    use opentelemetry_sdk::error::OTelSdkResult;
+    use opentelemetry_sdk::metrics::data::ResourceMetrics;
+    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+
+    use super::*;
+
+    /// Makes `start_with` add a reader whose exporter takes 10 s to export and to shut down.
+    pub(crate) static SLOW_METRICS: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) struct Slow;
+
+    impl PushMetricExporter for Slow {
+        fn export(
+            &self,
+            _: &ResourceMetrics,
+        ) -> impl std::future::Future<Output = OTelSdkResult> + Send {
+            std::thread::sleep(Duration::from_secs(10));
+            std::future::ready(Ok(()))
+        }
+
+        fn force_flush(&self) -> OTelSdkResult {
+            Ok(())
+        }
+
+        fn shutdown_with_timeout(&self, _: Duration) -> OTelSdkResult {
+            std::thread::sleep(Duration::from_secs(10));
+            Ok(())
+        }
+
+        fn temporality(&self) -> Temporality {
+            Temporality::Cumulative
+        }
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+pub use recorded::{Recorded, in_memory};
+
+#[cfg(any(test, feature = "testing"))]
+mod recorded {
+    use opentelemetry_sdk::logs::InMemoryLogExporter;
+    use opentelemetry_sdk::logs::in_memory_exporter::LogDataWithResource;
+    use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    use opentelemetry_sdk::metrics::data::ResourceMetrics;
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+
+    use super::*;
+
+    /// What an [`in_memory`] pipeline recorded. Each read flushes first.
+    pub struct Recorded {
+        providers: Providers,
+        spans: InMemorySpanExporter,
+        logs: InMemoryLogExporter,
+        metrics: InMemoryMetricExporter,
+    }
+
+    impl Recorded {
+        pub fn spans(&self) -> Vec<SpanData> {
+            let _ = self.providers.tracer.force_flush();
+            self.spans.get_finished_spans().unwrap_or_default()
+        }
+
+        pub fn logs(&self) -> Vec<LogDataWithResource> {
+            let _ = self.providers.logger.force_flush();
+            self.logs.get_emitted_logs().unwrap_or_default()
+        }
+
+        /// The names of the metrics recorded so far.
+        pub fn metric_names(&self) -> Vec<String> {
+            let collections = self.metrics();
+            let scopes = collections.iter().flat_map(|c| c.scope_metrics());
+            let metrics = scopes.flat_map(|s| s.metrics());
+            metrics.map(|m| m.name().to_owned()).collect()
+        }
+
+        /// The latest collection.
+        pub fn metrics(&self) -> Vec<ResourceMetrics> {
+            // Cumulative, so only the newest collection counts.
+            self.metrics.reset();
+            let _ = self.providers.meters.force_flush();
+            self.metrics.get_finished_metrics().unwrap_or_default()
+        }
+    }
+
+    /// A pipeline of its own that keeps everything in memory, for tests: use its layer with
+    /// `tracing::subscriber`. It takes targets that start with `target_prefix` except
+    /// `private_targets`, and its `service.version` is `0.0.0-test`.
+    pub fn in_memory(
+        service: &'static str,
+        target_prefix: &'static str,
+        private_targets: Vec<&'static str>,
+    ) -> (Telemetry, Recorded) {
+        let spans = InMemorySpanExporter::default();
+        let logs = InMemoryLogExporter::default();
+        let metrics = InMemoryMetricExporter::default();
+        let resource = resource(service, "0.0.0-test", &[]);
+        let providers = Providers {
+            // Simple processors export as each ends, so nothing waits on timers.
+            tracer: tracer_builder(resource.clone())
+                .with_simple_exporter(spans.clone())
+                .build(),
+            meters: SdkMeterProvider::builder()
+                .with_resource(resource.clone())
+                .with_reader(PeriodicReader::builder(metrics.clone()).build())
+                .with_view(buckets)
+                .build(),
+            logger: SdkLoggerProvider::builder()
+                .with_resource(resource)
+                .with_simple_exporter(logs.clone())
+                .build(),
+        };
+        let telemetry = Telemetry {
+            providers: Some(providers.clone()),
+            ..Telemetry::off(PathBuf::new(), target_prefix, private_targets)
+        };
+        let recorded = Recorded {
+            providers,
+            spans,
+            logs,
+            metrics,
+        };
+        (telemetry, recorded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use opentelemetry::Key;
+    use opentelemetry_sdk::metrics::data::{
+        AggregatedMetrics, Metric, MetricData, ResourceMetrics,
+    };
+    use opentelemetry_sdk::trace::SpanData;
+    use tracing::Level;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::{fmt, registry};
+
+    use super::*;
+
+    /// Runs `f` with the layer of an in-memory pipeline as this thread's subscriber, next to a
+    /// layer that takes everything, as a binary's readable log can: without it, spans the pipeline
+    /// refuses wouldn't exist at all.
+    fn record(f: impl FnOnce()) -> Recorded {
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
+        let readable = fmt::layer().with_writer(std::io::sink);
+        tracing::subscriber::with_default(registry().with(telemetry.layer()).with(readable), f);
+        recorded
+    }
+
+    fn only_span<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
+        let named: Vec<_> = spans.iter().filter(|s| s.name == name).collect();
+        assert_eq!(named.len(), 1, "spans named {name}: {spans:?}");
+        named[0]
+    }
+
+    fn metric<'a>(metrics: &'a [ResourceMetrics], name: &str) -> &'a Metric {
+        metrics
+            .iter()
+            .flat_map(|r| r.scope_metrics())
+            .flat_map(|s| s.metrics())
+            .find(|m| m.name() == name)
+            .unwrap_or_else(|| panic!("no metric {name}"))
+    }
+
+    fn options(dir: &Path) -> Options {
+        let mut options = Options::new("appd", "app", "APP", "1.2.3", dir, dir.join("data"));
+        options.attributes = vec![KeyValue::new("app.instance", "dev")];
+        options.private_targets = vec!["app::console"];
+        options
+    }
+
+    fn jsonl_files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".jsonl"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Stops the process's pipeline, which writes what's pending. (Each test runs in its own
+    /// process under nextest, so the pipeline is the test's own.)
+    fn shutdown() {
+        if let Some(p) = PROVIDERS.get() {
+            let _ = p.tracer.shutdown();
+            let _ = p.meters.shutdown();
+            let _ = p.logger.shutdown();
+        }
+    }
+
+    #[test]
+    fn a_span_and_its_event_reach_the_tracer() {
+        let recorded = record(|| {
+            let _in = tracing::info_span!(target: "app::x", "startup").entered();
+            tracing::info!(target: "app::x", "ready");
+        });
+        let spans = recorded.spans();
+        let span = only_span(&spans, "startup");
+        assert_eq!(span.events.len(), 1);
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(
+            logs[0].record.trace_context().map(|c| c.span_id),
+            Some(span.span_context.span_id())
+        );
+        let resource = &logs[0].resource;
+        let get = |key: &'static str| resource.get(&Key::new(key)).map(|v| v.to_string());
+        assert_eq!(get("service.name").as_deref(), Some("appd"));
+        assert_eq!(get("service.instance.id").map(|id| id.len()), Some(16));
+        for key in ["service.version", "build.profile"] {
+            assert!(get(key).is_some(), "no {key}");
+        }
+        assert_eq!(get("host.name"), None);
+        assert_eq!(get("os.build").is_some(), cfg!(windows));
+    }
+
+    #[test]
+    fn other_crates_and_debug_stay_out() {
+        let recorded = record(|| {
+            let _in = tracing::info_span!(target: "app::x", "startup").entered();
+            tracing::info!(target: "jsonrpsee::x", "other crate");
+            tracing::warn!(target: "opentelemetry_sdk", "the SDK's own");
+            tracing::debug!(target: "app::x", "too fine");
+            tracing::info_span!(target: "jsonrpsee::x", "query").in_scope(|| {});
+        });
+        let spans = recorded.spans();
+        assert!(only_span(&spans, "startup").events.is_empty());
+        assert_eq!(spans.len(), 1);
+        assert!(recorded.logs().is_empty());
+    }
+
+    #[test]
+    fn only_the_prefix_reaches_telemetry() {
+        let recorded = record(|| {
+            tracing::info!(target: "app::x", "from-x");
+            tracing::info!(target: "other", "from-other");
+            tracing::info!(target: "app::console", "from-console");
+        });
+        let logs = recorded.logs();
+        assert_eq!(
+            logs.len(),
+            1,
+            "{:?}",
+            logs.iter().map(|l| l.record.body()).collect::<Vec<_>>()
+        );
+        assert!(format!("{:?}", logs[0].record.body()).contains("from-x"));
+    }
+
+    #[test]
+    fn children_of_a_private_target_are_private() {
+        let private = ["app::console"];
+        assert!(is_private("app::console", &private));
+        assert!(is_private("app::console::x", &private));
+        assert!(!is_private("app::consolex", &private));
+        assert!(!is_private("app", &private));
+        assert!(!is_private("app::x", &[]));
+        let recorded = record(|| {
+            tracing::info!(target: "app::console::x", "from-child");
+            tracing::info!(target: "app::consolex", "from-sibling");
+        });
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 1, "{logs:?}");
+        assert!(format!("{:?}", logs[0].record.body()).contains("from-sibling"));
+    }
+
+    #[test]
+    fn an_off_run_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("appd-logs-2020-01-01.jsonl");
+        std::fs::write(&stale, "").unwrap();
+        let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
+        assert!(!start_with(options(dir.path()), env).unwrap().is_on());
+        assert!(stale.exists());
+        // A run that records does delete it.
+        assert!(start_with(options(dir.path()), |_| None).unwrap().is_on());
+        assert!(!stale.exists());
+        shutdown();
+    }
+
+    #[test]
+    fn version_and_attributes_are_on_the_resource() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = start_with(options(dir.path()), |_| None).unwrap();
+        assert!(telemetry.is_on());
+        // The resource has no accessor: read it from an exported line.
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            tracing::info!(target: "app::x", "ready");
+        });
+        shutdown();
+        let name = jsonl_files(dir.path())
+            .into_iter()
+            .find(|n| n.contains("-logs-"));
+        let text = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
+        let value: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        let attributes = value["resourceLogs"][0]["resource"]["attributes"]
+            .as_array()
+            .unwrap();
+        let get = |key: &str| {
+            attributes
+                .iter()
+                .find(|a| a["key"] == key)
+                .map(|a| a["value"]["stringValue"].as_str().unwrap().to_owned())
+        };
+        assert_eq!(get("service.name").as_deref(), Some("appd"));
+        assert_eq!(get("service.version").as_deref(), Some("1.2.3"));
+        assert_eq!(get("app.instance").as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn a_metric_event_feeds_only_metrics() {
+        let recorded = record(|| {
+            let _in = tracing::info_span!(target: "app::x", "input").entered();
+            tracing::event!(
+                target: METRICS,
+                Level::INFO,
+                monotonic_counter.actions = 1_u64,
+                result = "ok"
+            );
+        });
+        let metrics = recorded.metrics();
+        let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric(&metrics, "actions").data()
+        else {
+            panic!("actions isn't a u64 counter");
+        };
+        let point = sum.data_points().next().unwrap();
+        assert_eq!(point.value(), 1);
+        let attributes: HashMap<_, _> = point
+            .attributes()
+            .map(|kv| (kv.key.as_str(), kv.value.to_string()))
+            .collect();
+        assert_eq!(attributes, HashMap::from([("result", "ok".to_owned())]));
+        assert!(recorded.logs().is_empty());
+        assert!(only_span(&recorded.spans(), "input").events.is_empty());
+    }
+
+    #[test]
+    fn ms_histograms_use_fine_buckets() {
+        let recorded = record(|| {
+            tracing::event!(
+                target: METRICS,
+                Level::INFO,
+                histogram.input.to_audio_ms = 0.3_f64,
+                histogram.input.steps = 3_u64,
+            );
+        });
+        let metrics = recorded.metrics();
+        let bounds = |name| match metric(&metrics, name).data() {
+            AggregatedMetrics::F64(MetricData::Histogram(h)) => {
+                h.data_points().next().unwrap().bounds().collect::<Vec<_>>()
+            }
+            AggregatedMetrics::U64(MetricData::Histogram(h)) => {
+                h.data_points().next().unwrap().bounds().collect()
+            }
+            _ => panic!("{name} isn't a histogram"),
+        };
+        assert_eq!(bounds("input.to_audio_ms"), BUCKETS);
+        assert_eq!(bounds("input.steps"), COUNTS);
+    }
+
+    #[test]
+    fn without_metrics_there_is_no_metrics_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            metrics: false,
+            ..options(dir.path())
+        };
+        let telemetry = start_with(options, |_| None).unwrap();
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+        });
+        // A second start gives the first one's pipeline, and makes no files of its own.
+        let other = tempfile::tempdir().unwrap();
+        assert!(
+            start_with(self::options(other.path()), |_| None)
+                .unwrap()
+                .is_on()
+        );
+        shutdown();
+        assert!(
+            jsonl_files(dir.path())
+                .iter()
+                .all(|f| !f.contains("-metrics-"))
+        );
+        assert_eq!(jsonl_files(other.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn off_switch_is_read_from_the_env_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = |value: &'static str| {
+            move |name: &str| (name == "APP_TELEMETRY").then(|| value.to_owned())
+        };
+        let telemetry = start_with(options(dir.path()), env("OFF")).unwrap();
+        assert!(!telemetry.is_on());
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            tracing::info_span!(target: "app::x", "startup").in_scope(|| {});
+        });
+        shutdown();
+        assert_eq!(jsonl_files(dir.path()), Vec::<String>::new());
+        // Only "off" turns it off, and the prefix is the app's.
+        assert!(start_with(options(dir.path()), env("on")).unwrap().is_on());
+        shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn process_gauges_reach_the_metrics_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            process_gauges: true,
+            ..options(dir.path())
+        };
+        assert!(start_with(options, |_| None).unwrap().is_on());
+        shutdown();
+        let name = jsonl_files(dir.path())
+            .into_iter()
+            .find(|n| n.contains("-metrics-"));
+        let metrics = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
+        assert!(metrics.contains("process.memory.working_set"), "{metrics}");
+    }
+
+    #[test]
+    fn local_files_off_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options {
+            local_files: false,
+            ..options(&dir.path().join("logs"))
+        };
+        let telemetry = start_with(options, |_| None).unwrap();
+        assert!(telemetry.is_on());
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            let _in = tracing::info_span!(target: "app::x", "startup").entered();
+            tracing::info!(target: "app::x", "ready");
+            tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+        });
+        shutdown();
+        assert!(!dir.path().join("logs").exists());
+    }
+
+    #[test]
+    fn files_are_written_and_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = "appd-logs-2020-01-01.jsonl";
+        std::fs::write(dir.path().join(stale), "").unwrap();
+        let telemetry = start_with(options(dir.path()), |_| None).unwrap();
+        assert!(telemetry.is_on());
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            let _in = tracing::info_span!(target: "app::x", "startup").entered();
+            tracing::info!(target: "app::x", "ready");
+            tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+        });
+        shutdown();
+
+        let today = jiff::ZonedDateTime::now().date();
+        let expected = ["logs", "metrics", "traces"].map(|s| format!("appd-{s}-{today}.jsonl"));
+        assert_eq!(jsonl_files(dir.path()), expected);
+        for (name, key) in expected
+            .iter()
+            .zip(["resourceLogs", "resourceMetrics", "resourceSpans"])
+        {
+            let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+            assert!(!text.is_empty(), "{name} is empty");
+            for line in text.lines() {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert!(value.get(key).is_some(), "{name}: {line}");
+            }
+        }
+        let metrics = std::fs::read_to_string(dir.path().join(&expected[1])).unwrap();
+        assert!(metrics.contains("\"actions\""), "{metrics}");
+    }
+
+    #[test]
+    fn an_unwritable_log_dir_is_an_error_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a file");
+        std::fs::write(&file, "").unwrap();
+        let result = start(options(&file));
+        assert!(
+            matches!(result, Err(TelemetryError::Dir(_))),
+            "{:?}",
+            result.err()
+        );
+        // And below a file, as when a parent isn't a folder.
+        let result = start_with(options(&file.join("logs")), |_| None);
+        assert!(matches!(result, Err(TelemetryError::Dir(_))));
+    }
+
+    #[cfg(feature = "delivery")]
+    mod delivery {
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use super::*;
+        use crate::delivery::{Delivery, Drainer, Outcome, Sender, Signal, Spool, install_id};
+
+        fn drains() -> usize {
+            crate::delivery::DRAINS.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn delivering(dir: &Path) -> Options {
+            let mut delivery = Delivery::new("https://127.0.0.1:9", "token", false);
+            delivery.install_id_key = Some("install.id");
+            Options {
+                delivery: Some(delivery),
+                ..options(dir)
+            }
+        }
+
+        fn spool_dir(dir: &Path) -> std::path::PathBuf {
+            dir.join("data").join("spool")
+        }
+
+        fn open(dir: &Path) -> Spool {
+            Spool::open(spool_dir(dir), 1 << 20).unwrap()
+        }
+
+        fn files(dir: &Path) -> usize {
+            std::fs::read_dir(spool_dir(dir)).unwrap().count()
+        }
+
+        /// A spool holding two files, as an earlier run with delivery on would leave.
+        fn seeded(dir: &Path) {
+            let spool = open(dir);
+            spool.put(Signal::Traces, b"a").unwrap();
+            spool.put(Signal::Logs, b"b").unwrap();
+            assert_eq!(files(dir), 3); // And `rejected/`.
+        }
+
+        type Posts = Vec<(Signal, Vec<u8>)>;
+        struct Fake(Arc<Mutex<Posts>>);
+
+        impl Sender for Fake {
+            fn post(&self, signal: Signal, body: &[u8]) -> Outcome {
+                self.0.lock().unwrap().push((signal, body.to_vec()));
+                Outcome::Sent
+            }
+        }
+
+        fn only_line(dir: &Path, signal: &str) -> String {
+            let name = jsonl_files(dir)
+                .into_iter()
+                .find(|n| n.contains(signal))
+                .unwrap();
+            let text = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert_eq!(text.lines().count(), 1, "{text}");
+            text.lines().next().unwrap().to_owned()
+        }
+
+        #[test]
+        fn one_line_reaches_file_and_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info_span!(target: "app::x", "startup").in_scope(|| {});
+            });
+            shutdown();
+            let line = only_line(dir.path(), "-traces-");
+            let spool = open(dir.path());
+            let traces: Vec<_> = spool
+                .pending()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.signal == Signal::Traces)
+                .collect();
+            assert_eq!(traces.len(), 1);
+            assert!(traces[0].path.to_string_lossy().ends_with(".traces.json"));
+            assert_eq!(spool.read(&traces[0]).unwrap(), line.as_bytes());
+        }
+
+        #[test]
+        fn end_to_end_through_a_fake_sender() {
+            let dir = tempfile::tempdir().unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                let _in = tracing::info_span!(target: "app::x", "startup").entered();
+                tracing::info!(target: "app::x", "ready");
+                tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+            });
+            assert_eq!(
+                crate::flush(Duration::from_secs(5)),
+                crate::FlushReport::Flushed
+            );
+
+            let spool = open(dir.path());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            Drainer::new(Duration::ZERO).drain_once(&spool, &Fake(sent.clone()));
+            let sent = sent.lock().unwrap();
+            assert_eq!(sent.len(), 3, "{sent:?}");
+            let id = install_id(&dir.path().join("data")).unwrap();
+            let mut keys = Vec::new();
+            for (_, body) in sent.iter() {
+                let value: serde_json::Value = serde_json::from_slice(body).unwrap();
+                let (key, resources) = value.as_object().unwrap().iter().next().unwrap();
+                keys.push(key.clone());
+                let attributes = resources[0]["resource"]["attributes"].as_array().unwrap();
+                let found = attributes.iter().find(|a| a["key"] == "install.id");
+                assert_eq!(found.unwrap()["value"]["stringValue"], id.as_str(), "{key}");
+                if key == "resourceMetrics" {
+                    let text = String::from_utf8_lossy(body);
+                    assert!(
+                        text.contains("spool.bytes") && text.contains("spool.refused"),
+                        "{text}"
+                    );
+                }
+            }
+            keys.sort();
+            assert_eq!(keys, ["resourceLogs", "resourceMetrics", "resourceSpans"]);
+            assert!(spool.pending().unwrap().is_empty());
+        }
+
+        #[test]
+        fn no_install_id_without_a_key() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut options = delivering(dir.path());
+            options.delivery.as_mut().unwrap().install_id_key = None;
+            let telemetry = start_with(options, |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert!(!dir.path().join("data").join("install-id").exists());
+            assert!(!only_line(dir.path(), "-logs-").contains("install.id"));
+        }
+
+        #[test]
+        fn a_spool_that_cannot_be_opened_leaves_local_files() {
+            let dir = tempfile::tempdir().unwrap();
+            // A file where the data folder should be: neither the spool nor the install ID can exist.
+            std::fs::write(dir.path().join("data"), "").unwrap();
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert!(only_line(dir.path(), "-logs-").contains("ready"));
+        }
+
+        #[test]
+        fn delivery_off_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let telemetry = start_with(options(dir.path()), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
+
+        #[test]
+        fn delivery_off_by_env_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
+            assert!(!start_with(delivering(dir.path()), env).unwrap().is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
+
+        #[test]
+        fn the_https_scheme_is_matched_in_any_case() {
+            for endpoint in ["HTTPS://collector.example", "Https://collector.example"] {
+                let dir = tempfile::tempdir().unwrap();
+                seeded(dir.path());
+                let mut options = delivering(dir.path());
+                options.delivery = Some(Delivery::new(endpoint, "token", false));
+                assert!(start_with(options, |_| None).unwrap().is_on());
+                // Delivery is on, so the spool is not purged.
+                assert_eq!(files(dir.path()), 3, "{endpoint}");
+            }
+            for endpoint in ["http://collector.example", "https:/x", "", "https"] {
+                assert!(!is_https(endpoint), "{endpoint}");
+            }
+        }
+
+        #[test]
+        fn an_unusable_log_folder_stops_before_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("logs");
+            std::fs::write(&file, "").unwrap();
+            let options = Options {
+                log_dir: file,
+                ..delivering(dir.path())
+            };
+            assert!(matches!(
+                start_with(options, |_| None),
+                Err(TelemetryError::Dir(_))
+            ));
+            assert!(!dir.path().join("data").exists());
+        }
+
+        #[test]
+        fn two_first_starts_at_once_start_one_drain() {
+            let dir = tempfile::tempdir().unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    s.spawn(|| {
+                        let mut options = delivering(dir.path());
+                        options.delivery.as_mut().unwrap().drain = true;
+                        barrier.wait();
+                        assert!(start_with(options, |_| None).unwrap().is_on());
+                    });
+                }
+            });
+            assert_eq!(drains(), 1);
+        }
+
+        #[test]
+        fn delivery_off_for_an_http_endpoint_purges_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let mut options = delivering(dir.path());
+            options.delivery = Some(Delivery::new("http://collector.example", "token", true));
+            assert!(start_with(options, |_| None).unwrap().is_on());
+            assert_eq!(files(dir.path()), 0);
+        }
+    }
+}

@@ -7,7 +7,8 @@ truth: update it when conventions change or emerge, and prefer it over private m
 
 bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share: the `beals`
 CLI that applies and updates project templates, and the libraries `beals-files` (safe config files),
-`beals-instance` and `beals-daemon`. A personal dev tool, used by those apps through git tags.
+`beals-instance`, `beals-daemon` and `beals-telemetry` (traces, metrics and logs as OTLP files, with
+optional delivery to a collector). A personal dev tool, used by those apps through git tags.
 
 ## Toolchain
 
@@ -37,7 +38,7 @@ CLI that applies and updates project templates, and the libraries `beals-files` 
 |---|---|
 | `build` / `check` | build / type-check the workspace |
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
-| `features` | each `beals-files` and `beals-config` feature builds alone |
+| `features` | each `beals-files` and `beals-config` feature builds alone; `beals-instance`, `beals-daemon`, `beals-otlp-file` and `beals-telemetry` build as libraries without dev-dependencies, and `beals-telemetry` with `delivery` and with `testing` alone |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
 | `hooks` | turn on the path-guard git hooks (once per clone) |

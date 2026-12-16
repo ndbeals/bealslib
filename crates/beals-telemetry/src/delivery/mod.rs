@@ -1,0 +1,286 @@
+//! Delivery: the on-disk spool of batches waiting to be sent, and the install ID.
+
+mod drain;
+mod install;
+mod spool;
+
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
+
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::Meter;
+
+use crate::tee::SpoolSink;
+
+pub(crate) use drain::{Drain, HttpSender};
+#[cfg(test)]
+pub(crate) use drain::{Drainer, Outcome, Sender};
+pub use install::{install_id, mark_notice_seen, notice_pending};
+pub(crate) use spool::{Entry, Signal, Spool};
+
+/// Where this process sends its telemetry, and how.
+pub struct Delivery {
+    /// The collector's `https://` base URL.
+    pub endpoint: String,
+    /// The bearer token.
+    pub token: String,
+    /// Whether this process sends the spool. The others only add to it.
+    pub drain: bool,
+    /// The time between two requests.
+    pub pace: Duration,
+    /// Where the spool stops taking new batches: pending files and `rejected/` together.
+    pub max_bytes: u64,
+    /// The resource attribute that carries the install ID, if the app wants one.
+    pub install_id_key: Option<&'static str>,
+}
+
+impl Delivery {
+    /// Delivery with a request every 667 ms (1.5 a second), a 1 GiB cap and no install ID.
+    pub fn new(endpoint: &str, token: &str, drain: bool) -> Delivery {
+        Delivery {
+            endpoint: endpoint.to_owned(),
+            token: token.to_owned(),
+            drain,
+            pace: Duration::from_millis(667),
+            max_bytes: 1 << 30,
+            install_id_key: None,
+        }
+    }
+}
+
+// By hand: the token and the endpoint must never reach a log.
+impl fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Delivery")
+            .field("drain", &self.drain)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Deletes what the spool holds unsent (`spool/*.json`, `spool/*.tmp` and `spool/rejected/`) and
+/// keeps `install-id`. A missing folder is fine, and so is one under a file: there is no spool.
+pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
+    let missing = |e: &io::Error| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        )
+    };
+    let dir = data_dir.join("spool");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if missing(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    // Keeps going after a failure, so one stuck file doesn't keep the rest.
+    let mut result = Ok(());
+    for path in entries.flatten().map(|e| e.path()) {
+        let ours = path.extension().is_some_and(|x| x == "json" || x == "tmp");
+        if ours
+            && let Err(e) = fs::remove_file(&path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            result = result.and(Err(e));
+        }
+    }
+    match fs::remove_dir_all(dir.join("rejected")) {
+        Err(e) if !missing(&e) => result.and(Err(e)),
+        _ => result,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What `warn` said on this thread, for tests.
+    pub(crate) static WARNED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Says that delivery went wrong, on stderr and in the readable log. Never goes through
+/// telemetry (it takes only the app's targets), so it can't loop back into the spool.
+pub(crate) fn warn(message: &str) {
+    #[cfg(test)]
+    WARNED.with(|w| w.borrow_mut().push(message.to_owned()));
+    // Not eprintln!, which panics when stderr is closed (a drain thread would die with it).
+    let _ = writeln!(io::stderr(), "telemetry: {message}");
+    tracing::warn!(target: "beals_telemetry", "telemetry: {message}");
+}
+
+/// A wake sender kept for the process's life: `flush` shuts the exporters down, which drops
+/// every sink's sender, and the drain must outlive that (a caught panic flushes too).
+static KEEP_ALIVE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+
+/// How many drains `Sending::start` has started in this process, for tests.
+#[cfg(test)]
+pub(crate) static DRAINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What `start` needs to deliver: the open spool, and the channel that wakes the drain.
+pub(crate) struct Sending {
+    spool: Arc<Spool>,
+    wake: mpsc::Sender<()>,
+    woken: mpsc::Receiver<()>,
+    install_id: Option<KeyValue>,
+}
+
+impl Sending {
+    /// Opens the spool in `data_dir` and reads the install ID when the app wants one. If either
+    /// fails it warns and returns `None`: the app goes on with local files only.
+    pub(crate) fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
+        let spool = match Spool::open(data_dir.join("spool"), delivery.max_bytes) {
+            Ok(spool) => Arc::new(spool),
+            Err(e) => {
+                warn(&format!("cannot open the spool, so nothing is sent: {e}"));
+                return None;
+            }
+        };
+        let install_id = match delivery.install_id_key {
+            None => None,
+            Some(key) => match install_id(data_dir) {
+                Ok(id) => Some(KeyValue::new(key, id)),
+                Err(e) => {
+                    warn(&format!(
+                        "cannot read the install ID, so nothing is sent: {e}"
+                    ));
+                    return None;
+                }
+            },
+        };
+        let (wake, woken) = mpsc::channel();
+        Some(Sending {
+            spool,
+            wake,
+            woken,
+            install_id,
+        })
+    }
+
+    /// The resource attribute that carries the install ID.
+    pub(crate) fn install_id(&self) -> Option<KeyValue> {
+        self.install_id.clone()
+    }
+
+    /// A sink for one signal's exporter (`"traces"`, `"metrics"` or `"logs"`). Each exporter
+    /// gets its own.
+    pub(crate) fn sink(&self, signal: &str) -> Option<SpoolSink> {
+        let signal = match signal {
+            "traces" => Signal::Traces,
+            "metrics" => Signal::Metrics,
+            "logs" => Signal::Logs,
+            _ => return None,
+        };
+        Some(SpoolSink::new(
+            self.spool.clone(),
+            signal,
+            self.wake.clone(),
+        ))
+    }
+
+    /// Registers the spool's gauges, and starts the drain if this process sends.
+    ///
+    /// The drain thread is detached, and a static keeps one `wake` sender alive, so the thread
+    /// outlives the sinks that `flush` drops. It goes on sending what the spool holds until the
+    /// process ends, and then the files wait for the next run.
+    pub(crate) fn start(self, delivery: &Delivery, meter: &Meter) {
+        let Sending {
+            spool, wake, woken, ..
+        } = self;
+        let bytes = spool.clone();
+        meter
+            .u64_observable_gauge("spool.bytes")
+            .with_callback(move |o| o.observe(bytes.bytes(), &[]))
+            .build();
+        let refused = spool.clone();
+        meter
+            .u64_observable_counter("spool.refused")
+            .with_callback(move |o| o.observe(refused.refused(), &[]))
+            .build();
+        if !delivery.drain {
+            return;
+        }
+        // Only a process that drains needs its wake sender kept. A second `start` in one process
+        // (only tests) keeps the first's sender.
+        let _ = KEEP_ALIVE.set(wake);
+        #[cfg(test)]
+        DRAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
+        if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
+            warn(&format!(
+                "cannot start the drain, so nothing is sent by this process: {e}"
+            ));
+        }
+    }
+}
+
+/// A new file for writing that is private to the user (mode 0600 on Unix) and fails if it exists.
+pub(crate) fn create_new(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drain_outlives_its_sinks() {
+        let data = tempfile::tempdir().unwrap();
+        let delivery = Delivery::new("https://collector.invalid", "token", true);
+        let sending = Sending::open(&delivery, data.path()).unwrap();
+        let sink = sending.sink("traces").unwrap();
+        sending.start(&delivery, &opentelemetry::global::meter("test"));
+        // What `flush` does: the exporters drop their sinks, and with them their wake senders.
+        drop(sink);
+        std::thread::sleep(Duration::from_millis(300));
+        // A send fails once the drain thread has ended and dropped its receiver.
+        assert!(KEEP_ALIVE.get().unwrap().send(()).is_ok());
+    }
+
+    #[test]
+    fn debug_shows_only_drain() {
+        let shown = format!("{:?}", Delivery::new("https://e.example", "tok-123", true));
+        assert!(shown.contains("drain: true"), "{shown}");
+        assert!(
+            !shown.contains("tok-123") && !shown.contains("e.example"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn purge_clears_pending_and_rejected_and_keeps_install_id() {
+        let data = tempfile::tempdir().unwrap();
+        let spool = Spool::open(data.path().join("spool"), 1 << 20).unwrap();
+        spool.put(Signal::Traces, b"a").unwrap();
+        spool.put(Signal::Logs, b"b").unwrap();
+        let first = spool.pending().unwrap().remove(0);
+        spool.reject(&first).unwrap();
+        fs::write(data.path().join("spool").join("half.tmp"), b"x").unwrap();
+        let id = install_id(data.path()).unwrap();
+
+        purge(data.path()).unwrap();
+
+        assert_eq!(fs::read_dir(data.path().join("spool")).unwrap().count(), 0);
+        assert_eq!(install_id(data.path()).unwrap(), id);
+        assert!(data.path().join("install-id").exists());
+    }
+
+    #[test]
+    fn purge_of_a_missing_folder_is_ok() {
+        let data = tempfile::tempdir().unwrap();
+        purge(data.path()).unwrap();
+    }
+
+    #[test]
+    fn purge_under_a_file_is_ok() {
+        // A data folder that is a file: the spool folder is "not a directory", not "not found".
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("data");
+        fs::write(&file, "").unwrap();
+        purge(&file).unwrap();
+    }
+}
