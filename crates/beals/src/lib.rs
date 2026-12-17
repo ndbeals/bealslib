@@ -3,6 +3,7 @@ pub mod git;
 pub mod list;
 pub mod lock;
 pub mod merge;
+pub mod semver;
 mod table;
 pub mod template;
 pub mod tui;

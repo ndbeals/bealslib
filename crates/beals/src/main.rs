@@ -8,6 +8,7 @@ use anyhow::Result;
 use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, execute};
 use beals::list::table;
 use beals::merge::NoteKind;
+use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
 use usage_rs::{Args, Cli, Subcommands};
@@ -28,6 +29,44 @@ enum Commands {
     Diff(ProjectArgs),
     /// Merge template changes into the project
     Update(UpdateArgs),
+    /// Version math and releases
+    Semver(SemverArgs),
+}
+
+#[derive(Args)]
+struct SemverArgs {
+    #[usage(subcommand)]
+    command: SemverCommands,
+}
+
+#[derive(Subcommands)]
+enum SemverCommands {
+    /// Print the next version
+    Bump(BumpArgs),
+    /// Print whether the first version is less, equal or greater
+    Compare(CompareArgs),
+    /// Exit 0 for a valid version, 1 otherwise
+    Check(CheckArgs),
+}
+
+#[derive(Args)]
+struct BumpArgs {
+    /// Which part to increase: major, minor or patch
+    #[usage(value_enum)]
+    part: Part,
+    /// The version to bump
+    version: String,
+}
+
+#[derive(Args)]
+struct CompareArgs {
+    a: String,
+    b: String,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    version: String,
 }
 
 #[derive(Args)]
@@ -77,6 +116,9 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Commands) -> Result<ExitCode> {
+    if let Commands::Semver(a) = command {
+        return run_semver(a.command);
+    }
     let templates = builtin()?;
     let engine = Engine {
         templates: &templates,
@@ -98,6 +140,7 @@ fn run(command: Commands) -> Result<ExitCode> {
                 carry_out(&dir, &plan)?;
             }
         },
+        Commands::Semver(_) => unreachable!("handled above"),
         Commands::Diff(a) => {
             let dir = a.dir.unwrap_or_else(here);
             let diff = engine.diff(&dir, a.template.as_deref())?;
@@ -120,6 +163,23 @@ fn run(command: Commands) -> Result<ExitCode> {
             }
             carry_out(&dir, &plan)?;
             if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
+                return Ok(ExitCode::from(1));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_semver(command: SemverCommands) -> Result<ExitCode> {
+    match command {
+        SemverCommands::Bump(a) => println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)),
+        SemverCommands::Compare(a) => {
+            let order = semver::compare(&semver::parse(&a.a)?, &semver::parse(&a.b)?);
+            println!("{}", format!("{order:?}").to_lowercase());
+        }
+        SemverCommands::Check(a) => {
+            if let Err(e) = semver::parse(&a.version) {
+                eprintln!("error: {e:#}");
                 return Ok(ExitCode::from(1));
             }
         }
