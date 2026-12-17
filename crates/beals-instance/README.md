@@ -3,9 +3,10 @@
 Per-app instances, config and data folders, and who owns them. One `App` value describes an app;
 everything else follows from it.
 
-```rust
+```rust,no_run
 use beals_instance::{ActFor, App, Home, Instance, MacLayout, acquire, acquire_as, probe};
 
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
 // PCPanel-rs
 const PCPANEL: App = App { name: "pcpanel-rs", endpoint_prefix: "pcpanel", env_prefix: "PCPANEL",
     protected: &["profiles"], mac_layout: MacLayout::Xdg, act_for: ActFor::Me };
@@ -21,6 +22,9 @@ let endpoint = home.endpoint_name(&instance);       // lghub-<user id>-<instance
 let lock = acquire(&paths, "lghubd")?;              // one daemon per instance; drop to release
 let tray = acquire_as(&paths, "lghub-tray", "tray")?; // same, and the error says "another tray is already running"
 let running = probe(&paths, "lghubd")?;             // is anyone holding it? (never takes it)
+# let _ = (PCPANEL, config, endpoint, lock, tray, running);
+# Ok(())
+# }
 ```
 
 - `acquire` takes an exclusive lock and records the PID in a separate `.pid` file; `probe` takes

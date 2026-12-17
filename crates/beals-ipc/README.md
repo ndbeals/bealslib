@@ -125,7 +125,8 @@ let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &op
 ```
 
 `RpcDaemon` asks for `daemon.info` (only `protocol_version` is read) and sends
-`daemon.shutdown`. Set its `timeout` and `members` fields to change the defaults.
+`daemon.shutdown`. Set its `timeout` and `members` fields to change the defaults, and `name` and `restart_hint` for how a
+protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`").
 
 ## Document the API: `schema::Api`
 

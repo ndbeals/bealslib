@@ -35,9 +35,9 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 - `StartError::Timeout` gained `after`. A missing exe is now `StartError::Spawn` (kind `NotFound`); `Exe` only holds `IgnoredWhileElevated`.
 - `CompatError::Incompatible` gained `name` and `restart`; `Daemon` gained `name` and `restart_hint` (defaults, not breaking).
 - `StopError::UnverifiedPid` gained `exe`; its text changed from "another program" to "not `<exe>`".
-- Open: `beals_ipc::RpcDaemon` does not forward `name` or `restart_hint`, so an app that goes through it gets the defaults. Add two fields to it when an app needs them.
+- `beals_ipc::rpc::RpcDaemon` has `name` and `restart_hint` fields and forwards them to `Daemon`.
 - Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix.
-- Not done: the README snippets are still not compiled (placeholder types, `todo!()`).
+- The `beals-daemon` and `beals-instance` README snippets are now compiled as doc tests (`no_run`, with hidden `# ` setup lines). That found two defects: `acquire_as` was not exported, and the `stop_plan!` example's chain (4.5 s) exceeded its own limit (4 s).
 - The plan's Interfaces block (`2026-12-15-beals-instance-daemon.md`) was left as the original; the spec and READMEs are current.
 
 ### Platform limits (documented in the code)

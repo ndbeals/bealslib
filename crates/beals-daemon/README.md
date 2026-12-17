@@ -6,10 +6,12 @@ app: you tell this crate how to connect, ask the protocol version and request a 
 
 ## Describe your IPC: `Daemon`
 
-```rust
+```rust,no_run
 use beals_daemon::{Connect, Daemon};
 use beals_instance::Instance;
 
+# struct MyClient;
+# type MyError = std::io::Error;
 struct MyDaemon { /* e.g. a Home, to find the endpoint */ }
 
 impl Daemon for MyDaemon {
@@ -40,14 +42,30 @@ is `StartError::Timeout` ("the daemon did not come up within 5 seconds; see the 
 missing executable is `StartError::Spawn` with kind `NotFound` ("could not start the daemon:
 daemon executable not found; tried …").
 
-```rust
+```rust,no_run
+# use beals_daemon::{Connect, Daemon};
+# use beals_instance::Instance;
+# struct MyDaemon;
+# impl Daemon for MyDaemon {
+#     type Client = ();
+#     type Error = std::io::Error;
+#     async fn connect(&self, _: &Instance) -> Result<(), Connect<std::io::Error>> { todo!() }
+#     async fn protocol(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     async fn shutdown(&self, _: &()) -> std::io::Result<()> { todo!() }
+# }
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+# let (my_daemon, home, instance) = (MyDaemon, beals_instance::Home::new(beals_instance::App::new("myapp", "myapp", "MYAPP"))?, Instance::default_instance());
 use beals_daemon::{ExeSpec, StartOptions, Started, connect_or_start, spawn_detached};
 
 const EXE: ExeSpec = ExeSpec { name: "mydaemon", env_var: "MYAPP_DAEMON_PATH" };
 
+# let hook = |mut cmd: std::process::Command| spawn_detached(&mut cmd).map(Started::Child);
 let mut opts = StartOptions::new(EXE, "mydaemon"); // the lock file stem
 opts.hook = Some(&hook);
-let client = connect_or_start(&MyDaemon { .. }, &home, &instance, &opts).await?;
+let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
+# let _: () = client;
+# Ok(())
+# }
 ```
 
 Without a hook the daemon is spawned detached. A hook gets the ready command line and returns
@@ -55,7 +73,9 @@ Without a hook the daemon is spawned detached. A hook gets the ready command lin
 
 lghub-rs: run the scheduled task when it exists (Windows), else spawn.
 
-```rust
+```rust,no_run
+# use beals_daemon::{Started, spawn_detached};
+# fn task_exists(_: &str) -> bool { false }
 let hook = |mut cmd: std::process::Command| {
     #[cfg(windows)]
     if task_exists("lghub-rs") {
@@ -67,7 +87,8 @@ let hook = |mut cmd: std::process::Command| {
 
 PCPanel-rs: add the trace, then spawn.
 
-```rust
+```rust,no_run
+# use beals_daemon::{Started, spawn_detached};
 let hook = |mut cmd: std::process::Command| {
     tracing::info!(command = ?cmd, "starting the daemon");
     spawn_detached(&mut cmd).map(Started::Child)
@@ -83,16 +104,30 @@ change breaks), and `protocol_compatible` is the bare check.
 
 ## Stop it: `stop_daemon`
 
-```rust
+```rust,no_run
+# use beals_daemon::{Connect, Daemon};
+# use beals_instance::Instance;
+# struct MyDaemon;
+# impl Daemon for MyDaemon {
+#     type Client = ();
+#     type Error = std::io::Error;
+#     async fn connect(&self, _: &Instance) -> Result<(), Connect<std::io::Error>> { todo!() }
+#     async fn protocol(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     async fn shutdown(&self, _: &()) -> std::io::Result<()> { todo!() }
+# }
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+# let (my_daemon, home, instance) = (MyDaemon, beals_instance::Home::new(beals_instance::App::new("myapp", "myapp", "MYAPP"))?, Instance::default_instance());
 use beals_daemon::{StopOptions, StopOutcome, stop_daemon};
 
 let mut stop = StopOptions::new("mydaemon");
 stop.tray = Some(("mytray", beals_daemon::DEFAULT_TRAY_WAIT)); // optional: report a tray left open
-match stop_daemon(&MyDaemon { .. }, &home, &instance, &stop).await? {
+match stop_daemon(&my_daemon, &home, &instance, &stop).await? {
     StopOutcome::Stopped => {}
     StopOutcome::StoppedTrayOpen => {}
     StopOutcome::NotRunning => {}
 }
+# Ok(())
+# }
 ```
 
 It asks the daemon to shut down, then waits (default 10 s) for the lock to be free
@@ -107,18 +142,24 @@ The stages, their time limits and their order are checked when the app compiles:
 stages share a name, they form a cycle, or the longest chain is over `limit` or over
 `LOGOFF_LIMIT` (4.5 s, where Windows ends a process after logoff). PCPanel-rs:
 
-```rust
+```rust,no_run
 use beals_daemon::plan::{ms, secs};
 use beals_daemon::stop_plan;
 
+# struct Part;
+# impl Part { async fn stop(&self) {} async fn release_devices(&self) {} async fn flush(&self) {} fn remove(&self) {} }
+# async fn run() {
+# let (ipc, hid, store, tray) = (Part, Part, Part, Part);
 let stop = stop_plan! {
-    limit: secs(4);
+    limit: ms(4500);
     ipc   (ms(1500))                   => async { ipc.stop().await },
     hid   (ms(500),  after [ipc])      => async { hid.release_devices().await },
     store (secs(2),  after [ipc, hid]) => async { store.flush().await },
     tray  (ms(500),  needs [store])    => async { tray.remove() },
 };
 let report = stop.run().await; // report.stages: (name, Outcome) in the order they ended
+# let _ = report;
+# }
 ```
 
 - `after [a]`: start once `a` has ended, however it ended.
@@ -129,17 +170,20 @@ let report = stop.run().await; // report.stages: (name, Outcome) in the order th
 
 ## Signals: `Shutdown` and `on_os_signals`
 
-```rust
+```rust,no_run
 use beals_daemon::{Shutdown, on_os_signals};
 
 #[derive(Clone)]
 enum Why { Requested, Signal }
 
+# async fn run() {
 let shutdown = Shutdown::<Why>::default();
 on_os_signals(&shutdown, Why::Signal); // needs a Tokio runtime
 // from the IPC "shutdown" handler: shutdown.request(Why::Requested);
 shutdown.token().cancelled().await;    // the first reason wins
 let why = shutdown.reason();
+# let _ = why;
+# }
 ```
 
 The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C, console close, logoff and system

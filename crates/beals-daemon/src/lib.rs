@@ -1,4 +1,5 @@
 //! Finding, spawning and supervising a per-instance background daemon.
+#![doc = include_str!("../README.md")]
 
 mod client;
 mod exe;
