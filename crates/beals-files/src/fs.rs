@@ -374,8 +374,10 @@ fn write_over(
             // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
             #[cfg(unix)]
             {
-                platform::copy_mode(target, temp.path())?;
+                // Owner first: a chown by root clears setuid/setgid, which the mode must keep. The
+                // temp file is 0600 until the mode is copied, so it is never more readable.
                 platform::copy_owner(target, temp.path())?;
+                platform::copy_mode(target, temp.path())?;
             }
             fs::rename(temp.path(), target)?;
             temp.moved();
