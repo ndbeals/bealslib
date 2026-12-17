@@ -29,7 +29,8 @@ pub struct Window {
     /// Private: never log it.
     pub title: String,
     pub minimized: bool,
-    /// `None` when the desktop can't be read (on Windows, no COM on the calling thread).
+    /// `None` when the desktop can't be read (on Windows, when the calling thread didn't initialise
+    /// COM itself).
     pub on_current_desktop: Option<bool>,
     /// The process's start time, so a reused id is told apart.
     pub started: Option<SystemTime>,
@@ -52,6 +53,9 @@ impl fmt::Debug for Window {
 /// The windows a task switcher would show, in z-order (front first). A window that closes while
 /// it is read is left out.
 ///
+/// On Windows, `App::id` and `on_current_desktop` are read only if the calling thread initialised
+/// COM itself (any apartment): sharing another thread's multithreaded apartment isn't enough.
+///
 /// # Errors
 /// `Unsupported` off Windows.
 pub fn app_windows() -> Result<Vec<Window>, Unsupported> {
@@ -59,6 +63,8 @@ pub fn app_windows() -> Result<Vec<Window>, Unsupported> {
 }
 
 /// Calls `on` with each window event, on the watch's own thread, until the `Watch` is dropped.
+/// Events that come while `on` runs wait for it to return; one that comes again while it waits is
+/// delivered once. On Windows that thread has COM (single-threaded apartment).
 ///
 /// # Errors
 /// `Unsupported` off Windows, or when the event hook can't be installed.

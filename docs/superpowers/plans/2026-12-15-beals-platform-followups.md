@@ -18,7 +18,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - `raise_process` also raises the calling thread (as lghub-rs did): call it once, on the main thread.
 - Backends are chosen once per process (`backends()`); a later start failure of the chosen backend reports `Unsupported`, with no second fallback.
 - A foreground change to no window reaches the focus callback as `None` (`All`); `WindowEventHook::install` drops it.
-- The focus watch reads no COM state, so `Focused.app.id` is `None` there; `focused()` reads it only on a thread with COM.
+- The focus watch's threads have COM (multithreaded), so `Focused.app.id` is read there. Other reads of app ids and desktops need a thread that initialised COM itself; one that only shares another thread's multithreaded apartment gets `None`.
 - `beals-instance`'s `platform/windows.rs` is now a test-only helper and its `windows` dependency a dev-dependency.
 - `session` stop is `WM_CLOSE` to the watch's own window (survives modal loops), not a thread `WM_QUIT`.
 
@@ -27,12 +27,11 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Messages and loops**
   - A `WM_QUIT` from `PostThreadMessageW` is lost in a modal loop (the session and flash watches use `WM_CLOSE` instead). `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
   - `GetMessageW` returning -1 ends the loop silently.
-  - A message that arrives while the callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.
+  - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.
   - A callback on the app's own thread (`WindowEventHook`) that panics posts `WM_QUIT` to that thread: the app's loop ends.
-  - A hook callback used without `WindowEventHook` stays in the thread-local map until its thread ends.
+  - While every call of a window event callback lets in another event, `Delivery::deliver` (`hook.rs`) doesn't return to the message loop.
 - **Registration and lists**
   - A failed `RegisterClassW` is remembered for the process, so every later watch of that kind fails without an OS error code; two copies of this crate in one process would collide on the class name.
-  - `app_windows` opens each process twice and may take a ToolHelp snapshot per elevated window.
   - `Woke` can come twice per wake (`PBT_APMRESUMEAUTOMATIC`, then `PBT_APMRESUMESUSPEND`), as in PCPanel-rs.
   - `WindowEvent::Gone` may name an id that was never top-level.
 - **Code and tests**

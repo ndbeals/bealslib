@@ -131,7 +131,10 @@ impl Release {
     expect(dead_code, reason = "only the Windows watches call it")
 )]
 pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
-    catch_unwind(AssertUnwindSafe(f)).ok()
+    // The panic's payload is leaked: dropping it could run app code that panics again.
+    catch_unwind(AssertUnwindSafe(f))
+        .map_err(std::mem::forget)
+        .ok()
 }
 
 #[cfg(test)]
@@ -243,5 +246,12 @@ mod tests {
     fn guarded_catches_a_panic() {
         assert_eq!(guarded(|| -> u8 { panic!("x") }), None);
         assert_eq!(guarded(|| 1), Some(1));
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the payload's drop");
+            }
+        }
+        assert_eq!(guarded(|| std::panic::panic_any(PanicsOnDrop)), None::<()>);
     }
 }

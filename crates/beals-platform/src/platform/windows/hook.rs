@@ -3,13 +3,17 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{
+    COINIT, COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
@@ -36,11 +40,62 @@ const EVENTS: [(u32, u32); 6] = [
     (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
 ];
 
-type Callback = Rc<RefCell<Box<dyn FnMut(u32, WindowId)>>>;
+/// A hook's callback, and the events that arrived while it ran.
+struct Delivery {
+    on: RefCell<Box<dyn FnMut(u32, WindowId)>>,
+    /// `None` once nothing more may be delivered: the callback panicked, or its hook was dropped.
+    waiting: RefCell<Option<VecDeque<(u32, WindowId)>>>,
+}
+
+impl Delivery {
+    fn new(on: Box<dyn FnMut(u32, WindowId)>) -> Rc<Delivery> {
+        Rc::new(Delivery {
+            on: RefCell::new(on),
+            waiting: RefCell::new(Some(VecDeque::new())),
+        })
+    }
+
+    /// Calls the callback with the event and then with those that arrive meanwhile, in order. While
+    /// the callback runs it only queues the event, for the call that runs it. False once the
+    /// callback has panicked.
+    fn deliver(&self, event: u32, window: WindowId) -> bool {
+        if let Some(waiting) = &mut *self.waiting.borrow_mut() {
+            // A repeat takes the place of the one waiting, so a callback that pumps messages for a
+            // long time comes back to each change once, and the queue grows only with new windows.
+            waiting.retain(|&queued| queued != (event, window));
+            waiting.push_back((event, window));
+        }
+        let Ok(mut on) = self.on.try_borrow_mut() else {
+            return true;
+        };
+        // shortcut: while every call lets in another event, this doesn't return to the message
+        // loop; limit the events per call if an app's loop ever starves.
+        loop {
+            // A statement of its own, so the queue isn't borrowed while the callback runs.
+            let next = self
+                .waiting
+                .borrow_mut()
+                .as_mut()
+                .and_then(VecDeque::pop_front);
+            let Some((event, window)) = next else {
+                return true;
+            };
+            if guarded(|| on(event, window)).is_none() {
+                self.stop();
+                return false;
+            }
+        }
+    }
+
+    /// Drops what is queued, and every later event.
+    fn stop(&self) {
+        *self.waiting.borrow_mut() = None;
+    }
+}
 
 thread_local! {
     /// The callback of each hook installed on this thread, by the hook's handle.
-    static CALLBACKS: RefCell<HashMap<usize, Callback>> = RefCell::new(HashMap::new());
+    static CALLBACKS: RefCell<HashMap<usize, Rc<Delivery>>> = RefCell::new(HashMap::new());
 }
 
 /// The `WindowEvent` a `WinEvent` becomes, or `None` for one it doesn't cover.
@@ -62,15 +117,15 @@ pub(crate) fn translate(event: u32) -> Option<fn(WindowId) -> WindowEvent> {
 
 /// Hooks each event range on the calling thread, which must pump messages; `on` runs there, from
 /// its message loop, with each event of a top-level window (and a destroy of any window, and a
-/// foreground change to no window, whose id is 0). Out of
-/// context, so no code is loaded into other processes. `skip_own` leaves out this process's
-/// windows. Dropping the hooks unhooks them. A panic in `on` posts `WM_QUIT` to this thread and
+/// foreground change to no window, whose id is 0), and never re-entered: see
+/// `WindowEventHook::install`. Out of context, so no code is loaded into other processes.
+/// `skip_own` leaves out this process's windows. A panic in `on` posts `WM_QUIT` to this thread and
 /// drops `on`'s later events.
 pub(crate) fn install_hook(
     ranges: &[(u32, u32)],
     skip_own: bool,
     on: Box<dyn FnMut(u32, WindowId)>,
-) -> io::Result<Vec<Owned<HWINEVENTHOOK>>> {
+) -> io::Result<WindowEventHook> {
     let mut flags = WINEVENT_OUTOFCONTEXT;
     if skip_own {
         flags |= WINEVENT_SKIPOWNPROCESS;
@@ -88,13 +143,7 @@ pub(crate) fn install_hook(
         hooks.push(unsafe { Owned::new(hook) });
     }
     // Out-of-context events only arrive while this thread pumps messages, so none came before now.
-    let on: Callback = Rc::new(RefCell::new(on));
-    CALLBACKS.with_borrow_mut(|callbacks| {
-        for hook in &hooks {
-            callbacks.insert(key(hook), Rc::clone(&on));
-        }
-    });
-    Ok(hooks)
+    Ok(WindowEventHook::of(hooks, on))
 }
 
 fn key(hook: &Owned<HWINEVENTHOOK>) -> usize {
@@ -127,26 +176,36 @@ unsafe extern "system" fn on_event(
     if !nothing_in_front && (window.is_invalid() || !top_level()) {
         return;
     }
-    // As the thread ends its locals may be gone already: then there is nothing to call.
-    let Some(on) = CALLBACKS
-        .try_with(|callbacks| callbacks.borrow().get(&(hook.0 as usize)).cloned())
-        .ok()
-        .flatten()
-    else {
-        return;
-    };
-    // An event that arrives while `on` runs (if it pumps messages itself) is dropped.
-    let Ok(mut f) = on.try_borrow_mut() else {
-        return;
-    };
-    let window = window_id(window.0 as isize);
-    if guarded(|| (*f)(event, window)).is_none() {
-        drop(f);
-        let _ = CALLBACKS
-            .try_with(|callbacks| callbacks.borrow_mut().retain(|_, c| !Rc::ptr_eq(c, &on)));
+    if !dispatch(hook.0 as usize, event, window_id(window.0 as isize)) {
         // SAFETY: plain call; posts WM_QUIT to this thread, which ends its message loop.
         unsafe { PostQuitMessage(0) };
     }
+}
+
+/// Gives the event to the callback of `hook`, if it still has one. False when app code panicked: the
+/// thread's message loop should end. Never panics itself, since `on_event` can't let one through.
+fn dispatch(hook: usize, event: u32, window: WindowId) -> bool {
+    // As the thread ends its locals may be gone already: then there is nothing to call.
+    let Some(delivery) = CALLBACKS
+        .try_with(|callbacks| callbacks.borrow().get(&hook).cloned())
+        .ok()
+        .flatten()
+    else {
+        return true;
+    };
+    // `delivery` moves in, so it is dropped in there too: after a panic, or if the callback dropped
+    // its own hook, that drops the callback, and what it captured is app code that can panic.
+    guarded(move || {
+        let fine = delivery.deliver(event, window);
+        if !fine {
+            let _ = CALLBACKS.try_with(|callbacks| {
+                callbacks
+                    .borrow_mut()
+                    .retain(|_, d| !Rc::ptr_eq(d, &delivery));
+            });
+        }
+        fine
+    }) == Some(true)
 }
 
 /// Window events on the thread that installed it, until dropped. Not `Send`: the hook belongs to
@@ -157,6 +216,10 @@ impl WindowEventHook {
     /// Hooks every `WindowEvent` on the calling thread, which must pump messages; `on` runs there,
     /// from its message loop. Only top-level windows, never this process's own. A panic in `on`
     /// posts `WM_QUIT` to this thread, and `on` gets no more events.
+    ///
+    /// Windows can send events while `on` runs, if it pumps messages (a COM call on an STA thread
+    /// does). They wait, and `on` gets them in order once it returns. An event that comes again
+    /// while it waits is delivered once, at its latest place.
     ///
     /// # Errors
     /// The OS error when Windows refuses to install an event hook.
@@ -169,7 +232,18 @@ impl WindowEventHook {
                 on(make(window));
             }
         };
-        install_hook(&EVENTS, true, Box::new(on)).map(WindowEventHook)
+        install_hook(&EVENTS, true, Box::new(on))
+    }
+
+    /// Gives the events of `hooks`, new hooks of this thread, to `on`.
+    fn of(hooks: Vec<Owned<HWINEVENTHOOK>>, on: Box<dyn FnMut(u32, WindowId)>) -> WindowEventHook {
+        let delivery = Delivery::new(on);
+        CALLBACKS.with_borrow_mut(|callbacks| {
+            for hook in &hooks {
+                callbacks.insert(key(hook), Rc::clone(&delivery));
+            }
+        });
+        WindowEventHook(hooks)
     }
 }
 
@@ -178,22 +252,29 @@ impl Drop for WindowEventHook {
         // As the thread ends its locals may be gone already, and the callbacks with them. The
         // removed callbacks are dropped only after the borrow ends: they are the app's code, which
         // may own another hook.
-        let _removed = CALLBACKS.try_with(|callbacks| {
+        let removed = CALLBACKS.try_with(|callbacks| {
             let mut callbacks = callbacks.borrow_mut();
-            let removed = self.0.iter().map(|hook| callbacks.remove(&key(hook)));
+            let removed = self
+                .0
+                .iter()
+                .filter_map(|hook| callbacks.remove(&key(hook)));
             removed.collect::<Vec<_>>()
         });
+        // Dropped from inside its own callback, the hook still has events queued.
+        for delivery in removed.iter().flatten() {
+            delivery.stop();
+        }
     }
 }
 
 /// Uninitializes COM on drop. The raw pointer marker makes it `!Send`: COM must be uninitialized on
 /// the thread that initialized it.
-struct Com(PhantomData<*const ()>);
+pub(super) struct Com(PhantomData<*const ()>);
 
 impl Com {
-    fn init() -> io::Result<Com> {
+    pub(super) fn init(model: COINIT) -> io::Result<Com> {
         // SAFETY: plain arguments; `Com`, which can't leave this thread, undoes it.
-        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        unsafe { CoInitializeEx(None, model) }
             .ok()
             .map_err(io_error)?;
         Ok(Com(PhantomData))
@@ -210,11 +291,20 @@ impl Drop for Com {
 
 /// A `WindowEventHook` on thread `beals-windows`, with COM (STA) there for the callback's reads.
 pub(crate) fn watch_windows(
-    on: impl FnMut(WindowEvent) + Send + 'static,
+    mut on: impl FnMut(WindowEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     let backend = WINDOWS.get_or_probe(&[("winevent", &|| Ok("winevent"))])?;
+    // Skips what is still queued once the watch is dropped, so a steady flow of events can't keep
+    // the thread from reading its WM_QUIT.
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stopping);
+    let on = move |event| {
+        if !stopped.load(Ordering::Relaxed) {
+            on(event);
+        }
+    };
     let started = spawn_loop("beals-windows", move || {
-        let com = Com::init()?;
+        let com = Com::init(COINIT_APARTMENTTHREADED)?;
         // Unhooked before COM ends: a tuple drops its fields in order.
         Ok((WindowEventHook::install(on)?, com))
     });
@@ -224,7 +314,10 @@ pub(crate) fn watch_windows(
     Ok(Watch::new(
         backend,
         vec![],
-        Box::new(move || quit(thread_id)),
+        Box::new(move || {
+            stopping.store(true, Ordering::Relaxed);
+            quit(thread_id);
+        }),
         thread,
     ))
 }
@@ -244,15 +337,114 @@ mod tests {
                 CALLBACKS.with_borrow_mut(|_| {});
             }
         }
-        // SAFETY: a null hook, which is never unhooked.
-        let hook = WindowEventHook(vec![unsafe { Owned::new(HWINEVENTHOOK::default()) }]);
         let owned = OwnsAHook;
-        let on: Box<dyn FnMut(u32, WindowId)> = Box::new(move |_, _| {
+        let hook = null_hook(move |_, _| {
             let _ = &owned;
         });
-        CALLBACKS.with_borrow_mut(|c| c.insert(key(&hook.0[0]), Rc::new(RefCell::new(on))));
         drop(hook);
         assert!(CALLBACKS.with_borrow(HashMap::is_empty));
+    }
+
+    /// `on` under the null hook, which Windows never calls and never unhooks: tests `send` to it.
+    fn null_hook(on: impl FnMut(u32, WindowId) + 'static) -> WindowEventHook {
+        // SAFETY: a null hook, which is never unhooked.
+        let hook = unsafe { Owned::new(HWINEVENTHOOK::default()) };
+        WindowEventHook::of(vec![hook], Box::new(on))
+    }
+
+    /// An event of window `n`, as `on_event` passes it on.
+    fn send(n: isize) -> bool {
+        dispatch(0, EVENT_OBJECT_DESTROY, window_id(n))
+    }
+
+    type Log = Rc<RefCell<Vec<u64>>>;
+
+    #[test]
+    fn events_that_arrive_during_a_call_follow_it_in_order() {
+        let log = Log::default();
+        let seen = Rc::clone(&log);
+        let _hook = null_hook(move |_, window| {
+            seen.borrow_mut().push(window.0);
+            match window.0 {
+                1 => assert!(send(2) && send(3)),
+                // Arrives while the waiting ones are delivered.
+                2 => assert!(send(4)),
+                _ => {}
+            }
+            // Never re-entered: an event's own log entries stay together.
+            seen.borrow_mut().push(window.0);
+        });
+        assert!(send(1));
+        assert_eq!(*log.borrow(), [1, 1, 2, 2, 3, 3, 4, 4]);
+        assert!(send(5));
+        assert_eq!(log.borrow()[8..], [5, 5]);
+    }
+
+    #[test]
+    fn a_repeat_replaces_the_one_waiting() {
+        let log = Log::default();
+        let seen = Rc::clone(&log);
+        let _hook = null_hook(move |_, window| {
+            seen.borrow_mut().push(window.0);
+            if window.0 == 1 {
+                assert!([2, 3, 2].into_iter().all(send));
+            }
+        });
+        assert!(send(1));
+        assert_eq!(*log.borrow(), [1, 3, 2]);
+    }
+
+    #[test]
+    fn nothing_is_delivered_after_a_panic() {
+        let log = Log::default();
+        let seen = Rc::clone(&log);
+        let _hook = null_hook(move |_, window| {
+            seen.borrow_mut().push(window.0);
+            assert!(send(2));
+            panic!("the app's callback");
+        });
+        assert!(!send(1), "the loop should end");
+        assert!(send(3));
+        assert_eq!(*log.borrow(), [1]);
+        assert_eq!(Rc::strong_count(&log), 1, "the callback should be gone");
+    }
+
+    #[test]
+    fn a_hook_dropped_in_its_own_callback_delivers_nothing_more() {
+        let log = Log::default();
+        let seen = Rc::clone(&log);
+        let slot: Rc<RefCell<Option<WindowEventHook>>> = Rc::default();
+        let own = Rc::clone(&slot);
+        let hook = null_hook(move |_, window| {
+            seen.borrow_mut().push(window.0);
+            assert!(send(2));
+            drop(own.take());
+            assert!(send(3));
+        });
+        *slot.borrow_mut() = Some(hook);
+        assert!(send(1) && send(4));
+        assert_eq!(*log.borrow(), [1]);
+        assert_eq!(Rc::strong_count(&log), 1, "the callback should be gone");
+    }
+
+    /// Such a callback is dropped inside the call Windows made, where a panic would abort.
+    #[test]
+    fn a_panic_as_the_callback_is_dropped_is_caught() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the app's drop");
+            }
+        }
+        let slot: Rc<RefCell<Option<WindowEventHook>>> = Rc::default();
+        let own = Rc::clone(&slot);
+        let owned = PanicsOnDrop;
+        let hook = null_hook(move |_, _| {
+            let _ = &owned;
+            drop(own.take());
+        });
+        *slot.borrow_mut() = Some(hook);
+        assert!(!send(1), "the loop should end");
     }
 
     #[test]

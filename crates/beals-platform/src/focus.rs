@@ -6,8 +6,9 @@ use crate::{App, Unsupported, Watch, WindowId, platform};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Focused {
     pub window: Option<WindowId>,
-    /// `None` when the process can't be named at all (or the window closed since). A focus
-    /// watch doesn't read the app's id.
+    /// `None` when the process can't be named at all (or the window closed since). On Windows the
+    /// app's id needs COM: a focus watch's thread has it, and `focused` reads the id only if the
+    /// calling thread initialised COM itself.
     pub app: Option<App>,
 }
 
@@ -39,7 +40,8 @@ pub fn focused() -> Result<Option<Focused>, Unsupported> {
 
 /// Calls `on` with what comes to the front (`None`: no window is), on the watch's own thread,
 /// until the `Watch` is dropped. Windows listens for the change, or asks once a second when it
-/// can't, and then only reports changes. This process's own windows count.
+/// can't, and then only reports changes. This process's own windows count. On Windows that thread
+/// has COM (multithreaded apartment), so `on` can't make it single-threaded.
 ///
 /// # Errors
 /// `Unsupported` off Windows.

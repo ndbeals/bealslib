@@ -7,10 +7,11 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, GetForegroundWindow};
 
-use super::hook::install_hook;
-use super::list::{app_of_window, facts, listed, root_owner};
+use super::hook::{Com, WindowEventHook, install_hook};
+use super::list::{app_of_window, listed_now, root_owner};
 use super::msgloop::{quit, spawn_loop};
 use super::window_id;
 use crate::backend::FOCUS;
@@ -57,7 +58,7 @@ fn report(filter: FocusFilter, window: Option<WindowId>) -> Change {
             Change::Skip
         };
     };
-    match apply_filter(filter, window, |w| listed(&facts(w)), root_owner) {
+    match apply_filter(filter, window, listed_now, root_owner) {
         Some(window) => Change::To(Some(focused_window(window))),
         None => Change::Skip,
     }
@@ -72,15 +73,20 @@ fn probe_hook() -> Result<&'static str, String> {
     Ok("winevent")
 }
 
-fn hook(
-    on: Box<dyn FnMut(u32, WindowId)>,
-) -> io::Result<Vec<windows::core::Owned<windows::Win32::UI::Accessibility::HWINEVENTHOOK>>> {
+fn hook(on: Box<dyn FnMut(u32, WindowId)>) -> io::Result<WindowEventHook> {
     // Not skipped: lghub-rs follows its own windows too.
     install_hook(
         &[(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND)],
         false,
         on,
     )
+}
+
+/// COM for a watch's thread, which app ids and desktops are read with. Multithreaded, because an STA
+/// pumps messages while it waits for another process, which would let in the next event. `None` if
+/// it can't start: the watch works without it.
+fn com() -> Option<Com> {
+    Com::init(COINIT_MULTITHREADED).ok()
 }
 
 /// Foreground changes from the `WinEvent` hook, on thread `beals-focus`, which runs urgent.
@@ -91,13 +97,16 @@ fn start_hook(
     let (thread_id, thread) = spawn_loop("beals-focus", move || {
         // The report has nowhere to go from here; a slower focus thread still works.
         let _ = make_thread_urgent();
-        hook(Box::new(move |_, window| {
+        let com = com();
+        let hook = hook(Box::new(move |_, window| {
             // A null id is a change to no window.
             let window = (window.0 != 0).then_some(window);
             if let Change::To(change) = report(filter, window) {
                 on(change);
             }
-        }))
+        }))?;
+        // Unhooked, and `on` dropped, before COM ends: a tuple drops its fields in order.
+        Ok((hook, com))
     })?;
     Ok(Watch::new(
         "winevent",
@@ -110,7 +119,7 @@ fn start_hook(
 /// Asks for the foreground once a second, on thread `beals-focus`, and reports changes only.
 fn start_poll(
     filter: FocusFilter,
-    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+    on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> io::Result<Watch> {
     // Dropping the sender (the watch's stop) ends the wait at once, so a drop doesn't wait out the
     // second.
@@ -118,6 +127,9 @@ fn start_poll(
     let thread = thread::Builder::new()
         .name("beals-focus".into())
         .spawn(move || {
+            let _com = com();
+            // A local, so that it drops before COM ends: the app may hold interface pointers in it.
+            let mut on = on;
             let mut last = None;
             loop {
                 if let Change::To(change) = report(filter, foreground())
@@ -168,6 +180,7 @@ mod tests {
     };
     use windows::core::w;
 
+    use super::super::list::com_ready;
     use super::*;
 
     /// Destroys its window on drop, on the thread that made it.
@@ -199,6 +212,26 @@ mod tests {
         let started = std::time::Instant::now();
         drop(watch);
         assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    /// The callback may hold interface pointers, so COM ends only after it is dropped.
+    #[test]
+    fn the_poll_thread_has_com_until_its_callback_is_dropped() {
+        struct SendsOnDrop(mpsc::Sender<bool>);
+        impl Drop for SendsOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(com_ready());
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let sender = SendsOnDrop(tx);
+        let watch = start_poll(FocusFilter::All, move |_| {
+            let _ = sender.0.send(com_ready());
+        })
+        .unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+        drop(watch);
+        assert_eq!(rx.iter().last(), Some(true));
     }
 
     /// Takes focus: a person runs it with `BEALS_LIVE_FOCUS=1`. Shows a window of its own, brings

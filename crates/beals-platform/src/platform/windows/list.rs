@@ -9,7 +9,8 @@ use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::{
-    APTTYPE, APTTYPEQUALIFIER, CLSCTX_ALL, CoCreateInstance, CoGetApartmentType,
+    APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA,
+    CLSCTX_ALL, CoCreateInstance, CoGetApartmentType,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -55,7 +56,8 @@ pub fn listed(facts: &Facts) -> bool {
 }
 
 /// What the listing rule looks at for `window`. A closed window reads as invisible, with no owner.
-/// The desktop is read only with COM on the calling thread.
+/// The desktop is read only if the calling thread initialised COM itself: sharing the multithreaded
+/// apartment of another thread isn't enough.
 #[must_use]
 pub fn facts(window: WindowId) -> Facts {
     facts_on(window, &Desktops::new())
@@ -64,13 +66,41 @@ pub fn facts(window: WindowId) -> Facts {
 /// The desktop is only read for visible windows, since the rule never lists the others and it
 /// costs a call to another process.
 fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
+    let mut facts = facts_but_desktop(window);
+    if facts.visible {
+        facts.desktop_current = desktops.on_current(raw(window));
+    }
+    facts
+}
+
+/// `listed(&facts(window))` for the focus watch, which can't wait for Explorer on every change: it
+/// asks for the desktop only when the rule needs it.
+#[cfg_attr(
+    not(any(test, feature = "focus")),
+    expect(dead_code, reason = "the focus watch's filter uses it")
+)]
+pub(crate) fn listed_now(window: WindowId) -> bool {
+    listed_asking(facts_but_desktop(window), || {
+        Desktops::new().on_current(raw(window))
+    })
+}
+
+/// `listed` for facts without the desktop, which `desktop` reads if the rule needs it: only for a
+/// window the shell cloaked.
+fn listed_asking(mut facts: Facts, desktop: impl FnOnce() -> Option<bool>) -> bool {
+    if facts.visible && facts.cloaked == CLOAKED_SHELL {
+        facts.desktop_current = desktop();
+    }
+    listed(&facts)
+}
+
+/// `facts` with the desktop unknown.
+fn facts_but_desktop(window: WindowId) -> Facts {
     let hwnd = raw(window);
     // SAFETY: a plain query, checked by Windows: a closed window gives 0.
     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
     // SAFETY: as above.
     let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }.cast_unsigned();
-    // SAFETY: a plain query; a closed window is not visible.
-    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
     // SAFETY: a plain query; a closed window is not minimized.
     let minimized = unsafe { IsIconic(hwnd) }.as_bool();
     // SAFETY: a plain query; a closed window has no owner.
@@ -81,11 +111,11 @@ fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
         class: class(hwnd),
         style,
         ex_style,
-        visible,
+        visible: visible(hwnd),
         cloaked: cloaked(hwnd),
         owner_class: owner.map(class),
         minimized,
-        desktop_current: visible.then(|| desktops.on_current(hwnd)).flatten(),
+        desktop_current: None,
         own_process: pid_of(window) == Some(std::process::id()),
     }
 }
@@ -125,8 +155,8 @@ pub(crate) fn root_owner(window: WindowId) -> WindowId {
     window_id(unsafe { GetAncestor(raw(window), GA_ROOTOWNER) }.0 as isize)
 }
 
-/// The app that owns `window`, or `None` once the window has closed. Its AUMID is read only with
-/// COM on the calling thread.
+/// The app that owns `window`, or `None` once the window has closed. Its AUMID is read only if the
+/// calling thread initialised COM itself.
 #[cfg_attr(
     not(any(test, feature = "focus")),
     expect(dead_code, reason = "the focus watch uses it")
@@ -144,7 +174,7 @@ fn read_app(window: WindowId) -> Option<(App, Option<SystemTime>)> {
     if pid_of(window) != Some(pid) {
         return None;
     }
-    app.id = com_ready().then(|| app_id(window)).flatten();
+    app.id = app_id(window);
     Some((app, started))
 }
 
@@ -160,11 +190,19 @@ fn pid_of(window: WindowId) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-/// Whether the calling thread has COM, which the desktop and AUMID reads need.
-fn com_ready() -> bool {
+/// Whether the calling thread initialised COM itself, which the desktop and AUMID reads need. A
+/// thread that didn't can still use COM while another one keeps a multithreaded apartment alive
+/// (an implicit MTA), but that other thread could end COM under an interface pointer held here.
+pub(super) fn com_ready() -> bool {
     let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
     // SAFETY: both pointers are live locals the call writes to.
-    unsafe { CoGetApartmentType(&raw mut kind, &raw mut qualifier) }.is_ok()
+    let has_com = unsafe { CoGetApartmentType(&raw mut kind, &raw mut qualifier) }.is_ok();
+    // The second is the same thread inside a call to an object of the neutral apartment.
+    let borrowed = [
+        APTTYPEQUALIFIER_IMPLICIT_MTA,
+        APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA,
+    ];
+    has_com && !borrowed.contains(&qualifier)
 }
 
 /// Every top-level window, in z-order.
@@ -183,6 +221,12 @@ unsafe extern "system" fn add_window(window: HWND, windows: LPARAM) -> BOOL {
     let windows = unsafe { &mut *(windows.0 as *mut Vec<WindowId>) };
     windows.push(window_id(window.0 as isize));
     true.into()
+}
+
+/// False for a closed window.
+fn visible(window: HWND) -> bool {
+    // SAFETY: a plain query, checked by Windows.
+    unsafe { IsWindowVisible(window) }.as_bool()
 }
 
 /// For logs, because titles are private. Empty for a closed window.
@@ -217,21 +261,26 @@ fn title(window: WindowId) -> String {
     String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
 }
 
-/// The window's AUMID, if it has one.
+/// The window's AUMID, if it has one. `None` without COM of this thread's own.
 fn app_id(window: WindowId) -> Option<String> {
-    // SAFETY: COM is ready (the caller checks); without it, or for a closed window, this fails.
+    if !com_ready() {
+        return None;
+    }
+    // SAFETY: this thread has COM of its own, so it outlives `store`; a closed window just fails.
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(raw(window)) }.ok()?;
     // SAFETY: `store` is a live interface, and the key is a static the call only reads.
     let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
     Some(value.to_string()).filter(|id| !id.is_empty())
 }
 
-/// `None` without COM on this thread, or if virtual desktops aren't available.
+/// `None` without COM of this thread's own, or if virtual desktops aren't available. Made for each
+/// use: one kept for longer would go stale when Explorer restarts.
 struct Desktops(Option<IVirtualDesktopManager>);
 
 impl Desktops {
     fn new() -> Self {
-        // SAFETY: COM is ready on this thread; if it stopped being, this fails.
+        // SAFETY: this thread has COM of its own, and nothing ends it while a `Desktops` lives: each
+        // is dropped before the function that made it returns.
         let make = || unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok();
         Self(com_ready().then(make).flatten())
     }
@@ -246,11 +295,13 @@ impl Desktops {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::w;
 
+    use super::super::hook::Com;
     use super::*;
 
     fn plain() -> Facts {
@@ -324,6 +375,32 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_is_asked_for_only_when_it_decides() {
+        for visible in [true, false] {
+            for cloaked in 0..=7 {
+                for desktop in [None, Some(true), Some(false)] {
+                    let facts = Facts {
+                        visible,
+                        cloaked,
+                        ..plain()
+                    };
+                    let full = Facts {
+                        desktop_current: desktop.filter(|_| visible),
+                        ..facts.clone()
+                    };
+                    let mut asked = false;
+                    let got = listed_asking(facts, || {
+                        asked = true;
+                        desktop
+                    });
+                    assert_eq!(got, listed(&full), "{full:?}");
+                    assert_eq!(asked, visible && cloaked == 2, "{full:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn our_own_windows_are_never_listed() {
         assert!(!listed(&Facts {
             own_process: true,
@@ -331,11 +408,27 @@ mod tests {
         }));
     }
 
+    /// Another thread's COM ends when that thread says so, whatever this one still holds.
+    #[test]
+    fn only_com_of_this_thread_counts() {
+        let _mta = Com::init(COINIT_MULTITHREADED).unwrap();
+        assert!(com_ready());
+        let borrowed = std::thread::spawn(|| {
+            let borrowed = com_ready();
+            let _sta = Com::init(COINIT_APARTMENTTHREADED).unwrap();
+            assert!(com_ready());
+            borrowed
+        });
+        assert!(!borrowed.join().unwrap());
+    }
+
     #[test]
     fn our_hidden_window_is_not_listed() {
         let window = hidden_window();
         let id = window_id(window.0 as isize);
         let facts = facts(id);
+        let listed_now = listed_now(id);
+        let read = read_app(id);
         let found = top_level().unwrap().contains(&id);
         // SAFETY: this thread made the window.
         unsafe { DestroyWindow(window) }.unwrap();
@@ -343,7 +436,10 @@ mod tests {
         assert_eq!(facts.class, "Static");
         assert!(facts.own_process && !facts.visible && facts.owner_class.is_none());
         assert_eq!(facts.desktop_current, None);
-        assert!(!listed(&facts));
+        assert!(!listed(&facts) && !listed_now);
+        let (app, started) = read.unwrap();
+        assert_eq!(app.exe, std::env::current_exe().ok());
+        assert!(started.is_some());
     }
 
     #[test]
