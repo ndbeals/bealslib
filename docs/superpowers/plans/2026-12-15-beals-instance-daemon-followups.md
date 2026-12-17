@@ -79,7 +79,7 @@ Code shortcuts (also marked `shortcut:` in the source): `beals-files/src/platfor
 Not tested or never run:
 - **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): the three-line match has no test, because setting environment variables in a test is unsafe in edition 2024. Test it through a pure helper.
 - **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
-- **macOS was never compiled locally**, only in CI. CI has no `-D warnings`, so a macOS-only warning would not fail it.
+- **macOS was never compiled locally**, only in CI. CI now runs clippy with `-D warnings` on every OS (`b506f0a`; no CI run yet).
 - **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
 - Done (`0a42d7f`; needs root, so no test shows it): `beals-files` copies the owner before the mode, because a root chown can clear setuid and setgid bits.
 

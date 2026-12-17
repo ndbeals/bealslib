@@ -43,7 +43,7 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
   `con`), `check_field` and the shape still allow the value; reading the file refuses it.
 - **`calls_per_connection` counts lines**, so a batch takes one slot. With 1, a slow call also holds up a
   `daemon.shutdown` sent after it on the same connection.
-- **The `windows` versions in the `beals-platform` README** are typed by hand; nothing checks them.
+- Done (`3f1f7e4`): a test checks the `windows` versions that the `beals-platform` README names.
 - Done (`dee324a`): `mise run build` warned that `beals-ipc` doesn't use `tracing`.
 
 ## Process
