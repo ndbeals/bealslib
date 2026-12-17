@@ -21,11 +21,11 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
 
 ## Not verified
 
-- **No real log-off, shutdown or sleep.** `request_holding` is tested with an `Arc` as the hold, and its
-  README example compiles against a stand-in `beals_platform`. The real `Watch`, `Hold` and `Shutdown`
-  have never run together.
-- **"Call `finished` before dropping the `Watch`"** comes from reading the code (the drop joins a thread
-  that is waiting for the hold). No test shows it.
+- **No real log-off, shutdown or sleep.** The README example of `request_holding` compiles against a
+  stand-in `beals_platform`. The real `Watch`, `Hold` and `Shutdown` now run together in a test
+  (`0ffdf40`), but the end of the session there is a message the test sends to its own window.
+- Done (`0ffdf40`): a test shows why to call `finished` before dropping the `Watch` (the drop waits for
+  the hold, or for its limit).
 - **That `on_os_signals` misses log-off** comes from Microsoft's `SetConsoleCtrlHandler` and
   `HandlerRoutine` pages, not a test. The `user32.dll` note there names Windows 7 to 10, not 11, and
   neither page covers a windowed process without a console.

@@ -34,13 +34,14 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 Breaking changes so an app can keep its own messages; each has a test that pins the text.
 
-- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance").- `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
+- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance").
+- `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
 - `StartError::Timeout` gained `after`. A missing exe is now `StartError::Spawn` (kind `NotFound`); `Exe` only holds `IgnoredWhileElevated`.
 - `CompatError::Incompatible` gained `name` and `restart`; `Daemon` gained `name` and `restart_hint` (defaults, not breaking).
 - `StopError::UnverifiedPid` gained `exe`; its text changed from "another program" to "not `<exe>`".
 - `beals_ipc::rpc::RpcDaemon` has `name` and `restart_hint` fields and forwards them to `Daemon`.
 - A missing exe keeps its `ExeError` inside the `io::Error` (`get_ref` + `downcast_ref`), so the tried paths stay data.
-- `CompatError::Protocol` now reads "asking the daemon for its info failed" (an adopting app's wording); `ensure_compatible` still returns only the version string, so an app that wants the whole info asks again itself (decided: leave).
+- `CompatError::Protocol` now reads "asking the daemon for its info failed" (an adopting app's wording); `ensure_compatible` gives back the daemon's whole info since `8ac3165`.
 - `beals_platform::exe_of_pid` (query-only path, no terminate right) was added for an app's own `image_path`. Windows tests only; the non-Windows `Unsupported` test was never run locally.
 - Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix, so an app's literal "tavod.exe" text differs there.
 - Open: no lifecycle test makes a real `StartError::Timeout`; the text is pinned by a unit test only.
