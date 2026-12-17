@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Installs, for this project, the plugins that .claude/settings.json enables. Settings only turn a
-# plugin on; each clone has to install it once. Read it, then run: bash scripts/install-ai-plugins.sh
+# Installs, for you in this project (local scope), the plugins that .claude/settings.json
+# enables. Settings only turn a plugin on; each clone has to install it once. Read it, then run:
+# bash scripts/install-ai-plugins.sh
 set -euo pipefail
 
 known=$(claude plugin marketplace list 2>/dev/null || true)
@@ -17,5 +18,5 @@ for plugin in \
   claude-md-management@anthropic-plugin-directory \
   ponytail@ponytail \
   i-have-adhd@i-have-adhd; do
-  claude plugin install "$plugin" --scope project || echo "could not install $plugin (already installed?)"
+  claude plugin install "$plugin" --scope local || echo "could not install $plugin (already installed?)"
 done
