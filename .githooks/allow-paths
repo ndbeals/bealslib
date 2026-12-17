@@ -2,9 +2,6 @@
 # purpose: the rule text itself, and fake home folders used as test fixtures. A single line can
 # carry `path-ok` instead.
 CLAUDE.md
-crates/beals-files/src/watch.rs
-crates/beals-instance/src/home.rs
-crates/beals/tests/lock.rs
 .githooks/test.sh
 templates/path-guard/files/.githooks/test.sh.jinja
 crates/beals-config/tests/fixtures/device.toml
