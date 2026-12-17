@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use app_core::{Daemon, Dpi, Icon, Settings};
+use app_core::{Daemon, Dpi, Icon, Id, Settings};
 use beals_config::{
     ConfigFile, Diagnostic, Entry, Field, FieldKind, FileType, KeyRule, Labels, Layout, MapOptions,
-    Mode, Node, Presence, ReadCx, Severity, Shape, TableReader, TableShape, Value, Values,
-    file_enum, file_struct, read_map, read_table,
+    Mode, Node, Presence, ReadCx, Severity, Shape, StrCheck, TableReader, TableShape, Value,
+    Values, file_enum, file_struct, read_map, read_table, string_type,
 };
 
 /// The app's marker: once, in the config crate.
@@ -59,6 +59,8 @@ file_struct!(Daemon in MyApp, default = Daemon::default(), {
 });
 
 file_struct!(Settings in MyApp, default = Settings::default(), { daemon: flatten, gui });
+
+string_type!(Id in MyApp, StrCheck::ID, Id::new);
 
 /// A map by key, for any item the app has described: generic over the marker.
 struct Map;
@@ -371,6 +373,62 @@ fn a_newtype_is_its_field_flattened() {
     let unknown = NewFile::read("version = 1\nnope = 1\n").unwrap();
     assert_eq!(unknown.problems.len(), 1, "{:?}", unknown.problems);
     assert_eq!(unknown.problems[0].path.to_string(), "nope");
+}
+
+/// A type that parses itself from a string, as a field.
+#[derive(Clone, Debug, PartialEq, FileType)]
+struct Named {
+    #[file(required)]
+    id: Id,
+    parent: Option<Id>,
+}
+
+impl Default for Named {
+    fn default() -> Self {
+        let id = Id::new("default").expect("a valid id");
+        Named { id, parent: None }
+    }
+}
+
+impl ConfigFile for Named {
+    const VERSION: Option<i64> = Some(1);
+    const PROGRAM: &'static str = "MyApp";
+}
+
+#[test]
+fn a_string_type_reads_and_writes_as_its_text() {
+    let text = "version = 1\nid = \"a\" # mine\nparent = \"b\"\n";
+    let mut named = Named::read(text).unwrap().value;
+    assert_eq!(named.id, Id::new("a").unwrap());
+    assert_eq!(named.parent, Id::new("b"));
+    named.id = Id::new("c").unwrap();
+    assert_eq!(named.patch(text).unwrap(), text.replace("\"a\"", "\"c\""));
+}
+
+#[test]
+fn a_string_type_reports_the_rule_when_its_parser_refuses() {
+    // The check allows `con`; the type's own parser doesn't.
+    for bad in ["\"con\"", "\"No!\""] {
+        let errors = Named::read(&format!("version = 1\nid = {bad}\n")).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].message, StrCheck::ID.rule);
+        assert_eq!(errors[0].path.to_string(), "id");
+    }
+    let errors = Named::read("version = 1\nid = 3\n").unwrap_err();
+    assert_eq!(errors[0].message, "expected a string, found a whole number");
+}
+
+#[test]
+fn a_newer_file_names_the_program() {
+    let message = |errors: Vec<Diagnostic>| errors[0].message.clone();
+    assert_eq!(
+        message(Named::read("version = 2\n").unwrap_err()),
+        "this file is from a newer version of MyApp: this one supports `version` up to 1"
+    );
+    assert_eq!(
+        message(File::read("version = 2\n").unwrap_err()),
+        "this file is from a newer version of the program: this one supports `version` up to 1"
+    );
 }
 
 /// A newtype of a local struct, with its own `unknown`.

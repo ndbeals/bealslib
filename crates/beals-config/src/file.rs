@@ -189,6 +189,9 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     /// [`FileType::shape`] or [`FileType::to_value`]. `None` for a file without one.
     const VERSION: Option<i64> = None;
 
+    /// What the error about a file from a newer version calls this program, such as `"MyApp"`.
+    const PROGRAM: &'static str = "the program";
+
     /// Reads `text` (normalised first). `Err` has every diagnostic, errors and warnings, if
     /// there's any error.
     ///
@@ -440,7 +443,7 @@ fn read_file<T: ConfigFile>(node: &Node, cx: &mut ReadCx) -> Option<T> {
     let Some(supported) = T::VERSION else {
         return T::from_node(node, cx);
     };
-    read_version(node, cx, supported)?;
+    read_version(node, cx, supported, T::PROGRAM)?;
     let mut rest = node.clone();
     if let NodeKind::Table(entries) = &mut rest.kind {
         entries.retain(|(key, _)| key.name != "version");
@@ -497,7 +500,7 @@ fn version_field(version: i64) -> Field {
 
 /// Checks `version` of a whole file, before anything else in it. Only this problem is reported
 /// if there is one. The file's own number is never repeated.
-fn read_version(node: &Node, cx: &mut ReadCx, supported: i64) -> Option<()> {
+fn read_version(node: &Node, cx: &mut ReadCx, supported: i64, program: &str) -> Option<()> {
     let NodeKind::Table(entries) = &node.kind else {
         cx.wrong_type(node, "a table");
         return None;
@@ -517,7 +520,7 @@ fn read_version(node: &Node, cx: &mut ReadCx, supported: i64) -> Option<()> {
         }
         NodeKind::Int(found) if found > supported => {
             let message = format!(
-                "this file is from a newer version of the program: this one supports \
+                "this file is from a newer version of {program}: this one supports \
                  `version` up to {supported}"
             );
             cx.error(&version.span, message);
