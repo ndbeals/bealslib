@@ -235,8 +235,11 @@ shutdown.cancel();
   handles tokens or passwords; a filter on the prefix `jsonrpsee` covers all four targets.
   `Hooks` never see params or results.
 - **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
-  for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
-  daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).
+  for another user), `bind` and `bind_async` refuse with an error. Run the daemon as the user
+  instead (a udev rule with `TAG+="uaccess"` gives the user the device). Connecting is allowed, but
+  only safe when the instance folder exists: `Endpoint::for_instance` makes a missing one and gives
+  it to the user, which has a
+  [known gap](https://github.com/ndbeals/bealslib/blob/main/docs/superpowers/plans/2026-12-15-beals-instance-daemon-followups.md#security-root-acting-for-a-user).
 - **The socket lives in the home folder on Unix**, in the instance folder. A long home path can
   push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
   Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
@@ -251,7 +254,8 @@ shutdown.cancel();
   write there can still delete the socket or the lock file.
 - **Unix: root that is not acting for a user is refused by a user's own daemon.** For example
   `sudo` with `HOME` kept: the endpoint's user is then root's, and the daemon is not. Such an
-  app should use `ActFor::Invoker`. On Linux a client that cannot see the server's process (in
-  another container, say) gets no user id either, and is refused the same way.
+  app needs `ActFor::Invoker`, with the gap above in mind. On Linux a client that cannot see the
+  server's process (in another container, say) gets no user id, and that connection is refused too,
+  with another `Io` error.
 - A socket file left by a crashed daemon is removed only when you pass the instance lock to
   `bind`; a file that is not a socket is never touched.

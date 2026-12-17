@@ -28,7 +28,7 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 ### API
 
-- **`StartOptions::lock_stem` is public but unused.** Kept on purpose, because it is in the plan's Interfaces block. Use it in `connect_or_start` or remove it before the apps adopt a tag; removing it later is a breaking change.
+- Done (`7d63017`, breaking): `StartOptions::lock_stem` is gone; nothing read it. `StartOptions::new` takes only the `ExeSpec`.
 
 ### Message parity for an adopting app (2026-12-17)
 
@@ -44,7 +44,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 - `CompatError::Protocol` now reads "asking the daemon for its info failed" (an adopting app's wording); `ensure_compatible` gives back the daemon's whole info since `8ac3165`.
 - `beals_platform::exe_of_pid` (query-only path, no terminate right) was added for an app's own `image_path`. Windows tests only; the non-Windows `Unsupported` test was never run locally.
 - Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix, so an app's literal "tavod.exe" text differs there.
-- Open: no lifecycle test makes a real `StartError::Timeout`; the text is pinned by a unit test only.
+- Done (`5c1c308`, `f13c0ee`): a lifecycle test makes a real `StartError::Timeout`.
 - Not verified: only the affected crates' tests, clippy and doc tests ran, on Windows. No full `mise run test`/`lint`, and nothing on Linux or macOS.
 - The `beals-daemon` and `beals-instance` README snippets are now compiled as doc tests (`no_run`, with hidden `# ` setup lines). That found two defects: `acquire_as` was not exported, and the `stop_plan!` example's chain (4.5 s) exceeded its own limit (4 s).
 - The plan's Interfaces block (`2026-12-15-beals-instance-daemon.md`) was left as the original; the spec and READMEs are current.
@@ -59,10 +59,10 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 ### Test gaps and clean-up
 
 - The `MAX_LINKS` guard in the config-folder walk is untested: `canonicalize` reports a link loop first on Linux.
-- `a_lost_start_race_still_connects` does not assert that the loser exited with code 3.
+- Done (`5c1c308`): a test runs a second daemon beside the first and checks that it exits with code 3.
 - The Windows `ctrl_close`, `ctrl_logoff` and `ctrl_shutdown` handlers are only compile-checked. A signal handler that fails to register is silently ignored.
 - The lifecycle tests use `Home::new`, so they create (and remove) instance folders in the real data folder; an empty `beals-test-daemon/instances` folder stays. The live root test leaves an empty config folder.
-- `spawn_detached` adds its `setsid` hook on every call: rebuild the `Command` with `daemon_command` rather than spawning one twice.
+- `spawn_detached` adds its `setsid` hook on every call (its docs say so since `439b9a3`): rebuild the `Command` with `daemon_command` rather than spawning one twice.
 - `rust-toolchain.toml` has `components = ["rust-src"]` so the `trybuild` snapshots match on every OS. Their `.stderr` files quote lines of `beals-daemon/src/plan/check.rs`; if its panic calls move, regenerate them with `TRYBUILD=overwrite`.
 - The first macOS CI run of PR 3 was cancelled after exactly 15 minutes for an unknown reason; the re-run passed in about 3.5 minutes. If it recurs, look at that job.
 
@@ -81,7 +81,7 @@ Not tested or never run:
 - **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
 - **macOS was never compiled locally**, only in CI. CI has no `-D warnings`, so a macOS-only warning would not fail it.
 - **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
-- **`copy_owner` runs after `copy_mode`** in `beals-files`, and a root chown can clear setuid and setgid bits. Irrelevant for config files; re-check if it is ever used for executables.
+- Done (`0a42d7f`; needs root, so no test shows it): `beals-files` copies the owner before the mode, because a root chown can clear setuid and setgid bits.
 
 Deviations from the plan (all ruled on during the build):
 - Windows crate is `windows` 0.101 (the root pin), not the plan's 0.62.

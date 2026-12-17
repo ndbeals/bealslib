@@ -186,7 +186,7 @@ Ported from PCPanel-rs `schema.rs`. The generic part is identical in both apps a
 
 - On Unix the socket is in the home folder. A home folder on NFS or similar may not support sockets.
 - On macOS the socket mode cannot be set before bind. Until it is set, the uid check on accept keeps other users out.
-- On Windows a client does not check who serves the endpoint: the first-instance rule makes a squatter impossible for other users. On Unix it does (below), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
+- On Windows a client does not check who serves the endpoint: the first-instance rule makes a squatter impossible for other users. On Unix it does (above), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
 - The connect timeout is only a "busy" timeout on Windows. A Unix connect to a live socket does not wait.
 - The hooks see member strings the client sent; the app must treat them as untrusted (PCPanel-rs keeps only known client kinds).
 - A root daemon acting for a user cannot bind on Unix (above).

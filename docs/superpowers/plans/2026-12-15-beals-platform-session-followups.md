@@ -31,7 +31,7 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 
 ## Known weak spots
 
-- **`ENDING_HOLD_LIMIT` and `beals-daemon`'s `LOGOFF_LIMIT` (both 4.5 s) match by a comment only.** `beals-daemon` does not depend on this crate, so no test ties them. If one changes, change the other.
+- Done (`408445e`): a Windows test in `beals-daemon` checks that `ENDING_HOLD_LIMIT` and `LOGOFF_LIMIT` (both 4.5 s) are equal.
 - **Timing tests** use wall-clock bounds. Hold tests were stable over 5 runs (176 to 203 ms against 150 to 300; 343 to 356 ms against 300 to 800). `the_callbacks_time_counts_toward_the_limit` expects about 300 ms with an upper bound of 500 ms and could be flaky on a loaded CI machine.
 - **The query-only handle test** proves the handle can't end a process (access denied) and not the access mask. That `app_of_pid` uses `Process::query` is shown by the code only.
 - **The fix wave's slow-callback hold test** sleeps the full 300 ms limit, not the 150 ms I suggested, to keep the fixed (about 300 ms) and broken (about 600 ms) results far apart.

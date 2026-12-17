@@ -32,9 +32,9 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// [`ConnectError::Busy`] then.
 ///
 /// Unix: the connection is closed again, with an `Io` error, when the process serving the
-/// endpoint is neither the endpoint's user nor root (`Endpoint`'s user): whoever can write to the
-/// socket's folder can put a socket of their own there. Other users' daemons are never taken for
-/// "not running" or "access denied".
+/// endpoint is neither the endpoint's user nor root: whoever can write to the socket's folder can
+/// put a socket of their own there. Other users' daemons are never taken for "not running" or
+/// "access denied".
 ///
 /// # Errors
 ///
