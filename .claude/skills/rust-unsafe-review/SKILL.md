@@ -8,7 +8,7 @@ description: >
   "is this sound", "soundness review", "check the SAFETY comments", "can safe
   code cause UB", "review this FFI", "review the unsafe fixes",
   /rust-unsafe-review.
-argument-hint: "[focus ...] [target: path | crate | commit | range | diff | all]"
+argument-hint: "[soundness|ffi|ownership|threads|callbacks|resiliency|surface|performance|fixes] [path|crate|commit|range|diff|all]"
 ---
 
 # Rust unsafe review
@@ -19,8 +19,9 @@ the user asks for fixes.
 
 ## Input
 
-The arguments are the text that follows the skill name, in any order. A word
-from the focus table is a focus. Anything else is the target.
+The arguments are the text after the skill name (shown as an `ARGUMENTS:`
+line), in any order. Each word from the focus table is a focus; several may be
+given, and the report groups findings by them. Anything else is the target.
 
 | Target | Means |
 |---|---|
@@ -69,7 +70,12 @@ the report which focus and target were used.
    checklist below.
 6. **Keep only findings with a concrete case**: this input or sequence leads
    to this wrong result. No case, no finding. Confirm by running something
-   small when the project allows it. Otherwise mark it reasoned.
+   small when the project allows it. Otherwise mark it reasoned. When a check
+   needs a real OS object, create your own and verify it is yours (for a
+   window, compare its process id) before acting on it.
+
+For `fixes`: list each earlier finding, replay its exact case against the new
+code, then look for the same bug in sibling code the fix did not touch.
 
 ## Checklist
 
@@ -135,7 +141,8 @@ Each of these has produced a wrong review.
 
 Plain English, short sentences. Start with two or three sentences on what
 the code or change does and the verdict. Then findings, ranked by severity
-and numbered. Keep safety, resiliency and performance in separate groups.
+and numbered. If no focus was given, group them as safety, resiliency and
+performance.
 Every finding has:
 
 - **Where:** `file:line`
@@ -144,6 +151,9 @@ Every finding has:
 - **Smallest fix**, and what that fix could break
 - **New or old:** introduced by the change under review, or there before
 - **Evidence:** confirmed (say how) or reasoned
+
+For `fixes`, give one line per earlier finding: fixed, partly fixed or not
+fixed.
 
 End with three short lists: what was checked and found sound, what was not
 checked and why, and for a re-review which earlier findings or fixes were
