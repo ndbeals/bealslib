@@ -1,4 +1,4 @@
-//! `beals`: apply project templates and keep them up to date.
+//! `beals`: apply project templates and keep them up to date, and version and tag releases.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
 use usage_rs::{Args, Cli, Subcommands};
 
-/// Apply project templates and keep them up to date.
+/// Apply project templates and keep them up to date, and version and tag releases.
 #[derive(Cli)]
 #[usage(bin = "beals", version)]
 struct Cli {
@@ -147,56 +147,73 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Commands) -> Result<ExitCode> {
-    if let Commands::Semver(a) = command {
-        return run_semver(a.command);
-    }
-    let templates = builtin()?;
-    let engine = Engine {
-        templates: &templates,
-        version: env!("CARGO_PKG_VERSION"),
-    };
-    let here = || PathBuf::from(".");
     match command {
-        Commands::Apply(a) => match a.template.as_deref() {
-            None | Some("list") => print!("{}", table(&templates)),
-            Some(template) => {
-                let dir = a.dir.unwrap_or_else(here);
-                let plan = if is_interactive() && !a.no_tui {
-                    let values = engine.proposed_vars(&dir, template, &a.set)?;
-                    let t = find(&templates, template)?;
-                    engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
-                } else {
-                    engine.plan_apply(&dir, template, &a.set)?
-                };
-                carry_out(&dir, &plan)?;
-            }
-        },
-        Commands::Semver(_) => unreachable!("handled above"),
-        Commands::Diff(a) => {
+        Commands::Apply(a) => apply(a).map(|()| ExitCode::SUCCESS),
+        Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
+        Commands::Update(a) => update(a),
+        Commands::Semver(a) => run_semver(a.command),
+    }
+}
+
+fn here() -> PathBuf {
+    PathBuf::from(".")
+}
+
+fn engine(templates: &[Template]) -> Engine<'_> {
+    Engine {
+        templates,
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
+fn apply(a: ApplyArgs) -> Result<()> {
+    let templates = builtin()?;
+    let engine = engine(&templates);
+    match a.template.as_deref() {
+        None | Some("list") => print!("{}", table(&templates)),
+        Some(template) => {
             let dir = a.dir.unwrap_or_else(here);
-            let diff = engine.diff(&dir, a.template.as_deref())?;
-            std::io::stdout().write_all(diff.as_bytes())?;
-        }
-        Commands::Update(a) => {
-            let dir = a.dir.unwrap_or_else(here);
-            let mut set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
-            let ask = is_interactive() && !a.no_tui;
-            let only = a.template.as_deref();
-            let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
-            if ask && !plan.conflicts.is_empty() {
-                let clean = plan
-                    .writes
-                    .keys()
-                    .filter(|path| !plan.conflicts.iter().any(|c| &c.conflict.path == *path))
-                    .count();
-                let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone(), clean)?;
-                plan = engine.plan_update_with(&dir, only, &set, &decisions)?;
-            }
+            let plan = if is_interactive() && !a.no_tui {
+                let values = engine.proposed_vars(&dir, template, &a.set)?;
+                let t = find(&templates, template)?;
+                engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
+            } else {
+                engine.plan_apply(&dir, template, &a.set)?
+            };
             carry_out(&dir, &plan)?;
-            if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
-                return Ok(ExitCode::from(1));
-            }
         }
+    }
+    Ok(())
+}
+
+fn diff(a: ProjectArgs) -> Result<()> {
+    let templates = builtin()?;
+    let dir = a.dir.unwrap_or_else(here);
+    let diff = engine(&templates).diff(&dir, a.template.as_deref())?;
+    std::io::stdout().write_all(diff.as_bytes())?;
+    Ok(())
+}
+
+fn update(a: UpdateArgs) -> Result<ExitCode> {
+    let templates = builtin()?;
+    let engine = engine(&templates);
+    let dir = a.dir.unwrap_or_else(here);
+    let mut set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
+    let ask = is_interactive() && !a.no_tui;
+    let only = a.template.as_deref();
+    let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
+    if ask && !plan.conflicts.is_empty() {
+        let clean = plan
+            .writes
+            .keys()
+            .filter(|path| !plan.conflicts.iter().any(|c| &c.conflict.path == *path))
+            .count();
+        let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone(), clean)?;
+        plan = engine.plan_update_with(&dir, only, &set, &decisions)?;
+    }
+    carry_out(&dir, &plan)?;
+    if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
+        return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -204,7 +221,7 @@ fn run(command: Commands) -> Result<ExitCode> {
 fn run_semver(command: SemverCommands) -> Result<ExitCode> {
     match command {
         SemverCommands::Bump(a) => {
-            println!("{}", semver::bump(&semver::parse(&a.version)?, a.part))
+            println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)?);
         }
         SemverCommands::Compare(a) => {
             let order = semver::compare(&semver::parse(&a.a)?, &semver::parse(&a.b)?);
@@ -224,8 +241,10 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
         }
         SemverCommands::Release(a) => {
             let version = semver::release(&a.dir.unwrap_or_else(|| ".".into()), a.part, a.dry_run)?;
-            println!("v{version}");
-            if !a.dry_run {
+            if a.dry_run {
+                println!("would release v{version} (dry run, nothing changed)");
+            } else {
+                println!("v{version}");
                 println!("push with: git push origin main v{version}");
             }
         }
