@@ -1,9 +1,5 @@
 //! Types from another crate (`app-core`, which doesn't depend on beals-config), described here
 //! with the marker `MyApp`: by hand, with the macros and inside derived types.
-//!
-//! Only with `json-schema`: without it, `file_struct!` and `file_enum!` have no descriptions.
-
-#![cfg(feature = "json-schema")]
 
 use std::collections::BTreeMap;
 
@@ -240,6 +236,40 @@ fn a_local_derive_takes_foreign_fields() {
     );
 }
 
+/// The shape of one field of `Local`.
+fn local_field(name: &str) -> Shape {
+    let shape = match Local::shape() {
+        Shape::Named(_, make) => make(),
+        shape => shape,
+    };
+    let Shape::Table(table) = shape else {
+        panic!("a struct is a table");
+    };
+    let field = table.fields.into_iter().find(|field| field.name == name);
+    field.expect("the field is there").shape
+}
+
+#[test]
+fn the_derives_shape_options_reach_foreign_fields() {
+    assert!(matches!(
+        local_field("fixed"),
+        Shape::List { fixed: true, .. }
+    ));
+    assert!(matches!(
+        local_field("list"),
+        Shape::List { fixed: false, .. }
+    ));
+    assert!(matches!(local_field("entries"), Shape::List { .. }));
+    assert!(matches!(
+        local_field("icon"),
+        Shape::Choice {
+            ignore_case: true,
+            ..
+        }
+    ));
+    assert!(matches!(local_field("lights"), Shape::Map { .. }));
+}
+
 /// A tagged enum with a foreign struct, and a foreign field.
 #[derive(Clone, Debug, PartialEq, FileType)]
 #[file(tag = "kind")]
@@ -285,7 +315,8 @@ impl Values<Icon, MyApp> for OnlyLucide {
 }
 
 /// Limited by the macro.
-#[derive(Clone, Debug, PartialEq, Default, schemars::JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Default)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 struct ByMacro {
     /// The icon.
     icon: Icon,
@@ -314,6 +345,7 @@ fn an_app_can_limit_a_foreign_type() {
     assert_eq!(read("icon = \"material\""), (None, None));
 }
 
+#[cfg(feature = "json-schema")]
 #[test]
 fn descriptions_come_from_the_core_crate() {
     let schema = beals_config::schema_for_file::<File>().to_value();

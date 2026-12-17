@@ -150,7 +150,7 @@ What Rust can't rule out is a compile error that says what to do:
 
 | Mistake | Error |
 |---|---|
-| The same type described with two markers | `E0283`, which lists both impls. Remove one: an app has one marker |
+| A type described with two markers, then used | `E0283`, which lists both impls. Remove one: an app has one marker |
 | A foreign type nobody described | `E0277`, with a note that shows the marker and the macros |
 | A foreign type used as a whole file | `E0277`, with a note that shows the `flatten` struct |
 

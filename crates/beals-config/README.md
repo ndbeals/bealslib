@@ -75,8 +75,8 @@ assert_eq!(parsed.value, SettingsFile { icon: Icon::Lucide, dpi: Dpi { shift: 7 
 - **`ConfigFile`, `load`, `save`, `patch`, `rebase` and `schema_for` have no marker**, so a whole
   file is a local struct, as above. Its type description, labels and unknown-key setting are that
   struct's.
-- **An app has one marker.** Describing the same type with two markers is `E0283` ("type annotations
-  needed"), which lists both impls: remove one.
+- **An app has one marker.** Using a type that is described with two markers is `E0283` ("type
+  annotations needed"), which lists both impls: remove one.
 - **A map or another wrapper kind of your own** (an `impl FieldKind<..> for Map`) takes foreign
   items only if it is generic over the marker: `impl<C, V: FileType<C>> FieldKind<BTreeMap<String, V>, C> for Map`.
 - **A foreign type nobody described**, or one used as a whole file, is `E0277` with a note that shows

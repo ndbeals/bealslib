@@ -194,7 +194,7 @@ impl ReadCx {
 /// `pub struct MyApp;` and describes the core crate's `Dpi` with `impl FileType<MyApp> for Dpi`,
 /// which the orphan rule allows. Types of this crate and local types leave it out, so it is `()`.
 #[diagnostic::on_unimplemented(
-    note = "if {Self} is from another crate, declare `pub struct MyApp;` and describe the type with `file_struct!(.. in MyApp, ..)`, `file_enum!(.. in MyApp ..)` or `impl FileType<MyApp> for {Self}`"
+    note = "derive `FileType` on a local type; if {Self} is from another crate, declare `pub struct MyApp;` and describe the type with `file_struct!(.. in MyApp, ..)`, `file_enum!(.. in MyApp ..)` or `impl FileType<MyApp> for {Self}`"
 )]
 pub trait FileType<C = ()>: Sized {
     /// In a list of these, the key that identifies an item, such as `id`.
