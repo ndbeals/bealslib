@@ -278,6 +278,14 @@ fn a_file_with_dates_keeps_their_text() {
 }
 
 #[test]
+fn a_missing_final_newline_stays_missing() {
+    let text = patch("a = 1", &value("a = 1"), &value("a = 2"), &Shape::Any).unwrap();
+    assert_eq!(text, "a = 2");
+    let text = patch("", &value(""), &value("a = 2"), &Shape::Any).unwrap();
+    assert_eq!(text, "a = 2\n");
+}
+
+#[test]
 fn a_date_the_template_changed_is_updated() {
     let (text, notes) = m(
         "d = 1979-05-27

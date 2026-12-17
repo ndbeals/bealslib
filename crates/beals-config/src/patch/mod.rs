@@ -27,7 +27,8 @@ use trivia::{
 /// out parts that don't change. Each list in `old` needs an item for each one in the file, in the
 /// file's order.
 ///
-/// The result ends with a newline. Line endings follow `text`: all LF or all CRLF stays so. In a
+/// The result ends with a newline, unless `text` has some text and no final newline. Line endings
+/// follow `text`: all LF or all CRLF stays so. In a
 /// file with both, each line the patch didn't touch keeps its own, and each new or changed line gets
 /// the one more of the file's lines have (CRLF on a tie). If over 2,000 lines were added or removed
 /// (a changed line counts as both), every line between the first and last change gets that one too.
@@ -106,9 +107,13 @@ pub(crate) fn patch_around(
     }
 }
 
-/// Gives `patched`, made from `original` with its line endings changed to LF, `original`'s line
-/// endings, as [`patch`] says.
-pub(crate) fn restore_endings(original: &str, patched: String) -> String {
+/// Gives `patched`, made from `original` with its line endings changed to LF and a final newline
+/// added, `original`'s line endings, as [`patch`] says.
+pub(crate) fn restore_endings(original: &str, mut patched: String) -> String {
+    let body = original.strip_prefix(BYTE_ORDER_MARK).unwrap_or(original);
+    if !body.is_empty() && !body.ends_with('\n') && patched.ends_with('\n') {
+        patched.pop();
+    }
     let crlf = original.matches("\r\n").count();
     let lf = original.matches('\n').count() - crlf;
     if crlf == 0 {
@@ -131,9 +136,9 @@ pub(crate) fn restore_endings(original: &str, patched: String) -> String {
         let text = &line[..content(line)];
         out.push_str(text);
         let ending = match at {
+            _ if !line.ends_with('\n') => "",
             Some(i) if old[i].ends_with('\n') => &old[i][content(old[i])..],
-            _ if line.ends_with('\n') => most,
-            _ => "",
+            _ => most,
         };
         out.push_str(ending);
     }
