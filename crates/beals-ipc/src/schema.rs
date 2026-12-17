@@ -64,6 +64,99 @@ pub struct ErrorDoc {
     pub description: &'static str,
 }
 
+/// Declares an application's JSON-RPC error codes once, and makes everything that has to list them.
+///
+/// Each code is one line: a name, its number and its description. The macro makes the enum
+/// (`#[repr(i32)]`, deriving `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` and `Hash`; derive more
+/// with your own `#[derive]`), and on it:
+///
+/// - `ALL`: every code, in the order declared.
+/// - `DOCS`: the same as [`ErrorDoc`]s, which is what [`Api::errors`] takes.
+/// - `code`, `name` and `description`.
+///
+/// A code can't be missing from the document, because nothing is listed twice. Two equal numbers
+/// don't compile. Attributes on the enum and on a variant (doc comments, `#[deprecated]`,
+/// `#[default]`) are kept on it; an attribute that has to apply to the variant's other uses, such
+/// as `#[cfg]`, is not supported.
+///
+/// There is no builder for an error object: it needs jsonrpsee, which a macro can't check for.
+/// Add one in an `impl` block of your own.
+///
+/// ```
+/// use beals_ipc::schema::Api;
+///
+/// beals_ipc::error_codes! {
+///     /// The app's JSON-RPC errors.
+///     pub enum ErrorCode {
+///         /// The daemon is shutting down.
+///         ShuttingDown = -32001 => "The daemon is shutting down.",
+///         /// A subscriber fell behind.
+///         Lagged = -32002 => "The subscriber fell behind.",
+///     }
+/// }
+///
+/// assert_eq!(ErrorCode::Lagged.code(), -32002);
+/// assert_eq!(ErrorCode::ALL.len(), ErrorCode::DOCS.len());
+/// let api = Api {
+///     title: "My daemon",
+///     bundle_title: "My daemon types",
+///     version: "1",
+///     notification_key: "x-app-notification",
+///     methods: vec![],
+///     errors: ErrorCode::DOCS,
+/// };
+/// assert_eq!(api.openrpc_document()["components"]["errors"]["Lagged"]["code"], -32002);
+/// ```
+#[macro_export]
+macro_rules! error_codes {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $(
+                $(#[$variant_meta:meta])*
+                $variant:ident = $code:literal => $description:literal
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[repr(i32)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        $vis enum $name {
+            $($(#[$variant_meta])* $variant = $code,)*
+        }
+
+        // A deprecated variant is still listed here.
+        #[allow(deprecated)]
+        impl $name {
+            /// Every code, in the order they are declared.
+            pub const ALL: &[$name] = &[$($name::$variant,)*];
+            /// Every code as `Api::errors` takes them, in the same order.
+            pub const DOCS: &[$crate::schema::ErrorDoc] = &[$(
+                $crate::schema::ErrorDoc {
+                    name: stringify!($variant),
+                    code: $code,
+                    description: $description,
+                },
+            )*];
+            /// The numeric JSON-RPC error code.
+            #[must_use]
+            pub const fn code(self) -> i32 {
+                self as i32
+            }
+            /// The key under `components.errors` in the `OpenRPC` document.
+            #[must_use]
+            pub const fn name(self) -> &'static str {
+                match self { $($name::$variant => stringify!($variant),)* }
+            }
+            /// What the code means, for the `OpenRPC` document.
+            #[must_use]
+            pub const fn description(self) -> &'static str {
+                match self { $($name::$variant => $description,)* }
+            }
+        }
+    };
+}
+
 /// The single declaration of an API surface that feeds the `OpenRPC` document.
 pub struct Api<'a> {
     /// The `OpenRPC` `info.title`.
@@ -203,6 +296,21 @@ mod tests {
         },
     ];
 
+    crate::error_codes! {
+        /// Codes made by the macro.
+        #[derive(Default, PartialOrd, Ord)]
+        enum TestCode {
+            /// The daemon is shutting down.
+            #[default]
+            ShuttingDown = -32001 => "The daemon is shutting down.",
+            /// A subscriber fell behind.
+            Lagged = -32002 => "The subscriber fell behind.",
+            /// No longer sent.
+            #[deprecated = "gone"]
+            Old = -32003 => "Not sent any more.",
+        }
+    }
+
     fn api() -> Api<'static> {
         Api {
             title: "Test daemon",
@@ -286,6 +394,49 @@ mod tests {
                 {"$ref": "#/components/errors/Lagged"},
             ])
         );
+    }
+
+    #[test]
+    fn error_codes_macro_lists_every_code_once_in_order() {
+        assert_eq!(TestCode::ALL.len(), 3);
+        assert_eq!(TestCode::ALL.len(), TestCode::DOCS.len());
+        for (code, doc) in TestCode::ALL.iter().zip(TestCode::DOCS) {
+            assert_eq!(code.code(), doc.code);
+            assert_eq!(code.name(), doc.name);
+            assert_eq!(code.description(), doc.description);
+        }
+        assert_eq!(TestCode::Lagged.code(), -32002);
+        assert_eq!(TestCode::Lagged.name(), "Lagged");
+        assert_eq!(TestCode::DOCS[0].code, -32001);
+        assert_eq!(TestCode::DOCS[1].description, "The subscriber fell behind.");
+        // The generated code is usable in a const.
+        const LAGGED: i32 = TestCode::Lagged.code();
+        assert_eq!(LAGGED, -32002);
+    }
+
+    #[test]
+    fn error_codes_macro_keeps_the_callers_attributes() {
+        // `#[derive(Default, PartialOrd, Ord)]` on the enum and `#[default]` on a variant arrived.
+        assert_eq!(TestCode::default(), TestCode::ShuttingDown);
+        assert!(TestCode::Lagged < TestCode::ShuttingDown);
+        // The macro's own derives are there too.
+        let copy = TestCode::Lagged;
+        assert_eq!(copy, TestCode::Lagged);
+        assert_eq!(format!("{copy:?}"), "Lagged");
+    }
+
+    #[test]
+    fn every_macro_code_is_in_the_document() {
+        let mut api = api();
+        api.errors = TestCode::DOCS;
+        let doc = api.openrpc_document();
+        let errors = doc["components"]["errors"].as_object().unwrap();
+        assert_eq!(errors.len(), TestCode::ALL.len());
+        for code in TestCode::ALL {
+            let error = &errors[code.name()];
+            assert_eq!(error["code"], code.code());
+            assert_eq!(error["message"], code.description());
+        }
     }
 
     #[test]
