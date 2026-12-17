@@ -28,7 +28,7 @@ fn home() -> Home {
 }
 
 fn opts() -> StartOptions<'static> {
-    let mut o = StartOptions::new(SPEC, STEM);
+    let mut o = StartOptions::new(SPEC);
     o.explicit_exe = Some(env!("CARGO_BIN_EXE_beals-test-daemon").into());
     o
 }
@@ -185,13 +185,10 @@ async fn a_lost_start_race_still_connects() {
 #[tokio::test]
 async fn a_missing_exe_is_a_spawn_error() {
     let t = TestInstance::new();
-    let mut o = StartOptions::new(
-        ExeSpec {
-            name: "beals-no-such-daemon",
-            env_var: "BEALS_NO_SUCH_DAEMON_PATH",
-        },
-        STEM,
-    );
+    let mut o = StartOptions::new(ExeSpec {
+        name: "beals-no-such-daemon",
+        env_var: "BEALS_NO_SUCH_DAEMON_PATH",
+    });
     o.timeout = Duration::from_secs(1);
     let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
         .await

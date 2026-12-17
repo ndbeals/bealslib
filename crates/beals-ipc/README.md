@@ -119,7 +119,7 @@ const EXE: ExeSpec = ExeSpec { name: "myappd", env_var: "MYAPP_DAEMON_PATH" };
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
 let daemon = RpcDaemon::new(&home);
-let opts = StartOptions::new(EXE, "myappd"); // the lock file stem the daemon takes
+let opts = StartOptions::new(EXE);
 let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &opts).await?;
 // `client` is an `rpc::Client`.
 # let _ = client;

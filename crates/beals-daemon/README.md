@@ -65,7 +65,7 @@ use beals_daemon::{ExeSpec, StartOptions, Started, connect_or_start, spawn_detac
 const EXE: ExeSpec = ExeSpec { name: "mydaemon", env_var: "MYAPP_DAEMON_PATH" };
 
 # let hook = |mut cmd: std::process::Command| spawn_detached(&mut cmd).map(Started::Child);
-let mut opts = StartOptions::new(EXE, "mydaemon"); // the lock file stem
+let mut opts = StartOptions::new(EXE);
 opts.hook = Some(&hook);
 let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
 # let _: () = client;
