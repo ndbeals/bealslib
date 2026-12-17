@@ -11,8 +11,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 - **Shared pacing across apps on one PC.** Each daemon paces its own requests; a shared limit needs a lock or a service between processes, which one app on a PC doesn't justify yet.
 - **PCPanel-rs trims its stop plan to fit the flush stage.** Its chain is over the budget once a 1 s telemetry stage is added; that is a change in its repo, made when it adopts the tag.
 - **alt-tab cleans up its old run folders and drops its `local-telemetry` feature.** Both only make sense once alt-tab runs on this crate.
-
-- **An owner for the log and data folders, when root acts for a user.** beals-instance and beals-files can do that; this crate opens both folders by plain path, so a root process would follow the user's symlinks. No app acts for another user yet; `Options::log_dir` warns about it.
+- **An owner for the log and data folders, when root acts for a user.** beals-instance and beals-files can do that; this crate opens both folders by plain path, so a root process would follow the user's symlinks. Fix it before an app first uses `ActFor::Invoker`; until then `Options::log_dir` warns about it.
 
 ## Found while building it (2026-12-15)
 
