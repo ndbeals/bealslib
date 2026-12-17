@@ -26,12 +26,18 @@ fn renders_both_ways() {
         serde_json::from_str::<serde_json::Value>(&files[".claude/settings.json"]).unwrap();
         let settings: serde_json::Value =
             serde_json::from_str(&files[".claude/settings.json"]).unwrap();
+        let pwsh = settings["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["matcher"] == "PowerShell")
+            .unwrap();
+        // The file has no execute bit outside Windows, so the hook runs it through bash.
         assert!(
-            settings["hooks"]["PreToolUse"]
-                .as_array()
+            pwsh["hooks"][0]["command"]
+                .as_str()
                 .unwrap()
-                .iter()
-                .any(|e| e["matcher"] == "PowerShell")
+                .starts_with("bash ")
         );
         assert_eq!(
             files[".claude/hooks/mise-path-pwsh.sh"],
