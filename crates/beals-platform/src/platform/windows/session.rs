@@ -817,12 +817,12 @@ mod tests {
     #[test]
     fn dropping_a_watch_waits_for_a_hold_that_is_kept() {
         for (limits, release) in [(PATIENT, true), (LIMITS, false)] {
-            let started = Instant::now();
             let (tx, events) = mpsc::channel();
             let (watch, hwnd) = start_session(limits, move |e| {
                 let _ = tx.send(e);
             })
             .unwrap();
+            let started = Instant::now();
             let _answered = end_session(hwnd);
             let hold = loop {
                 let event = events.recv_timeout(Duration::from_secs(2));
