@@ -25,7 +25,7 @@ pub struct Loaded<T> {
 pub struct SavedFile<T> {
     /// What the file holds now: the draft, with any hand edits made since it was loaded.
     pub value: T,
-    /// The bytes written, to pass to the next [`save`] as `seen`.
+    /// The bytes the file holds now, to pass to the next [`save`] as `seen`.
     pub bytes: Vec<u8>,
     /// Where a hand edit and the draft met (see [`rebase`](crate::rebase)). Empty when nothing changed meanwhile.
     pub notes: Vec<MergeNote>,
@@ -74,9 +74,9 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
 /// are merged into what's there now and the save is tried again, up to three times. A file that
 /// was deleted meanwhile is recreated with the draft.
 ///
-/// A save that would write the bytes the file already has leaves it alone: no write, no new
-/// modification time, no backup. That includes `private`: the permissions of a file that exists
-/// are not re-applied then.
+/// A save that would write the bytes the file already has leaves it alone: no write and no new
+/// modification time. That includes `private`: the permissions of a file that exists are not
+/// re-applied then.
 ///
 /// The file's folder must exist; `save` doesn't create it (the app makes it, with the owner and
 /// permissions it needs, through [`Fs::create_dir`]).

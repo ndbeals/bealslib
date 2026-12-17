@@ -246,7 +246,7 @@ fn an_id_key_on_a_foreign_type_reads_checks_and_patches_by_id() {
     assert_eq!(file.patch(text).unwrap(), expected);
 
     // Swapping the two moves them with their comments, and a change goes to the one with that id
-    // (matched by position, the first block would be rewritten into the other item).
+    // (without the id, `b` would be deleted and added again, without its comment).
     let mut file = Presets::read(text).unwrap().value;
     file.presets.reverse();
     file.presets[0].shift = 5;
