@@ -67,7 +67,8 @@ and their own processes.
 
 - **Agents ask before running anything that acts on the user's real system:** input hooks or
   injected input, focus changes, hardware, the user's real config or data, or sending data over the
-  network.
+  network. Cargo downloading public crates from crates.io is fine; any other network use (git
+  fetches, GitHub, installs, running an app's delivery) still asks first.
 - **Agents never elevate, install software system-wide or change certificate stores.** Put those
   steps in a script for the user to read and run.
 - **Keep secrets and personal details out of commits:** names, usernames, PC names, local user
@@ -111,6 +112,13 @@ unless the user says otherwise; share local file paths to the docs.
 To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` with
 `action: "keep"`, or `cd` to the root checkout), then run the merge from the root checkout.
 `main` is checked out there, so it can't be checked out or merged into from inside a worktree.
+
+`EnterWorktree` with no arguments makes a new worktree from `origin/main`, not local `HEAD`. For a
+worktree you made with `git worktree add`, pass `path`. Sibling repos are four levels up from a
+worktree (`../../../../alt-tab`), so a plan's `../alt-tab` doesn't resolve there.
+Merges often conflict in the root `Cargo.toml` `[workspace.dependencies]`, the `mise.toml` `features`
+task and `Cargo.lock`: keep both sides in the first two, take `main`'s `Cargo.lock`, then run
+`cargo metadata` to regenerate it.
 
 ## Git
 

@@ -1,0 +1,2 @@
+# Upstream's code, kept byte-identical: rustfmt (cargo fmt --all) must not reformat it.
+disable_all_formatting = true

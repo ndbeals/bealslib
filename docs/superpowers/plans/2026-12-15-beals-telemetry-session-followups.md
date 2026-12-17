@@ -25,9 +25,6 @@ Things the build session for candidate #7 deferred, skipped or decided on its ow
 
 ## Traps for the next person
 
-- **`mise run fmt` rewrites `crates/beals-otlp-file/src/{logs,metrics,trace}.rs`.** The copy must stay
-  byte-identical to upstream, so after every fmt run `git checkout -- crates/beals-otlp-file/src`. A
-  `cargo fmt --check` in CI would fail on that crate. Needs a real fix (an excluded path or per-file skip).
 - **`beals-otlp-file` has `[lib] doctest = false`, and `mise run test` passes `--exclude beals-otlp-file` to the
   doc-test step.** Upstream's doc tests import `opentelemetry_otlp_file`, which doesn't exist here. Delete both
   when the crate is replaced by upstream's published one.
