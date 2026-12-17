@@ -4,6 +4,7 @@
 
 use std::cell::OnceCell;
 use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::time::SystemTime;
 
 use windows::Win32::Foundation::{HWND, LPARAM};
@@ -61,15 +62,15 @@ pub fn listed(facts: &Facts) -> bool {
 /// apartment of another thread isn't enough.
 #[must_use]
 pub fn facts(window: WindowId) -> Facts {
-    facts_on(window, &Desktops::new())
+    facts_on(window, own_com().and_then(Desktops::new).as_ref())
 }
 
 /// The desktop is only read for visible windows, since the rule never lists the others and it
 /// costs a call to another process.
-fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
+fn facts_on(window: WindowId, desktops: Option<&Desktops>) -> Facts {
     let mut facts = facts_but_desktop(window);
     if facts.visible {
-        facts.desktop_current = desktops.on_current(raw(window));
+        facts.desktop_current = desktops.and_then(|d| d.on_current(raw(window)));
     }
     facts
 }
@@ -82,7 +83,7 @@ fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
 )]
 pub(crate) fn listed_now(window: WindowId) -> bool {
     listed_asking(facts_but_desktop(window), || {
-        Desktops::new().on_current(raw(window))
+        Desktops::new(own_com()?)?.on_current(raw(window))
     })
 }
 
@@ -123,7 +124,7 @@ fn facts_but_desktop(window: WindowId) -> Facts {
 
 /// `app_windows` on Windows: the listing rule over every top-level window, in z-order.
 pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
-    let desktops = Desktops::new();
+    let desktops = own_com().and_then(Desktops::new);
     let windows = top_level().map_err(|e| Unsupported {
         tried: vec![("EnumWindows", e.to_string())],
     })?;
@@ -134,7 +135,7 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
         if !visible(raw(window)) {
             return None;
         }
-        let facts = facts_on(window, &desktops);
+        let facts = facts_on(window, desktops.as_ref());
         if !listed(&facts) {
             return None;
         }
@@ -186,7 +187,7 @@ fn read_app(
     if pid_of(window) != Some(pid) {
         return None;
     }
-    app.id = app_id(window);
+    app.id = own_com().and_then(|com| app_id(window, com));
     Some((app, started))
 }
 
@@ -202,10 +203,14 @@ fn pid_of(window: WindowId) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-/// Whether the calling thread initialised COM itself, which the desktop and AUMID reads need. A
-/// thread that didn't can still use COM while another one keeps a multithreaded apartment alive
-/// (an implicit MTA), but that other thread could end COM under an interface pointer held here.
-pub(super) fn com_ready() -> bool {
+/// Shows that the calling thread initialised COM itself, which the desktop and AUMID reads need. The
+/// marker keeps it on that thread.
+pub(super) struct OwnCom(PhantomData<*const ()>);
+
+/// `None` too for a thread that only borrows COM: one that didn't initialise it can still use it
+/// while another keeps a multithreaded apartment alive (an implicit MTA), but that other thread
+/// could end COM under an interface pointer held here.
+pub(super) fn own_com() -> Option<OwnCom> {
     let (mut kind, mut qualifier) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
     // SAFETY: both pointers are live locals the call writes to.
     let has_com = unsafe { CoGetApartmentType(&raw mut kind, &raw mut qualifier) }.is_ok();
@@ -214,7 +219,7 @@ pub(super) fn com_ready() -> bool {
         APTTYPEQUALIFIER_IMPLICIT_MTA,
         APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA,
     ];
-    has_com && !borrowed.contains(&qualifier)
+    (has_com && !borrowed.contains(&qualifier)).then_some(OwnCom(PhantomData))
 }
 
 /// Every top-level window, in z-order.
@@ -273,33 +278,31 @@ fn title(window: WindowId) -> String {
     String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
 }
 
-/// The window's AUMID, if it has one. `None` without COM of this thread's own.
-fn app_id(window: WindowId) -> Option<String> {
-    if !com_ready() {
-        return None;
-    }
-    // SAFETY: this thread has COM of its own, so it outlives `store`; a closed window just fails.
+/// The window's AUMID, if it has one.
+fn app_id(window: WindowId, _: OwnCom) -> Option<String> {
+    // SAFETY: `OwnCom`: no other thread can end COM while `store` lives; a closed window just fails.
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(raw(window)) }.ok()?;
     // SAFETY: `store` is a live interface, and the key is a static the call only reads.
     let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
     Some(value.to_string()).filter(|id| !id.is_empty())
 }
 
-/// `None` without COM of this thread's own, or if virtual desktops aren't available. Made for each
-/// use: one kept for longer would go stale when Explorer restarts.
-struct Desktops(Option<IVirtualDesktopManager>);
+/// Made for each use: one kept for longer would go stale when Explorer restarts.
+struct Desktops(IVirtualDesktopManager);
 
 impl Desktops {
-    fn new() -> Self {
-        // SAFETY: this thread has COM of its own, and nothing ends it while a `Desktops` lives: each
-        // is dropped before the function that made it returns.
-        let make = || unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok();
-        Self(com_ready().then(make).flatten())
+    /// `None` if virtual desktops aren't available.
+    fn new(_: OwnCom) -> Option<Self> {
+        // SAFETY: `OwnCom`: no other thread can end COM while this lives, and this thread doesn't:
+        // each `Desktops` is dropped before the function that made it returns.
+        unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }
+            .ok()
+            .map(Desktops)
     }
 
     fn on_current(&self, window: HWND) -> Option<bool> {
         // SAFETY: a plain query; a closed window fails.
-        let result = unsafe { self.0.as_ref()?.IsWindowOnCurrentVirtualDesktop(window) };
+        let result = unsafe { self.0.IsWindowOnCurrentVirtualDesktop(window) };
         result.ok().map(BOOL::as_bool)
     }
 }
@@ -424,11 +427,11 @@ mod tests {
     #[test]
     fn only_com_of_this_thread_counts() {
         let _mta = Com::init(COINIT_MULTITHREADED).unwrap();
-        assert!(com_ready());
+        assert!(own_com().is_some());
         let borrowed = std::thread::spawn(|| {
-            let borrowed = com_ready();
+            let borrowed = own_com().is_some();
             let _sta = Com::init(COINIT_APARTMENTTHREADED).unwrap();
-            assert!(com_ready());
+            assert!(own_com().is_some());
             borrowed
         });
         assert!(!borrowed.join().unwrap());

@@ -210,7 +210,7 @@ fn dispatch(hook: usize, event: u32, window: WindowId) -> bool {
 
 /// Window events on the thread that installed it, until dropped. Not `Send`: the hook belongs to
 /// that thread.
-pub struct WindowEventHook(Vec<Owned<HWINEVENTHOOK>>);
+pub struct WindowEventHook(Vec<Owned<HWINEVENTHOOK>>, PhantomData<*const ()>);
 
 impl WindowEventHook {
     /// Hooks every `WindowEvent` on the calling thread, which must pump messages; `on` runs there,
@@ -243,7 +243,7 @@ impl WindowEventHook {
                 callbacks.insert(key(hook), Rc::clone(&delivery));
             }
         });
-        WindowEventHook(hooks)
+        WindowEventHook(hooks, PhantomData)
     }
 }
 

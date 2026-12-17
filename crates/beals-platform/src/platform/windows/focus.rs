@@ -180,7 +180,7 @@ mod tests {
     };
     use windows::core::w;
 
-    use super::super::list::com_ready;
+    use super::super::list::own_com;
     use super::*;
 
     /// Destroys its window on drop, on the thread that made it.
@@ -220,13 +220,13 @@ mod tests {
         struct SendsOnDrop(mpsc::Sender<bool>);
         impl Drop for SendsOnDrop {
             fn drop(&mut self) {
-                let _ = self.0.send(com_ready());
+                let _ = self.0.send(own_com().is_some());
             }
         }
         let (tx, rx) = mpsc::channel();
         let sender = SendsOnDrop(tx);
         let watch = start_poll(FocusFilter::All, move |_| {
-            let _ = sender.0.send(com_ready());
+            let _ = sender.0.send(own_com().is_some());
         })
         .unwrap();
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
