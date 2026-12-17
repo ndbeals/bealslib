@@ -5,14 +5,14 @@ Written 2026-12-16 at the end of the beals-files session. Spec:
 
 ## Needs the owner
 
-1. **Cut the `v0.1.0` tag.** The README's dependency line points at it.
+1. ~~**Cut the `v0.1.0` tag.**~~ Done; the newest tag is `v0.1.10`.
 2. **Push `main`.** Several local commits are not on the remote (publish = false, CLAUDE.md,
    `mise run test` running the path-guard test). Watch the macOS job: it runs the path-guard test
    on macOS's own `awk` for the first time.
 3. **Fresh clones need `mise run hooks` once.** Git does not copy hooks. CI's `paths` job is the
    backstop. Not decided: making it automatic (a mise hook or the beals template; neither checked).
-4. **Scan the commits other sessions added** on `symlink-fix` and `beals-config` (PR #4). I did
-   not audit them for paths or emails; the pre-commit hook should have caught new ones.
+4. ~~**Scan the commits other sessions added** on `symlink-fix` and `beals-config` (PR #4).~~ Done
+   2026-12-17: every author email is a noreply address, and the only paths added are fixtures or marked `path-ok`.
 5. **Old branches left alone:** `instance-daemon` (merged; local and remote) and
    `worktree-wt-12152159` belong to other sessions.
 6. **A 700 MB build folder in the WSL home** (`beals-target`, outside the repo) is mine. Delete it

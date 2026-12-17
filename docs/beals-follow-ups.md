@@ -10,16 +10,16 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 
 ## Tests skipped under the "no TDD, few tests" rules
 
-- [ ] Engine per-file table rows: deleted stays deleted, new file, removed reported, skipped stays untouched on a second update.
-- [ ] Engine refusals: template already applied, unknown template, unknown variable, older binary, apply without a lock.
-- [ ] Two templates sharing `mise.toml` and `.gitignore`; a second template never merging into another's owned file.
+- [x] Engine per-file table rows: deleted stays deleted, new file, removed reported, skipped stays untouched on a second update.
+- [x] Engine refusals: template already applied, unknown template, unknown variable, older binary, apply without a lock.
+- [x] Two templates sharing `mise.toml` and `.gitignore`; a second template never merging into another's owned file.
 - [ ] Built-in template list matches `templates/` on disk, dotfiles included.
 - [ ] Template rendering: undefined variable names the file, empty render omitted, CRLF source renders LF, `parse_set` typing and rejection.
-- [ ] Lock file: missing file is None, unknown format version refused.
-- [ ] Execute: new files written without git, an uncommitted lock does not block.
-- [ ] CLI: `repeated_set_flags_apply`, `diff_shows_project_edit`, `update_conflict_exits_1`, `unknown_template_exits_2`.
+- [x] Lock file: missing file is None, unknown format version refused.
+- [x] Execute: new files written without git, an uncommitted lock does not block.
+- [x] CLI: `repeated_set_flags_apply`, `diff_shows_project_edit`, `update_conflict_exits_1`, `unknown_template_exits_2`.
 - [ ] The merge-lines rules for `.gitattributes` and `.gitignore` beyond the one regression test.
-- [ ] Review pass over the commits after the round-2 review: line-ending line diff (`e47d698`), `mise trust` in the hooks (`e5df0fd`), `worktree.baseRef` (`c571798`).
+- [x] Review pass over the commits after the round-2 review: line-ending line diff (`faddeac`), `mise trust` in the hooks (`91dc726`), `worktree.baseRef` (`1bc1d3f`); the hashes are the ones after the history rewrite. Done 2026-12-17: the hooks trusted folders they shouldn't, fixed in `8b6de4a` and `7562188`.
 
 ## Minor
 
@@ -29,8 +29,8 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 - [ ] `cargo new --lib crates/x` creates a nested `.git` when `crates/` does not exist yet.
 - [x] `beals --version` is not implemented. Added (`--version` and `-V`).
 - [ ] Builds run out of memory (sccache crash, "paging file too small") unless `-j 2` or `CARGO_BUILD_JOBS=2` is set; the mise tasks do not set it.
-- [ ] A target tracked under a different case (`Mise.toml` vs `mise.toml`) is refused with a misleading "commit first".
-- [ ] Hard links to files outside the project are written through; a disk error mid-write can leave a partial apply.
+- [x] A target tracked under a different case (`Mise.toml` vs `mise.toml`) is refused with a misleading "commit first".
+- [x] Hard links to files outside the project are written through. Fixed: each file is written beside its target and moved into place. Several files are still not one step: a disk error half way leaves the files before it written, and git restores them.
 - [ ] With gui = true and no GPUI dependencies, cargo warns about 10 unmatched profile specs.
 - [ ] Scratch projects `t9-cli`, `t9-gui`, `e2e-cli` and `e2e-gui` remain in session scratchpads, and mise trusts them.
 

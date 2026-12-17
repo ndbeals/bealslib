@@ -47,7 +47,8 @@ request.
   checking it is the one that was listed is in scope (`Process::end_if_same`).
 - alt-tab's keyboard hook (`hook.rs`), its Explorer comparison (`shell.rs`), its most-recent ordering
   (`list/model.rs` apart from `listed`), icons (#9), autostart and `run_elevated` (#10).
-- Moving `beals-daemon`'s process checks (`force_stop`) onto this crate. Recorded as a follow-up.
+- Moving `beals-daemon`'s process checks (`force_stop`) onto this crate. Done for Windows since
+  (`c9371c5`); Linux and macOS are still a follow-up.
 - Changing PCPanel-rs, lghub-rs or alt-tab.
 
 ## Anti-goals

@@ -8,12 +8,11 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 - **`live_focus_follows_a_window_the_test_shows` never ran.** It needs `BEALS_LIVE_FOCUS=1`; agents never set it. The focus watch has been exercised only through the hook start/stop test and the pure filter tests, not against a real focus change.
 - **Nothing was run against a real logoff, sleep or lock.** Session behavior is tested through messages sent to the test's own window.
 - **The spec was not updated** for the deviations below, and `docs/candidates.md` was not touched. `CLAUDE.md` is unchanged.
-- **`graphify update .`** ran in the worktree (task 9). The root checkout has no `graphify-out`, so nothing there was refreshed.
 
 ## Review coverage (what had no second pair of eyes)
 
 - Per your instructions, Tasks 4, 5, 7, 8 and 9 had no per-task review; the implementer's own tests were the gate. Reviewed per task: 1, 2, 3, 6. The whole-branch review ran once (Opus) and its fix wave got one scoped re-review (Sonnet).
-- **Task 8 (`session.rs`, about 780 lines) was the largest unreviewed piece.** The whole-branch review found its hold-limit bug (the limit started after the callback returned). Another subtle bug in it is plausible.
+- **Task 8 (`session.rs`, about 780 lines) was the largest unreviewed piece.** The whole-branch review found its hold-limit bug (the limit started after the callback returned). The unsafe review has gone over it since and fixed more (`1c287f2`, `812e1a7`, `48e8d94`).
 - The whole-branch reviewer ran only the Linux `cargo check`, not the Windows tests, and did not compare the ported code line by line with lghub-rs, PCPanel-rs or alt-tab. The Task 6 reviewer could not find alt-tab's source (it tried a relative path), so "ported tests unchanged" was not checked by anyone.
 - The merge of main into the branch (conflicts in `Cargo.lock` and `mise.toml`) was resolved by me and checked only by lint, the full test run and the live tests. `Cargo.lock` is main's plus `cargo metadata`'s additions; `mise.toml` keeps both sides of the `features` list.
 - Tasks 1 and 5 had no red run (tests and code written together); Task 2 is a refactor checked by existing tests.
@@ -33,7 +32,6 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 ## Known weak spots
 
 - **`ENDING_HOLD_LIMIT` and `beals-daemon`'s `LOGOFF_LIMIT` (both 4.5 s) match by a comment only.** `beals-daemon` does not depend on this crate, so no test ties them. If one changes, change the other.
-- **`README.md` pins `tag = "v0.1.0"`**, copied from `beals-files`. No such tag exists yet.
 - **Timing tests** use wall-clock bounds. Hold tests were stable over 5 runs (176 to 203 ms against 150 to 300; 343 to 356 ms against 300 to 800). `the_callbacks_time_counts_toward_the_limit` expects about 300 ms with an upper bound of 500 ms and could be flaky on a loaded CI machine.
 - **The query-only handle test** proves the handle can't end a process (access denied) and not the access mask. That `app_of_pid` uses `Process::query` is shown by the code only.
 - **The fix wave's slow-callback hold test** sleeps the full 300 ms limit, not the 150 ms I suggested, to keep the fixed (about 300 ms) and broken (about 600 ms) results far apart.
@@ -54,4 +52,3 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 ## Leftovers outside the code
 
 - **`.claude/worktrees/beals-platform`** is an empty folder on disk. Git no longer lists the worktree and the branch is deleted, but Windows refused to remove the folder (my session had it open). Delete it by hand.
-- Other sessions' worktrees (`beals-ipc`, `wt-12152159`) and folders (`beals-config`, `instance-daemon`) are untouched.

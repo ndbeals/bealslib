@@ -41,10 +41,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 - `beals_platform::exe_of_pid` (query-only path, no terminate right) was added for an app's own `image_path`. Windows tests only; the non-Windows `Unsupported` test was never run locally.
 - Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix, so an app's literal "tavod.exe" text differs there.
 - Open: no lifecycle test makes a real `StartError::Timeout`; the text is pinned by a unit test only.
-- Open: `crates/beals-telemetry/src/daily.rs:296` has an adopting app's daemon name in a test (older than this work); swap it for a neutral name.
 - Not verified: only the affected crates' tests, clippy and doc tests ran, on Windows. No full `mise run test`/`lint`, and nothing on Linux or macOS.
-- Release: the workspace `version` is still `0.1.0`; the owner tags it. These are breaking variant changes (semver would say `0.2.0`; a git tag pin makes it only convention).
-- The `tavo-parity` worktree under `.claude/worktrees` is merged and can be removed.
 - The `beals-daemon` and `beals-instance` README snippets are now compiled as doc tests (`no_run`, with hidden `# ` setup lines). That found two defects: `acquire_as` was not exported, and the `stop_plan!` example's chain (4.5 s) exceeded its own limit (4 s).
 - The plan's Interfaces block (`2026-12-15-beals-instance-daemon.md`) was left as the original; the spec and READMEs are current.
 
@@ -80,7 +77,6 @@ Not tested or never run:
 - **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
 - **macOS was never compiled locally**, only in CI. CI has no `-D warnings`, so a macOS-only warning would not fail it.
 - **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
-- **The READMEs** (`beals-daemon`, `beals-instance`) were checked by reading them against `src/lib.rs`. Their `Daemon`, hook and `stop_plan!` snippets use placeholder names and are not compiled.
 - **`copy_owner` runs after `copy_mode`** in `beals-files`, and a root chown can clear setuid and setgid bits. Irrelevant for config files; re-check if it is ever used for executables.
 
 Deviations from the plan (all ruled on during the build):

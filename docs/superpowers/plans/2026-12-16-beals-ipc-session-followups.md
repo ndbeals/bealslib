@@ -21,14 +21,14 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 
 ## Docs and tooling to update
 
-- [ ] **`CLAUDE.md` does not mention `beals-ipc`.** Add it to "What this is" and add the crate's feature checks to the `features` row of the Tasks table. Left alone because it is the shared source of truth.
+- [x] (`2dc1bd5`) **`CLAUDE.md` does not mention `beals-ipc`.** Add it to "What this is" and add the crate's feature checks to the `features` row of the Tasks table. Left alone because it is the shared source of truth.
 - [ ] **The plan's Interfaces blocks are stale** (`2026-12-15-beals-ipc.md`): `Hooks::finished` now takes `(span, method, members, outcome, took)`; `Endpoint`'s fields are `pub(crate)`; `RpcDaemon` has a private `fixed` field and a test-only `at(home, endpoint)`. Plan history, so left as written.
 - [ ] **The plan's WSL command does not work.** It runs `cargo nextest`, which WSL lacks; mise's `cargo` shim re-injects `RUSTC_WRAPPER=sccache`, which fails there with "Exec format error"; and from Git Bash the drive-mount path is mangled unless `MSYS_NO_PATHCONV=1` is set. The recipe that worked, from the repo root inside WSL:
   - `export CARGO_TARGET_DIR=~/beals-target RUSTC_WRAPPER=`
   - `export PATH=$HOME/.rustup/toolchains/<pinned version>-x86_64-unknown-linux-gnu/bin:$PATH` (the toolchain's own `cargo`, not the shim)
   - `cargo --config 'build.rustc-wrapper=""' test -p beals-ipc --all-features`
 - [ ] **`beals-ipc/README.md` links `../beals-daemon`** as a repo-relative path: fine on GitHub, dead on a docs site.
-- [ ] **The graphify graph on `main` was not refreshed after the merge** (it was updated in the worktree, and `graphify-out/` is ignored). Run `mise run graph`.
+- [x] (refreshed 2026-12-17) **The graphify graph on `main` was not refreshed after the merge** (it was updated in the worktree, and `graphify-out/` is ignored). Run `mise run graph`.
 
 ## Test hygiene
 
@@ -58,4 +58,4 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 
 ## Cleanup
 
-- [ ] `git worktree remove .claude/worktrees/beals-ipc` and `git branch -d beals-ipc` (merged into `main`; both still exist).
+- [x] `git worktree remove .claude/worktrees/beals-ipc` and `git branch -d beals-ipc` (merged into `main`; both are gone).

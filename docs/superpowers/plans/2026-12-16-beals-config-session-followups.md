@@ -5,10 +5,8 @@ What the code-level notes (`2026-12-15-beals-config-followups.md`) don't cover: 
 ## Not run, not checked
 
 - **Only Windows was run.** Tests, lint and the features check ran on Windows only. Linux and macOS were never run (no OS-specific code, but the CRLF fixture, line-ending logic and path tests are where they would differ). CI is the first real check.
-- **graphify:** `graphify update .` was never run (CLAUDE.md asks for it after code changes). The graph is stale for `beals-config` and `beals-config-derive`.
 - **The spec was not updated** for the deviations below. It still describes the original design.
-- **CLAUDE.md** "What this is" is still the template text. Only the `features` row was changed.
-- **Not covered by a test:** the line-ending fallback past 2,000 added or removed lines (it costs O(D^2) memory, about 32 MB at the cap, and past it every line in the changed middle takes the common ending). `is_same_scalar` is defensive code that `patch` can only reach when the caller passes an `old` that doesn't match the file.
+- **Not covered by a test:** `is_same_scalar` is defensive code that `patch` can only reach when the caller passes an `old` that doesn't match the file.
 
 ## Review coverage (what had no second pair of eyes)
 

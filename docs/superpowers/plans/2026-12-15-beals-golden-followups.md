@@ -28,5 +28,4 @@ Fixed in the branch merged after `a5031ee`, each with a test: empty markers pani
   - PCPanel-rs: the schema file and the name lists
   - alt-tab: `docs_list_every_setting` (the `check_region` shape)
 - **beals-config Task 7** (`schema_is_current`, `BEALS_CONFIG_UPDATE_SCHEMA`) is the first bealslib user. Its plan's owner switches it when that task is built (`2026-12-15-beals-config.md`).
-- **`docs/candidates.md` still lists #2 without a "built" mark.** The file is shared between sessions, so I left it.
 - **Not run:** the full workspace `mise run test`, `lint` and `build`; the crate on Linux or macOS (CI covers all three); and any test on `main` after the merge. Only `-p beals-golden` ran, on Windows, on the branch before the merge: 15/15 tests, 2/2 doc tests, clippy and fmt clean.

@@ -18,7 +18,7 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
 
 - `bind.rs`: on macOS/BSD the `chmod` after bind follows symlinks. Low risk, since the folder is the user's own. `fchmod` on the listener's descriptor is no fix: on macOS it does not change a socket file's mode (interprocess refuses it for that reason). Use `lchmod`/`fchmodat` with `AT_SYMLINK_NOFOLLOW`, or leave it to the instance folder.
 - macOS sets the socket's mode after the bind, so there is a short window before it is 0600. The instance folder carries the protection (documented in the README). Untested outside CI.
-- No test for the refused-peer branch of `accept` (it needs a second user). Factoring out `admit(uid, user)` would make it testable.
+- The refused-peer branch of `accept` has no test (it needs a second user). The rule it asks, `peer_allowed(uid, user)`, is factored out and tested.
 - Client members are added to requests and batches only, not to notifications or jsonrpsee's own unsubscribe lines (PCPanel-rs's global `CLIENT_KIND` reached every line). `client_over` ignores members, as PCPanel-rs does. Members are added to requests and batches only, so a switch of PCPanel-rs must note that the client member is missing on jsonrpsee's unsubscribe lines.
 - On Windows, `Listener::accept` returns a `local_socket::Stream` but `connect` returns a `DuplexPipeStream<Bytes>`: two types for the two ends.
 - `json_schema_bundle` has no golden test of its own.

@@ -16,7 +16,6 @@ What the session that implemented `2026-12-16-beals-template-vars-tui.md` (spec 
 - **`exists()`** in manifest expressions: only the last path part is case-insensitive and only a trailing `*` is a wildcard (`vars.rs`).
 - **`when` failing to evaluate** after the form starts shows the variable (`Form::refresh`); the form's start surfaces the error once. A hidden variable keeps whatever was typed in it rather than going back to its default.
 - **`update` on a terminal** loops plan, form, plan. Two templates declaring one variable with clashing schemas would ask in turn until Esc (`main.rs`, `plan_update`).
-- **`parse_set` is now used only by tests**; `apply` reads `--set` as typed values and reports every problem at once. Delete it or keep it as API.
 - **`apply --help`** shows the template table indented four spaces, because the help renderer reflows anything else; `build.rs` writes it and shares `src/table.rs` with `list::table` through `#[path]` (two compile units, one source).
 - **A computed empty string that fails its schema means "no default"** (`vars::defaults`): a template author whose expression returns `""` on purpose gets "is required" rather than an error.
 - **`default_expr` is only syntax-checked at load**; an unknown function or a wrong result type shows when it is evaluated.

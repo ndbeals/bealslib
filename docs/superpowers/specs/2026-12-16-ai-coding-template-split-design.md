@@ -32,4 +32,3 @@ Markdown is never merged: templates share instructions by shipping separate whol
 - The install script was only syntax-checked, never run: it installs software on the user's machine.
 
 - The `rust` rules file duplicates a hand-written Toolchain or Tasks section in an adopting repo's `CLAUDE.md`; trim the `CLAUDE.md` copy by hand.
-- bealslib's own root still holds the old lock; adopting the split there is a separate step.

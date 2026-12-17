@@ -8,7 +8,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
 - **No app uses the crate yet**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
-- **Unchecked: does the flash shell hook survive an Explorer restart?** `windows::watch_flash` registers once and is not re-registered.
+- **Not tried with a real Explorer restart:** the flash watch registers its window again on Explorer's `TaskbarCreated` message. Only the message's handling is tested.
 - **Not compiled or run here**: the crate on Linux and macOS (CI covers both), and `live_focus_follows_a_window_the_test_shows` (needs `BEALS_LIVE_FOCUS=1`; agents never set it).
 
 ## Rulings and shortcuts
@@ -28,19 +28,14 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
   - A `WM_QUIT` from `PostThreadMessageW` is lost in a modal loop (the session and flash watches post a message to their window instead). `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
   - `GetMessageW` returning -1 ends the loop silently.
   - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.
-  - A callback on the app's own thread (`WindowEventHook`) that panics posts `WM_QUIT` to that thread: the app's loop ends.
+  - A callback on the app's own thread (`WindowEventHook`) that panics posts `WM_QUIT` to that thread: the app's loop ends. Kept, and said in the README.
   - While every call of a window event callback lets in another event, `Delivery::deliver` (`hook.rs`) doesn't return to the message loop.
 - **Registration and lists**
-  - A failed `RegisterClassW` is remembered for the process, so every later watch of that kind fails without an OS error code; two copies of this crate in one process would collide on the class name.
-  - `WindowEvent::Gone` may name an id that was never top-level.
+  - Two copies of this crate in one process collide on the window class name: the second copy's watch fails with an error.
 - **Code and tests**
   - `Watch` holds one `JoinHandle`: a watch whose callback thread differs from its window thread must not be dropped on the callback thread.
-  - The backend name is given twice in the `FOCUS`, `SESSION` and `WINDOWS` statics.
-  - The `Watch` drop test doesn't assert the thread ended; the `guarded` test prints the panic text.
-  - No unit test for the hook's `on_event` filter; the poll backend is only chosen when the hook probe fails, so it is tested directly, not through `watch_focus`.
-  - `user_sid` (re-export in `beals-instance`) shows `user_id`'s docs.
+  - The poll backend is only chosen when the hook probe fails, so it is tested directly, not through `watch_focus`.
   - `beals_platform::platform::windows` is re-exported at the crate root.
-  - The panic paths of the hook watches (`hook.rs`) and the poll watch (`focus.rs`) have no end-to-end test; `Locked(false)` can come twice after a wake (the recheck after the resume's own read, ported from PCPanel-rs).
 
 ## windows 0.101 differences
 

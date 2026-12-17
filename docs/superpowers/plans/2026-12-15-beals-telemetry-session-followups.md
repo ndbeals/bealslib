@@ -12,16 +12,13 @@ Things the build session for candidate #7 deferred, skipped or decided on its ow
 - **Two tests pass on Windows with or without their fix.** `purge_under_a_file_is_ok` (Windows reports "not
   found", not "not a directory") and `install_id_fails_when_the_file_cannot_be_read` (the error probably comes
   from creating the file, before the re-read branch). They only discriminate on Unix.
-- **`mise run check-paths` was not run after the merge**, and the merge commit was not path-guard checked beyond
-  the hooks. Run it once before pushing.
-- **The last fix commit (`install_id` loop, `target_prefix` doc, flush comment) had no second review.** Its
-  tests and `mise run test` pass, but no one re-read the diff after the Opus review that found the issues.
+- **The last fix commit (`install_id` loop, `target_prefix` doc, flush comment) had no second review** at the
+  time. `install_id` was re-read on 2026-12-17 without finding a defect; the doc and comment changes were not.
 - **No real HTTPS delivery has been exercised.** Tests use a plain-HTTP server on 127.0.0.1 and a fake sender.
   The first real check is an app's first release against a collector with a certificate.
 - **Tasks 2, 4, 5, 6 and 10 got no per-task review**, as you asked; Tasks 2, 3, 4, 7 and 9 were written with their
   tests in one step, so there is no failing-first run for them. The whole-branch review and the minors review
   covered them afterwards.
-- **`graphify update .` was skipped** (no `graphify-out/` in the worktree). Run `mise run graph` on `main`.
 
 ## Traps for the next person
 

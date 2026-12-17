@@ -4,19 +4,21 @@ Source reports: [alt-tab](research/alt-tab.md), [PCPanel-rs](research/PCPanel-rs
 Ranked by how many of the 3 apps have the pattern and how close the copies are.
 Times are rough estimates for agent work, including review. "Canonical" = the copy to start from.
 
+**Status (2026-12-17):** 1 to 8 are built; the crates are named in the tables. The rest of this page is the research as it was written.
+
 ## Decide before copying code
 
-- **License.** PCPanel-rs and lghub-rs are GPL-3.0-only; alt-tab declares none. Each repo has one git author. Recommendation: MIT OR Apache-2.0.
+- **License.** PCPanel-rs and lghub-rs are GPL-3.0-only; alt-tab declares none. Each repo has one git author. Recommendation: MIT OR Apache-2.0. (Decided: MIT.)
 - **Platform.** All three are Windows-only in places today. A crate extracted as is will not build cross-platform.
 
 ## Tier 1: in all 3, low risk
 
 | # | Candidate | Evidence | Canonical | Time |
 |---|---|---|---|---|
-| 1 | Repo template: toolchain, lints, dev profiles, mise, sccache, nextest, graphify, CLAUDE.md | All 3 | Merge | half day |
-| 2 | Golden-file test helper (generated file is current, env var rewrites) | All 3 | lghub-rs | 1-2 h |
-| 3 | Safe config files: compare-and-swap write, watcher, backups, undo history, fake fs | Two near-identical copies; alt-tab has simpler versions | PCPanel-rs / lghub-rs | 1 day |
-| 4 | App instance: paths, single-instance lock, daemon lifecycle, time-budgeted shutdown | lghub-rs contains PCPanel-rs's instance.rs plus 12 lines; lock and lifecycle are lghub-rs ahead; alt-tab uses its own mutex | lghub-rs | 1-2 days |
+| 1 | Repo template: toolchain, lints, dev profiles, mise, sccache, nextest, graphify, CLAUDE.md (**built:** `templates/rust`, `templates/ai-coding`) | All 3 | Merge | half day |
+| 2 | Golden-file test helper (generated file is current, env var rewrites) (**built:** `beals-golden`) | All 3 | lghub-rs | 1-2 h |
+| 3 | Safe config files: compare-and-swap write, watcher, backups, undo history, fake fs (**built:** `beals-files`) | Two near-identical copies; alt-tab has simpler versions | PCPanel-rs / lghub-rs | 1 day |
+| 4 | App instance: paths, single-instance lock, daemon lifecycle, time-budgeted shutdown (**built:** `beals-instance`, `beals-daemon`) | lghub-rs contains PCPanel-rs's instance.rs plus 12 lines; lock and lifecycle are lghub-rs ahead; alt-tab uses its own mutex | lghub-rs | 1-2 days |
 
 Template fixes: SCCACHE_CLIENT_SIDE differs (alt-tab "1", PCPanel-rs "0", lghub-rs "1" in mise.toml and "0" in .cargo/config.toml); graphify pinned only in lghub-rs; `.claude/` ignored but tracked (alt-tab, lghub-rs); no CI or cargo-deny anywhere.
 
@@ -24,10 +26,10 @@ Template fixes: SCCACHE_CLIENT_SIDE differs (alt-tab "1", PCPanel-rs "0", lghub-
 
 | # | Candidate | Choice to make | Canonical | Time |
 |---|---|---|---|---|
-| 5 | Comment-preserving TOML settings | PCPanel/lghub diff patcher vs alt-tab schemars-driven (validation + UI + docs). Recommend patcher first; whether they compose is unchecked | PCPanel-rs (merge), either for the patcher core | 3-5 days |
-| 6 | IPC over per-user named pipe | jsonrpsee + tokio (2 apps) vs alt-tab rkyv, no tokio. Recommend jsonrpsee first | PCPanel-rs server/client | 2 days |
-| 7 | Logging + telemetry (incl. alt-tab offline upload spool and server/ collector) | alt-tab and PCPanel-rs use OTLP files via a git-patched dependency; lghub-rs is plain tracing-appender | Compare at build time | 2-3 days |
-| 8 | Windows helpers: process/window listing, foreground hook, priority/MMCSS, SID/elevation, session events, console attach (listing and hooks: all 3) | none | lghub-rs | 1 day |
+| 5 | Comment-preserving TOML settings (**built:** `beals-config`) | PCPanel/lghub diff patcher vs alt-tab schemars-driven (validation + UI + docs). Recommend patcher first; whether they compose is unchecked | PCPanel-rs (merge), either for the patcher core | 3-5 days |
+| 6 | IPC over per-user named pipe (**built:** `beals-ipc`) | jsonrpsee + tokio (2 apps) vs alt-tab rkyv, no tokio. Recommend jsonrpsee first | PCPanel-rs server/client | 2 days |
+| 7 | Logging + telemetry (incl. alt-tab offline upload spool and server/ collector) (**built:** `beals-telemetry`, without the collector) | alt-tab and PCPanel-rs use OTLP files via a git-patched dependency; lghub-rs is plain tracing-appender | Compare at build time | 2-3 days |
+| 8 | Windows helpers: process/window listing, foreground hook, priority/MMCSS, SID/elevation, session events, console attach (listing and hooks: all 3) (**built:** `beals-platform`) | none | lghub-rs | 1 day |
 
 ## Tier 3: later
 

@@ -5,11 +5,10 @@ Session of 2026-12-17. Plan: `2026-12-17-beals-semver.md`; spec: `../specs/2026-
 ## State
 
 - Built and merged: `semver.rs`, `tests/semver.rs`, the mise tasks and the version change; a second pass fixed ten review minors. The execution method was native (`superpowers:executing-plans`).
-- The workspace is at 0.1.9 and `v0.1.9` is pushed. It was tagged **by hand** (`git tag`) on the commit another session made, not by `beals semver release`. The installed `beals` has `semver` (the owner ran `mise run install`).
+- `v0.1.9` was tagged **by hand** (`git tag`). `v0.1.10` is the first release made by `beals semver release` (`48dfef9`), and it is pushed. The installed `beals` has `semver` (the owner ran `mise run install`).
 
 ## Unverified
 
-- **`release` has never completed against this repo.** It is tested only in temp git repos. The one real run (`mise run release-patch`) refused on a dirty tree, which shows the task and the installed binary are wired, nothing more. `cargo update --workspace --offline` was run here and works.
 - **The final merged tree was not run through the full suite.** `mise run lint`, `test` (749 passed) and `build` ran on the branch; after the merge only `cargo nextest run -p beals` (187 passed) ran, and `main` has had other sessions' commits since.
 - **Unix is untested.** `failed_commit_restores_the_tree` has a `#[cfg(unix)]` chmod for its pre-commit hook that never ran (this was a Windows machine).
 - Checked while building: Checked while building: `usage-rs` accepts the nested subcommand (the `Part` field needs `#[usage(value_enum)]`); `cargo update --workspace --offline` works in a temp workspace and on this one; the engine only requires a lock's `beals` version to be at most the running one, so `0.1.7` to `0.1.8` is safe.
@@ -33,8 +32,3 @@ The plan and spec were not updated to match what shipped: `bump` returns `Result
 
 - Another session was committing to the main checkout at the same time: it moved the version (0.1.8, 0.1.2, 0.1.3, 0.1.9) and overwrote an uncommitted `set 0.1.8` before I could commit it, so the planned "set 0.1.8, then release-patch" path was dropped. A worktree per session avoids this.
 - A pre-existing unused-dependency warning (`tracing` in `beals-ipc`) shows in `mise run build`; not touched.
-
-## Needs the owner
-
-- The first real `mise run release-patch` (gives 0.1.10 and `v0.1.10`); push with the line it prints, and watch that it behaves in this repo.
-- `docs/superpowers/specs/2026-12-15-beals-config-design.md` had uncommitted edits at the start of the session; they were left alone.

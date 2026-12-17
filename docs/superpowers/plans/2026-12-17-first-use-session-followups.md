@@ -27,8 +27,6 @@ bealslib in the apps, and added the `migrate-to-bealslib` template.
 ## migrate-to-bealslib template (066e68b)
 
 - It hasn't been applied to a real project yet. tavo is the first planned user.
-- Its `template.toml` has no `description`. The template-vars TUI plan
-  (`2026-12-16-beals-template-vars-tui.md`) gives every manifest one, so add it there.
 - The skill hard-codes the GitHub URL and the layout where repos sit side by side
   (`../bealslib`). Its way of finding bealslib from inside a worktree
   (`git rev-parse --git-common-dir`/../..) hasn't been tried on Windows.
@@ -40,12 +38,9 @@ bealslib in the apps, and added the `migrate-to-bealslib` template.
 - The local-checkout override is an uncommitted `.cargo/config.toml` in the folder that holds
   the repos, with `[patch."https://github.com/ndbeals/bealslib"]`. It affects every repo below
   that folder, and nothing reminds you it's there: an app keeps building against your local
-  checkout instead of its tag until you delete the file. Remove it after each migration.
+  checkout instead of its tag until you delete the file. Remove it after each migration. (It was gone on 2026-12-17.)
 
 ## Housekeeping
 
-- Stale worktrees: `.claude/worktrees/beals-ipc` (its branch is merged) and
-  `.claude/worktrees/wt-12152159` still hold old CLAUDE.md copies. Remove them with
-  `git worktree remove` once nothing in them is needed.
 - The folder that holds the repos still has the old `lghub-rs` checkout next to `tavo`. Check
   which one is current before migrating.
