@@ -222,10 +222,12 @@ shutdown.cancel();
 
 ## Limits and warnings
 
-- **jsonrpsee logs params at TRACE.** The client and the server both keep jsonrpsee's
-  `rpc_logger`, and at the TRACE level each prints requests and responses whole, secrets included.
-  Never enable TRACE for `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see
-  params or results.
+- **jsonrpsee logs params at TRACE.** At the TRACE level the client prints each request and
+  response whole (target `jsonrpsee`, from the `rpc_logger` it keeps), and the server's module
+  does too (targets `jsonrpsee_core` and `jsonrpsee-server`; the server has no `rpc_logger`),
+  secrets included. Tests check both. Never enable TRACE for `jsonrpsee` or `jsonrpsee_core` (or
+  `jsonrpsee-server`) in a build that handles tokens or passwords. `Hooks` never see params or
+  results.
 - **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
   for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
   daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).

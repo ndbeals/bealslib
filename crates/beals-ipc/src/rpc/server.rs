@@ -12,8 +12,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -68,6 +67,9 @@ pub trait Hooks: Send + Sync + 'static {
     /// How many lines (a call, or a whole batch) one connection may have running at once; further
     /// lines wait to be read. With 1, each is answered before the next is read, so calls run in the
     /// order they were sent. 0 counts as 1.
+    ///
+    /// A batch takes one slot, however many calls it holds. With 1, a slow call also holds up a
+    /// `daemon.shutdown` sent after it on the same connection.
     fn calls_per_connection(&self) -> usize {
         CALLS_PER_CONNECTION
     }
@@ -100,7 +102,9 @@ pub trait Hooks: Send + Sync + 'static {
         let _ = (span, method, members, outcome, took);
     }
 
-    /// The number of open connections changed to `open`.
+    /// The number of open connections changed to `open`. Calls come one at a time, in the order
+    /// of the changes, so the last number is the true one. A lock is held meanwhile: don't block
+    /// here, and don't call back into the server.
     fn connections(&self, open: u64) {
         let _ = open;
     }
@@ -126,7 +130,7 @@ pub async fn serve(
 ) {
     let module = Arc::new(module);
     let connections = TaskTracker::new();
-    let open = Arc::new(AtomicU64::new(0));
+    let open = Arc::new(Mutex::new(0));
     let mut next_id = 0;
     loop {
         let accepted = tokio::select! {
@@ -163,23 +167,30 @@ pub async fn serve(
     connections.wait().await;
 }
 
-/// Counts one connection while it lives, for [`Hooks::connections`].
+/// Counts one connection while it lives, for [`Hooks::connections`]. The count changes and the
+/// hook is told under one lock, so the last number reported is the true one.
 struct Counted {
-    open: Arc<AtomicU64>,
+    open: Arc<Mutex<u64>>,
     hooks: Arc<dyn Hooks>,
 }
 
 impl Counted {
-    fn new(open: Arc<AtomicU64>, hooks: Arc<dyn Hooks>) -> Self {
-        hooks.connections(open.fetch_add(1, Ordering::Relaxed) + 1);
+    fn new(open: Arc<Mutex<u64>>, hooks: Arc<dyn Hooks>) -> Self {
+        Self::change(&open, &*hooks, |n| n + 1);
         Counted { open, hooks }
+    }
+
+    fn change(open: &Mutex<u64>, hooks: &dyn Hooks, f: impl FnOnce(u64) -> u64) {
+        // A hook that panicked leaves a count that is still right.
+        let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+        *open = f(*open);
+        hooks.connections(*open);
     }
 }
 
 impl Drop for Counted {
     fn drop(&mut self) {
-        self.hooks
-            .connections(self.open.fetch_sub(1, Ordering::Relaxed) - 1);
+        Self::change(&self.open, &*self.hooks, |n| n - 1);
     }
 }
 
@@ -455,8 +466,7 @@ mod tests {
     use jsonrpsee::types::ErrorObjectOwned;
     use serde_json::{Value, json};
     use std::fmt::Debug;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     const ECHO: &str = r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":["hi"]}"#;
     const ECHOED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"hi"}"#;
@@ -1125,6 +1135,27 @@ mod tests {
         );
     }
 
+    /// jsonrpsee's module prints each request and response whole at TRACE, though the server has no
+    /// `rpc_logger` (the README warns about it).
+    #[tokio::test]
+    async fn the_server_logs_requests_and_responses_at_trace() {
+        let capture = crate::rpc::capture::Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        let (module, _) = stub_module();
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":["hunter2"]}"#;
+        handle_line(&module, line, &NoHooks).await;
+        let lines = capture.lines();
+        let secret = |l: &String| l.starts_with("TRACE jsonrpsee") && l.contains("hunter2");
+        assert!(
+            lines.iter().any(|l| secret(l) && l.contains("Request:")),
+            "{lines:#?}"
+        );
+        assert!(
+            lines.iter().any(|l| secret(l) && l.contains("response:")),
+            "{lines:#?}"
+        );
+    }
+
     #[tokio::test]
     async fn connections_hook_counts_up_and_down() {
         let (module, _) = stub_module();
@@ -1155,5 +1186,30 @@ mod tests {
         drop(b);
         wait_until(|| counts() == [1, 2, 1, 0]).await;
         shutdown.cancel();
+    }
+
+    /// Connections opening and closing at once: the last number reported is the true one (0).
+    #[test]
+    fn the_last_connection_count_reported_is_true() {
+        struct Last(AtomicU64);
+        impl Hooks for Last {
+            fn connections(&self, open: u64) {
+                std::thread::sleep(Duration::from_micros(20)); // widens the window for a late report
+                let before = self.0.swap(open, Ordering::SeqCst);
+                assert_eq!(before.abs_diff(open), 1, "reported {open} after {before}");
+            }
+        }
+        let (open, hooks) = (Arc::new(Mutex::new(0)), Arc::new(Last(AtomicU64::new(0))));
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..20 {
+                        drop(Counted::new(open.clone(), hooks.clone()));
+                    }
+                });
+            }
+        });
+        assert_eq!(hooks.0.load(Ordering::SeqCst), 0);
+        assert_eq!(*open.lock().unwrap(), 0);
     }
 }
