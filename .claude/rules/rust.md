@@ -37,8 +37,8 @@ Machine-specific tweaks (linkers, env) go in uncommitted local config.
 ## Testing
 
 Run only the tests you need: `mise exec -- cargo nextest run -p <crate> <filter>`. Save
-`mise run lint`, `test` and `build` for one check at the end (the general rules are in
-`testing.md`).
+`mise run lint`, `test` and `build` for one check at the end (the general rules are in the
+ai-coding template's `testing.md`).
 
 Tests that use the real desktop, devices or services are named `live_*` and marked `#[ignore]`;
 `.config/nextest.toml` runs them one at a time.
