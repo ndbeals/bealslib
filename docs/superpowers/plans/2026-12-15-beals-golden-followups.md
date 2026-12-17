@@ -10,7 +10,7 @@ Fixed in the branch merged after `a5031ee`, each with a test: empty markers pani
 
 - Done (`2e8a706`): a test checks that read, write and create panics point at the caller. `write`'s didn't: its closures named this crate's own line.
 - **`marker_panic_points_at_the_caller` swaps the process-wide panic hook** for a moment, keyed to its own thread. Under nextest (one process per test) that is safe. Under plain `cargo test` a panic message from another test thread could be swallowed in that window. Test results are unaffected.
-- **`region_with_crlf_file_passes_and_rewrite_normalises_the_whole_file` was not mutation-checked.** It passed before any code change, as it pins existing behaviour.
+- `region_with_crlf_file_passes_and_rewrite_normalises_the_whole_file` fails when `read_lf` keeps CRLF (checked 2026-12-17). Its rewrite half was not broken on its own.
 - **The file-exists check in `check_region` uses `Path::exists`**, so a path that exists but can't be read still reaches `read_lf`'s "cannot read" panic. That is the intended message; a broken symlink reads as "file not found".
 
 ## Rulings and shortcuts

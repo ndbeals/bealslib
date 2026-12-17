@@ -161,8 +161,8 @@ impl Engine<'_> {
     /// Plans bringing the applied templates (or just `only`) up to this beals's version, with the
     /// values in `set` over the stored ones for every template that declares them, and each
     /// conflict settled as `decisions` (a template's name, then the conflict's id) says. A decision
-    /// whose conflict does not exist is ignored. Ids count the file's conflicts, so decisions only fit a plan made
-    /// from the same files: check it with [`Plan::ensure_same_files`].
+    /// whose conflict does not exist is ignored. Ids count the file's conflicts, so decisions only
+    /// fit a plan made from the same files: check it with [`Plan::ensure_same_files`].
     ///
     /// # Errors
     ///
