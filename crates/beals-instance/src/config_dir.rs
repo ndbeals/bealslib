@@ -578,6 +578,21 @@ mod tests {
         assert!(matches!(result, Err(ConfigDirError::Io(_))), "{result:?}");
     }
 
+    /// A real chain can't reach the guard: the OS gives up on its own at 40 links or fewer. Call the
+    /// walk with the count already given.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_past_the_limit_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Canonical, so that no link of the temp folder's own path is followed too.
+        let root = tmp.path().canonicalize().unwrap();
+        let link = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("nowhere"), &link).unwrap();
+        assert!(resolve_from(&link, MAX_LINKS - 1).is_ok());
+        let e = resolve_from(&link, MAX_LINKS).unwrap_err();
+        assert!(e.to_string().contains("too many levels"), "{e}");
+    }
+
     #[test]
     fn no_home_names_the_variable() {
         let me = Instance::default_instance();
