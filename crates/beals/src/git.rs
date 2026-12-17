@@ -37,7 +37,8 @@ pub fn user_name(dir: &Path) -> String {
                 .string("user.name")
                 .map(|v| v.to_string())
         });
-    // shortcut: [include] directives in the global files are not followed outside a repository.
+    // shortcut: outside a repository only a plain [include] in the global files is followed, not
+    // includeIf (gix `File::from_globals`), so a name set only behind one is missed.
     from_repo
         .or_else(|| {
             gix::config::File::from_globals()
@@ -94,6 +95,36 @@ pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
         Some(Ok(_)) => Ok(false),
         Some(Err(err)) => Err(err).with_context(|| format!("{path}: reading git status")),
     }
+}
+
+/// The spelling the index tracks `path` (relative to `dir`) under, if it differs from `path` only in
+/// case: on a case-insensitive disk that is the same file, which [`can_restore`] does not see.
+///
+/// # Errors
+///
+/// Fails if the repository cannot be opened or its index cannot be read.
+pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
+    let repo = gix::discover(dir).with_context(|| format!("{path}: opening the git repository"))?;
+    let Some(work) = repo.workdir() else {
+        return Ok(None);
+    };
+    let rel = relative_to(work, dir, path)?;
+    let index = repo
+        .index_or_empty()
+        .with_context(|| format!("{path}: reading the git index"))?;
+    let mut other = None;
+    for entry in index.entries() {
+        let name = entry.path(&index);
+        if !name.eq_ignore_ascii_case(rel.as_bytes()) {
+            continue;
+        }
+        // Tracked in this exact spelling too (a repository made on Linux): not a respelling.
+        if name == rel.as_str() {
+            return Ok(None);
+        }
+        other.get_or_insert_with(|| name.to_string());
+    }
+    Ok(other)
 }
 
 /// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.

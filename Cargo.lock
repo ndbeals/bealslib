@@ -118,6 +118,7 @@ name = "beals"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "beals-files",
  "gix",
  "gix-merge",
  "jiff",

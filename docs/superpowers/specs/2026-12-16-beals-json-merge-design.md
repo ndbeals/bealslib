@@ -105,6 +105,6 @@ Module layout, how key order and indentation are kept, note wording, the exact `
 
 - `gix` adds compile time (about 60 crates; a cold test build took about a minute with 2 jobs).
 - `beals diff` output follows git's format but is not byte-identical in every case (file mode is always 100644; a deleted file's header names `a/` and `b/` paths).
-- `user.name` outside a repository ignores `[include]` directives in the global git config.
+- `user.name` outside a repository follows `[include]` in the global git config but not `includeIf`.
 - A `_tag` the project deletes makes that item match by whole value again.
 - Hook group objects are matched by `_tag` only; two untagged groups with the same `matcher` stay separate.
