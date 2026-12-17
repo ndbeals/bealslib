@@ -26,6 +26,8 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 
 - **Messages and loops**
   - The flash watch's stop (`4d3f94a`) has no test: starting that watch needs Explorer. It uses the same flag as the other three, which have one.
+  - A storm of window events can hold off the stop of a focus or window watch while it lasts: Windows hands hook events over before the `WM_QUIT`. With 1,000 events a second from each of 3 threads a drop took 2 to 10 ms; with about 5,000 in total it hadn't ended after 5 s (both in a test program). Removing the hook at the first skipped event might help; not tried.
+  - `Stop` is read after the calls this crate makes. If an app's callback creates a window on the watch's thread and that window's procedure runs a loop that drops the `WM_QUIT`, the drop still hangs (seen in a test program). A second check in `pump_messages`, after `DispatchMessageW`, would cover it.
   - `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
   - `GetMessageW` returning -1 ends the loop silently.
   - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.

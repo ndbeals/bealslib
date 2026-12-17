@@ -10,7 +10,7 @@ bealslib in the apps, and added the `migrate-to-bealslib` template.
 
 ## Unchecked
 
-- `TRYBUILD=overwrite` (CLAUDE.md, Testing) hasn't been tried with the pinned trybuild version.
+- Done (2026-12-17): `TRYBUILD=overwrite` works with the pinned trybuild 1.0.127. It wrote the new snapshots of beals-config's `compile_fail` (`a2c79ad`), and a run over both crates' current ones changes nothing.
 - The update variables CLAUDE.md lists (`BEALS_CONFIG_UPDATE_SCHEMA`, `BEALS_UPDATE_GOLDEN`) were
   found by grep. `beals-golden` takes its variable name from each caller, so new ones won't
   show up there. The two names are also inconsistent: consider one name for all of them.

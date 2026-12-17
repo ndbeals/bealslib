@@ -95,9 +95,9 @@ impl Stop {
     }
 
     /// Runs `call`, which calls the app, on the watch's thread. Skipped once the watch is stopped, so
-    /// a steady flow of events can't keep the thread from reading the message. A message loop of the
-    /// app's inside `call` may take that message, or the `WM_QUIT` it leads to, and drop it: so a stop
-    /// during `call` ends the thread's loop again.
+    /// a backlog of events doesn't delay the stop much. A message loop of the app's inside `call` may
+    /// take that message, or the `WM_QUIT` it leads to, and drop it: so a stop during `call` ends the
+    /// thread's loop again.
     pub(super) fn unless_stopped(&self, call: impl FnOnce()) {
         if self.0.load(Ordering::SeqCst) {
             return;
