@@ -165,7 +165,7 @@ const HEADER: &str = "# Written by myappd. Do not edit by hand.\n\n";
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
-    stage: BTreeMap<String, usize>,
+    dpi_stage: BTreeMap<String, usize>,
 }
 
 # let tmp = tempfile::tempdir().unwrap();
@@ -176,7 +176,7 @@ if let Some(problem) = &loaded.problem {
     eprintln!("starting without the state file: {problem}");
 }
 let mut data = loaded.value;
-data.stage.insert("main".to_owned(), 3);
+data.dpi_stage.insert("game2".to_owned(), 3);
 save(&fs, &path, &data, HEADER).unwrap();
 assert_eq!(load::<Data>(&fs, &path).value, data);
 # }
