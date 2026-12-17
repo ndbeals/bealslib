@@ -5,13 +5,20 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Longest Unix socket path, in bytes, plus one (`sun_path` holds the path and a NUL).
-#[cfg(target_os = "macos")]
-#[allow(dead_code)] // read by the bind and connect code
-pub(crate) const MAX_SOCKET_PATH: usize = 104;
-#[cfg(all(unix, not(target_os = "macos")))]
-#[allow(dead_code)] // read by the bind and connect code
-pub(crate) const MAX_SOCKET_PATH: usize = 108;
+/// Longest Unix socket path, in bytes, plus one (`sun_path` holds the path and a NUL): 104 on the
+/// BSDs and Apple systems, 108 elsewhere.
+#[cfg(unix)]
+pub(crate) const MAX_SOCKET_PATH: usize = if cfg!(any(
+    target_vendor = "apple",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)) {
+    104
+} else {
+    108
+};
 
 #[cfg(windows)]
 const PIPE_PREFIX: &str = r"\\.\pipe\";
@@ -72,7 +79,8 @@ impl Endpoint {
     }
 
     /// An endpoint at an exact address, for tests and tools. Windows: a full `\\.\pipe\...`
-    /// path. Unix: a socket path, owned by the effective user.
+    /// path (the prefix in any case; the address uses `pipe` in lower case). Unix: a socket path,
+    /// owned by the effective user.
     ///
     /// # Errors
     ///
@@ -82,10 +90,12 @@ impl Endpoint {
         let address = address.into();
         #[cfg(windows)]
         {
-            let named = address
-                .to_str()
-                .is_some_and(|s| s.len() > PIPE_PREFIX.len() && s.starts_with(PIPE_PREFIX));
-            if !named {
+            // Windows ignores the case of the prefix, interprocess does not: use its spelling.
+            let name = address.to_str().and_then(|s| {
+                let (prefix, name) = (s.get(..PIPE_PREFIX.len())?, s.get(PIPE_PREFIX.len()..)?);
+                (prefix.eq_ignore_ascii_case(PIPE_PREFIX) && !name.is_empty()).then_some(name)
+            });
+            let Some(name) = name else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
@@ -93,9 +103,9 @@ impl Endpoint {
                         address.display()
                     ),
                 ));
-            }
+            };
             Ok(Endpoint {
-                address,
+                address: format!("{PIPE_PREFIX}{name}").into(),
                 acting: false,
             })
         }
@@ -244,6 +254,10 @@ mod tests {
         let err = Endpoint::raw("x").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert!(Endpoint::raw(r"\\.\pipe\x").is_ok());
+        assert!(Endpoint::raw(r"\\.\pipe\").is_err());
+        // Any case of the prefix is a pipe path, and the address gets the usual spelling.
+        let ep = Endpoint::raw(r"\\.\PIPE\X").unwrap();
+        assert_eq!(ep.address(), Path::new(r"\\.\pipe\X"));
     }
 
     #[test]

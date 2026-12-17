@@ -1,5 +1,7 @@
 //! JSON-RPC 2.0 over `\n`-terminated lines: framing and the server.
 
+#[cfg(test)]
+mod capture;
 mod client;
 mod daemon;
 mod framing;

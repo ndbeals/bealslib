@@ -27,13 +27,20 @@ use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 /// jsonrpsee's `#[rpc(client)]` macro generates.
 pub type Client = jsonrpsee::core::client::Client<RpcLogger<Members>>;
 
-/// Called once per request, in the future that makes the call, for string members to add to the
-/// request (such as a trace parent or the kind of client). The server reads them with
-/// [`Hooks::members`](super::Hooks::members).
+/// Called once per request (each call of a batch too), in the future that makes the call, for string
+/// members to add to the request (such as a trace parent or the kind of client). The server reads
+/// them with [`Hooks::members`](super::Hooks::members).
+///
+/// A line that is not a request jsonrpsee was asked for gets its members when it is written, on
+/// jsonrpsee's own task, where the caller's span and task-locals are not current: a notification,
+/// and the line jsonrpsee sends by itself when a subscription is dropped. If the closure panics
+/// there, the line goes out without members (the panic costs only those), so read a task-local
+/// with `try_with`, not `with`.
 pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 
-/// The members noted per request not yet written: the line is written on jsonrpsee's task,
-/// where the caller's context (its span, its task-locals) isn't current.
+/// The members noted per request not yet written (an empty list too: the request has its answer
+/// already): the line is written on jsonrpsee's task, where the caller's context (its span, its
+/// task-locals) isn't current.
 type Noted = Arc<Mutex<HashMap<Id<'static>, Vec<(&'static str, String)>>>>;
 
 /// Client middleware that asks [`MembersFn`] in the caller's future and notes the answer
@@ -55,10 +62,8 @@ impl Members {
     fn note(&self, id: &Id<'_>) {
         if let Some(ask) = &self.ask {
             let members = ask();
-            if !members.is_empty() {
-                let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
-                noted.insert(id.clone().into_owned(), members);
-            }
+            let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
+            noted.insert(id.clone().into_owned(), members);
         }
     }
 }
@@ -93,8 +98,9 @@ impl RpcServiceT for Members {
     }
 }
 
-/// The members noted for `line`'s request, or for the last in a batch that has any.
-fn take_members(line: &str, noted: &Noted) -> Vec<(&'static str, String)> {
+/// The members noted for `line`'s request, or for the last in a batch that has any; `None` when
+/// nothing was noted for it (a notification, an unsubscribe).
+fn take_members(line: &str, noted: &Noted) -> Option<Vec<(&'static str, String)>> {
     #[derive(Deserialize)]
     struct Head<'a> {
         #[serde(borrow)]
@@ -104,14 +110,16 @@ fn take_members(line: &str, noted: &Noted) -> Vec<(&'static str, String)> {
         Ok(head) => vec![head],
         Err(_) => match serde_json::from_str::<Vec<Head>>(line) {
             Ok(heads) => heads,
-            Err(_) => return Vec::new(),
+            Err(_) => return None,
         },
     };
     let mut noted = noted.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut found = Vec::new();
+    let mut found = None;
     for id in heads.into_iter().filter_map(|head| head.id) {
-        if let Some(members) = noted.remove(&id.into_owned()) {
-            found = members;
+        if let Some(members) = noted.remove(&id.into_owned())
+            && (!members.is_empty() || found.is_none())
+        {
+            found = Some(members);
         }
     }
     found
@@ -190,17 +198,23 @@ impl From<LinesCodecError> for LineError {
     }
 }
 
-/// Writes each message as one line, with the members noted for it.
+/// Writes each message as one line, with the members noted for it, or else the ones `ask` gives now.
 struct LineSender {
     writer: WriteHalf<AsyncStream>,
     noted: Noted,
+    ask: Option<MembersFn>,
 }
 
 impl TransportSenderT for LineSender {
     type Error = LineError;
 
     async fn send(&mut self, msg: String) -> Result<(), LineError> {
-        let members = take_members(&msg, &self.noted);
+        // A panic here would end this task, and with it every later call on the client.
+        let ask_now = |ask: &MembersFn| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask())).unwrap_or_default()
+        };
+        let members = take_members(&msg, &self.noted)
+            .unwrap_or_else(|| self.ask.as_ref().map_or_else(Vec::new, ask_now));
         let mut line = add_members(&msg, &members);
         line.push('\n');
         self.writer.write_all(line.as_bytes()).await?;
@@ -245,6 +259,7 @@ pub async fn connect(
     let sender = LineSender {
         writer,
         noted: noted.clone(),
+        ask: members.clone(),
     };
     let receiver = LineReceiver(FramedRead::new(reader, client_line_codec()));
     Ok(build(sender, receiver, members, noted))
@@ -287,6 +302,7 @@ mod tests {
     use crate::rpc::{Hooks, MAX_MESSAGE_BYTES, serve};
     use crate::testing::{serve_for_test, unique_endpoint};
     use crate::{CONNECT_TIMEOUT, bind_async};
+    use jsonrpsee::core::client::ClientT as _;
     use jsonrpsee::core::{RpcResult, SubscriptionResult};
     use jsonrpsee::proc_macros::rpc;
     use jsonrpsee::{PendingSubscriptionSink, RpcModule};
@@ -394,9 +410,9 @@ mod tests {
         static CALLER: &'static str;
     }
 
-    /// Records the "client" member of each "echo" the server answers.
+    /// Records the method and "client" member of each message the server answers.
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<Option<String>>>);
+    struct Recorder(Mutex<Vec<(&'static str, Option<String>)>>);
 
     impl Hooks for Arc<Recorder> {
         fn members(&self) -> &'static [&'static str] {
@@ -404,9 +420,7 @@ mod tests {
         }
 
         fn span(&self, method: &'static str, members: &[Option<String>]) -> tracing::Span {
-            if method == "echo" {
-                self.0.lock().unwrap().push(members[0].clone());
-            }
+            self.0.lock().unwrap().push((method, members[0].clone()));
             tracing::Span::none()
         }
     }
@@ -441,8 +455,117 @@ mod tests {
         shutdown.cancel();
         assert_eq!(
             *recorder.0.lock().unwrap(),
-            [Some("a".to_owned()), Some(String::new())]
+            [
+                ("echo", Some("a".to_owned())),
+                ("echo", Some(String::new()))
+            ]
         );
+    }
+
+    /// A request whose members came out empty is written as it is: they are not asked for again
+    /// when the line is written.
+    #[tokio::test]
+    async fn empty_members_are_asked_for_once() {
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let members: MembersFn = Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Vec::new()
+        });
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        client.echo("x".into()).await.unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A notification and the line that ends a dropped subscription carry the members too, though
+    /// nobody noted them for the request: the members are asked for as the line is written.
+    #[tokio::test]
+    async fn a_notification_and_an_unsubscribe_carry_the_members() {
+        let endpoint = unique_endpoint();
+        let listener = bind_async(&endpoint.endpoint, None).unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let shutdown = CancellationToken::new();
+        let _stop = shutdown.clone().drop_guard();
+        tokio::spawn(serve(
+            listener,
+            module(),
+            shutdown.clone(),
+            Arc::new(recorder.clone()),
+        ));
+        let members: MembersFn = Arc::new(|| vec![("client", "cli".to_owned())]);
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        client
+            .notification("echo", jsonrpsee::core::rpc_params!["x"])
+            .await
+            .unwrap();
+        drop(client.watch().await.unwrap());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !recorder
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, _)| *m == "unsubscribe")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no unsubscribe within 2 s");
+        let seen = recorder.0.lock().unwrap().clone();
+        let cli = Some("cli".to_owned());
+        assert!(seen.contains(&("echo", cli.clone())), "{seen:?}");
+        assert!(seen.contains(&("unsubscribe", cli.clone())), "{seen:?}");
+        assert!(seen.iter().all(|(_, member)| *member == cli), "{seen:?}");
+    }
+
+    /// A closure that reads a task-local with `with` panics where the line is written (not the
+    /// caller's task): that costs the members of that line, not the client.
+    #[tokio::test]
+    async fn a_members_closure_that_panics_on_the_writer_task_costs_only_the_members() {
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let members: MembersFn = Arc::new(|| vec![("client", CALLER.with(ToString::to_string))]);
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        client
+            .notification("echo", jsonrpsee::core::rpc_params!["x"])
+            .await
+            .unwrap();
+        let echoed = CALLER.scope("a", client.echo("y".into())).await;
+        assert_eq!(echoed.unwrap(), "y");
+    }
+
+    /// The client's `rpc_logger` prints each request and response whole at TRACE (the README warns
+    /// about it).
+    #[tokio::test]
+    async fn the_client_logs_requests_and_responses_at_trace() {
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, None)
+            .await
+            .unwrap();
+        let capture = crate::rpc::capture::Capture::default();
+        let _guard = tracing::subscriber::set_default(capture.clone());
+        client.echo("hunter2".into()).await.unwrap();
+        let lines = capture.lines();
+        // The last is the raw line the client receives, whole.
+        for wanted in [
+            "TRACE jsonrpsee: request = ",
+            "TRACE jsonrpsee: response = ",
+            "TRACE jsonrpsee-client: rx: ",
+        ] {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with(wanted) && l.contains("hunter2")),
+                "{wanted}: {lines:#?}"
+            );
+        }
     }
 
     /// A response line over the server's own limit reaches the client whole, and the connection

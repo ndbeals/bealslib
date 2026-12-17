@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Test IPC types",
+  "definitions": {
+    "SubscriptionId": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "Gone"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "Changed": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "value"
+              ]
+            }
+          },
+          "required": [
+            "Changed"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

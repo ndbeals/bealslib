@@ -105,7 +105,10 @@ match connect(&endpoint, CONNECT_TIMEOUT, None).await {
 ```
 
 The third argument adds string members to each request and batch (a trace parent, say): pass a
-closure in an `Arc`. The client takes lines of any length.
+closure in an `Arc`. It runs in the caller's future, so the caller's span is current. A
+notification, and the line jsonrpsee sends by itself when a subscription is dropped, get the
+members too, but the closure runs when the line is written, where the caller's span is not
+current. The client takes lines of any length.
 
 ## Start the daemon when it isn't running: `RpcDaemon`
 
@@ -222,10 +225,15 @@ shutdown.cancel();
 
 ## Limits and warnings
 
-- **jsonrpsee logs params at TRACE.** The client and the server both keep jsonrpsee's
-  `rpc_logger`, and at the TRACE level each prints requests and responses whole, secrets included.
-  Never enable TRACE for `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see
-  params or results.
+- **jsonrpsee logs params at TRACE.** At the TRACE level the client prints each request and
+  response (target `jsonrpsee`, from the `rpc_logger` it keeps, cut at 1,024 characters) and each
+  line it receives, whole (target `jsonrpsee-client`); the server's module prints requests and
+  responses whole (targets `jsonrpsee_core` and `jsonrpsee-server`; the server has no
+  `rpc_logger`), secrets included. Tests check all of these. A line `jsonrpsee-client` cannot
+  parse is printed at DEBUG already. Never enable TRACE for `jsonrpsee`, `jsonrpsee-client`,
+  `jsonrpsee_core` or `jsonrpsee-server` (nor DEBUG for `jsonrpsee-client`) in a build that
+  handles tokens or passwords; a filter on the prefix `jsonrpsee` covers all four targets.
+  `Hooks` never see params or results.
 - **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
   for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
   daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).
