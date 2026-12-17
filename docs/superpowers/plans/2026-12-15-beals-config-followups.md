@@ -103,11 +103,9 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Final re-review: removing a parent (`Option<Table>` set to `None`) in a lenient save deletes the text of a fallen-back child under it and reports nothing in `untouched`. Arguably intended (the user removed the parent) and older than the fix wave; decide before the alt-tab switch.
 - Merge note: main's path guard (`.githooks/`, CI) scans every commit on the branch and flags 9 generic Windows-path lines in test data and fixtures. Squash-merge, or list those files in `.githooks/allow-paths`. Main has also changed `mise.toml`, `Cargo.lock`, `CLAUDE.md` and `.github/workflows/test.yml` since this branch started.
 - Merge of an exactly_one map is one value: both sides editing different parts of the same entry gives a Conflict note (a finer merge would go key by key).
-- Foreign types (from an adopting app, 2026-12-17): designed, not built. Spec section "Types from another crate", plan `2026-12-17-beals-config-foreign-types.md`. State when the design session ended:
-    - Open decisions: how to build it (native or subagents), and whether the derive should also take a newtype, `struct SettingsFile(pub Settings);` (tavo's form; not in the plan). A one-field struct with `flatten` works without it.
-    - Tried on a throwaway copy of the crate, not committed: all existing tests, the README doc tests, and foreign types in lists, options, maps, `flatten`, `sized`, `fixed` and the derive.
-    - Not tried: an app's own `Values<T, Marker>` on a foreign type, `ignore_case`, `required` and `id_key` on foreign fields, the final wording of the two compiler notes, the full workspace lint and tests, anything but Windows, and tavo itself. The plan tests the first three, but not `id_key`.
-    - Shortcut: the two compiler notes get a manual check, not a compile-fail snapshot, so a later change could break them unnoticed.
-    - An app's own wrapper kinds, such as `impl<T, K: FieldKind<T>> FieldKind<T> for Laid<K>`, only work on foreign fields if they are generic over the marker too.
-    - With `json-schema` on, `file_struct!` and `file_enum!` panic at run time if a field or variant of the core type has no doc comment.
+- Foreign types (from an adopting app, 2026-12-17): built on branch `feat/foreign-types` (spec section "Types from another crate", plan `2026-12-17-beals-config-foreign-types.md`). What's left:
+    - Open decision: whether the derive should also take a newtype, `struct SettingsFile(pub Settings);` (tavo's form; not in the plan, so not built). A one-field struct with `flatten` works without it.
+    - Not tried: `id_key` on foreign fields, anything but Windows, and tavo itself.
+    - Shortcut: the two compiler notes (`FileType`, `ConfigFile`) were checked by hand, not with a compile-fail snapshot, so a later change could break them unnoticed.
+    - With `json-schema` on, `file_struct!` and `file_enum!` panic at run time if a field or variant of the core type has no doc comment (the README says so).
     - tavo still has more to change than adding `in Marker`: its hand-written shapes use the older `Field` (no `labels` or `layout`), `KeyKind` and `Shape::Choice` forms.

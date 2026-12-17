@@ -4,6 +4,8 @@
 //!   listed on the derive.
 //! - A struct: [`file_struct!`](crate::file_struct).
 //! - An enum without data: [`file_enum!`](crate::file_enum).
+//! - A type from another crate: the same macros with `in Marker`, or `impl FileType<Marker> for ..`
+//!   (see [`FileType`]).
 //! - Anything else: implement [`FileType`] by hand, with the `read_*` functions and, for tables,
 //!   [`TableReader`]. A field can also use [`Defaulted`], [`Required`], [`Optional`] or
 //!   [`Flatten`] through [`FieldKind`], as the macros do.
@@ -233,6 +235,10 @@ pub trait FileFields<C = ()>: Sized {
 /// });
 /// ```
 ///
+/// For a type from another crate, write `file_struct!(Type in Marker, default = .., { .. })`: it
+/// implements the traits for that marker (see [`FileType`]). The type must derive `JsonSchema` with
+/// the `json-schema` feature, with a doc comment on each field.
+///
 /// `default` gives the values of missing fields. It must have every field, but required fields
 /// ignore their value there. `id_key` is optional: it's [`FileType::ID_KEY`]. `ignored` is
 /// optional too: keys that aren't settings (not in the shape, and not unknown ones) and get a
@@ -404,6 +410,7 @@ macro_rules! file_struct {
 }
 
 /// Implements [`FileType`] for an enum without data. List every variant, or it doesn't compile.
+/// For an enum from another crate, write `file_enum!(Type in Marker { .. })` (see [`FileType`]).
 /// Each needs the same text as its `snake_case` name, or its shape panics. Descriptions come
 /// from the variants' doc comments, with the `json-schema` feature.
 ///
@@ -499,7 +506,9 @@ impl Values<String> for ValidIds {
     }
 }
 
-/// How a struct's field is stored in a table. `T` is the field's type.
+/// How a struct's field is stored in a table. `T` is the field's type, and `C` the marker of a type
+/// from another crate (see [`FileType`]): a kind of your own that wraps another needs to be generic
+/// over it, as `impl<C, V: FileType<C>> FieldKind<Vec<V>, C> for MyKind`.
 pub trait FieldKind<T, C = ()> {
     /// Adds the field to a shape. `default` is its value in the struct's default.
     fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>);
