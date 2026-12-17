@@ -40,8 +40,9 @@ pub fn focused() -> Result<Option<Focused>, Unsupported> {
 
 /// Calls `on` with what comes to the front (`None`: no window is), on the watch's own thread,
 /// until the `Watch` is dropped. Windows listens for the change, or asks once a second when it
-/// can't, and then only reports changes. This process's own windows count. On Windows that thread
-/// has COM (multithreaded apartment), so `on` can't make it single-threaded.
+/// can't (the next watch tries to listen again), and then only reports changes. This process's own
+/// windows count. On Windows that thread has COM (multithreaded apartment), so `on` can't make it
+/// single-threaded.
 ///
 /// # Errors
 /// `Unsupported` off Windows.

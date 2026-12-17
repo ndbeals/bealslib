@@ -27,9 +27,9 @@ request.
 - The interface is checked on paper against macOS and Linux (X11, the Wayland ways, systemd-logind),
   so adding those later doesn't change it (see Other OSes).
 - Each OS can have several ways (backends) to hear the same thing. Wayland needs this: focus and
-  window lists have no single standard. The crate picks the backend once, the first time a kind of
-  query or watch is used, and keeps it for the life of the process. What a desktop supports doesn't
-  change while the process runs, so no query or watch probes again.
+  window lists have no single standard. The crate picks the backend the first time a kind of query
+  or watch is used. The kind's first backend is kept for the life of the process once it has worked;
+  after a fallback or a failure, which may have passed, the next one probes again.
 - Things that exist only on one OS are fine. They live in a per-OS module (`beals_platform::windows`), so
   using them from another OS is a compile error, not a silent no-op.
 - No `windows`-crate types in the public interface.
@@ -178,8 +178,8 @@ impl Watch { pub fn missing(&self) -> &[EventKind] }  // kinds this watch can't 
   delivered by polling counts as delivered.
 
 - **Backend choice:** per kind (focus, session, windows), the first use probes the OS's backends in
-  order and stores the winner (or `Unsupported`) in a process-wide `OnceLock`. Every later query and
-  watch of that kind uses the stored choice. A backend that later fails returns its error; the crate
+  order and stores the winner (or `Unsupported`) for the process. Every later query and watch of that
+  kind uses the stored choice if it is the first in that order, and probes again if not. A backend that later fails returns its error; the crate
   does not fall through to the next one. Tests can pick a backend explicitly, without the cache.
 
 - The callback is plain, so the crate needs no async runtime. lghub-rs and PCPanel-rs forward into a
