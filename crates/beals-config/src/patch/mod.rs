@@ -13,7 +13,6 @@ mod trivia;
 use toml_edit::{Array, DocumentMut, InlineTable, Key, Value as TomlValue};
 
 use crate::diagnostic::BYTE_ORDER_MARK;
-use crate::file::value_of;
 use crate::{
     KeyPath, Layout, MapOptions, Node, PatchError, Presence, Seg, Shape, TableShape, Value, locate,
     normalize,
@@ -274,7 +273,7 @@ impl Draft {
         let text = normalize(text);
         let body = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&text);
         let (doc, root) = Doc::parse(body)?;
-        let value = value_of(&Node::parse(body).ok()?);
+        let value = Node::parse(body).ok()?.to_value();
         Some(Draft { doc, root, value })
     }
 
@@ -1169,6 +1168,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A file of lines where every third ends in CRLF (LF is the common ending), and the patched
+    /// text with every other line from 1 on changed, `changed` of them, all with LF as the patch
+    /// renders them. `expect` gives the ending of an untouched line in the restored text.
+    fn restored_after(changed: usize, expect: impl Fn(usize) -> &'static str) {
+        let lines = changed * 2 + 10;
+        let (mut original, mut patched, mut expected) = <(String, String, String)>::default();
+        for i in 0..lines {
+            let own = if i % 3 == 0 { "\r\n" } else { "\n" };
+            let touched = i % 2 == 1 && i < changed * 2;
+            let new = if touched { "new" } else { "old" };
+            let _ = write!(original, "key{i} = \"old\"{own}");
+            let _ = write!(patched, "key{i} = \"{new}\"\n");
+            let ending = if touched { "\n" } else { expect(i) };
+            let _ = write!(expected, "key{i} = \"{new}\"{ending}");
+        }
+        assert!(restore_endings(&original, patched) == expected);
+    }
+
+    #[test]
+    fn just_under_the_edit_limit_each_untouched_line_keeps_its_ending() {
+        // 900 changed lines are 1,800 added or removed: diffed exactly.
+        restored_after(900, |i| if i % 3 == 0 { "\r\n" } else { "\n" });
+    }
+
+    #[test]
+    fn over_the_edit_limit_the_lines_between_the_changes_take_the_common_ending() {
+        // 1,001 changed lines are 2,002 added or removed: no diff. The untouched lines between
+        // the first and last change (lines 1 to 2,001) take LF, the common ending; the others
+        // still match, as the start and end of both texts.
+        restored_after(1_001, |i| {
+            if i % 3 == 0 && !(1..=2_001).contains(&i) {
+                "\r\n"
+            } else {
+                "\n"
+            }
+        });
     }
 
     #[test]
