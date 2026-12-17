@@ -1,5 +1,7 @@
 # beals-config: types from another crate, Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A config crate can describe types that live in a core crate which doesn't depend on beals-config.

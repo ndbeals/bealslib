@@ -11,7 +11,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
   `connect_async`).
 - **JSON-RPC** (feature `rpc`): a server (`rpc::serve`) and a client (`rpc::connect`), one message
   per `\n`-terminated line.
-- **`rpc::RpcDaemon`**: [beals-daemon](../beals-daemon)'s `Daemon` over that client, so
+- **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
   `connect_or_start` works with no glue.
 - **An API table** (feature `schema`): one declaration that feeds the `OpenRPC` document and the JSON
   Schema bundle.

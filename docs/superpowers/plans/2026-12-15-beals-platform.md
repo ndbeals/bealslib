@@ -1,5 +1,7 @@
 # beals-platform Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** One crate, `crates/beals-platform`, with an OS-neutral interface for focus, window lists, session events, processes, user and priority, implemented on Windows, and the SID and elevation copies in `beals-instance` and `beals-files` replaced by it.
@@ -383,7 +385,7 @@ Off Windows: `processes_is_unsupported` (`processes().is_err()`), `process_open_
 - [ ] **Step 4: Full check** (once, at the end)
   - `mise run lint` — Expected: no warnings.
   - `mise run test` — Expected: PASS (features check, path guard, nextest, doc tests).
-  - `mise exec -- cargo nextest run -p beals-platform --all-features --run-ignored only -E 'test(/^live_/) and not test(live_focus_follows)'` — Expected: PASS (read-only live tests).
+  - `mise exec -- cargo nextest run -p beals-platform --all-features --run-ignored only -E 'test(/live_/) and not test(live_focus_follows)'` — Expected: PASS (read-only live tests).
   - `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` — Expected: no new hits. <!-- path-ok -->
   - `graphify update .`
 - [ ] **Step 5: Commit** — `docs(beals-platform): README, follow-ups; unsupported on Linux and macOS`

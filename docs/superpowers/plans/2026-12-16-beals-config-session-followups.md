@@ -5,7 +5,7 @@ What the code-level notes (`2026-12-15-beals-config-followups.md`) don't cover: 
 ## Not run, not checked
 
 - **Only Windows was run.** Tests, lint and the features check ran on Windows only. Linux and macOS were never run (no OS-specific code, but the CRLF fixture, line-ending logic and path tests are where they would differ). CI is the first real check.
-- **The spec was not updated** for the deviations below. It still describes the original design.
+- The spec has the deviations below in "What was built differently".
 - **Not covered by a test:** `is_same_scalar` is defensive code that `patch` can only reach when the caller passes an `old` that doesn't match the file.
 
 ## Review coverage (what had no second pair of eyes)
@@ -33,7 +33,7 @@ What the code-level notes (`2026-12-15-beals-config-followups.md`) don't cover: 
 - A lenient read of a top-level table that can't be read is still `Err`.
 - Lenient save refuses (`Mismatch`) any change inside a field that fell back, and `untouched` names that field, not the bad key inside it. An app can't save a user's fix to a bad value; the user fixes the file by hand.
 - `Value::Datetime` compares by spelling (`Z` vs `+00:00` differ) and is written back as RFC 3339.
-- `ConfigFile::patch` now returns an unchanged file byte for byte; the free `patch` and `patch_from` still add a final newline.
+- `ConfigFile::patch` now returns an unchanged file byte for byte; the free `patch` and `patch_from` keep a missing final newline too, since `f36e2aa`.
 - Pre-flight rulings R1 to R9 (stub derive crate in Task 1, ungated `Pattern`/`Dialect` early, `Labels` added in Task 2, shared `__private` module, narrower test runs, JSON Schema emission in Task 9, `serde_json` dev-dependency, `exactly_one` in Task 6) were all followed.
 
 ## Housekeeping left behind

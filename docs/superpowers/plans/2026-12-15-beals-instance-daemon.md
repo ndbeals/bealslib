@@ -1,5 +1,7 @@
 # beals-instance and beals-daemon Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Two crates, `crates/beals-instance` and `crates/beals-daemon`, holding the instance, lock, daemon-lifecycle and shutdown code that PCPanel-rs and lghub-rs each copy, working on Windows, Linux and macOS. Plus one change to `beals-files` (file owner under root).

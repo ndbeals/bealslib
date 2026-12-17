@@ -1,7 +1,7 @@
 # beals-daemon
 
 Finding, starting, stopping and shutting down a per-instance background daemon. It builds on
-[beals-instance](../beals-instance) (instances, folders, the lock). The IPC itself stays in your
+[beals-instance](https://github.com/ndbeals/bealslib/tree/main/crates/beals-instance) (instances, folders, the lock). The IPC itself stays in your
 app: you tell this crate how to connect, ask the daemon for its info and request a shutdown.
 
 ## Describe your IPC: `Daemon`
@@ -205,7 +205,7 @@ The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Wind
 `on_os_signals` can't be relied on for these. Windows doesn't send their console events to a process
 that loads `user32.dll` (any program with a window, and any that uses beals-platform's watches), and
 it ends other interactive programs before it sends them. Use
-[beals-platform](../beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
+[beals-platform](https://github.com/ndbeals/bealslib/tree/main/crates/beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
 
 ```rust,no_run
 # mod beals_platform {

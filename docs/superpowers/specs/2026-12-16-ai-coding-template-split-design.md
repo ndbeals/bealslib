@@ -1,6 +1,6 @@
 # ai-coding template: splitting the AI parts out of `rust`
 
-2026-12-16. Status: step 2 committed (crate 0.1.4); step 3 so far: all five plugins enabled in the committed settings (the owner chose "all five, always on"), crate 0.1.5, not committed. Follows the JSON merge design (`2026-12-16-beals-json-merge-design.md`).
+2026-12-16. Status: built and merged, step 3's plugins included (`8aa2730`, `db55969`): all five are enabled in the committed settings (the owner chose "all five, always on"). Follows the JSON merge design (`2026-12-16-beals-json-merge-design.md`).
 
 ## Intent
 

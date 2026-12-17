@@ -26,7 +26,7 @@ Session of 2026-12-17. Plan: `2026-12-17-beals-semver.md`; spec: `../specs/2026-
 
 ## Plan and spec drift
 
-The plan and spec were not updated to match what shipped: `bump` returns `Result` (overflow); a dry run prints `would release vX.Y.Z (dry run, nothing changed)`; `release` stages and restores only `Cargo.toml`/`Cargo.lock` and passes `--offline`; `read_version` rejects a leading `v`; test command is `cargo nextest run -p beals --test semver` (the plan's filter matches zero tests).
+The spec covers `--push` and how `release` refreshes `Cargo.lock`. The rest of the plan and spec still differs from what shipped: `bump` returns `Result` (overflow); a dry run prints `would release vX.Y.Z (dry run, nothing changed)`; `release` stages and restores only `Cargo.toml`/`Cargo.lock` and passes `--offline`; `read_version` rejects a leading `v`; test command is `cargo nextest run -p beals --test semver` (the plan's filter matches zero tests).
 
 ## Process notes
 

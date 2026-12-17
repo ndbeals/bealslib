@@ -1,5 +1,7 @@
 # beals-config Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `crates/beals-config` and `crates/beals-config-derive`: one copy of the comment-preserving TOML settings code from PCPanel-rs and lghub-rs, extended to cover everything alt-tab's settings do, the beals CLI's merge rules, JSON Schema output and a safe-save loop.

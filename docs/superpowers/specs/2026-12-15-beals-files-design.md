@@ -103,7 +103,7 @@ Chosen after a comparison by a Sonnet subagent (2026-12-12; facts not verified b
 
 - Another program can change a file in the split second between the compare and the rename. The existing code documents the same limit; no crate closes it.
 - macOS behaviour is covered only by CI, not by hand.
-- On Windows, paths over 260 characters fail, and rename and delete override read-only (the code refuses read-only files first).
+- On Windows, watching a folder whose path is over 260 characters fails (saving works since `b788c1a`), and rename and delete override read-only (the code refuses read-only files first).
 - The no-clobber fallback needs hard-link support (not FAT or exFAT).
 
 ## Left to the builder

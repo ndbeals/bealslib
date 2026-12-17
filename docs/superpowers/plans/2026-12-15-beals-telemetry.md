@@ -1,5 +1,7 @@
 # beals-telemetry Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Two crates. `crates/beals-otlp-file` is a copy of upstream's unpublished OTLP file exporter. `crates/beals-telemetry` holds the readable logs, OTLP pipeline, daily OTLP files, trace propagation, a time-limited flush, and (feature `delivery`) the spool, drain and HTTPS sender that alt-tab, PCPanel-rs and tavo each carry today.
