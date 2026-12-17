@@ -105,6 +105,7 @@ Exact types are the builder's to design.
     - **Leftover file:** binding takes proof that the caller holds the instance's lock (`&InstanceLock`). With it, an existing socket file is removed before binding, since no live daemon can own it. Without it (the raw form), an existing file is an error, never removed.
     - The file is removed when the listener is dropped.
 - **Connect** (blocking; async with `tokio`), with a timeout:
+  - Unix: after the connect, before anything is sent, the peer uid of the connection is read and checked as `accept` does (the endpoint's user, or root). Another user's server gives `Io` with `PermissionDenied`, an unreadable uid gives that error; never `NotRunning` (it would start a second daemon) or `AccessDenied` (that is about us).
   - Errors: `NotRunning` (Windows: no pipe; Unix: no file, or connection refused, which is a leftover file), `AccessDenied`, `Busy` (the pipe exists but no instance came free within the timeout), and other I/O errors.
   - **Windows:** the named-pipe type directly, because interprocess's local-socket connect ignores the wait mode on Windows and can wait forever. The builder checks whether 2.4.11 fixed this.
   - Error texts are generic ("no daemon is running for this instance"). App hints such as "`pcpanel daemon stop --force` ends it" are the app's.
@@ -185,7 +186,7 @@ Ported from PCPanel-rs `schema.rs`. The generic part is identical in both apps a
 
 - On Unix the socket is in the home folder. A home folder on NFS or similar may not support sockets.
 - On macOS the socket mode cannot be set before bind. Until it is set, the uid check on accept keeps other users out.
-- A client does not check who serves the endpoint. On Windows the first-instance rule makes a squatter impossible for other users. On Unix that holds only while others can't write to the instance folder, and beals-instance creates it with the process's umask (0755 with the usual 022, but writable by the group with 002); root or SYSTEM can always impersonate.
+- On Windows a client does not check who serves the endpoint: the first-instance rule makes a squatter impossible for other users. On Unix it does (below), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
 - The connect timeout is only a "busy" timeout on Windows. A Unix connect to a live socket does not wait.
 - The hooks see member strings the client sent; the app must treat them as untrusted (PCPanel-rs keeps only known client kinds).
 - A root daemon acting for a user cannot bind on Unix (above).
