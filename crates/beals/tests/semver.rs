@@ -377,3 +377,27 @@ fn failed_commit_restores_the_tree() {
     assert!(err.contains("git commit"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
+
+#[test]
+fn failed_tag_removes_a_lockfile_release_created() {
+    let p = repo();
+    p.git(&["rm", "-q", "Cargo.lock"]);
+    p.git(&["commit", "-q", "-m", "no lock"]);
+    p.git(&["tag", "v0.1.1/x"]);
+    let head = git_out(&p, &["rev-parse", "HEAD"]);
+    release(p.path(), Part::Patch, false).unwrap_err();
+    assert_eq!(git_out(&p, &["rev-parse", "HEAD"]), head);
+    assert!(!p.path().join("Cargo.lock").exists());
+    assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
+}
+
+#[test]
+fn release_leaves_an_ignored_lockfile_out_of_the_commit() {
+    let p = repo();
+    p.write(".gitignore", "Cargo.lock\n");
+    p.git(&["rm", "-q", "--cached", "Cargo.lock"]);
+    p.commit();
+    release(p.path(), Part::Patch, false).unwrap();
+    let files = git_out(&p, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, "Cargo.toml\n");
+}

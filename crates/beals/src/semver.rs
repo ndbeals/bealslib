@@ -146,11 +146,11 @@ fn stage(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves HEAD to `back` (`HEAD` or `HEAD~1`) and puts the manifest and lockfile back as it has
-/// them. The tree was clean, with nothing untracked, when `release` started, so this loses only
-/// the release's own edits and touches no other file.
-fn restore(dir: &Path, back: &str) -> Result<()> {
-    run(dir, "git", &["reset", "-q", back])?;
+/// Moves HEAD back to `start` and puts the manifest and lockfile back as it has them. The tree
+/// was clean, with nothing untracked, when `release` started, so this loses only the release's own
+/// edits to those two files; a file a hook rewrote is left as it is.
+fn restore(dir: &Path, start: &str) -> Result<()> {
+    run(dir, "git", &["reset", "-q", start])?;
     run(dir, "git", &["checkout", "-q", "HEAD", "--", "Cargo.toml"])?;
     if !run(dir, "git", &["ls-files", "--", LOCK])?.is_empty() {
         run(dir, "git", &["checkout", "-q", "HEAD", "--", LOCK])?;
@@ -161,8 +161,8 @@ fn restore(dir: &Path, back: &str) -> Result<()> {
 }
 
 /// `error`, with a note if putting the tree back failed too (so the user knows to look).
-fn restored(dir: &Path, back: &str, error: anyhow::Error) -> anyhow::Error {
-    match restore(dir, back) {
+fn restored(dir: &Path, start: &str, error: anyhow::Error) -> anyhow::Error {
+    match restore(dir, start) {
         Ok(()) => error,
         Err(e) => anyhow!("{error:#}; restoring the tree also failed: {e:#}"),
     }
@@ -190,6 +190,7 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
     if dry_run {
         return Ok(version);
     }
+    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
     write_version(dir, &version)?;
     // `--offline`: refreshing the workspace crates' own entries needs no registry.
     let commit = run(dir, "cargo", &["update", "--workspace", "--offline"]).and_then(|_| {
@@ -201,10 +202,10 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
         )
     });
     if let Err(e) = commit {
-        return Err(restored(dir, "HEAD", e));
+        return Err(restored(dir, &start, e));
     }
     if let Err(e) = run(dir, "git", &["tag", &tag]) {
-        return Err(restored(dir, "HEAD~1", e));
+        return Err(restored(dir, &start, e));
     }
     Ok(version)
 }

@@ -88,7 +88,7 @@ struct ReleaseArgs {
     part: Part,
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
-    /// Check and print the tag, but change nothing
+    /// Check and say what would be released, but change nothing
     #[usage(long)]
     dry_run: bool,
 }
