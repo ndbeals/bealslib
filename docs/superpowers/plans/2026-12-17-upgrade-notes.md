@@ -80,6 +80,13 @@ Can go or be used afterwards:
 - `name_the_product` (`files/mod.rs:19-28`): `const PROGRAM` on both files
 - the fixed 2.5 s of the `rest` stage (`tavo-daemon/src/main.rs:332`): `rest_of_limit`
 - its own `stopped` token: `request_holding` and `finished`
+- `State::load` and `save` (`tavo-daemon/src/state.rs`, about 40 lines): `beals_files::serde_file::load` and
+  `save` do the same. Add the `serde-file` feature to its `beals-files` line (`tavo-daemon/Cargo.toml:25`) and drop
+  its own `toml_edit` with the `serde` feature (line 33; `state.rs` is its only user there). `load::<Data>(&fs, &path)`
+  returns the value and a `problem` to log (`%problem`); `save(&fs, path, data, HEADER)` keeps tavo's header. The
+  five tests of `state.rs` should pass as they are. One change in behaviour: a `state.toml` that isn't UTF-8 is now
+  moved to `state.toml.bad` as invalid; today it is logged as unreadable and left in place. Needs the tag that has
+  `serde_file`.
 - `string_type!` for `ProfileId`, and `Watch::is_running`
 
 Seen in tavo on the way, the same with v0.1.9:

@@ -2,13 +2,14 @@
 //!
 //! The always-on core is [`Fs`] and [`RealFs`]. Optional features (none on by default) add more.
 //!
-//! The README below is checked as doc tests when `watch`, `backup`, `history` and `testing` are
-//! all on (`mise run test`).
+//! The README below is checked as doc tests when `watch`, `backup`, `history`, `serde-file` and
+//! `testing` are all on (`mise run test`).
 #![cfg_attr(
     all(
         feature = "watch",
         feature = "backup",
         feature = "history",
+        feature = "serde-file",
         feature = "testing"
     ),
     doc = include_str!("../README.md")
@@ -22,6 +23,8 @@ mod fs;
 #[cfg(feature = "history")]
 mod history;
 mod platform;
+#[cfg(feature = "serde-file")]
+pub mod serde_file;
 #[cfg(feature = "testing")]
 mod testing;
 #[cfg(feature = "watch")]
