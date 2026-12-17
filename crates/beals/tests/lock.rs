@@ -8,7 +8,7 @@ fn round_trips_awkward_text() {
         ("literal", "a = '''x'''\n"),
         ("basic", "a = \"\"\"x\"\"\"\n"),
         ("both", "'''\n\"\"\"\n"),
-        (".config/mise.toml", "C:\\temp\\n \\\nnext\n"),
+        (".config/mise.toml", "C:\\temp\\n \\\nnext\n"), // path-ok
         ("leading", "\nx\n"),
         ("open", "no newline"),
         ("tabs", "\tx\t\n"),
