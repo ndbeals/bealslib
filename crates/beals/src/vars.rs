@@ -120,6 +120,7 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
     // `format` is only an annotation in the default draft; the variable's value must match it.
     let validator = jsonschema::options()
         .should_validate_formats(true)
+        .should_ignore_unknown_formats(false)
         .build(&schema)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let var = Var {

@@ -491,6 +491,15 @@ fn check_tag_orders_versions_by_number_not_text() {
 }
 
 #[test]
+fn check_tag_reads_tags_whatever_the_column_setting() {
+    let p = repo();
+    p.git(&["config", "column.ui", "always"]);
+    p.git(&["tag", "v0.1.0"]);
+    p.git(&["tag", "v0.0.9"]);
+    assert_eq!(check_tag(&p).status.code(), Some(0));
+}
+
+#[test]
 fn check_tag_ignores_tags_not_reachable_from_head() {
     let p = repo();
     p.git(&["tag", "v0.1.0"]);

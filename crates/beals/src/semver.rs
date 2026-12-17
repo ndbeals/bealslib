@@ -260,7 +260,11 @@ impl std::error::Error for TagDrift {}
 /// the manifest cannot be read or git fails.
 pub fn check_tag(dir: &Path) -> Result<Version> {
     let version = read_version(dir)?;
-    let tags = run(dir, "git", &["tag", "--merged", "HEAD", "--list", "v*"])?;
+    let tags = run(
+        dir,
+        "git",
+        &["tag", "--no-column", "--merged", "HEAD", "--list", "v*"],
+    )?;
     let newest = tags
         .lines()
         .filter_map(|tag| parse(tag).ok())

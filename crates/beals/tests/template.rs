@@ -135,6 +135,12 @@ fn walk(dir: &Path, prefix: &str, into: &mut BTreeMap<String, String>) {
 }
 
 #[test]
+fn a_misspelled_format_fails_at_load() {
+    let e = load_error("[vars.mail]\ntype = \"string\"\nformat = \"emial\"\ndefault = \"a@b.c\"\n");
+    assert!(e.contains("variable mail") && e.contains("emial"), "{e}");
+}
+
+#[test]
 fn the_builtin_list_is_the_templates_folder() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
     let mut on_disk = BTreeMap::new();

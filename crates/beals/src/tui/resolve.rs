@@ -320,7 +320,9 @@ fn changed<'a>(text: &'a str, base: &str) -> Vec<Line<'a>> {
 }
 
 /// The rows `line` takes in a pane `width` wide, wrapping at spaces as `Wrap` does and breaking a
-/// word longer than a row anywhere. May count a row too many (a trailing space), never too few.
+/// word longer than a row anywhere. May count a row too many (a trailing space), but can count
+/// too few for characters whose width the terminal and `Span::width` disagree on, such as an emoji
+/// with U+FE0F or zero-width characters.
 fn rows(line: &str, width: usize) -> usize {
     let width = width.max(1);
     let (mut rows, mut used) = (1, 0);
