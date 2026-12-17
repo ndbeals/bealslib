@@ -29,7 +29,10 @@ The crates use `windows` 0.101 and `windows-registry` 0.101. An app that uses th
 one copy of each; another version also works, but is built beside it.
 
 A watch runs on its own thread and stops when its `Watch` is dropped (also from inside its own
-callback). It ends by itself if the callback panics: `watch.is_running()` is false then, and a new
+callback). The drop waits, without a limit, for a callback that is running: the callback must return,
+and must not wait for the thread that drops the watch. On Windows a focus watch with
+`FocusFilter::AppWindows` can ask Explorer about a window, so while Explorer hangs the drop waits too.
+A watch ends by itself if the callback panics: `watch.is_running()` is false then, and a new
 watch takes its place. `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
 sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that. A `Hold` can

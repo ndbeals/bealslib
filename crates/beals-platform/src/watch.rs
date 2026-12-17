@@ -16,6 +16,10 @@ pub const ENDING_HOLD_LIMIT: Duration = Duration::from_millis(4500);
 /// A running watch: its backend's thread calls the app's callback. Dropping it stops the thread
 /// and waits for it, unless it is dropped on that thread (from inside the callback), where it only
 /// asks the thread to stop.
+///
+/// The wait has no limit, so the callback must return: one that waits for something the dropping
+/// thread holds deadlocks. On Windows a focus watch with `FocusFilter::AppWindows` can also wait for
+/// Explorer, so dropping it can take as long as Explorer hangs.
 pub struct Watch {
     backend: &'static str,
     missing: Vec<EventKind>,
