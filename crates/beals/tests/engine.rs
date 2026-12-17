@@ -658,6 +658,57 @@ fn replan_with_resolver_decisions_exits_clean() {
     );
     assert_eq!(plan.writes["CLAUDE.md"], body("theirs"));
     assert_eq!(plan.writes["x.toml"], "k = 3\n");
+    // The decisions changed what is written, not what was read.
+    plan.ensure_same_files(&first).unwrap();
+}
+
+/// Decisions made on one plan must not settle the conflicts of another made from other files.
+#[test]
+fn decisions_for_a_file_that_changed_meanwhile_are_refused() {
+    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
+    for (changed, change) in [("CLAUDE.md", 0), ("x.toml", 1), (LOCK_PATH, 2)] {
+        let p = Proj::new();
+        let v1 = [plain(
+            "a",
+            &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")],
+        )];
+        let engine = Engine {
+            templates: &v1,
+            version: "0.1.0",
+        };
+        p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+        p.write("CLAUDE.md", &body("mine"));
+        p.write("x.toml", "k = 9\n");
+        p.git_init();
+        p.commit();
+        let v2 = [plain(
+            "a",
+            &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")],
+        )];
+        let engine = Engine {
+            templates: &v2,
+            version: "0.2.0",
+        };
+        let first = engine.plan_update(p.path(), None).unwrap();
+        assert!(!first.conflicts.is_empty());
+
+        // Any edit counts, whether or not it shifts the ids.
+        match change {
+            0 => p.write("CLAUDE.md", &format!("zero\n{}", body("mine"))),
+            1 => std::fs::remove_file(p.path().join("x.toml")).unwrap(),
+            _ => p.write(LOCK_PATH, &format!("{}# edited\n", p.read(LOCK_PATH))),
+        }
+        let none = toml::Table::new();
+        let second = engine
+            .plan_update_with(p.path(), None, &none, &AllDecisions::new())
+            .unwrap();
+
+        let err = format!("{:#}", second.ensure_same_files(&first).unwrap_err());
+        assert!(err.contains("nothing written"), "{err}");
+        for f in ["CLAUDE.md", "x.toml", LOCK_PATH] {
+            assert_eq!(err.contains(f), f == changed, "{f}: {err}");
+        }
+    }
 }
 
 #[test]

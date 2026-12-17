@@ -15,7 +15,8 @@ fn a_template_without_variables_needs_no_form() {
 fn only_what_was_asked_or_changed_goes_into_set() {
     use beals::vars::Problem;
     let asked: toml::Table = "needed = 1\nkept = 2\nedited = 3".parse().unwrap();
-    let filled: toml::Table = "needed = 5\nkept = 2\nedited = 4".parse().unwrap();
+    // `needed` is asked for and comes back as it was: still part of the answer.
+    let filled: toml::Table = "needed = 1\nkept = 2\nedited = 4".parse().unwrap();
     let problems = [Problem {
         name: "needed".into(),
         message: "is required".into(),
