@@ -1,6 +1,6 @@
 //! The config folder choice, and the guard that keeps a non-default instance off the real one.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -97,11 +97,22 @@ impl Home {
         paths: &Paths,
         flag: Option<&Path>,
     ) -> Result<ConfigDir, ConfigDirError> {
+        self.config_dir_with(instance, paths, flag, |var| std::env::var_os(var))
+    }
+
+    /// [`Home::config_dir`] with the environment passed in.
+    pub(crate) fn config_dir_with(
+        &self,
+        instance: &Instance,
+        paths: &Paths,
+        flag: Option<&Path>,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<ConfigDir, ConfigDirError> {
         let app = self.app();
         let var = format!("{}_CONFIG_DIR", app.env_prefix);
         let env = match self.owner() {
             Some(_) => None,
-            None => std::env::var_os(&var),
+            None => env(&var),
         };
         choose_config_dir(
             instance,

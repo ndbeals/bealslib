@@ -482,6 +482,25 @@ mod tests {
     }
 
     #[test]
+    fn acting_for_a_user_ignores_the_config_dir_variable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut home = test_home(tmp.path());
+        let paths = Paths::for_dir(tmp.path().join("i"));
+        let custom = tmp.path().join("custom");
+        let env = |var: &str| (var == "T_CONFIG_DIR").then(|| custom.clone().into_os_string());
+        let me = Instance::default_instance();
+
+        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        assert_eq!((got.path, got.custom), (custom.clone(), true));
+        home.owner = Some(Owner { uid: 1, gid: 1 });
+        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        assert_eq!(
+            (got.path, got.custom),
+            (home.config_base().to_owned(), false)
+        );
+    }
+
+    #[test]
     fn paths_for_a_named_instance() {
         let tmp = tempfile::tempdir().unwrap();
         let home = test_home(tmp.path());
