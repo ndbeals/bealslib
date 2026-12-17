@@ -20,7 +20,7 @@ pub(crate) use drain::{Drain, HttpSender};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
 pub use install::{install_id, mark_notice_seen, notice_pending};
-pub(crate) use spool::{Entry, Signal, Spool};
+pub(crate) use spool::{Entry, Signal, Spool, is_ours};
 
 /// Where this process sends its telemetry, and how.
 pub struct Delivery {
@@ -62,36 +62,47 @@ impl fmt::Debug for Delivery {
     }
 }
 
-/// Deletes what the spool holds unsent (`spool/*.json`, `spool/*.tmp` and `spool/rejected/`) and
-/// keeps `install-id`. A missing folder is fine, and so is one under a file: there is no spool.
+/// Deletes what the spool holds unsent: its own `.json` and `.tmp` files in `spool/` and
+/// `spool/rejected/`, and `rejected/` itself if that leaves it empty. Keeps `install-id` and any
+/// file the spool didn't name. A missing folder is fine, and so is one under a file: there is no
+/// spool.
 pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
-    let missing = |e: &io::Error| {
-        matches!(
-            e.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-        )
-    };
     let dir = data_dir.join("spool");
-    let entries = match fs::read_dir(&dir) {
+    let rejected = dir.join("rejected");
+    // Each step runs even after a failure, so one stuck file doesn't keep the rest.
+    let result = remove_ours(&dir).and(remove_ours(&rejected));
+    match fs::remove_dir(&rejected) {
+        Err(e) if !missing(&e) && e.kind() != io::ErrorKind::DirectoryNotEmpty => {
+            result.and(Err(e))
+        }
+        _ => result,
+    }
+}
+
+fn missing(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Deletes the spool's own files in `dir`; a missing `dir` is fine.
+fn remove_ours(dir: &Path) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if missing(&e) => return Ok(()),
         Err(e) => return Err(e),
     };
-    // Keeps going after a failure, so one stuck file doesn't keep the rest.
     let mut result = Ok(());
     for path in entries.flatten().map(|e| e.path()) {
-        let ours = path.extension().is_some_and(|x| x == "json" || x == "tmp");
-        if ours
+        if is_ours(&path)
             && let Err(e) = fs::remove_file(&path)
             && e.kind() != io::ErrorKind::NotFound
         {
             result = result.and(Err(e));
         }
     }
-    match fs::remove_dir_all(dir.join("rejected")) {
-        Err(e) if !missing(&e) => result.and(Err(e)),
-        _ => result,
-    }
+    result
 }
 
 #[cfg(test)]
@@ -260,7 +271,13 @@ mod tests {
         spool.put(Signal::Logs, b"b").unwrap();
         let first = spool.pending().unwrap().remove(0);
         spool.reject(&first).unwrap();
-        fs::write(data.path().join("spool").join("half.tmp"), b"x").unwrap();
+        fs::write(
+            data.path()
+                .join("spool")
+                .join("0000000000001-1-000001.logs.tmp"),
+            b"x",
+        )
+        .unwrap();
         let id = install_id(data.path()).unwrap();
 
         purge(data.path()).unwrap();
@@ -268,6 +285,31 @@ mod tests {
         assert_eq!(fs::read_dir(data.path().join("spool")).unwrap().count(), 0);
         assert_eq!(install_id(data.path()).unwrap(), id);
         assert!(data.path().join("install-id").exists());
+    }
+
+    #[test]
+    fn purge_deletes_only_what_the_spool_named() {
+        let data = tempfile::tempdir().unwrap();
+        let spool = data.path().join("spool");
+        let rejected = spool.join("rejected");
+        fs::create_dir_all(&rejected).unwrap();
+        let ours = [
+            spool.join("0000000000001-1-000001.logs.json"),
+            spool.join("0000000000001-1-000002.logs.tmp"),
+            rejected.join("0000000000001-1-000003.traces.json"),
+        ];
+        let foreign = [
+            spool.join("notes.json"),
+            spool.join("other.tmp"),
+            rejected.join("notes.json"),
+            rejected.join("old.txt"),
+        ];
+        for p in ours.iter().chain(&foreign) {
+            fs::write(p, b"x").unwrap();
+        }
+        purge(data.path()).unwrap();
+        assert!(ours.iter().all(|p| !p.exists()));
+        assert!(foreign.iter().all(|p| p.exists()));
     }
 
     #[test]

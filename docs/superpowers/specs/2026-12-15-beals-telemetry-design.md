@@ -140,7 +140,7 @@ Kept from alt-tab:
   - exponential backoff from 1 s to 300 s
   - deletes a file only after a 2xx
   - retries network errors, timeouts, 408, 429 and 5xx
-- **400 and 413** (the body is bad) move the file to `rejected/`, with one warning. Files in `rejected/` older than 14 days are deleted (my call). Nothing else is ever deleted unsent.
+- **400 and 413** (the body is bad) move the file to `rejected/`, with one warning. Files in `rejected/` older than 14 days are deleted (my call), but only ones the spool named itself. Nothing else is ever deleted unsent.
 - **401 and 403** (the server refuses the token, for example after it was rotated) are retried with the usual backoff and warned about once, instead of being rejected as alt-tab does today (my call). A build with a revoked token then behaves like a PC that's offline for good: the spool grows to the cap.
 - **Request:** `Authorization: Bearer <token>`, endpoint must be `https://`, no redirects, rustls.
 - **No secrets in output:** `Debug` on the delivery settings and the sender is hand-written so it never shows the endpoint or the token.
@@ -157,7 +157,7 @@ Fixes to alt-tab's known issues (alt-tab `docs/superpowers/plans/2026-12-07-tele
 - **Errors are reported:** a failed drain-thread spawn, and spool write failures, go to stderr and to the readable log through a target the telemetry layer ignores, so the event can't loop back into the exporters.
 - **On Unix,** spool files are created with mode `0600`.
 
-**Turning telemetry off clears the spool (user).** When `start` runs with delivery off (no delivery given, or `<PREFIX>_TELEMETRY=off`) and a spool folder exists in the data folder, it deletes the pending files and `rejected/`. Batches recorded before the opt-out are never sent later. The `install-id` file stays. A process that only adds to the spool and finds delivery off does the same.
+**Turning telemetry off clears the spool (user).** When `start` runs with delivery off (no delivery given, or `<PREFIX>_TELEMETRY=off`) and a spool folder exists in the data folder, it deletes the pending files and those in `rejected/` (only files the spool named itself: `<unix ms>-<pid>-<n>.<signal>.json` or `.tmp`; `rejected/` goes too if that leaves it empty). Batches recorded before the opt-out are never sent later. The `install-id` file stays. A process that only adds to the spool and finds delivery off does the same.
 
 Helpers for the app's consent UI: `install_id(data)`, `notice_pending(data)`, `mark_notice_seen(data)`.
 
