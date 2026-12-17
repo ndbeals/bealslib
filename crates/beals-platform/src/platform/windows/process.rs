@@ -286,6 +286,14 @@ mod tests {
         unsafe { SetKernelObjectSecurity(child, DACL_SECURITY_INFORMATION, query_only) }.unwrap();
 
         let p = Process::open(ping.0.id()).unwrap();
+        // GitHub's Windows runner is elevated, and an elevated token opened the child to end it past
+        // the DACL (likely through SeDebugPrivilege: present in an elevated token, normally
+        // disabled; not confirmed). Then the denial can't be checked: only that the child lives.
+        if p.can_end() && crate::is_elevated().unwrap_or(false) {
+            eprintln!("elevated: opened to end past a query-only DACL; not checking the denial");
+            assert!(ping.0.try_wait().unwrap().is_none(), "the child was ended");
+            return;
+        }
         assert!(!p.can_end());
         let denied = p.end_if_same(&p.exe().unwrap()).unwrap_err();
         assert_eq!(denied.raw_os_error(), Some(ERROR_ACCESS_DENIED));
