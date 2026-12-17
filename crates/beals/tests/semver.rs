@@ -138,6 +138,20 @@ fn get_without_workspace_version_errors() {
 }
 
 #[test]
+fn set_does_not_create_a_missing_version() {
+    for manifest in [
+        "[workspace]\nmembers = []\n",
+        "[workspace]\nmembers = []\n\n[workspace.package]\nedition = \"2024\"\n",
+    ] {
+        let p = Proj::new();
+        p.write("Cargo.toml", manifest);
+        let err = format!("{:#}", write_version(p.path(), &v("1.0.0")).unwrap_err());
+        assert!(err.contains("workspace.package"), "{err}");
+        assert_eq!(p.read("Cargo.toml"), manifest);
+    }
+}
+
+#[test]
 fn get_without_a_manifest_errors() {
     let p = Proj::new();
     let err = format!("{:#}", read_version(p.path()).unwrap_err());

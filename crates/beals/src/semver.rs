@@ -72,6 +72,8 @@ fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
     doc.get_mut("workspace")?
         .get_mut("package")?
         .get_mut("version")
+        // `get_mut` hands back a placeholder for a missing key; that must not count as found.
+        .filter(|item| !item.is_none())
 }
 
 /// The version in `<dir>/Cargo.toml`'s `[workspace.package]`.
