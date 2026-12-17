@@ -7,7 +7,7 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 - [ ] **Nothing was re-run after the rebase onto the newer `main`** except `cargo check --workspace --all-targets --all-features` (passes, also on today's `main`). The last `mise run lint`, `mise run test` (204 tests) and WSL run (58 unit and 6 doc tests) were on the branch before the rebase. Run `mise run lint` and `mise run test` once on `main`.
 - [ ] **macOS has never run.** CI is the only check: the 0600 chmod after bind, the 104-byte path limit and the peer uid through interprocess. Don't tag until that CI job passes.
 - [ ] **No old-build interop test.** Windows wire compatibility rests on the port, the golden pipe-name and DACL-string tests, and reviewers reading the code. No old PCPanel-rs or lghub-rs daemon or client was run against the new crate (or the reverse). Do this when the first app switches.
-- [ ] **`stop_daemon` is driven only through its not-running path**, and `connect_or_start` is never driven through `RpcDaemon`. The full stop path would create a real data folder; `beals-daemon`'s own lifecycle test covers the lock release.
+- [x] (`f903a89`) **`stop_daemon` was driven only through its not-running path**, and `connect_or_start` never through `RpcDaemon`. A test now goes through a whole start, reuse and stop at the instance's own endpoint.
 - [ ] **Unix code of Tasks 4 to 7 first ran at the Task 8 WSL run.** It passed, so nothing was reworked.
 - [ ] **WSL runs used `cargo test`, not nextest** (nextest is not installed there), so the `live_*` test group in `.config/nextest.toml` was not exercised on Linux.
 
@@ -32,7 +32,7 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 
 ## Test hygiene
 
-- `unix_socket_is_in_the_instance_folder` (`endpoint.rs`) creates `beals-ipc-test/instances/ep-<pid>` in the real data folder on Linux and macOS and removes only that leaf. The empty `beals-ipc-test/instances` stays. Same family as the beals-daemon follow-up about tests that use `Home::new`.
+- Done (`eb08ea3`; left to CI): `unix_socket_is_in_the_instance_folder` (`endpoint.rs`) works in a temp folder.
 - The `RpcDaemon` tests build a `Home` from the real user environment (they create nothing).
 
 ## Set aside by the final review (judged out of scope, not fixed)
@@ -42,7 +42,7 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 - Done (`b8d0964`): the connections hook sees the counts in order, under a lock, so it must not block. jsonrpsee also puts `ConnectionId(0)` into the extensions beside `Peer`, as in both apps.
 - Done (`1449ac8`, `3010311`): the BSDs and Apple's systems get the 104-byte socket path limit (left to CI), and `Endpoint::raw` takes the pipe prefix in any case.
 - Done (`c47bb1a`): `RpcDaemon::shutdown` succeeds when the daemon closes the connection before it answers; `stop_daemon` still waits for the lock.
-- The Unix path-length check runs after `for_instance` has created the instance folder.
+- Done (`2cc315c`; left to CI): the Unix path-length check runs before `for_instance` makes the instance folder.
 
 ## Rulings made during the build
 

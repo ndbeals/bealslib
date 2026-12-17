@@ -58,10 +58,10 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 ### Test gaps and clean-up
 
-- The `MAX_LINKS` guard in the config-folder walk is untested: `canonicalize` reports a link loop first on Linux.
+- Done (`1af705a`; Unix only, left to CI): both `MAX_LINKS` limits have a test.
 - Done (`5c1c308`): a test runs a second daemon beside the first and checks that it exits with code 3.
 - The Windows `ctrl_close`, `ctrl_logoff` and `ctrl_shutdown` handlers are only compile-checked. A signal handler that fails to register is silently ignored.
-- The lifecycle tests use `Home::new`, so they create (and remove) instance folders in the real data folder; an empty `beals-test-daemon/instances` folder stays. The live root test leaves an empty config folder.
+- Done (`eb08ea3`): the lifecycle tests work in the temp folder, not in the account's data folder. The live root test still uses the real folders and leaves an empty config folder. On Linux the temp folder is shared: once one user (or root) has run the tests, they fail with "permission denied" for another user until `beals-test-daemon` there is deleted. Put the user id in its name if that ever matters.
 - `spawn_detached` adds its `setsid` hook on every call (its docs say so since `439b9a3`): rebuild the `Command` with `daemon_command` rather than spawning one twice.
 - `rust-toolchain.toml` has `components = ["rust-src"]` so the `trybuild` snapshots match on every OS. Their `.stderr` files quote lines of `beals-daemon/src/plan/check.rs`; if its panic calls move, regenerate them with `TRYBUILD=overwrite`.
 - The first macOS CI run of PR 3 was cancelled after exactly 15 minutes for an unknown reason; the re-run passed in about 3.5 minutes. If it recurs, look at that job.
@@ -77,7 +77,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 Code shortcuts (also marked `shortcut:` in the source): `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
 
 Not tested or never run:
-- **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): the three-line match has no test, because setting environment variables in a test is unsafe in edition 2024. Test it through a pure helper.
+- **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): done (`98ff835`), a test feeds the environment in.
 - **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
 - **macOS was never compiled locally**, only in CI. CI now runs clippy with `-D warnings` on every OS (`b506f0a`; no CI run yet).
 - **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
