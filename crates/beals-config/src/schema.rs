@@ -6,6 +6,9 @@
 //! `pattern` is the pattern's source as it is, whichever its dialect (JSON Schema expects ECMA-262).
 //! Every other check is only text in `description`: JSON Schema can't say it.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use schemars::generate::SchemaSettings;
 use schemars::{Schema, SchemaGenerator};
 use serde_json::{Map, Value as Json, json};
@@ -34,6 +37,8 @@ fn root(shape: &Shape) -> Schema {
     if let Some(meta_schema) = meta_schema {
         object.insert("$schema".into(), Json::String(meta_schema.into_owned()));
     }
+    let generator_id = std::ptr::from_ref(&generator) as usize;
+    OWNERS.with_borrow_mut(|owners| owners.retain(|(id, _), _| *id != generator_id));
     let definitions = generator.take_definitions(false);
     if !definitions.is_empty() {
         object.insert("$defs".into(), Json::Object(definitions));
@@ -87,6 +92,48 @@ macro_rules! impl_json_schema {
 }
 
 // ---- Shapes ----
+
+thread_local! {
+    /// Which type has each definition of a generator (by address), as its `shape` function's
+    /// address: a name that two types share is told apart by it.
+    static OWNERS: RefCell<HashMap<(usize, String), usize>> = RefCell::new(HashMap::new());
+}
+
+/// The name of the definition for the named shape `shape`, which it has when this returns.
+/// Types of the same name each get their own: `Name`, `Name_2`, and so on in order of first use.
+///
+/// shortcut: a type's identity is the address of its `shape` function, which the language doesn't
+/// promise is unique, so a type that has two could get a second, equal definition; upgrade to
+/// `TypeId` if `Shape::Named` ever carries one.
+fn definition(generator: &mut SchemaGenerator, name: &str, shape: fn() -> Shape) -> String {
+    let generator_id = std::ptr::from_ref(&*generator) as usize;
+    let owner = shape as usize;
+    for number in 1.. {
+        let candidate = if number == 1 {
+            name.to_owned()
+        } else {
+            format!("{name}_{number}")
+        };
+        let key = (generator_id, candidate.clone());
+        let defined = generator.definitions().contains_key(&candidate);
+        let taken = OWNERS.with_borrow(|owners| owners.get(&key).copied());
+        match (defined, taken) {
+            (true, Some(taken)) if taken == owner => return candidate,
+            // Another type's, or one schemars made.
+            (true, _) => continue,
+            (false, _) => {}
+        }
+        OWNERS.with_borrow_mut(|owners| owners.insert(key, owner));
+        // A placeholder first, so that a shape that contains itself stops here.
+        let definitions = generator.definitions_mut();
+        definitions.insert(candidate.clone(), Json::Bool(false));
+        let body = node(generator, &shape());
+        let definitions = generator.definitions_mut();
+        definitions.insert(candidate.clone(), Json::Object(body));
+        return candidate;
+    }
+    unreachable!("the numbers don't run out")
+}
 
 fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
     let mut schema = Map::new();
@@ -155,6 +202,10 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
             schema.insert("additionalProperties".into(), Json::Object(value));
             let mut text = vec![keys.rule];
             if options.exactly_one {
+                // What `read_map_with` checks. Whether the map may be missing is its field's
+                // `required`, not this.
+                schema.insert("minProperties".into(), json!(1));
+                schema.insert("maxProperties".into(), json!(1));
                 text.push("It must have exactly one entry.");
             }
             describe(&mut schema, &text.join(". "));
@@ -176,14 +227,7 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
             );
         }
         Shape::Named(name, shape) => {
-            if !generator.definitions().contains_key(*name) {
-                // A placeholder first, so that a shape that contains itself stops here.
-                let definitions = generator.definitions_mut();
-                definitions.insert((*name).to_owned(), Json::Bool(false));
-                let body = node(generator, &shape());
-                let definitions = generator.definitions_mut();
-                definitions.insert((*name).to_owned(), Json::Object(body));
-            }
+            let name = definition(generator, name, *shape);
             let path = generator.settings().definitions_path.clone();
             let path = path.trim_start_matches('#').trim_end_matches('/');
             schema.insert("$ref".into(), json!(format!("#{path}/{name}")));

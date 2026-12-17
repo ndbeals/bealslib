@@ -169,3 +169,103 @@ fn a_rust_pattern_is_the_schemas_pattern_as_it_is() {
 fn an_ecma_pattern_is_the_schemas_pattern() {
     assert_eq!(schema_for::<EcmaText>().to_value()["pattern"], "^[a-z]+$");
 }
+
+// ---- Integers ----
+
+/// The integer types a file can hold.
+#[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+struct Numbers {
+    /// Unsigned.
+    big: u64,
+    /// Signed.
+    signed: i64,
+    /// A size.
+    size: usize,
+    /// Limited.
+    #[file(range = 1..=100)]
+    limited: u64,
+}
+
+#[test]
+fn wide_integers_have_the_bounds_a_file_can_hold() {
+    let schema = schema_for::<Numbers>().to_value();
+    let properties = &schema["$defs"]["Numbers"]["properties"];
+    // The top of the type isn't in the schema: the file's own limit is the same as the type's.
+    assert_eq!(properties["big"]["type"], "integer");
+    assert_eq!(properties["big"]["minimum"], json!(0));
+    assert_eq!(properties["big"].get("maximum"), None);
+    assert_eq!(properties["signed"]["type"], "integer");
+    assert_eq!(properties["signed"].get("minimum"), None);
+    assert_eq!(properties["signed"].get("maximum"), None);
+    assert_eq!(properties["size"]["minimum"], json!(0));
+    assert_eq!(properties["size"].get("maximum"), None);
+    assert_eq!(properties["limited"]["minimum"], json!(1));
+    assert_eq!(properties["limited"]["maximum"], json!(100));
+}
+
+// ---- A map with exactly one entry ----
+
+#[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+struct Single {
+    /// Exactly one.
+    #[file(exactly_one)]
+    one: common::pcpanel::NamedMap<String>,
+    /// Any number.
+    many: common::pcpanel::NamedMap<String>,
+}
+
+#[test]
+fn a_map_with_exactly_one_entry_has_min_and_max_properties() {
+    let schema = schema_for::<Single>().to_value();
+    let properties = &schema["$defs"]["Single"]["properties"];
+    assert_eq!(properties["one"]["minProperties"], json!(1));
+    assert_eq!(properties["one"]["maxProperties"], json!(1));
+    assert_eq!(properties["many"].get("minProperties"), None);
+    assert_eq!(properties["many"].get("maxProperties"), None);
+}
+
+// ---- Types with the same name ----
+
+mod first {
+    #[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+    pub struct Item {
+        /// A number.
+        pub number: u8,
+    }
+}
+
+mod second {
+    #[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+    pub struct Item {
+        /// A flag.
+        pub flag: bool,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+struct Both {
+    /// The first.
+    one: first::Item,
+    /// The other.
+    two: second::Item,
+    /// The first again.
+    more: Vec<first::Item>,
+}
+
+#[test]
+fn two_types_of_one_name_each_have_a_definition() {
+    let schema = schema_for::<Both>().to_value();
+    let properties = &schema["$defs"]["Both"]["properties"];
+    assert_eq!(properties["one"]["$ref"], "#/$defs/Item");
+    assert_eq!(properties["two"]["$ref"], "#/$defs/Item_2");
+    // A type used twice has one definition.
+    assert_eq!(properties["more"]["items"]["$ref"], "#/$defs/Item");
+    let definitions = schema["$defs"].as_object().expect("definitions");
+    let mut names: Vec<_> = definitions.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Both", "Item", "Item_2"]);
+    assert!(definitions["Item"]["properties"]["number"].is_object());
+    assert!(definitions["Item_2"]["properties"]["flag"].is_object());
+    // The same schema each time.
+    assert_eq!(schema, schema_for::<Both>().to_value());
+}
