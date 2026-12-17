@@ -202,6 +202,17 @@ impl Home {
         )
     }
 
+    /// The folder of `instance`, without creating it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn instance_dir(&self, instance: &Instance) -> PathBuf {
+        if instance.is_default() {
+            self.bases.data.clone()
+        } else {
+            self.bases.data.join("instances").join(instance.name())
+        }
+    }
+
     /// The paths of `instance`, creating its folder (and any missing parents, which go to the
     /// owner too).
     ///
@@ -209,12 +220,7 @@ impl Home {
     ///
     /// Returns the I/O error if the folder can't be created or handed over to the owner.
     pub fn paths(&self, instance: &Instance) -> io::Result<Paths> {
-        let dir = if instance.is_default() {
-            self.bases.data.clone()
-        } else {
-            self.bases.data.join("instances").join(instance.name())
-        };
-        let mut paths = Paths::for_dir(dir);
+        let mut paths = Paths::for_dir(self.instance_dir(instance));
         paths.owner = self.owner;
         #[cfg(unix)]
         if paths.owner.is_some() {
