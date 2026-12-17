@@ -243,8 +243,15 @@ shutdown.cancel();
   and the limit. A short `XDG_*` base or a shorter instance name fixes it.
 - **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. Another
   user who connects then is still refused: every connection's user id is checked on accept.
-- **Unix: the instance folder must not be writable by other users.** It is created with the
+- **Unix: the instance folder should not be writable by other users.** It is created with the
   process's umask, so a umask that lets a group or everyone write (002 or 000) lets them put a
-  socket of their own in its place, and a client does not check who serves it.
+  socket of their own in its place. `connect` and `connect_async` now check who serves the
+  endpoint and refuse a server that is neither the endpoint's user nor root (`ConnectError::Io`
+  with `PermissionDenied`, never `NotRunning`, so nothing starts a second daemon). Others who can
+  write there can still delete the socket or the lock file.
+- **Unix: root that is not acting for a user is refused by a user's own daemon.** For example
+  `sudo` with `HOME` kept: the endpoint's user is then root's, and the daemon is not. Such an
+  app should use `ActFor::Invoker`. On Linux a client that cannot see the server's process (in
+  another container, say) gets no user id either, and is refused the same way.
 - A socket file left by a crashed daemon is removed only when you pass the instance lock to
   `bind`; a file that is not a socket is never touched.

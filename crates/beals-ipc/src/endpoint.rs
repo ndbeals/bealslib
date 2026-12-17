@@ -144,7 +144,8 @@ fn check_socket_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether a connecting process may talk to an endpoint owned by `user`: that user, or root.
+/// Whether a process at the other end of a connection may talk to an endpoint owned by `user`:
+/// that user, or root. A server checks who connects, and a client who serves it.
 #[cfg(unix)]
 pub(crate) fn peer_allowed(peer: u32, user: u32) -> bool {
     peer == user || peer == 0
