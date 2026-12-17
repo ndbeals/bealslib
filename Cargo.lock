@@ -254,6 +254,7 @@ dependencies = [
 name = "beals-platform"
 version = "0.1.10"
 dependencies = [
+ "beals-daemon",
  "rustix",
  "windows",
 ]
