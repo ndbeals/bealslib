@@ -191,7 +191,11 @@ async fn a_second_daemon_exits_with_the_already_running_code() {
         .await
         .unwrap();
     let exe = std::path::Path::new(env!("CARGO_BIN_EXE_beals-test-daemon"));
-    let status = daemon_command(&t.instance, exe).status().unwrap();
+    // `--exit-after-lock 0` so that a broken lock ends the daemon instead of hanging the test.
+    let status = daemon_command(&t.instance, exe)
+        .args(["--exit-after-lock", "0"])
+        .status()
+        .unwrap();
     assert_eq!(status.code(), Some(EXIT_ALREADY_RUNNING));
     assert_eq!(EXIT_ALREADY_RUNNING, 3);
 }
@@ -243,13 +247,22 @@ async fn early_exit_is_reported_with_its_code() {
 #[tokio::test]
 async fn a_daemon_that_never_listens_is_a_timeout() {
     let t = TestInstance::new();
+    let paths = t.paths();
     let hook = |mut cmd: std::process::Command| {
         cmd.args(["--exit-after-lock", "2000"]);
-        spawn_detached(&mut cmd).map(Started::Child)
+        let child = spawn_detached(&mut cmd)?;
+        // The start's deadline begins after the hook: wait for the lock so a slow start can't
+        // make the daemon miss the timeout window.
+        let deadline = Instant::now() + WAIT;
+        while !matches!(probe(&paths, STEM), Ok(LockState::Held { .. })) {
+            assert!(Instant::now() < deadline, "the daemon never took its lock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(Started::Child(child))
     };
     let mut o = opts();
     o.hook = Some(&hook);
-    o.timeout = Duration::from_millis(500);
+    o.timeout = Duration::from_millis(100);
     let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
         .await
         .unwrap_err();
@@ -471,8 +484,9 @@ async fn live_root_daemon_acts_for_the_user() {
         probe(&paths, STEM).unwrap(),
         LockState::Held { .. }
     ));
-    // The PID file exists only while the daemon runs, so check both files now. The daemon
-    // writes the PID first and hands the files over right after: wait for that.
+    // The PID file exists only while the daemon runs, so check both files now. The PID file
+    // appears just after the lock is taken, and both files are the user's from the moment they are
+    // made: wait for the PID file.
     let uid = rustix::process::getuid().as_raw();
     let running = [lock_file(&paths, STEM), pid_file(&paths, STEM)];
     while !running

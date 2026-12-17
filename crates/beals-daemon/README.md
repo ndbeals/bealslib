@@ -206,9 +206,9 @@ The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Wind
 
 `on_os_signals` can't be relied on for these. Per Microsoft's `SetConsoleCtrlHandler` page (which
 covers Windows 7 to 10), Windows doesn't send their console events to a process that loads
-`user32.dll` (any program with a window, and any that uses beals-platform's watches), and it ends
-other interactive programs before it sends them. Neither is tested here: the claim comes from that
-page. Use
+`user32.dll` (any program with a window, and any that uses beals-platform's watches). By the
+`HandlerRoutine` page it also ends other interactive programs before it sends them. Neither is
+tested here: both claims come from those pages. Use
 [beals-platform](https://github.com/ndbeals/bealslib/tree/main/crates/beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
 
 ```rust,no_run

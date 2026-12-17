@@ -962,8 +962,9 @@ mod tests {
         assert_eq!(fs::read(&via).unwrap(), b"new");
     }
 
-    /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and a
-    /// file with a second name is read only if it belongs to that user.
+    /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and so is
+    /// someone else's file with a second name (one name isn't enough either: everybody must be
+    /// allowed to read it, see for_user.rs).
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
