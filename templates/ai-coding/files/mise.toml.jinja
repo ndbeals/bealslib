@@ -1,0 +1,14 @@
+min_version = "2026.11.12"
+
+[tools]
+# Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
+# Python.
+uv = "0.9.25"
+"pipx:graphifyy" = "0.9.127"
+
+# The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
+# Claude Code.
+
+[tasks.graph]
+description = "Update the graph from changed code files"
+run = "graphify update ."

@@ -1,33 +1,8 @@
 {
-  "env": {
-    "MCP_TOOL_TIMEOUT": "900000"
-  },
-  "worktree": {
-    "baseRef": "head"
-  },
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Grep",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "graphify hook-guard search",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Read|Glob",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "graphify hook-guard read",
-            "timeout": 10
-          }
-        ]
-      },
-      {
+        "_tag": "rust/mise-path-pwsh",
         "matcher": "PowerShell",
         "hooks": [
           {
@@ -39,16 +14,7 @@
     ],
     "SessionStart": [
       {
-        "matcher": "compact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "graphify hook-guard compact",
-            "timeout": 10
-          }
-        ]
-      },
-      {
+        "_tag": "rust/mise-env",
         "hooks": [
           {
             "type": "command",
@@ -59,6 +25,7 @@
     ],
     "CwdChanged": [
       {
+        "_tag": "rust/mise-env",
         "hooks": [
           {
             "type": "command",
@@ -69,6 +36,7 @@
     ],
     "FileChanged": [
       {
+        "_tag": "rust/mise-env-file",
         "matcher": "mise.toml|.mise.toml",
         "hooks": [
           {

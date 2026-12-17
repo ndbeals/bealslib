@@ -1,0 +1,55 @@
+# Rust
+
+## Toolchain
+
+- **Rust** is pinned in `rust-toolchain.toml` (the single source of truth). `mise.toml` sets
+  `idiomatic_version_file_enable_tools = ["rust"]` so mise reads it; never add `rust` to
+  `mise.toml` `[tools]`. Check with `mise exec -- rustup show active-toolchain`.
+- **Claude Code's Bash tool** gets mise's PATH from the hooks in `.claude/settings.json` (needs
+  `mise trust` once per project). PowerShell commands get it from
+  `.claude/hooks/mise-path-pwsh.sh`.
+- **Every other Rust development tool** the project uses is pinned in `mise.toml`, even if it's
+  installed globally. After a fresh clone, the only other requirements are `mise trust`,
+  `mise install` and, on Windows, the Visual Studio C++ build tools (MSVC + a Windows SDK).
+{% if gui %}
+- **CMake** (pinned in `mise.toml`) is needed to build GPUI. The first GPUI build takes several
+  minutes.
+{% endif %}
+- **sccache** (pinned in `mise.toml`, wired up in `.cargo/config.toml`) shares one machine-wide
+  compile cache across all checkouts and worktrees. Each worktree keeps its own `target/` so
+  parallel builds never wait on cargo's build lock; never share a `CARGO_TARGET_DIR` between
+  worktrees. `SCCACHE_CLIENT_SIDE` is set in both files, which must match; comments there explain
+  the choice. Check hits with `mise exec -- sccache --show-stats`.
+- Workspace-wide settings (edition 2024, resolver 3, lints) live in the root `Cargo.toml`. Crates
+  live in `crates/` and inherit them with `*.workspace = true`. **Each crate needs
+  `[lints] workspace = true`** in its `Cargo.toml`, or the lints don't apply to it. Put shared
+  dependencies in the root too, under `[workspace.dependencies]`. Add dependencies only when code
+  needs them.
+
+## Tasks
+
+| `mise run …` | does |
+|---|---|
+| `build` / `check` | build / type-check the workspace |
+| `test` | nextest (passes with zero tests) |
+| `fmt` / `lint` | rustfmt / clippy |
+| `dev` | bacon watch loop |
+
+Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
+Machine-specific tweaks (linkers, env) go in uncommitted local config.
+
+## Testing
+
+Full builds and test runs slow down the user's machine. While working, run only the tests you need:
+`mise exec -- cargo nextest run -p <crate> <filter>`. Run one cargo command at a time, and rerun
+only failures. Save `mise run lint`, `test` and `build` for one check at the end.
+
+Tests that use the real desktop, devices or services are named `live_*` and marked `#[ignore]`;
+`.config/nextest.toml` runs them one at a time.
+
+- By default, they only read, or act on things the test created.
+- A test that changes anything else also needs an opt-in environment variable. Agents never set it.
+
+## Running it safely
+
+- Windows locks a running `.exe`, so stop the program before rebuilding it.
