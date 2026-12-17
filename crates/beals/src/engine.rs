@@ -9,7 +9,7 @@ use semver::Version;
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
-use crate::merge::{Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
+use crate::merge::{Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
 use crate::template::{Template, parse_set, read_set};
 use crate::vars::{self, Problem};
 
@@ -349,7 +349,7 @@ impl Engine<'_> {
                 Kind::Toml => merge_toml(path, old, &text.body, new)?,
                 Kind::Json => merge_json(path, t.tag_key(path), old, &text.body, new)?,
                 Kind::Lines => merge_lines(path, old, &text.body, new),
-                Kind::Owned => merge_text(path, old, &text.body, new)?,
+                Kind::Owned => merge_text(path, old, &text.body, new, &Decisions::new())?,
             };
             plan.notes.extend(merged.notes);
             if merged.content != text.body {

@@ -51,6 +51,7 @@ pub fn merge_json(path: &str, tag: &str, base: &str, current: &str, new: &str) -
     Ok(Merged {
         content,
         notes: merge.notes,
+        conflicts: Vec::new(),
     })
 }
 

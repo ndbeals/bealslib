@@ -45,6 +45,7 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
         return Ok(Merged {
             content: current.to_owned(),
             notes: merge.notes,
+            conflicts: Vec::new(),
         });
     }
     keep_closing_comments(&mut doc);
@@ -54,6 +55,7 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
     Ok(Merged {
         content,
         notes: merge.notes,
+        conflicts: Vec::new(),
     })
 }
 
