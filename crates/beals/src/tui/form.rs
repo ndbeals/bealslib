@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use toml::Value;
 
@@ -464,8 +464,9 @@ impl<'a> Form<'a> {
             }
             _ => {
                 frame.render_widget(Paragraph::new(format!("> {}", self.texts[i])), area);
-                // shortcut: the cursor column counts characters, not display width.
-                let column = u16::try_from(self.cursors[i])
+                // The cursor sits after the text before it, as wide as the terminal shows it.
+                let before: String = self.texts[i].chars().take(self.cursors[i]).collect();
+                let column = u16::try_from(Span::raw(before).width())
                     .unwrap_or(u16::MAX)
                     .saturating_add(2);
                 frame.set_cursor_position(Position::new(area.x.saturating_add(column), area.y));

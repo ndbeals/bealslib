@@ -68,7 +68,8 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
     };
     let default_expr = take_string(&mut table, "default_expr")?;
     let when = take_string(&mut table, "when")?;
-    check_expression("default_expr", default_expr.as_deref(), None)?;
+    // A default is worked out before any value exists, so it may call functions but read no variable.
+    check_expression("default_expr", default_expr.as_deref(), Some(&[]))?;
     check_expression("when", when.as_deref(), Some(names))?;
     let description = take_string(&mut table, "description")?.unwrap_or_default();
     let default = match (table.get("default"), default_expr) {
@@ -116,7 +117,12 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
         })
         .collect();
     let schema = serde_json::to_value(&table).context("converting the schema")?;
-    let validator = jsonschema::validator_for(&schema).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // `format` is only an annotation in the default draft; the variable's value must match it.
+    let validator = jsonschema::options()
+        .should_validate_formats(true)
+        .should_ignore_unknown_formats(false)
+        .build(&schema)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let var = Var {
         name: name.to_owned(),
         kind,
@@ -135,7 +141,8 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
 }
 
 /// Compiles `expr` so a syntax error shows when the manifest loads. With `names`, every name it reads
-/// must be one of them (or a function): a typo would otherwise hide the variable for ever.
+/// or calls must be one of them (or a function): a typo would otherwise hide the variable for ever,
+/// or fail only when the expression is evaluated.
 fn check_expression(what: &str, expr: Option<&str>, names: Option<&[String]>) -> Result<()> {
     let Some(expr) = expr else { return Ok(()) };
     let env = minijinja::Environment::new();
@@ -147,6 +154,12 @@ fn check_expression(what: &str, expr: Option<&str>, names: Option<&[String]>) ->
             && !names.contains(&read)
             && !FUNCTIONS.contains(&read.as_str())
         {
+            if names.is_empty() {
+                bail!(
+                    "{what} {expr:?} uses {read}, which is not one of its functions ({})",
+                    FUNCTIONS.join(", ")
+                );
+            }
             bail!("{what} {expr:?} reads {read}, which is not a variable of this template");
         }
     }
