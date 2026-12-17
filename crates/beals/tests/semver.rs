@@ -69,9 +69,18 @@ fn cli_bump_rejects_bad_input_with_exit_2() {
 
 #[test]
 fn cli_compare_prints_the_order() {
-    assert_eq!(stdout(&beals(&["semver", "compare", "1.0.0-rc.1", "1.0.0"])), "less\n");
-    assert_eq!(stdout(&beals(&["semver", "compare", "1.0.0+a", "1.0.0+b"])), "equal\n");
-    assert_eq!(stdout(&beals(&["semver", "compare", "2.0.0", "1.9.9"])), "greater\n");
+    assert_eq!(
+        stdout(&beals(&["semver", "compare", "1.0.0-rc.1", "1.0.0"])),
+        "less\n"
+    );
+    assert_eq!(
+        stdout(&beals(&["semver", "compare", "1.0.0+a", "1.0.0+b"])),
+        "equal\n"
+    );
+    assert_eq!(
+        stdout(&beals(&["semver", "compare", "2.0.0", "1.9.9"])),
+        "greater\n"
+    );
 }
 
 #[test]
@@ -109,13 +118,19 @@ fn set_keeps_comments() {
     let p = Proj::new();
     p.write("Cargo.toml", WORKSPACE);
     write_version(p.path(), &v("0.2.0")).unwrap();
-    assert_eq!(p.read("Cargo.toml"), WORKSPACE.replace("\"0.1.0\"", "\"0.2.0\""));
+    assert_eq!(
+        p.read("Cargo.toml"),
+        WORKSPACE.replace("\"0.1.0\"", "\"0.2.0\"")
+    );
 }
 
 #[test]
 fn get_without_workspace_version_errors() {
     let p = Proj::new();
-    p.write("Cargo.toml", "[package]\nname = \"x\"\nversion = \"1.0.0\"\n");
+    p.write(
+        "Cargo.toml",
+        "[package]\nname = \"x\"\nversion = \"1.0.0\"\n",
+    );
     let err = format!("{:#}", read_version(p.path()).unwrap_err());
     assert!(err.contains("workspace.package"), "{err}");
     assert!(err.contains("Cargo.toml"), "{err}");
@@ -143,8 +158,15 @@ fn cli_set_writes_without_a_leading_v() {
     let p = Proj::new();
     p.write("Cargo.toml", WORKSPACE);
     let out = beals(&["semver", "set", "v0.3.1", p.path().to_str().unwrap()]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(p.read("Cargo.toml").contains("version = \"0.3.1\" # bumped"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        p.read("Cargo.toml")
+            .contains("version = \"0.3.1\" # bumped")
+    );
 }
 
 /// A temp git repo on `main` holding a one-crate workspace at 0.1.0, committed with its lockfile.
@@ -165,14 +187,22 @@ fn repo() -> Proj {
         .current_dir(p.path())
         .output()
         .unwrap();
-    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
     p.commit();
     p.git(&["branch", "-M", "main"]);
     p
 }
 
 fn git_out(p: &Proj, args: &[&str]) -> String {
-    let out = Command::new("git").args(args).current_dir(p.path()).output().unwrap();
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(p.path())
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -192,7 +222,10 @@ fn release_patch_commits_and_tags() {
     let p = repo();
     let version = release(p.path(), Part::Patch, false).unwrap();
     assert_eq!(version.to_string(), "0.1.1");
-    assert_eq!(git_out(&p, &["log", "-1", "--format=%s"]), "release v0.1.1\n");
+    assert_eq!(
+        git_out(&p, &["log", "-1", "--format=%s"]),
+        "release v0.1.1\n"
+    );
     assert_eq!(git_out(&p, &["tag"]), "v0.1.1\n");
     assert!(p.read("Cargo.toml").contains("version = \"0.1.1\""));
     assert!(p.read("Cargo.lock").contains("version = \"0.1.1\""));
@@ -256,10 +289,21 @@ fn cli_release_prints_the_tag_and_the_push_line() {
     let p = repo();
     let dir = p.path().to_str().unwrap();
     let dry = beals(&["semver", "release", "patch", dir, "--dry-run"]);
-    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
     assert!(stdout(&dry).starts_with("v0.1.1\n"));
     assert!(!stdout(&dry).contains("git push"));
     let out = beals(&["semver", "release", "patch", dir]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(stdout(&out), "v0.1.1\npush with: git push origin main v0.1.1\n");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout(&out),
+        "v0.1.1\npush with: git push origin main v0.1.1\n"
+    );
 }

@@ -133,6 +133,21 @@ run = "bacon"
 description = "Install the beals binary to the cargo bin dir"
 run = "cargo install --path crates/beals"
 
+# The release tasks use the installed beals (not `cargo run`, and no dependency on install, so
+# a release never rebuilds or replaces the binary). They commit and tag locally; push yourself.
+
+[tasks.release-patch]
+description = "Bump the workspace patch version, commit and tag it locally"
+run = "beals semver release patch"
+
+[tasks.release-minor]
+description = "Bump the workspace minor version, commit and tag it locally"
+run = "beals semver release minor"
+
+[tasks.release-major]
+description = "Bump the workspace major version, commit and tag it locally"
+run = "beals semver release major"
+
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.
 

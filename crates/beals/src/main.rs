@@ -203,16 +203,24 @@ fn run(command: Commands) -> Result<ExitCode> {
 
 fn run_semver(command: SemverCommands) -> Result<ExitCode> {
     match command {
-        SemverCommands::Bump(a) => println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)),
+        SemverCommands::Bump(a) => {
+            println!("{}", semver::bump(&semver::parse(&a.version)?, a.part))
+        }
         SemverCommands::Compare(a) => {
             let order = semver::compare(&semver::parse(&a.a)?, &semver::parse(&a.b)?);
             println!("{}", format!("{order:?}").to_lowercase());
         }
         SemverCommands::Get(a) => {
-            println!("{}", semver::read_version(&a.dir.unwrap_or_else(|| ".".into()))?);
+            println!(
+                "{}",
+                semver::read_version(&a.dir.unwrap_or_else(|| ".".into()))?
+            );
         }
         SemverCommands::Set(a) => {
-            semver::write_version(&a.dir.unwrap_or_else(|| ".".into()), &semver::parse(&a.version)?)?;
+            semver::write_version(
+                &a.dir.unwrap_or_else(|| ".".into()),
+                &semver::parse(&a.version)?,
+            )?;
         }
         SemverCommands::Release(a) => {
             let version = semver::release(&a.dir.unwrap_or_else(|| ".".into()), a.part, a.dry_run)?;

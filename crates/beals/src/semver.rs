@@ -23,7 +23,8 @@ pub enum Part {
 /// If the text is not a full `major.minor.patch` version.
 pub fn parse(text: &str) -> Result<Version> {
     let bare = text.strip_prefix('v').unwrap_or(text);
-    Version::parse(bare).with_context(|| format!("{text:?} is not a version (want major.minor.patch)"))
+    Version::parse(bare)
+        .with_context(|| format!("{text:?} is not a version (want major.minor.patch)"))
 }
 
 /// The next version: the chosen part goes up, the lower parts, pre-release and build clear.
@@ -59,13 +60,18 @@ const KEY: &str = "[workspace.package] version";
 /// The text of `<dir>/Cargo.toml` and its parse.
 fn manifest(dir: &Path) -> Result<(DocumentMut, String)> {
     let path = dir.join("Cargo.toml");
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let doc = text.parse().with_context(|| format!("parsing {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let doc = text
+        .parse()
+        .with_context(|| format!("parsing {}", path.display()))?;
     Ok((doc, path.display().to_string()))
 }
 
 fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
-    doc.get_mut("workspace")?.get_mut("package")?.get_mut("version")
+    doc.get_mut("workspace")?
+        .get_mut("package")?
+        .get_mut("version")
 }
 
 /// The version in `<dir>/Cargo.toml`'s `[workspace.package]`.
@@ -88,7 +94,10 @@ pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
     let (mut doc, path) = manifest(dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     // Replacing the value would drop the comment after it, so carry its decor over.
-    let decor = item.as_value().map(|v| v.decor().clone()).unwrap_or_default();
+    let decor = item
+        .as_value()
+        .map(|v| v.decor().clone())
+        .unwrap_or_default();
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
@@ -103,7 +112,11 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
         .output()
         .with_context(|| format!("running {program}"))?;
     if !out.status.success() {
-        bail!("{program} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "{program} {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
@@ -133,7 +146,11 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
     write_version(dir, &version)?;
     let commit = run(dir, "cargo", &["update", "--workspace"]).and_then(|_| {
         run(dir, "git", &["add", "-A"])?;
-        run(dir, "git", &["commit", "-q", "-m", &format!("release {tag}")])
+        run(
+            dir,
+            "git",
+            &["commit", "-q", "-m", &format!("release {tag}")],
+        )
     });
     if let Err(e) = commit {
         // The tree was clean (and had nothing untracked) at the start, so this loses only our edits.
