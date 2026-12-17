@@ -59,10 +59,45 @@ pub unsafe fn __take_parent() -> Parent {
 /// Writes a binary's `main`: it takes [`TRACEPARENT`](crate::TRACEPARENT) out of the environment,
 /// then calls `run(parent)`, a `fn(Parent) -> ExitCode`. Nothing may run before that, so every
 /// binary uses this instead of writing its own `main`. Use it at the root of a binary only, where
-/// the `main` it writes is the one the process starts in.
+/// the `main` it writes is the one the process starts in: in a module or a function it doesn't
+/// compile.
+///
+/// ```compile_fail,E0425
+/// mod inner {
+///     use beals_telemetry::Parent;
+///     use std::process::ExitCode;
+///
+///     beals_telemetry::main!(run);
+///
+///     fn run(_: Parent) -> ExitCode {
+///         ExitCode::SUCCESS
+///     }
+/// }
+///
+/// fn main() {}
+/// ```
+///
+/// ```compile_fail,E0425
+/// use beals_telemetry::Parent;
+/// use std::process::ExitCode;
+///
+/// fn run(_: Parent) -> ExitCode {
+///     ExitCode::SUCCESS
+/// }
+///
+/// fn main() {
+///     beals_telemetry::main!(run);
+/// }
+/// ```
 #[macro_export]
+// The caller's crate is meant: the macro has to be at its root.
+#[allow(clippy::crate_in_macro_def)]
 macro_rules! main {
     ($run:path) => {
+        // `crate::` finds this only at the root, so anywhere else its name is in the error.
+        fn beals_telemetry_main_must_be_used_at_the_crate_root() {}
+        const _: fn() = crate::beals_telemetry_main_must_be_used_at_the_crate_root;
+
         fn main() -> ::std::process::ExitCode {
             // SAFETY: the first statement of the process's `main`, so no other thread exists yet.
             let parent = unsafe { $crate::__take_parent() };
