@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
-use beals::engine::{AllDecisions, Engine, Plan, execute};
+use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, execute};
 use beals::merge::NoteKind;
 use beals::list::table;
-use beals::template::builtin;
+use beals::template::{Template, builtin};
+use beals::tui::{self, terminal::is_interactive};
 use usage_rs::{Args, Cli, Subcommands};
 
 /// Apply project templates and keep them up to date.
@@ -88,7 +89,14 @@ fn run(command: Commands) -> Result<ExitCode> {
                 None | Some("list") => print!("{}", table(&templates)),
                 Some(template) => {
                     let dir = a.dir.unwrap_or_else(here);
-                    carry_out(&dir, &engine.plan_apply(&dir, template, &a.set)?)?;
+                    let plan = if is_interactive() && !a.no_tui {
+                        let values = engine.proposed_vars(&dir, template, &a.set)?;
+                        let t = find(&templates, template)?;
+                        engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
+                    } else {
+                        engine.plan_apply(&dir, template, &a.set)?
+                    };
+                    carry_out(&dir, &plan)?;
                 }
             }
         }
@@ -100,7 +108,8 @@ fn run(command: Commands) -> Result<ExitCode> {
         Commands::Update(a) => {
             let dir = a.dir.unwrap_or_else(here);
             let set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
-            let plan = engine.plan_update_with(&dir, a.template.as_deref(), &set, &AllDecisions::new())?;
+            let ask = is_interactive() && !a.no_tui;
+            let plan = plan_update(&engine, &templates, &dir, a.template.as_deref(), set, ask)?;
             carry_out(&dir, &plan)?;
             if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
                 return Ok(ExitCode::from(1));
@@ -108,6 +117,37 @@ fn run(command: Commands) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn find<'a>(templates: &'a [Template], name: &str) -> Result<&'a Template> {
+    templates
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| anyhow::anyhow!("unknown template {name}"))
+}
+
+/// Plans the update. On a terminal, a template whose variables need values gets the form, and the
+/// plan is tried again with the answers.
+// shortcut: two templates that declare one variable with clashing schemas would ask in turn until
+// the user cancels.
+fn plan_update(
+    engine: &Engine,
+    templates: &[Template],
+    dir: &Path,
+    only: Option<&str>,
+    mut set: toml::Table,
+    ask: bool,
+) -> Result<Plan> {
+    loop {
+        match engine.plan_update_with(dir, only, &set, &AllDecisions::new()) {
+            Err(e) if ask => {
+                let needs = e.downcast::<NeedsVars>()?;
+                let t = find(templates, &needs.template)?;
+                set.extend(tui::fill(t, needs.vars, dir)?);
+            }
+            plan => return plan,
+        }
+    }
 }
 
 /// Executes the plan, then reports each written file and each note.
