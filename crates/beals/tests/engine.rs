@@ -3,6 +3,8 @@ mod common;
 use beals::engine::{AllDecisions, Engine, NeedsVars};
 use beals::lock::{LOCK_PATH, Lock};
 use beals::merge::{Choice, NoteKind};
+use beals::tui::resolve::{ResolveOutcome, Resolver};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use beals::template::{Template, builtin};
 use common::{Proj, tpl};
 
@@ -486,4 +488,37 @@ fn plan_conflicts_list_all_undecided() {
     // Nothing decided: the files are as before this change.
     assert!(plan.writes["CLAUDE.md"].contains("<<<<<<< yours"));
     assert!(!plan.writes.contains_key("x.toml"));
+}
+
+#[test]
+fn replan_with_resolver_decisions_exits_clean() {
+    let p = Proj::new();
+    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
+    let v1 = [plain("a", &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")])];
+    let engine = Engine { templates: &v1, version: "0.1.0" };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.write("CLAUDE.md", &body("mine"));
+    p.write("x.toml", "k = 9\n");
+    p.git_init();
+    p.commit();
+    let v2 = [plain("a", &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")])];
+    let engine = Engine { templates: &v2, version: "0.2.0" };
+    let first = engine.plan_update(p.path(), None).unwrap();
+    assert!(first.notes.iter().any(|n| n.kind == NoteKind::Conflict));
+
+    // The resolver, as a person would drive it: template for every conflict, then Enter.
+    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    for _ in &first.conflicts {
+        assert!(resolver.key(key('t')).is_none());
+        assert!(resolver.key(key('n')).is_none());
+    }
+    let Some(ResolveOutcome::Done(all)) = resolver.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) else {
+        panic!("expected Done")
+    };
+    let none = toml::Table::new();
+    let plan = engine.plan_update_with(p.path(), None, &none, &all).unwrap();
+    assert!(plan.notes.iter().all(|n| n.kind != NoteKind::Conflict), "{:?}", plan.notes);
+    assert_eq!(plan.writes["CLAUDE.md"], body("theirs"));
+    assert_eq!(plan.writes["x.toml"], "k = 3\n");
 }

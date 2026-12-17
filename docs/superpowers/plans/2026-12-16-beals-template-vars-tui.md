@@ -192,12 +192,12 @@
 - Behaviour (spec, "Update resolver"): left list of conflicts grouped by file with a mark for decided ones; right pane yours and template side by side, base below, toggled with `b`; keys `y` Yours, `t` Template, `o` Both (only offered for hunks; ignored for keys), `l` Leave (hunks only), `n`/`p`/arrows move, Enter finishes (undecided: `Yours` for keys, `Leave` for hunks), Esc and Ctrl-C cancel; a summary line shows the count of other notes.
 - CLI: `update` plans with empty decisions; if `plan.conflicts` is non-empty and `is_interactive() && !no_tui`, runs the resolver, then `plan_update_with` again with the decisions, then `carry_out` as today. Exit 1 only if the final plan still has a `Conflict` note.
 
-- [ ] **Step 1: Write failing tests** in `tests/resolve.rs`: `decisions_use_ids_and_template_names` (two conflicts; `t` then `n` then `y` then Enter gives the expected `AllDecisions`); `undecided_defaults` (Enter with nothing chosen: key conflict `Yours`, hunk `Leave`); `both_only_for_hunks` (`o` on a key conflict records nothing); `base_toggle_shows_base_text` (render into `TestBackend`, base lines absent, press `b`, present); `esc_cancels`; `release_events_ignored`. In `tests/engine.rs`: `replan_with_resolver_decisions_exits_clean` (plan, decide every conflict `Template`, re-plan: no `Conflict` notes, writes hold the template text).
-- [ ] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test resolve --test engine`. Expected: FAIL.
-- [ ] **Step 3: Implement** `resolve.rs` and the CLI wiring.
-- [ ] **Step 4: Run** `mise exec -- cargo nextest run -p beals`. Expected: pass.
+- [x] **Step 1: Write failing tests** in `tests/resolve.rs`: `decisions_use_ids_and_template_names` (two conflicts; `t` then `n` then `y` then Enter gives the expected `AllDecisions`); `undecided_defaults` (Enter with nothing chosen: key conflict `Yours`, hunk `Leave`); `both_only_for_hunks` (`o` on a key conflict records nothing); `base_toggle_shows_base_text` (render into `TestBackend`, base lines absent, press `b`, present); `esc_cancels`; `release_events_ignored`. In `tests/engine.rs`: `replan_with_resolver_decisions_exits_clean` (plan, decide every conflict `Template`, re-plan: no `Conflict` notes, writes hold the template text).
+- [x] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test resolve --test engine`. Expected: FAIL.
+- [x] **Step 3: Implement** `resolve.rs` and the CLI wiring.
+- [x] **Step 4: Run** `mise exec -- cargo nextest run -p beals`. Expected: pass.
 - [ ] **Step 5: Manual check (user, real terminal)** — in a scratch git repo with an applied template and a conflicting local edit, run `beals update`; check each key, Esc writes nothing, finishing writes the chosen text, exit codes 0 and 1 as the spec says.
-- [ ] **Step 6: Commit** `feat(beals): update resolver`
+- [x] **Step 6: Commit** `feat(beals): update resolver`
 
 ### Task 9: Docs and the final check
 

@@ -107,9 +107,14 @@ fn run(command: Commands) -> Result<ExitCode> {
         }
         Commands::Update(a) => {
             let dir = a.dir.unwrap_or_else(here);
-            let set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
+            let mut set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
             let ask = is_interactive() && !a.no_tui;
-            let plan = plan_update(&engine, &templates, &dir, a.template.as_deref(), set, ask)?;
+            let only = a.template.as_deref();
+            let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
+            if ask && !plan.conflicts.is_empty() {
+                let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone())?;
+                plan = engine.plan_update_with(&dir, only, &set, &decisions)?;
+            }
             carry_out(&dir, &plan)?;
             if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
                 return Ok(ExitCode::from(1));
@@ -135,11 +140,11 @@ fn plan_update(
     templates: &[Template],
     dir: &Path,
     only: Option<&str>,
-    mut set: toml::Table,
+    set: &mut toml::Table,
     ask: bool,
 ) -> Result<Plan> {
     loop {
-        match engine.plan_update_with(dir, only, &set, &AllDecisions::new()) {
+        match engine.plan_update_with(dir, only, set, &AllDecisions::new()) {
             Err(e) if ask => {
                 let needs = e.downcast::<NeedsVars>()?;
                 let t = find(templates, &needs.template)?;

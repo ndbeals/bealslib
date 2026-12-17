@@ -17,7 +17,7 @@ pub enum NoteKind {
     Skipped,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Note {
     pub kind: NoteKind,
     pub path: String,
