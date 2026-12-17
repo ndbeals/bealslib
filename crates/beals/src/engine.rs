@@ -10,7 +10,7 @@ use semver::Version;
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{
-    Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
+    Choice, Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
 };
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
@@ -225,8 +225,14 @@ impl Engine<'_> {
                 let ours = current(dir, &BTreeMap::new(), &path)?.map(|bytes| {
                     Text::decode(bytes.clone()).map_or(bytes, |text| text.body.into_bytes())
                 });
-                if ours.as_deref() != Some(new.as_bytes()) {
-                    out += &git::diff(&path, &new, ours.as_deref())?;
+                // A file other templates also write holds more than this template's render, so
+                // compare with what this template would make of the project's own file.
+                let expected = match ours.as_deref().map(std::str::from_utf8) {
+                    Some(Ok(ours)) => completed(&path, t.tag_key(&path), ours, &new),
+                    _ => new,
+                };
+                if ours.as_deref() != Some(expected.as_bytes()) {
+                    out += &git::diff(&path, &expected, ours.as_deref())?;
                 }
             }
         }
@@ -416,6 +422,30 @@ impl Engine<'_> {
         );
         Ok(())
     }
+}
+
+/// The project's file `ours` with everything the template renders `new` brought in, the template's
+/// value winning where they differ; `new` itself for a file one template owns or one that does not
+/// parse (a plain text diff is the best answer there).
+fn completed(path: &str, tag: &str, ours: &str, new: &str) -> String {
+    let merge = |decisions: &Decisions| match Kind::of(path) {
+        Kind::Toml => merge_toml(path, "", ours, new, decisions).ok(),
+        Kind::Json => merge_json(path, tag, "", ours, new, decisions).ok(),
+        Kind::Lines => Some(merge_lines(path, "", ours, new)),
+        Kind::Owned => None,
+    };
+    let Some(first) = merge(&Decisions::new()) else {
+        return new.to_owned();
+    };
+    let take: Decisions = first
+        .conflicts
+        .iter()
+        .map(|conflict| (conflict.id.clone(), Choice::Template))
+        .collect();
+    if take.is_empty() {
+        return first.content;
+    }
+    merge(&take).map_or_else(|| new.to_owned(), |merged| merged.content)
 }
 
 #[derive(PartialEq)]
