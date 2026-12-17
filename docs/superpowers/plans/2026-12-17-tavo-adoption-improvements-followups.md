@@ -32,7 +32,7 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
 - **Tavo was not built against the new code.**
 - **Tests for new APIs were only seen failing to compile**, not failing on behaviour, and no mutation
   check was done. The final-newline tests did fail on behaviour first.
-- **`string_type!` without `in Marker`** has no test; its doc example is `ignore`.
+- Done (`851451d`): `string_type!` without `in Marker` has a test. Its doc example is still `ignore`.
 
 ## Shortcuts and limits
 
@@ -40,7 +40,8 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
   stages start late (a stalled runtime), it ends late too. Plain stages already behaved that way.
 - **`rest_of_limit 'a` compiles** and means the same: the macro needs a variable to count the keyword.
 - **`string_type!` describes only its `StrCheck`.** When the type's parser is stricter (tavo's ids refuse
-  `con`), `check_field` and the shape still allow the value; reading the file refuses it.
+  `con`), `check_field` and the shape still allow the value; reading the file refuses it. The macro's
+  docs and the README say so since `763242f`.
 - **`calls_per_connection` counts lines**, so a batch takes one slot. With 1, a slow call also holds up a
   `daemon.shutdown` sent after it on the same connection.
 - Done (`3f1f7e4`): a test checks the `windows` versions that the `beals-platform` README names.
