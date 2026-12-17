@@ -27,6 +27,10 @@ impl Process {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub(crate) fn can_end(&self) -> bool {
+        match *self {}
+    }
+
     pub(crate) fn exe(&self) -> io::Result<PathBuf> {
         match *self {}
     }

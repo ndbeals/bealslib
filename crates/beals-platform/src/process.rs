@@ -50,6 +50,12 @@ impl Process {
         platform::Process::open(pid).map(Process)
     }
 
+    /// Whether the OS gave [`Process::open`] the right to end the process; false if only to query it.
+    #[must_use]
+    pub fn can_end(&self) -> bool {
+        self.0.can_end()
+    }
+
     /// The full path of the process's program.
     ///
     /// # Errors

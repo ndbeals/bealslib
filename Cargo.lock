@@ -168,6 +168,7 @@ version = "0.1.9"
 dependencies = [
  "beals-files",
  "beals-instance",
+ "beals-platform",
  "libproc",
  "rustix",
  "tempfile",
@@ -175,7 +176,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "trybuild",
- "windows",
 ]
 
 [[package]]

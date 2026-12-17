@@ -1,77 +1,42 @@
 //! Inspecting and killing a process by PID on Windows, for `force_stop`.
-//!
-//! A module that may use `unsafe` (the workspace denies it); every block has a `// SAFETY:` comment.
-#![allow(unsafe_code)]
 
-use std::ffi::OsString;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use windows::Win32::Foundation::{FILETIME, HANDLE};
-use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
-};
-use windows::core::{Owned, PWSTR};
+use beals_platform::Process;
 
-/// A process opened by PID. The open handle pins the process object, so its PID can't be reused
-/// for another process until the handle is closed.
-pub(crate) struct Proof(Owned<HANDLE>);
+/// A process opened by PID. Its open handle pins the process object, so its PID can't be reused
+/// for another process until this is dropped.
+pub(crate) struct Proof(Process);
 
 impl Proof {
-    /// Opens `pid` for querying and terminating.
+    /// Opens `pid` for querying and terminating. One we may only query is refused here already, so
+    /// it counts as unverified and the kill isn't tried.
     pub(crate) fn open(pid: u32) -> io::Result<Proof> {
-        // SAFETY: OpenProcess takes plain values and has no memory-safety preconditions.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
-                false,
-                pid,
-            )
-        }?;
-        // SAFETY: OpenProcess just returned this open handle, and nothing else closes it.
-        Ok(Proof(unsafe { Owned::new(handle) }))
+        let process = Process::open(pid)?;
+        if !process.can_end() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(Proof(process))
     }
 
     /// Full path of the process's executable.
     pub(crate) fn image(&self) -> io::Result<PathBuf> {
-        let mut len = 32 * 1024u32;
-        let mut buf = vec![0u16; len as usize];
-        // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; `buf` is a live
-        // writable buffer of `len` u16s, and the call writes the used length back to `len`.
-        unsafe {
-            QueryFullProcessImageNameW(
-                *self.0,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &raw mut len,
-            )
-        }?;
-        buf.truncate(len as usize);
-        Ok(PathBuf::from(OsString::from_wide(&buf)))
+        self.0.exe()
     }
 
     /// When the process was created.
     pub(crate) fn started(&self) -> io::Result<SystemTime> {
-        // FILETIME counts 100 ns intervals since 1601-01-01 (UTC).
-        const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
-        let mut times = [FILETIME::default(); 4];
-        let [created, exited, kernel, user] = &mut times;
-        // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; the four pointers
-        // are distinct live locals the call writes one FILETIME each to.
-        unsafe { GetProcessTimes(*self.0, created, exited, kernel, user) }?;
-        let ft = times[0];
-        let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
-        Ok(SystemTime::UNIX_EPOCH
-            + Duration::from_nanos(ticks.saturating_sub(UNIX_EPOCH_AS_FILETIME) * 100))
+        self.0.started()
     }
 
-    /// Ends the process with exit code 1.
+    /// Ends the process with exit code 1, through the handle that was checked.
     pub(crate) fn kill(self) -> io::Result<()> {
-        // SAFETY: the handle is open with PROCESS_TERMINATE and owned by `self`.
-        unsafe { TerminateProcess(*self.0, 1) }?;
-        Ok(())
+        if self.0.end_if_same(&self.0.exe()?)? {
+            Ok(())
+        } else {
+            Err(io::Error::other("the process's program was renamed"))
+        }
     }
 }

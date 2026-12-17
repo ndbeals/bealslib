@@ -24,7 +24,10 @@ const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 
 /// A process opened by pid. Holding it pins the process object, so the pid cannot be reused for
 /// another process while this lives.
-pub(crate) struct Process(Owned<HANDLE>);
+pub(crate) struct Process {
+    handle: Owned<HANDLE>,
+    can_end: bool,
+}
 
 impl Process {
     /// Opens `pid` to query it and, when allowed, to end it.
@@ -44,7 +47,15 @@ impl Process {
         // SAFETY: OpenProcess takes plain values and has no memory-safety preconditions.
         let handle = unsafe { OpenProcess(access, false, pid) }.map_err(io_error)?;
         // SAFETY: OpenProcess just returned this open handle, and nothing else closes it.
-        Ok(Process(unsafe { Owned::new(handle) }))
+        let handle = unsafe { Owned::new(handle) };
+        Ok(Process {
+            handle,
+            can_end: access.contains(PROCESS_TERMINATE),
+        })
+    }
+
+    pub(crate) fn can_end(&self) -> bool {
+        self.can_end
     }
 
     pub(crate) fn exe(&self) -> io::Result<PathBuf> {
@@ -57,7 +68,7 @@ impl Process {
             // writable buffer of `len` u16s, and the call writes the used length back to `len`.
             let queried = unsafe {
                 QueryFullProcessImageNameW(
-                    *self.0,
+                    *self.handle,
                     PROCESS_NAME_WIN32,
                     PWSTR(buf.as_mut_ptr()),
                     &raw mut len,
@@ -80,7 +91,8 @@ impl Process {
         let [created, exited, kernel, user] = &mut times;
         // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; the four pointers are
         // distinct live locals the call writes one FILETIME each to.
-        unsafe { GetProcessTimes(*self.0, created, exited, kernel, user) }.map_err(io_error)?;
+        unsafe { GetProcessTimes(*self.handle, created, exited, kernel, user) }
+            .map_err(io_error)?;
         Ok(filetime_to_system_time(times[0]))
     }
 
@@ -91,7 +103,7 @@ impl Process {
         }
         // SAFETY: the handle is open with PROCESS_TERMINATE (else this fails with access denied)
         // and owned by `self`.
-        unsafe { TerminateProcess(*self.0, 1) }.map_err(io_error)?;
+        unsafe { TerminateProcess(*self.handle, 1) }.map_err(io_error)?;
         Ok(true)
     }
 }
@@ -237,6 +249,45 @@ mod tests {
         let p = Process::query(ping.0.id()).unwrap();
         let exe = p.exe().unwrap();
         let denied = p.end_if_same(&exe).unwrap_err();
+        assert_eq!(denied.raw_os_error(), Some(ERROR_ACCESS_DENIED));
+        assert!(ping.0.try_wait().unwrap().is_none(), "the child was ended");
+    }
+
+    /// A process whose permissions let everyone query it and nobody end it.
+    #[test]
+    fn a_process_it_may_not_end_is_opened_to_query() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HLOCAL;
+        use windows::Win32::Security::Authorization::{
+            ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{
+            DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SetKernelObjectSecurity,
+        };
+
+        let mut ping = Ping::start();
+        assert!(Process::open(ping.0.id()).unwrap().can_end());
+        let mut query_only = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the text is a static literal, and `query_only` a live local the call writes a new
+        // descriptor to. 0x1000 is PROCESS_QUERY_LIMITED_INFORMATION.
+        unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                windows::core::w!("D:(A;;0x1000;;;WD)"),
+                SDDL_REVISION_1,
+                &raw mut query_only,
+                None,
+            )
+        }
+        .unwrap();
+        // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
+        let _free = unsafe { Owned::new(HLOCAL(query_only.0)) };
+        let child = HANDLE(ping.0.as_raw_handle());
+        // SAFETY: the child's own handle, open while `ping` lives, and a valid descriptor.
+        unsafe { SetKernelObjectSecurity(child, DACL_SECURITY_INFORMATION, query_only) }.unwrap();
+
+        let p = Process::open(ping.0.id()).unwrap();
+        assert!(!p.can_end());
+        let denied = p.end_if_same(&p.exe().unwrap()).unwrap_err();
         assert_eq!(denied.raw_os_error(), Some(ERROR_ACCESS_DENIED));
         assert!(ping.0.try_wait().unwrap().is_none(), "the child was ended");
     }
