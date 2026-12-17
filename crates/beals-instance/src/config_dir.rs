@@ -1,6 +1,6 @@
 //! The config folder choice, and the guard that keeps a non-default instance off the real one.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -97,11 +97,22 @@ impl Home {
         paths: &Paths,
         flag: Option<&Path>,
     ) -> Result<ConfigDir, ConfigDirError> {
+        self.config_dir_with(instance, paths, flag, |var| std::env::var_os(var))
+    }
+
+    /// [`Home::config_dir`] with the environment passed in.
+    pub(crate) fn config_dir_with(
+        &self,
+        instance: &Instance,
+        paths: &Paths,
+        flag: Option<&Path>,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<ConfigDir, ConfigDirError> {
         let app = self.app();
         let var = format!("{}_CONFIG_DIR", app.env_prefix);
         let env = match self.owner() {
             Some(_) => None,
-            None => std::env::var_os(&var),
+            None => env(&var),
         };
         choose_config_dir(
             instance,
@@ -565,6 +576,21 @@ mod tests {
         symlink(&a, &b).unwrap();
         let result = try_flag(&a);
         assert!(matches!(result, Err(ConfigDirError::Io(_))), "{result:?}");
+    }
+
+    /// A real chain can't reach the guard: the OS gives up on its own at 40 links or fewer. Call the
+    /// walk with the count already given.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_past_the_limit_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Canonical, so that no link of the temp folder's own path is followed too.
+        let root = tmp.path().canonicalize().unwrap();
+        let link = root.join("dangling");
+        std::os::unix::fs::symlink(root.join("nowhere"), &link).unwrap();
+        assert!(resolve_from(&link, MAX_LINKS - 1).is_ok());
+        let e = resolve_from(&link, MAX_LINKS).unwrap_err();
+        assert!(e.to_string().contains("too many levels"), "{e}");
     }
 
     #[test]

@@ -39,7 +39,13 @@ fn main() -> Result<ExitCode, Box<dyn Error>> {
     if invoker {
         app.act_for = ActFor::Invoker;
     }
-    let home = Home::new(app)?;
+    // Acting for a user works in the account's real folders, which is what that test checks; any
+    // other run stays in the temp folder the lifecycle tests also use.
+    let home = if invoker {
+        Home::new(app)?
+    } else {
+        Home::at(app, &std::env::temp_dir().join("beals-test-daemon"))?
+    };
     let paths = home.paths(&instance)?;
     let lock = match acquire(&paths, STEM) {
         Ok(lock) => lock,

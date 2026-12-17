@@ -65,11 +65,13 @@ impl Endpoint {
         #[cfg(unix)]
         {
             let file = format!("{}.sock", role.unwrap_or("ipc"));
-            let address = home.paths(instance)?.instance_dir.join(file);
+            let address = home.instance_dir(instance).join(file);
             let user = home.user_id().parse().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "the user id is not a number")
             })?;
+            // Before the folder is made, so a path that can't be used leaves nothing behind.
             check_socket_path(&address)?;
+            home.paths(instance)?;
             Ok(Endpoint {
                 address,
                 user,
@@ -188,6 +190,7 @@ mod tests {
     use super::*;
     use beals_instance::App;
 
+    #[cfg(windows)]
     fn home(app: App) -> Home {
         Home::new(app).unwrap()
     }
@@ -214,22 +217,27 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn unix_socket_is_in_the_instance_folder() {
-        /// Removes the instance folder `paths` created, even if the test fails.
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let home = home(App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST"));
-        let instance = Instance::new(&format!("ep-{}", std::process::id())).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST");
+        let home = Home::at(app, tmp.path()).unwrap();
+        let instance = Instance::new("ep").unwrap();
         let dir = home.paths(&instance).unwrap().instance_dir;
-        let _cleanup = Cleanup(dir.clone());
         let ep = Endpoint::for_instance(&home, &instance, None).unwrap();
         assert_eq!(ep.address(), dir.join("ipc.sock"));
         let ep = Endpoint::for_instance(&home, &instance, Some("gui")).unwrap();
         assert_eq!(ep.address(), dir.join("gui.sock"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_too_long_socket_path_creates_no_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("x".repeat(150));
+        let app = App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST");
+        let home = Home::at(app, &base).unwrap();
+        let err = Endpoint::for_instance(&home, &Instance::new("ep").unwrap(), None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(!base.exists());
     }
 
     #[test]

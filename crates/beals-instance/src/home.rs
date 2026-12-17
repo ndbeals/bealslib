@@ -151,6 +151,23 @@ impl Home {
         })
     }
 
+    /// [`Home::new`] with its folders under `base` (`config` and `data`) and never acting for another
+    /// user, so that a test leaves the account's own folders alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the user can't be found.
+    #[doc(hidden)]
+    pub fn at(app: App, base: &Path) -> io::Result<Home> {
+        let mut home = Home::new(app)?;
+        home.bases = Bases {
+            config: base.join("config"),
+            data: base.join("data"),
+        };
+        home.owner = None;
+        Ok(home)
+    }
+
     #[must_use]
     pub fn app(&self) -> &App {
         &self.app
@@ -185,6 +202,17 @@ impl Home {
         )
     }
 
+    /// The folder of `instance`, without creating it.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn instance_dir(&self, instance: &Instance) -> PathBuf {
+        if instance.is_default() {
+            self.bases.data.clone()
+        } else {
+            self.bases.data.join("instances").join(instance.name())
+        }
+    }
+
     /// The paths of `instance`, creating its folder (and any missing parents, which go to the
     /// owner too).
     ///
@@ -192,12 +220,7 @@ impl Home {
     ///
     /// Returns the I/O error if the folder can't be created or handed over to the owner.
     pub fn paths(&self, instance: &Instance) -> io::Result<Paths> {
-        let dir = if instance.is_default() {
-            self.bases.data.clone()
-        } else {
-            self.bases.data.join("instances").join(instance.name())
-        };
-        let mut paths = Paths::for_dir(dir);
+        let mut paths = Paths::for_dir(self.instance_dir(instance));
         paths.owner = self.owner;
         #[cfg(unix)]
         if paths.owner.is_some() {
@@ -442,6 +465,39 @@ mod tests {
         let paths = Paths::for_dir(tmp.path().to_path_buf());
         assert!(paths.hand_over(tmp.path()).is_ok());
         assert!(paths.hand_over(&tmp.path().join("missing")).is_ok());
+    }
+
+    #[test]
+    fn at_keeps_everything_under_its_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(App::new("t", "lghub", "T"), tmp.path()).unwrap();
+        assert!(home.config_base().starts_with(tmp.path()));
+        for instance in [Instance::default_instance(), Instance::new("x").unwrap()] {
+            let p = home.paths(&instance).unwrap();
+            assert!(p.instance_dir.starts_with(tmp.path()), "{p:?}");
+        }
+        assert_eq!(home.owner(), None);
+        let real = Home::new(App::new("t", "lghub", "T")).unwrap();
+        assert_eq!(home.user_id(), real.user_id());
+    }
+
+    #[test]
+    fn acting_for_a_user_ignores_the_config_dir_variable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut home = test_home(tmp.path());
+        let paths = Paths::for_dir(tmp.path().join("i"));
+        let custom = tmp.path().join("custom");
+        let env = |var: &str| (var == "T_CONFIG_DIR").then(|| custom.clone().into_os_string());
+        let me = Instance::default_instance();
+
+        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        assert_eq!((got.path, got.custom), (custom.clone(), true));
+        home.owner = Some(Owner { uid: 1, gid: 1 });
+        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        assert_eq!(
+            (got.path, got.custom),
+            (home.config_base().to_owned(), false)
+        );
     }
 
     #[test]

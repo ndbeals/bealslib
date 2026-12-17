@@ -154,15 +154,26 @@ impl Daemon for RpcDaemon<'_> {
 mod tests {
     use super::*;
     use crate::testing::{serve_for_test, unique_endpoint};
-    use beals_daemon::{StopOptions, StopOutcome, ensure_compatible, stop_daemon};
-    use beals_instance::App;
+    use crate::{
+        bind_async,
+        rpc::{NoHooks, serve},
+    };
+    use beals_daemon::{
+        ExeSpec, StartOptions, Started, StopOptions, StopOutcome, connect_or_start,
+        ensure_compatible, stop_daemon,
+    };
+    use beals_instance::{App, LockState, acquire, probe};
     use jsonrpsee::RpcModule;
     use serde_json::json;
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio_util::sync::CancellationToken;
 
+    /// Tests that use `RpcDaemon::at` make nothing there; the others use their own folder.
     fn home() -> Home {
-        Home::new(App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST")).unwrap()
+        let app = App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST");
+        Home::at(app, &std::env::temp_dir().join("beals-ipc-test")).unwrap()
     }
 
     fn info_module(info: serde_json::Value) -> RpcModule<()> {
@@ -300,6 +311,75 @@ mod tests {
             daemon.connect(&Instance::default_instance()).await,
             Err(Connect::NotRunning)
         ));
+    }
+
+    /// A daemon on the instance's own endpoint: holds the lock `d` until it was asked to shut down
+    /// and has.
+    fn serve_instance(home: &Home, instance: &Instance) {
+        let lock = acquire(&home.paths(instance).unwrap(), "d").unwrap();
+        let endpoint = Endpoint::for_instance(home, instance, None).unwrap();
+        let listener = bind_async(&endpoint, Some(&lock)).unwrap();
+        let stop = CancellationToken::new();
+        let asked = stop.clone();
+        let mut module = info_module(json!({"protocol_version": "0.1.0"}));
+        module
+            .register_method(SHUTDOWN_METHOD, move |_, (), _| {
+                asked.cancel();
+                json!(null)
+            })
+            .unwrap();
+        tokio::spawn(async move {
+            serve(listener, module, stop, Arc::new(NoHooks)).await;
+            drop(lock);
+        });
+    }
+
+    #[tokio::test]
+    async fn the_whole_life_of_a_daemon_goes_through_the_instance_endpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST");
+        let home = Home::at(app, tmp.path()).unwrap();
+        // The pid keeps runs apart on Windows, where the pipe name has no folder in it.
+        let instance = Instance::new(&format!("t-{}", std::process::id())).unwrap();
+        let paths = home.paths(&instance).unwrap();
+        let daemon = RpcDaemon::new(&home);
+
+        let starts = Cell::new(0);
+        let hook = |_: std::process::Command| {
+            starts.set(starts.get() + 1);
+            serve_instance(&home, &instance);
+            Ok(Started::Elsewhere)
+        };
+        let mut opts = StartOptions::new(ExeSpec {
+            name: "d",
+            env_var: "BEALSIPCTEST_DAEMON_PATH",
+        });
+        opts.explicit_exe = Some(std::env::current_exe().unwrap()); // never run: the hook starts it
+        opts.hook = Some(&hook);
+
+        let first = connect_or_start(&daemon, &home, &instance, &opts)
+            .await
+            .unwrap();
+        let info = ensure_compatible(&daemon, &first, "0.1.0").await.unwrap();
+        assert_eq!(info.protocol_version, "0.1.0");
+        let second = connect_or_start(&daemon, &home, &instance, &opts)
+            .await
+            .unwrap();
+        assert_eq!(starts.get(), 1);
+        assert!(matches!(
+            probe(&paths, "d").unwrap(),
+            LockState::Held { .. }
+        ));
+
+        drop((first, second));
+        let outcome = stop_daemon(&daemon, &home, &instance, &StopOptions::new("d")).await;
+        assert!(matches!(outcome, Ok(StopOutcome::Stopped)), "{outcome:?}");
+        assert_eq!(probe(&paths, "d").unwrap(), LockState::Free);
+        let outcome = stop_daemon(&daemon, &home, &instance, &StopOptions::new("d")).await;
+        assert!(
+            matches!(outcome, Ok(StopOutcome::NotRunning)),
+            "{outcome:?}"
+        );
     }
 
     #[tokio::test]

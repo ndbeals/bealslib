@@ -206,4 +206,22 @@ mod tests {
         mode(0o755).unwrap();
         assert!(open_dir(&holder.join("link"), me, None).is_ok());
     }
+
+    /// The walk follows `MAX_LINKS` symlinks and fails with ELOOP on the next one.
+    #[test]
+    fn a_walk_follows_40_links_and_no_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Canonical, so that no link of the temp folder's own path counts (macOS has some).
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        symlink("real", root.join("link1")).unwrap();
+        for n in 2..=MAX_LINKS + 1 {
+            symlink(format!("link{}", n - 1), root.join(format!("link{n}"))).unwrap();
+        }
+        let me = rustix::process::geteuid().as_raw();
+        assert!(open_dir(&root.join(format!("link{MAX_LINKS}")), me, None).is_ok());
+        let e = open_dir(&root.join(format!("link{}", MAX_LINKS + 1)), me, None).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(Errno::LOOP.raw_os_error()), "{e}");
+    }
 }
