@@ -156,15 +156,17 @@ impl Home {
     ///
     /// # Errors
     ///
-    /// Fails if the user can't be found.
+    /// Fails as [`Home::new`] does.
     #[doc(hidden)]
     pub fn at(app: App, base: &Path) -> io::Result<Home> {
-        let mut home = Home::new(app)?;
+        let mut home = Home::new(App {
+            act_for: ActFor::Me,
+            ..app
+        })?;
         home.bases = Bases {
             config: base.join("config"),
             data: base.join("data"),
         };
-        home.owner = None;
         Ok(home)
     }
 
