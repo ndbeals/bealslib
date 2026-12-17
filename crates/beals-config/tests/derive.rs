@@ -19,15 +19,14 @@ const LENIENT: Mode = Mode::Lenient { on_problem: None };
 
 // ---- Helpers ----
 
-/// `shape` as text: its `Debug` form, then that of each `Shape::Named` in it, once by name. A
-/// `Named`'s own `Debug` is its name and the address of a function, which isn't the same for two
-/// types, so that's left out.
+/// `shape` as text: its `Debug` form without function addresses, then that of each
+/// `Shape::Named` in it, once by name.
 fn shape_text(shape: &Shape) -> String {
     let mut seen = BTreeSet::new();
     let mut todo = vec![shape.clone()];
     let mut out = String::new();
     while let Some(shape) = todo.pop() {
-        out.push_str(&without_named_addresses(&format!("{shape:?}")));
+        out.push_str(&without_addresses(&format!("{shape:?}")));
         out.push('\n');
         named_in(&shape, &mut |name, make| {
             if seen.insert(name) {
@@ -63,21 +62,38 @@ fn named_in(shape: &Shape, found: &mut dyn FnMut(&'static str, fn() -> Shape)) {
     }
 }
 
-/// `Named("Name", 0x7ff6..)` becomes `Named("Name")`.
-fn without_named_addresses(text: &str) -> String {
+/// `text` without function addresses: `Named("Name", 0x7ff6..)` becomes `Named("Name", <fn>)`, and
+/// the same for the functions of a `StrCheck`, a `KeyRule` or a map's order. The same function can
+/// have another address in each type that uses it, in a release build. The rules' texts are still
+/// compared.
+fn without_addresses(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
-    while let Some(start) = rest.find("Named(\"") {
-        let (before, named) = rest.split_at(start);
+    while let Some(start) = rest.find("0x") {
+        let (before, found) = rest.split_at(start);
+        let digits = found[2..]
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(found.len() - 2);
         out.push_str(before);
-        let end = named.find(')').expect("a Named's end");
-        let comma = named[..end].rfind(", ").expect("a Named's function");
-        out.push_str(&named[..comma]);
-        out.push(')');
-        rest = &named[end + 1..];
+        if digits >= 6 {
+            out.push_str("<fn>");
+            rest = &found[2 + digits..];
+        } else {
+            out.push_str("0x");
+            rest = &found[2..];
+        }
     }
     out.push_str(rest);
     out
+}
+
+#[test]
+fn addresses_are_left_out_of_a_shape_text() {
+    let text = "Named(\"A\", 0x7ff6a1b2c3d4) valid: 0x00401000, n: 0x1f, 0xZ";
+    assert_eq!(
+        without_addresses(text),
+        "Named(\"A\", <fn>) valid: <fn>, n: 0x1f, 0xZ"
+    );
 }
 
 /// `A` and `B` have the same shape and keys.
