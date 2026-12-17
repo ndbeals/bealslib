@@ -15,6 +15,33 @@ fn only_note(merged: &Merged, kind: NoteKind) {
 }
 
 #[test]
+fn a_comment_only_template_change_is_reported_not_applied() {
+    let base = "# old\na = 1\n";
+    let new = "# new words\na = 1\n\n# more\n";
+    let current = "# mine\na = 1\n";
+    let r = m(base, current, new);
+    assert_eq!(r.content, current);
+    only_note(&r, NoteKind::Kept);
+    assert!(
+        r.notes[0].detail.contains("only comments or layout"),
+        "{}",
+        r.notes[0].detail
+    );
+    // Nothing to say when the project already has the template's text, or the template did not change.
+    assert!(m(base, new, new).notes.is_empty());
+    assert!(m(new, current, new).notes.is_empty());
+}
+
+#[test]
+fn comments_that_come_with_a_value_change_are_not_reported() {
+    // Known gap: the value is merged and the project keeps its own comments; the template's new
+    // comment text is lost without a note.
+    let r = m("# old\na = 1\n", "# mine\na = 1\n", "# new words\na = 2\n");
+    assert_eq!(r.content, "# mine\na = 2\n");
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+}
+
+#[test]
 fn adds_new_key() {
     let r = m("a = 1", "a = 1", "a = 1\nb = 2");
     assert!(r.content.contains("b = 2"), "{}", r.content);

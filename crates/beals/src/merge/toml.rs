@@ -51,6 +51,15 @@ pub fn merge_toml(
         &current_v,
         &new_v,
     );
+    // Same values, other text: only comments or layout changed, and this merge carries values only.
+    if base_v == new_v && base != new && current != new {
+        merge.notes.push(Note {
+            kind: NoteKind::Kept,
+            path: path.to_owned(),
+            detail: "the template changed only comments or layout here; nothing was applied"
+                .to_owned(),
+        });
+    }
     if !merge.changed {
         return Ok(Merged {
             content: current.to_owned(),
