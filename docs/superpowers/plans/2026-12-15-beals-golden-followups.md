@@ -23,7 +23,7 @@ Fixed in the branch merged after `a5031ee`, each with a test: empty markers pani
 
 ## Not done (out of scope per the spec)
 
-- **No app uses the crate yet.** Switching the six hand-copied tests is a separate request:
+- **Of the apps, only tavo uses the crate (tag `v0.1.9`).** Switching the six hand-copied tests is a separate request:
   - lghub-rs: `schema_files_are_current`
   - PCPanel-rs: the schema file and the name lists
   - alt-tab: `docs_list_every_setting` (the `check_region` shape)

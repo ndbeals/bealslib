@@ -7,7 +7,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **macOS and Linux backends**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then every neutral call off Windows returns `Unsupported` (`user_id` and `is_elevated` work on Unix).
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
-- **No app uses the crate yet**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
+- **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
 - **Not tried with a real Explorer restart:** the flash watch registers its window again on Explorer's `TaskbarCreated` message. Only the message's handling is tested.
 - **Not compiled or run here**: the crate on Linux and macOS (CI covers both), and `live_focus_follows_a_window_the_test_shows` (needs `BEALS_LIVE_FOCUS=1`; agents never set it).
 

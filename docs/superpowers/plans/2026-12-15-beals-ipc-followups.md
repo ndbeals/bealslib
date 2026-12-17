@@ -8,7 +8,8 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
   - Linux: open the user's instance folder as a handle (no symlinks followed), then bind through `/proc/self/fd/<n>/<name>`, so root never follows a path the user can swap.
   - macOS: there is no bind relative to a folder handle, so it needs another way, or stays refused.
 - **An error-code table macro.** Each app lists its JSON-RPC error codes by hand and again as `schema::ErrorDoc`. A macro could declare each code once and emit the constants, the `ErrorDoc` list and the `ErrorObject` builders.
-- **The apps' schema freshness test**, once candidate #2 (`docs/candidates.md`) exists: each app compares `Api::openrpc_document()` and `json_schema_bundle()` with its checked-in files, with `beals-golden` doing the compare and the rewrite.- **Switching the apps to the crate.** None uses it yet; each switch is a separate request:
+- **The apps' schema freshness test**, once candidate #2 (`docs/candidates.md`) exists: each app compares `Api::openrpc_document()` and `json_schema_bundle()` with its checked-in files, with `beals-golden` doing the compare and the rewrite.
+- **Switching the apps to the crate.** tavo uses it (tag `v0.1.9`); each other switch is a separate request:
   - PCPanel-rs: `pcpanel-ipc`'s transport (listener, client, server, framing), its schema generator and its test helpers.
   - lghub-rs: `lghub-ipc`'s transport, including the `-gui` role endpoint, and its `Peer`.
   - alt-tab: the endpoint layer alone (`Endpoint::raw`, sync `bind` and `connect`).

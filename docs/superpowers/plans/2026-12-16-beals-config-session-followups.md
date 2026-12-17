@@ -46,5 +46,5 @@ What the code-level notes (`2026-12-15-beals-config-followups.md`) don't cover: 
 
 ## Not started (outside this plan's scope)
 
-- No app (lghub-rs, PCPanel-rs, alt-tab) and not the beals CLI uses the crate yet. The CLI's `merge_toml` switch to `Shape::Any` still needs a public text-to-`Value` conversion.
+- Of the apps, only tavo uses the crate (tag `v0.1.9`), and the beals CLI doesn't. The public text-to-`Value` conversion its `merge_toml` switch to `Shape::Any` needs is there now (`Node::to_value`).
 - `file_struct!` and `file_enum!` (A) stay until the apps use the derive (B).
