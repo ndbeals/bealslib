@@ -269,3 +269,102 @@ fn two_types_of_one_name_each_have_a_definition() {
     // The same schema each time.
     assert_eq!(schema, schema_for::<Both>().to_value());
 }
+
+// ---- A generator that took the address of an old one ----
+
+mod native {
+    /// A type that only derives `JsonSchema`, with the same name as ours.
+    #[derive(schemars::JsonSchema)]
+    #[allow(dead_code)]
+    pub struct Item {
+        /// Text.
+        pub text: String,
+    }
+}
+
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct HostOurs {
+    ours: first::Item,
+}
+
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct HostNative {
+    theirs: native::Item,
+    ours: first::Item,
+}
+
+/// The schema of `T` from a generator that's made here, so that two calls put it at one address.
+#[inline(never)]
+fn fresh<T: JsonSchema>() -> (usize, serde_json::Value) {
+    let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let at = std::ptr::from_ref(&generator) as usize;
+    (at, generator.root_schema_for::<T>().to_value())
+}
+
+#[test]
+fn a_new_generator_at_an_old_ones_address_doesnt_take_its_definitions() {
+    let (first_at, _) = fresh::<HostOurs>();
+    let (second_at, schema) = fresh::<HostNative>();
+    assert_eq!(first_at, second_at, "the generators must share an address");
+    let ours = &schema["properties"]["ours"]["$ref"];
+    let theirs = &schema["properties"]["theirs"]["$ref"];
+    assert_ne!(ours, theirs, "{schema}");
+    let name = |reference: &serde_json::Value| {
+        reference
+            .as_str()
+            .map(|text| text.rsplit('/').next().unwrap_or("").to_owned())
+    };
+    let definition = |reference: &serde_json::Value| {
+        schema["$defs"][name(reference).expect("a reference")].clone()
+    };
+    assert!(
+        definition(ours)["properties"]["number"].is_object(),
+        "{schema}"
+    );
+    assert!(
+        definition(theirs)["properties"]["text"].is_object(),
+        "{schema}"
+    );
+}
+
+// ---- Types that aren't named shapes ----
+
+#[derive(Clone, Debug, PartialEq, beals_config::FileType)]
+struct Pair<T> {
+    /// Some.
+    ones: Vec<T>,
+}
+
+impl<T> Default for Pair<T> {
+    fn default() -> Self {
+        Pair { ones: Vec::new() }
+    }
+}
+
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct HostPairs {
+    small: Pair<u8>,
+    text: Pair<String>,
+}
+
+#[test]
+fn generic_types_with_one_name_are_told_apart_by_their_type() {
+    let schema = schemars::generate::SchemaSettings::draft2020_12()
+        .into_generator()
+        .into_root_schema_for::<HostPairs>()
+        .to_value();
+    let small = &schema["properties"]["small"];
+    let text = &schema["properties"]["text"];
+    assert_ne!(small, text, "{schema}");
+    let defined = |property: &serde_json::Value| {
+        let reference = property["$ref"].as_str().expect("a reference");
+        schema["$defs"][reference.rsplit('/').next().unwrap_or("")]["properties"]["ones"]["items"]["type"].clone()
+    };
+    assert_eq!(
+        (defined(small), defined(text)),
+        (json!("integer"), json!("string"))
+    );
+}

@@ -46,8 +46,8 @@ use syn::{
 ///   `min_len = n`, `check = path` (a `StrCheck`) and `pattern = ".."` (beals-config's `regex`
 ///   feature) or `ecma_pattern = ".."` (its `regress` feature), each with `rule = ".."` that says
 ///   what it allows.
-/// - `default = expr` (an error on a flattened field, which has its own type's defaults), and the
-///   labels, as on a struct. A flattened field's labels go on its first field.
+/// - `default = expr` (an error on a struct's flattened field, which has its own type's defaults; a
+///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
 /// - Options of the field's own shape: `fixed` (a list), `missing_is_default`, `order = path` and
 ///   `exactly_one` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
 ///   Options that can't go together, or that don't fit a number, bool, text or `Vec` field, are
@@ -94,6 +94,11 @@ fn json_schema(opts: &TypeOpts) -> TokenStream {
         {
             fn schema_name() -> ::std::borrow::Cow<'static, str> {
                 ::std::borrow::Cow::Borrowed(#name)
+            }
+
+            fn schema_id() -> ::std::borrow::Cow<'static, str> {
+                // Not just the name: `Pair<u8>` and `Pair<String>` have one.
+                ::std::borrow::Cow::Borrowed(::std::any::type_name::<Self>())
             }
 
             fn inline_schema() -> bool {
@@ -653,7 +658,8 @@ fn plan_field(
             let message = "a `flatten` field has no key of its own";
             errors.push(Error::custom(message).with_span(rename));
         }
-        if let Some(Code(default)) = &field.default {
+        // In a variant, `default` is what a type without a `Default` needs to be flattened.
+        if let (Some(Code(default)), DefaultFrom::Struct) = (&field.default, default_from) {
             let message = "a `flatten` field gets its fields' defaults from its own type, so it \
                            has no `default`";
             errors.push(Error::custom(message).with_span(default));
@@ -883,10 +889,17 @@ fn generics(opts: &TypeOpts) -> (Generics, bool) {
     (generics, opts.generics.params.is_empty())
 }
 
+/// The shape, as a `Shape::Named` if the type has no generics. Its function is one that isn't
+/// inlined, so it has one address, which the schema tells types apart by; so `body` can't use
+/// `Self`.
 fn named(opts: &TypeOpts, plain: bool, body: TokenStream) -> TokenStream {
     let name = opts.ident.to_string();
     if plain {
-        quote!(::beals_config::Shape::Named(#name, || #body))
+        quote!({
+            #[inline(never)]
+            fn __shape() -> ::beals_config::Shape { #body }
+            ::beals_config::Shape::Named(#name, __shape)
+        })
     } else {
         body
     }
@@ -946,6 +959,8 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
     let ident = &opts.ident;
     let (generics, plain) = generics(opts);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+    // The shape's function (see `named`) has no `Self`.
+    let self_ty = if plain { quote!(#ident) } else { quote!(Self) };
     let (title, doc) = docs(&opts.attrs);
     let table_labels =
         labels(&opts.labels, title).unwrap_or(quote!(::beals_config::Labels::default()));
@@ -982,7 +997,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
     let (shape, short_to_value, short_from_node) = match short {
         None => (
             quote!({
-                let __fields = <Self as ::beals_config::FileFields>::fields();
+                let __fields = <#self_ty as ::beals_config::FileFields>::fields();
                 #table
             }),
             None,
@@ -991,7 +1006,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         Some((short, (values, value_ty, is_option))) => {
             let key = &short.key;
             let shape = quote!({
-                let __fields = <Self as ::beals_config::FileFields>::fields();
+                let __fields = <#self_ty as ::beals_config::FileFields>::fields();
                 let __short = __fields.iter().find(|field| field.name == #key);
                 let __short = __short.map(|field| field.shape.clone()).expect("the short form's field");
                 ::beals_config::Shape::OneOf(::std::vec![__short, #table])
@@ -1416,6 +1431,14 @@ mod tests {
         }
         // Labels and a layout are what a flattened field has.
         let input = "struct S(#[file(title = \"X\", own_section)] T);";
+        assert!(expand(&syn::parse_str(input).expect("valid Rust")).is_ok());
+    }
+
+    #[test]
+    fn a_variants_flattened_field_may_have_a_default() {
+        // Without it, `T` would need a `Default` to be flattened there.
+        let input =
+            "#[file(tag = \"t\")] enum E { A { #[file(flatten, default = T::new())] a: T } }";
         assert!(expand(&syn::parse_str(input).expect("valid Rust")).is_ok());
     }
 

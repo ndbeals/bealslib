@@ -78,6 +78,11 @@ macro_rules! impl_json_schema {
                 ::std::borrow::Cow::Owned($crate::__private::short_name(stringify!($ty)))
             }
 
+            fn schema_id() -> ::std::borrow::Cow<'static, str> {
+                // Not just the name: two types can have one.
+                ::std::borrow::Cow::Borrowed(::std::any::type_name::<$ty>())
+            }
+
             fn inline_schema() -> bool {
                 $crate::__private::is_named::<$ty>()
             }
@@ -94,45 +99,141 @@ macro_rules! impl_json_schema {
 // ---- Shapes ----
 
 thread_local! {
-    /// Which type has each definition of a generator (by address), as its `shape` function's
-    /// address: a name that two types share is told apart by it.
-    static OWNERS: RefCell<HashMap<(usize, String), usize>> = RefCell::new(HashMap::new());
+    /// Which type made each definition of a generator (by address): the address of its `shape`
+    /// function, and the body it made once it has one. An entry counts only while the definition is
+    /// still that body, so a generator that took the address of an old one (or a definition that
+    /// schemars made under the same name) isn't mistaken for it.
+    static OWNERS: RefCell<HashMap<(usize, String), Owner>> = RefCell::new(HashMap::new());
+}
+
+struct Owner {
+    function: usize,
+    /// `None` while the body is being made: the definition is the placeholder.
+    body: Option<Json>,
+}
+
+/// The reference to the definition `name`.
+fn reference(generator: &SchemaGenerator, name: &str) -> String {
+    let path = &generator.settings().definitions_path;
+    let path = path.trim_start_matches('#').trim_end_matches('/');
+    format!("#{path}/{name}")
+}
+
+/// Whether `json` has the reference `to` in it.
+fn mentions(json: &Json, to: &str) -> bool {
+    match json {
+        Json::String(text) => text == to,
+        Json::Array(items) => items.iter().any(|item| mentions(item, to)),
+        Json::Object(entries) => entries.values().any(|entry| mentions(entry, to)),
+        _ => false,
+    }
+}
+
+/// `json` with the reference `from` changed to `to`.
+fn renamed(json: &Json, from: &str, to: &str) -> Json {
+    match json {
+        Json::String(text) if text == from => Json::String(to.to_owned()),
+        Json::Array(items) => {
+            Json::Array(items.iter().map(|item| renamed(item, from, to)).collect())
+        }
+        Json::Object(entries) => Json::Object(
+            entries
+                .iter()
+                .map(|(key, entry)| (key.clone(), renamed(entry, from, to)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// The name of the definition for the named shape `shape`, which it has when this returns.
 /// Types of the same name each get their own: `Name`, `Name_2`, and so on in order of first use.
 ///
-/// shortcut: a type's identity is the address of its `shape` function, which the language doesn't
-/// promise is unique, so a type that has two could get a second, equal definition; upgrade to
-/// `TypeId` if `Shape::Named` ever carries one.
+/// A type is told apart by the address of its `shape` function. The derive and the macros make it
+/// a function that isn't copied, but a hand-written one (a closure) can have several addresses in
+/// a release build, so a body that comes out the same as an earlier definition of the name (with
+/// its own name read as that one's) is dropped and the earlier one used. The schema is then the
+/// same in every build, except when the types contain each other: the copy stays, which is equal
+/// and not wrong.
 fn definition(generator: &mut SchemaGenerator, name: &str, shape: fn() -> Shape) -> String {
     let generator_id = std::ptr::from_ref(&*generator) as usize;
-    let owner = shape as usize;
-    for number in 1.. {
+    let function = shape as usize;
+    // The finished definitions of this name that aren't this type's, to compare with.
+    let mut earlier = Vec::new();
+    let mut number = 1;
+    let candidate = loop {
         let candidate = if number == 1 {
             name.to_owned()
         } else {
             format!("{name}_{number}")
         };
-        let key = (generator_id, candidate.clone());
-        let defined = generator.definitions().contains_key(&candidate);
-        let taken = OWNERS.with_borrow(|owners| owners.get(&key).copied());
-        match (defined, taken) {
-            (true, Some(taken)) if taken == owner => return candidate,
-            // Another type's, or one schemars made.
-            (true, _) => continue,
-            (false, _) => {}
+        number += 1;
+        let Some(existing) = generator.definitions().get(&candidate) else {
+            break candidate;
+        };
+        let ours = OWNERS.with_borrow(|owners| {
+            owners
+                .get(&(generator_id, candidate.clone()))
+                .is_some_and(|owner| {
+                    owner.function == function
+                        && owner
+                            .body
+                            .as_ref()
+                            .map_or(*existing == Json::Bool(false), |body| body == existing)
+                })
+        });
+        if ours {
+            return candidate;
         }
-        OWNERS.with_borrow_mut(|owners| owners.insert(key, owner));
-        // A placeholder first, so that a shape that contains itself stops here.
-        let definitions = generator.definitions_mut();
-        definitions.insert(candidate.clone(), Json::Bool(false));
-        let body = node(generator, &shape());
-        let definitions = generator.definitions_mut();
-        definitions.insert(candidate.clone(), Json::Object(body));
-        return candidate;
+        earlier.push(candidate);
+    };
+    let key = (generator_id, candidate.clone());
+    OWNERS.with_borrow_mut(|owners| {
+        owners.insert(
+            key.clone(),
+            Owner {
+                function,
+                body: None,
+            },
+        );
+    });
+    let before: Vec<String> = generator.definitions().keys().cloned().collect();
+    // A placeholder first, so that a shape that contains itself stops here.
+    generator
+        .definitions_mut()
+        .insert(candidate.clone(), Json::Bool(false));
+    let body = Json::Object(node(generator, &shape()));
+
+    // The same as an earlier one of the name? Not if another definition made meanwhile refers to
+    // this one: it would be left pointing at nothing.
+    let this = reference(generator, &candidate);
+    let added = generator
+        .definitions()
+        .iter()
+        .filter(|(added, _)| **added != candidate && !before.contains(added));
+    let is_used = added.into_iter().any(|(_, json)| mentions(json, &this));
+    let same = earlier.into_iter().find(|earlier| {
+        let to = reference(generator, earlier);
+        generator.definitions().get(earlier) == Some(&renamed(&body, &this, &to))
+    });
+    if let (false, Some(same)) = (is_used, same) {
+        generator.definitions_mut().remove(&candidate);
+        OWNERS.with_borrow_mut(|owners| owners.remove(&key));
+        return same;
     }
-    unreachable!("the numbers don't run out")
+    generator
+        .definitions_mut()
+        .insert(candidate.clone(), body.clone());
+    OWNERS.with_borrow_mut(|owners| {
+        owners.insert(
+            key,
+            Owner {
+                function,
+                body: Some(body),
+            },
+        );
+    });
+    candidate
 }
 
 fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
@@ -228,9 +329,7 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
         }
         Shape::Named(name, shape) => {
             let name = definition(generator, name, *shape);
-            let path = generator.settings().definitions_path.clone();
-            let path = path.trim_start_matches('#').trim_end_matches('/');
-            schema.insert("$ref".into(), json!(format!("#{path}/{name}")));
+            schema.insert("$ref".into(), json!(reference(generator, &name)));
         }
         Shape::Any => {}
     }
@@ -339,5 +438,91 @@ fn json_of(value: &Value) -> Json {
                 .map(|(key, value)| (key.clone(), json_of(value)))
                 .collect(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Layout;
+
+    fn field(name: &'static str, shape: Shape) -> Field {
+        Field {
+            name,
+            doc: String::new(),
+            shape,
+            presence: Presence::Required,
+            labels: Labels::default(),
+            layout: Layout::Auto,
+        }
+    }
+
+    fn table(fields: Vec<Field>) -> Shape {
+        Shape::Table(TableShape {
+            fields,
+            ..TableShape::default()
+        })
+    }
+
+    // Two functions that make the same shape: what one type's `shape` can be in a release build.
+    fn flag_one() -> Shape {
+        table(vec![field("flag", Shape::Bool)])
+    }
+    fn flag_two() -> Shape {
+        table(vec![field("flag", Shape::Bool)])
+    }
+    fn number() -> Shape {
+        table(vec![field("number", Shape::Bool)])
+    }
+
+    fn tree_one() -> Shape {
+        let item = Box::new(Shape::Named("Tree", tree_one));
+        table(vec![field("children", list(item))])
+    }
+    fn tree_two() -> Shape {
+        let item = Box::new(Shape::Named("Tree", tree_two));
+        table(vec![field("children", list(item))])
+    }
+    fn list(item: Box<Shape>) -> Shape {
+        Shape::List {
+            item,
+            id_key: None,
+            kind_key: None,
+            fixed: false,
+        }
+    }
+
+    fn definitions(schema: &Json) -> Vec<String> {
+        schema["$defs"]
+            .as_object()
+            .map_or_else(Vec::new, |defs| defs.keys().cloned().collect())
+    }
+
+    #[test]
+    fn one_type_with_two_shape_functions_has_one_definition() {
+        let shape = table(vec![
+            field("a", Shape::Named("Item", flag_one)),
+            field("b", Shape::Named("Item", flag_two)),
+            field("c", Shape::Named("Item", number)),
+            field("d", Shape::Named("Item", flag_two)),
+        ]);
+        let value = root(&shape).to_value();
+        let refs = ["a", "b", "c", "d"].map(|key| value["properties"][key]["$ref"].clone());
+        let (item, other) = (json!("#/$defs/Item"), json!("#/$defs/Item_2"));
+        assert_eq!(refs, [item.clone(), item.clone(), other, item]);
+        assert_eq!(definitions(&value), ["Item", "Item_2"]);
+    }
+
+    #[test]
+    fn a_type_that_contains_itself_is_one_definition_whichever_function_makes_it() {
+        let shape = table(vec![
+            field("a", Shape::Named("Tree", tree_one)),
+            field("b", Shape::Named("Tree", tree_two)),
+        ]);
+        let value = root(&shape).to_value();
+        assert_eq!(definitions(&value), ["Tree"]);
+        assert_eq!(value["properties"]["b"]["$ref"], "#/$defs/Tree");
+        let children = &value["$defs"]["Tree"]["properties"]["children"];
+        assert_eq!(children["items"]["$ref"], "#/$defs/Tree");
     }
 }

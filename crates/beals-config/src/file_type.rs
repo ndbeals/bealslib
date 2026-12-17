@@ -377,7 +377,9 @@ macro_rules! file_struct {
             $(const ID_KEY: Option<&'static str> = Some($id_key);)?
 
             fn shape() -> $crate::Shape {
-                $crate::Shape::Named(stringify!($ty), || {
+                // A function that isn't inlined has one address, which the schema tells types apart by.
+                #[inline(never)]
+                fn shape() -> $crate::Shape {
                     let fields = <$ty as $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])>>::fields();
                     $crate::Shape::Table($crate::TableShape {
                         fields,
@@ -386,7 +388,8 @@ macro_rules! file_struct {
                         $(unknown: $crate::file_struct!(@unknown $unknown),)?
                         ..$crate::TableShape::default()
                     })
-                })
+                }
+                $crate::Shape::Named(stringify!($ty), shape)
             }
 
             fn to_value(&self) -> $crate::Value {
@@ -423,13 +426,16 @@ macro_rules! file_enum {
     ($ty:ident $(in $ctx:ty)? { $($variant:ident => $value:literal),+ $(,)? }) => {
         impl $crate::FileType<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
             fn shape() -> $crate::Shape {
-                $crate::Shape::Named(stringify!($ty), || {
+                // A function that isn't inlined has one address, which the schema tells types apart by.
+                #[inline(never)]
+                fn shape() -> $crate::Shape {
                     let docs = $crate::Docs::of::<$ty>();
                     $crate::Shape::Choice {
                         choices: vec![$(docs.choice(stringify!($variant), $value)),+],
                         ignore_case: false,
                     }
-                })
+                }
+                $crate::Shape::Named(stringify!($ty), shape)
             }
 
             fn to_value(&self) -> $crate::Value {
@@ -565,11 +571,21 @@ pub struct Defaulted<V>(pub V);
 
 impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<T, C> for Defaulted<V> {
     fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>) {
+        let shape = self.0.shape();
+        let default = default.to_value();
+        // A number above what a file holds is its text (see `int_value`).
+        if let (Shape::Int(_) | Shape::Float(_), Value::Str(text)) = (&shape, &default) {
+            panic!(
+                "the default of `{key}` is {text}, which is above {}, the largest integer a TOML \
+                 file holds, so it can't be a default",
+                i64::MAX
+            );
+        }
         out.push(Field {
             name: key,
             doc: doc.to_owned(),
-            shape: self.0.shape(),
-            presence: Presence::Default(default.to_value()),
+            shape,
+            presence: Presence::Default(default),
             labels: Labels::default(),
             layout: Layout::Auto,
         });
@@ -1090,9 +1106,11 @@ impl<C, T: FileType<C>> FileType<C> for Vec<T> {
 
 /// A number, which a field can limit to a range. A number outside the range is an error.
 ///
-/// TOML integers are `i64`, so `u64` and `usize` read and write up to `i64::MAX` (their range
-/// without one of their own). A value or a range end above that panics when it's described or
-/// written, with a message that says so, and a file can't hold one to read.
+/// TOML integers are `i64`, so `u64` and `usize` read up to `i64::MAX` (their range without one of
+/// their own). A value above that is never wrapped: it has no file form, so `check` and `patch`
+/// (and so `save`) refuse it with an error at its path, and a file can't hold one to read. A
+/// field's default or a range end above it panics when the field is described (a schema, `patch`,
+/// `check`), with a message that says so, since there is nothing to fall back to.
 pub trait Number: FileType {
     type Limit: Clone;
 
@@ -1127,9 +1145,7 @@ macro_rules! number_type {
 
 macro_rules! integer_types {
     ($($ty:ty),+) => {$(
-        number_type!($ty, <$ty>::MIN..=largest(<$ty>::MAX), |value| Value::Int(
-            toml_int(value, "the number")
-        ));
+        number_type!($ty, <$ty>::MIN..=largest(<$ty>::MAX), |value| int_value(value));
 
         impl Number for $ty {
             type Limit = $ty;
@@ -1161,8 +1177,17 @@ macro_rules! integer_types {
 
 integer_types!(u8, u16, u32, u64, usize, i8, i16, i32, i64);
 
-/// A number as a TOML integer. TOML integers are `i64`, so a larger `u64` or `usize` has no file
-/// form, and this panics instead of wrapping. `what` says which number it is.
+/// A number's value. TOML integers are `i64`, so a larger `u64` or `usize` has no file form: it
+/// is its text, a string, so that it is never wrapped, and reading it back (as `check` and `patch`
+/// do) refuses it at its path, as for any value a field can't hold.
+fn int_value<T: Copy + std::fmt::Display + TryInto<i64>>(value: T) -> Value {
+    value
+        .try_into()
+        .map_or_else(|_| Value::Str(value.to_string()), Value::Int)
+}
+
+/// A number as a TOML integer, for the ends of a range, which have no such fallback: this panics
+/// instead of wrapping. `what` says which number it is.
 fn toml_int<T: Copy + std::fmt::Display + TryInto<i64>>(value: T, what: &str) -> i64 {
     value.try_into().unwrap_or_else(|_| {
         panic!(
@@ -1456,18 +1481,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the number 18446744073709551615 is above 9223372036854775807")]
-    fn writing_a_u64_above_i64_max_panics_instead_of_wrapping() {
-        let _ = Wide {
+    fn a_u64_above_i64_max_is_written_as_text_not_wrapped() {
+        let value = Wide {
             big: u64::MAX,
             signed: 0,
             size: 0,
         }
         .to_value();
+        let Value::Table(entries) = value else {
+            panic!("not a table")
+        };
+        assert_eq!(entries[0].1, Value::Str("18446744073709551615".into()));
     }
 
     #[test]
-    #[should_panic(expected = "the number 18446744073709551615 is above 9223372036854775807")]
+    #[should_panic(expected = "the default of `big` is 18446744073709551615")]
     fn a_default_above_i64_max_panics_when_described() {
         let _ = <BigDefault as FileFields>::fields();
     }
