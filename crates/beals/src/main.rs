@@ -47,6 +47,10 @@ enum SemverCommands {
     Compare(CompareArgs),
     /// Exit 0 for a valid version, 1 otherwise
     Check(CheckArgs),
+    /// Print the workspace version
+    Get(GetArgs),
+    /// Write the workspace version
+    Set(SetArgs),
 }
 
 #[derive(Args)]
@@ -67,6 +71,19 @@ struct CompareArgs {
 #[derive(Args)]
 struct CheckArgs {
     version: String,
+}
+
+#[derive(Args)]
+struct GetArgs {
+    /// Project directory (default: `.`)
+    dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct SetArgs {
+    version: String,
+    /// Project directory (default: `.`)
+    dir: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -176,6 +193,12 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
         SemverCommands::Compare(a) => {
             let order = semver::compare(&semver::parse(&a.a)?, &semver::parse(&a.b)?);
             println!("{}", format!("{order:?}").to_lowercase());
+        }
+        SemverCommands::Get(a) => {
+            println!("{}", semver::read_version(&a.dir.unwrap_or_else(|| ".".into()))?);
+        }
+        SemverCommands::Set(a) => {
+            semver::write_version(&a.dir.unwrap_or_else(|| ".".into()), &semver::parse(&a.version)?)?;
         }
         SemverCommands::Check(a) => {
             if let Err(e) = semver::parse(&a.version) {
