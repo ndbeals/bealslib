@@ -18,7 +18,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - `raise_process` also raises the calling thread (as lghub-rs did): call it once, on the main thread.
 - A kind's first backend is kept once it has worked; after a fallback or a failure the next watch probes again (`backends()` gives the latest choice). A later start failure of the chosen backend reports `Unsupported`, with no second fallback.
 - A foreground change to no window reaches the focus callback as `None` (`All`); `WindowEventHook::install` drops it.
-- The focus watch's threads have COM (multithreaded), so `Focused.app.id` is read there. Other reads of app ids and desktops need a thread that initialised COM itself; one that only shares another thread's multithreaded apartment gets `None`.
+- The focus watch's threads have COM (multithreaded), so `Focused.app.id` is read there. The first read after COM starts is slow, so the hook thread does one as it starts. Other reads of app ids and desktops need a thread that initialised COM itself; one that only shares another thread's multithreaded apartment gets `None`.
 - `beals-instance`'s `platform/windows.rs` is now a test-only helper and its `windows` dependency a dev-dependency.
 - The `session` and `flash` stop is a private message to the watch's own window (survives modal loops), not a thread `WM_QUIT`, and not `WM_CLOSE`, which other programs post.
 
