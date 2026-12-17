@@ -215,7 +215,9 @@ fn update(a: UpdateArgs) -> Result<ExitCode> {
             .filter(|path| !plan.conflicts.iter().any(|c| &c.conflict.path == *path))
             .count();
         let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone(), clean)?;
-        plan = engine.plan_update_with(&dir, only, &set, &decisions)?;
+        let decided = engine.plan_update_with(&dir, only, &set, &decisions)?;
+        decided.ensure_same_files(&plan)?;
+        plan = decided;
     }
     carry_out(&dir, &plan)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {

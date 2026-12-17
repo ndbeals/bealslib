@@ -30,6 +30,36 @@ pub struct Plan {
     /// Every conflict found, whether or not a decision settled it, with the template it is from.
     pub conflicts: Vec<TemplateConflict>,
     pub lock: Lock,
+    /// What each file this plan looked at held on disk, the lock included; `None` if there was no file.
+    pub seen: BTreeMap<String, Option<Vec<u8>>>,
+}
+
+impl Plan {
+    /// Fails, naming each one, if a file this plan read held something else when `shown` read it. The ids
+    /// of conflicts count the hunks of the text they were found in, so decisions made on `shown` could
+    /// then settle others.
+    ///
+    /// # Errors
+    ///
+    /// As above.
+    pub fn ensure_same_files(&self, shown: &Plan) -> Result<()> {
+        let paths: BTreeSet<&String> = self.seen.keys().chain(shown.seen.keys()).collect();
+        let changed: Vec<&str> = paths
+            .into_iter()
+            .filter(|path| self.seen.get(*path) != shown.seen.get(*path))
+            .map(String::as_str)
+            .collect();
+        ensure_unchanged(&changed)
+    }
+}
+
+fn ensure_unchanged(changed: &[&str]) -> Result<()> {
+    ensure!(
+        changed.is_empty(),
+        "nothing written: {} changed on disk since beals read them; run it again",
+        changed.join(", ")
+    );
+    Ok(())
 }
 
 /// A conflict and the template whose merge found it.
@@ -91,6 +121,7 @@ impl Engine<'_> {
             notes: Vec::new(),
             conflicts: Vec::new(),
             lock,
+            seen: BTreeMap::from([(LOCK_PATH.to_owned(), on_disk(dir, LOCK_PATH)?)]),
         };
         let none = Decisions::new();
         self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
@@ -124,7 +155,8 @@ impl Engine<'_> {
     /// Plans bringing the applied templates (or just `only`) up to this beals's version, with the
     /// values in `set` over the stored ones for every template that declares them, and each
     /// conflict settled as `decisions` (a template's name, then the conflict's id) says. A decision
-    /// whose conflict does not exist is ignored.
+    /// whose conflict does not exist is ignored. Ids count hunks, so decisions only fit a plan made
+    /// from the same files: check it with [`Plan::ensure_same_files`].
     ///
     /// # Errors
     ///
@@ -147,12 +179,15 @@ impl Engine<'_> {
             "{} is not in a git work tree; update needs one",
             dir.display()
         );
+        // Before the lock is parsed, so a lock changed in between is refused, not missed.
+        let lock_bytes = on_disk(dir, LOCK_PATH)?;
         let (lock, names) = self.applied(dir, only)?;
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
             conflicts: Vec::new(),
             lock,
+            seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
         };
         // Each template sees the writes planned by those before it.
         for name in names {
@@ -362,7 +397,14 @@ impl Engine<'_> {
             }
             files.insert(path.clone(), new.clone());
 
-            let Some(bytes) = current(dir, &plan.writes, path)? else {
+            let bytes = current(dir, &plan.writes, path)?;
+            if !plan.writes.contains_key(path) {
+                // The first look wins, so a change made while planning shows up in `execute`.
+                plan.seen
+                    .entry(path.clone())
+                    .or_insert_with(|| bytes.clone());
+            }
+            let Some(bytes) = bytes else {
                 if old.is_none() {
                     write(dir, &mut plan.writes, path, new.clone())?;
                 } else {
@@ -487,17 +529,18 @@ impl Kind {
 /// # Errors
 ///
 /// Fails if a path is planned as both a file and a directory, a target is not writable or git
-/// cannot restore it, a target changed since it was checked, or writing a file or creating a
-/// folder fails.
+/// cannot restore it, a target changed since it was planned (it holds other bytes than `plan.seen`
+/// says) or since it was checked, or writing a file or creating a folder fails.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
     let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
     let mut lost = Vec::new();
     let mut respelled = Vec::new();
-    // What each target held when checked, so a change made before its turn is refused, not lost.
-    let mut seen = Vec::new();
+    let mut changed = Vec::new();
     for &(path, _) in &writes {
+        // What the plan was made from; a file changed since is refused, and so is one changed before its turn.
+        let was = plan.seen.get(path).and_then(Option::as_deref);
         // A planned file where this path needs a directory would fail half way through.
         for (end, _) in path.match_indices('/') {
             let parent = &path[..end];
@@ -507,15 +550,18 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             );
         }
         if !exists(dir, path)? {
-            seen.push(None);
+            if was.is_some() {
+                changed.push(path);
+            }
             continue;
         }
         // Read-only or locked files must fail now, not after other files are written.
         writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
-        // Read before git is asked, so an edit made in between is never taken as the content.
-        seen.push(Some(
-            std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?,
-        ));
+        let now = std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?;
+        if was != Some(now.as_slice()) {
+            changed.push(path);
+            continue;
+        }
         if path != LOCK_PATH && !git::can_restore(dir, path)? {
             match git::tracked_as(dir, path)? {
                 Some(tracked) => respelled.push(format!("{path} is tracked by git as {tracked}")),
@@ -523,6 +569,7 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             }
         }
     }
+    ensure_unchanged(&changed)?;
     ensure!(
         respelled.is_empty(),
         "nothing written: {}; those are the same file on a case-insensitive disk, so rename one to match the other and commit",
@@ -533,14 +580,19 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
         "nothing written: git cannot restore {} (commit first)",
         lost.join(", ")
     );
-    for ((path, text), seen) in writes.into_iter().zip(seen) {
+    for (path, text) in writes {
         let full = dir.join(path);
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
         let done = RealFs::new("beals")
-            .replace(&full, seen.as_deref(), Some(text.as_bytes()), false)
+            .replace(
+                &full,
+                plan.seen.get(path).and_then(Option::as_deref),
+                Some(text.as_bytes()),
+                false,
+            )
             .with_context(|| format!("writing {path}"))?;
         ensure!(
             done == Replaced::Done,
@@ -686,9 +738,14 @@ fn check_path(path: &str) -> Result<()> {
 
 /// The file as the plan would leave it: a planned write, else the disk. None if absent.
 fn current(dir: &Path, writes: &BTreeMap<String, String>, path: &str) -> Result<Option<Vec<u8>>> {
-    if let Some(text) = writes.get(path) {
-        return Ok(Some(text.clone().into_bytes()));
+    match writes.get(path) {
+        Some(text) => Ok(Some(text.clone().into_bytes())),
+        None => on_disk(dir, path),
     }
+}
+
+/// The file as the disk holds it. None if absent.
+fn on_disk(dir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
     let full = dir.join(path);
     match std::fs::metadata(&full) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
