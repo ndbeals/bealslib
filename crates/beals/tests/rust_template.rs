@@ -51,6 +51,9 @@ fn renders_both_ways() {
         assert_eq!(files.contains_key("LICENSE"), license);
         // `cargo new --lib crates/x` starts a nested repository when crates/ doesn't exist yet.
         assert!(files.contains_key("crates/.gitkeep"));
+        // The unsafe-review skill ships with the language it reviews.
+        let skill = &files[".claude/skills/rust-unsafe-review/SKILL.md"];
+        assert!(skill.starts_with("---\nname: rust-unsafe-review\n"), "{skill}");
         let lints = |text: &str| text.parse::<toml::Table>().unwrap()["workspace"]["lints"].clone();
         assert_eq!(
             lints(&files["Cargo.toml"]),
