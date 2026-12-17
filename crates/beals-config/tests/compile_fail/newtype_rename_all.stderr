@@ -1,0 +1,5 @@
+error: `rename_all` renames keys, and a newtype flattens its field: it has none
+  --> tests/compile_fail/newtype_rename_all.rs:12:21
+   |
+12 | #[file(rename_all = "kebab-case")]
+   |                     ^^^^^^^^^^^^

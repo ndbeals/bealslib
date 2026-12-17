@@ -149,6 +149,7 @@ dependencies = [
  "strsim",
  "tempfile",
  "toml_edit",
+ "trybuild",
 ]
 
 [[package]]

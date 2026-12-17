@@ -1,0 +1,5 @@
+error: a `flatten` field has no values or map and list options
+  --> tests/compile_fail/newtype_field_attribute.rs:12:39
+   |
+12 | struct Wrapped(#[file(range = 1..=5)] Inner);
+   |                                       ^^^^^

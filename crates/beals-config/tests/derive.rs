@@ -1439,3 +1439,98 @@ fn every_attribute_reads_and_writes() {
     ]);
     assert_eq!(found, expected);
 }
+
+// ---- Newtypes and options that don't fit ----
+
+mod newtype {
+    use beals_config::{FileType, Labels, Layout, Shape};
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Inner {
+        /// A size.
+        pub size: u8,
+        /// A name.
+        pub name: String,
+    }
+
+    /// The labels and layout of a newtype's field go on its first field and its fields.
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Wrapped(#[file(title = "Inner", group = "Main", own_section)] pub Inner);
+
+    #[test]
+    fn a_newtypes_field_labels_and_layout_go_on_the_flattened_fields() {
+        let Shape::Named(_, make) = Wrapped::shape() else {
+            panic!("not a named shape")
+        };
+        let Shape::Table(table) = make() else {
+            panic!("not a table")
+        };
+        let [size, name] = &table.fields[..] else {
+            panic!("{:?}", table.fields)
+        };
+        assert_eq!(size.labels.title.as_deref(), Some("Inner"));
+        assert_eq!(size.labels.group, Some("Main"));
+        assert_eq!(name.labels, Labels::default());
+        assert_eq!(
+            (size.layout, name.layout),
+            (Layout::OwnSection, Layout::OwnSection)
+        );
+    }
+}
+
+mod misfit {
+    use beals_config::{FileType, Shape};
+
+    use crate::common::pcpanel::{NamedMap, RunMode};
+
+    #[derive(Default, FileType)]
+    pub struct OnAMap {
+        /// Panels.
+        #[file(fixed)]
+        pub panels: NamedMap<String>,
+    }
+
+    #[derive(Default, FileType)]
+    pub struct OnAChoice {
+        /// A mode.
+        #[file(exactly_one)]
+        pub mode: RunMode,
+    }
+
+    #[derive(Default, FileType)]
+    pub struct Fits {
+        /// A mode.
+        #[file(ignore_case)]
+        pub mode: RunMode,
+    }
+
+    fn make<T: FileType>() -> Shape {
+        match T::shape() {
+            Shape::Named(_, make) => make(),
+            shape => shape,
+        }
+    }
+
+    // An option the field's type can't have is a panic that names the type, the field and the
+    // option, when its shape is first made.
+    #[test]
+    #[should_panic(
+        expected = "OnAMap.panels: `fixed` is for a list, but this field's shape is a map"
+    )]
+    fn an_option_for_another_shape_panics_when_the_shape_is_made() {
+        let _ = make::<OnAMap>();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "OnAChoice.mode: `exactly_one` is for a map, but this field's shape is a choice"
+    )]
+    fn a_map_option_on_a_choice_panics_too() {
+        let _ = make::<OnAChoice>();
+    }
+
+    #[test]
+    fn an_option_that_fits_makes_a_shape() {
+        assert!(matches!(make::<Fits>(), Shape::Table(_)));
+    }
+}

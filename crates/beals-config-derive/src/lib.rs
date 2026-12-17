@@ -33,7 +33,9 @@ use syn::{
 /// fields go directly in the table (it must have `FileFields`, from the derive, `file_struct!` or by
 /// hand, for a type from another crate with its marker), and the newtype's own attributes apply
 /// (`unknown`, the labels, `id_key`). Like a flattened field, it takes its default from the
-/// newtype's `Default`, or `default =`. Its field takes no attributes.
+/// newtype's `Default`, or `default =`. `rename_all` is an error on it (there's no key to rename). Its
+/// field takes only the labels and `own_section` or `inline`: they go on its fields, as on a
+/// flattened field. Any other attribute on it is an error.
 ///
 /// **On a field:**
 /// - Key: `rename = ".."`.
@@ -44,10 +46,14 @@ use syn::{
 ///   `min_len = n`, `check = path` (a `StrCheck`) and `pattern = ".."` (beals-config's `regex`
 ///   feature) or `ecma_pattern = ".."` (its `regress` feature), each with `rule = ".."` that says
 ///   what it allows.
-/// - `default = expr`, and the labels, as on a struct. A flattened field's labels go on its first
-///   field.
+/// - `default = expr` (an error on a flattened field, which has its own type's defaults), and the
+///   labels, as on a struct. A flattened field's labels go on its first field.
 /// - Options of the field's own shape: `fixed` (a list), `missing_is_default`, `order = path` and
 ///   `exactly_one` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
+///   Options that can't go together, or that don't fit a number, bool, text or `Vec` field, are
+///   compile errors. The derive can't see the shape of any other type, so an option that doesn't fit
+///   it (`fixed` on a map) panics, naming the type, the field and the option, when the shape is
+///   first made (`FileType::shape`, so on the first read, write or schema), not when it compiles.
 ///
 /// **On an enum:** variant names are `snake_case` unless `rename_all` or a variant's `rename`
 /// says otherwise. An enum without data takes `ignore_case`. An enum with data needs
@@ -121,7 +127,7 @@ struct TypeOpts {
     kind_key: Option<LitStr>,
     unknown: Option<SpannedValue<UnknownKeys>>,
     short_form: Option<LitStr>,
-    rename_all: Option<Case>,
+    rename_all: Option<SpannedValue<Case>>,
     #[darling(default)]
     ignored: Ignored,
     tag: Option<LitStr>,
@@ -405,7 +411,9 @@ fn option_inner(ty: &Type) -> Option<&Type> {
 
 /// Whether `ty` is one of the number types that can have a range.
 fn is_number(ty: &Type) -> bool {
-    const NUMBERS: [&str; 7] = ["u8", "u16", "u32", "i8", "i16", "i32", "f32"];
+    const NUMBERS: [&str; 10] = [
+        "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "f32",
+    ];
     let Type::Path(path) = ty else { return false };
     let last = path
         .qself
@@ -487,12 +495,20 @@ fn plan_field(
     index: usize,
     rename_all: Option<Case>,
     default_from: DefaultFrom,
+    owner: &str,
 ) -> Result<FieldPlan> {
     let mut errors = Error::accumulator();
     // A newtype's only field has no name, and is flattened: the struct is its fields.
     let (ident, member) = match &field.ident {
         Some(ident) => (ident.clone(), Member::Named(ident.clone())),
-        None => (format_ident!("field{index}"), Member::Unnamed(index.into())),
+        // The type's span, so that an error about the newtype's field points at it.
+        None => {
+            let span = syn::spanned::Spanned::span(&field.ty);
+            (
+                format_ident!("field{index}", span = span),
+                Member::Unnamed(index.into()),
+            )
+        }
     };
     let flatten = field.flatten.is_present() || field.ident.is_none();
     let name = ident.unraw().to_string();
@@ -509,9 +525,11 @@ fn plan_field(
         errors.push(Error::custom(message).with_span(&field.optional.span()));
     }
     if let Some(range) = &field.range
+        && !flatten
         && !is_number(inner.unwrap_or(&field.ty))
     {
-        let message = "`range` is for a number field: u8, u16, u32, i8, i16, i32 or f32";
+        let message =
+            "`range` is for a number field: u8, u16, u32, u64, usize, i8, i16, i32, i64 or f32";
         errors.push(Error::custom(message).with_span(&range.0));
     }
 
@@ -582,12 +600,17 @@ fn plan_field(
         || field.exactly_one.is_present()
         || field.ignore_case.is_present();
     if tuned {
+        if !(flatten || field.secret.is_some() || field.with.is_some()) {
+            check_options(field, inner.unwrap_or(&field.ty), &mut errors);
+        }
+        let site = format!("{owner}.{}", ident.unraw());
         let fixed = flag(field.fixed);
         let missing_is_default = flag(field.missing_is_default);
         let order = option(field.order.as_ref().map(|order| quote!(#order)));
         let exactly_one = flag(field.exactly_one);
         let ignore_case = flag(field.ignore_case);
         values = quote!(::beals_config::__private::Tuned {
+            field: #site,
             values: #values,
             fixed: #fixed,
             missing_is_default: #missing_is_default,
@@ -629,6 +652,11 @@ fn plan_field(
         if let Some(rename) = &field.rename {
             let message = "a `flatten` field has no key of its own";
             errors.push(Error::custom(message).with_span(rename));
+        }
+        if let Some(Code(default)) = &field.default {
+            let message = "a `flatten` field gets its fields' defaults from its own type, so it \
+                           has no `default`";
+            errors.push(Error::custom(message).with_span(default));
         }
         quote!(::beals_config::Flatten)
     } else {
@@ -690,14 +718,94 @@ fn plan_field(
     })
 }
 
+/// Reports each of the map, list and choice options that can't fit the field, as far as its type's
+/// path says: they must agree with each other, and a number, bool, text or `Vec` is known. Any
+/// other mismatch panics when the shape is first made (see `Tuned`).
+fn check_options(field: &FieldOpts, ty: &Type, errors: &mut darling::error::Accumulator) {
+    // What each option is for: 0 a list, 1 a map, 2 a choice.
+    let spans = [
+        (
+            "fixed",
+            0,
+            field.fixed.is_present().then(|| field.fixed.span()),
+        ),
+        (
+            "missing_is_default",
+            1,
+            field
+                .missing_is_default
+                .is_present()
+                .then(|| field.missing_is_default.span()),
+        ),
+        (
+            "order",
+            1,
+            field.order.as_ref().map(syn::spanned::Spanned::span),
+        ),
+        (
+            "exactly_one",
+            1,
+            field
+                .exactly_one
+                .is_present()
+                .then(|| field.exactly_one.span()),
+        ),
+        (
+            "ignore_case",
+            2,
+            field
+                .ignore_case
+                .is_present()
+                .then(|| field.ignore_case.span()),
+        ),
+    ];
+    let set: Vec<_> = spans
+        .into_iter()
+        .filter_map(|(name, kind, span)| span.map(|span| (name, kind, span)))
+        .collect();
+    let known = known_shape(ty);
+    for &(name, kind, span) in &set {
+        let message = if kind != set[0].1 {
+            format!(
+                "`{name}` can't go with `{}`: `fixed` is for a list, `missing_is_default`, `order` \
+                 and `exactly_one` for a map, and `ignore_case` for a choice",
+                set[0].0
+            )
+        } else if let Some(known) = known
+            && !(kind == 0 && known == "a list")
+        {
+            format!("`{name}` doesn't fit this field, which is {known}")
+        } else {
+            continue;
+        };
+        errors.push(Error::custom(message).with_span(&span));
+    }
+}
+
+/// What a type's path says its shape is, for the types the derive knows.
+fn known_shape(ty: &Type) -> Option<&'static str> {
+    if is_number(ty) {
+        return Some("a number");
+    }
+    let Type::Path(path) = ty else { return None };
+    let last = path.path.segments.last().filter(|_| path.qself.is_none())?;
+    match last.ident.to_string().as_str() {
+        "bool" => Some("a bool"),
+        "String" => Some("text"),
+        "Vec" => Some("a list"),
+        _ => None,
+    }
+}
+
 fn plan_fields(
     fields: &Fields<FieldOpts>,
     rename_all: Option<Case>,
     default_from: DefaultFrom,
+    owner: &str,
     errors: &mut darling::error::Accumulator,
 ) -> Vec<FieldPlan> {
     let plans = fields.iter().enumerate();
-    let plans = plans.map(|(i, field)| plan_field(field, i, rename_all, default_from));
+    let plans = plans.map(|(i, field)| plan_field(field, i, rename_all, default_from, owner));
     plans.filter_map(|plan| errors.handle(plan)).collect()
 }
 
@@ -815,7 +923,14 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         let message = "`ignore_case` on a type is for an enum without data";
         errors.push(Error::custom(message).with_span(&opts.ignore_case.span()));
     }
-    let plans = plan_fields(fields, opts.rename_all, DefaultFrom::Struct, &mut errors);
+    // A newtype's only field is flattened, so there's no key for `rename_all` to rename.
+    let rename_all = opts.rename_all.as_ref().map(|case| **case);
+    if let (Style::Tuple, Some(case)) = (fields.style, &opts.rename_all) {
+        let message = "`rename_all` renames keys, and a newtype flattens its field: it has none";
+        errors.push(Error::custom(message).with_span(&case.span()));
+    }
+    let owner = opts.ident.to_string();
+    let plans = plan_fields(fields, rename_all, DefaultFrom::Struct, &owner, &mut errors);
     let short = opts.short_form.as_ref().and_then(|short| {
         let found = plans.iter().find(|plan| plan.key == short.value());
         let found = found.and_then(|plan| plan.values.as_ref().map(|values| (plan, values)));
@@ -1029,7 +1144,7 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
         let message = "an enum needs at least one variant";
         errors.push(Error::custom(message).with_span(&opts.ident));
     }
-    let case = opts.rename_all.unwrap_or(Case::Snake);
+    let case = opts.rename_all.as_ref().map_or(Case::Snake, |case| **case);
     let names: Vec<String> = variants
         .iter()
         .map(|variant| match &variant.rename {
@@ -1146,7 +1261,14 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                 continue;
             }
             Style::Struct => {
-                let plans = plan_fields(&variant.fields, None, DefaultFrom::Type, &mut errors);
+                let owner = format!("{ident}::{variant_ident}");
+                let plans = plan_fields(
+                    &variant.fields,
+                    None,
+                    DefaultFrom::Type,
+                    &owner,
+                    &mut errors,
+                );
                 let idents: Vec<_> = plans.iter().map(|plan| &plan.ident).collect();
                 let bindings: Vec<_> = plans.iter().map(|plan| &plan.binding).collect();
                 let (describe, write, read) = (describe(&plans), write(&plans), read(&plans));
@@ -1278,6 +1400,26 @@ mod tests {
     }
 
     #[test]
+    fn a_newtypes_field_takes_no_other_attributes() {
+        for attribute in [
+            "required",
+            "sized",
+            "fixed",
+            "range = 1..=2",
+            "rename = \"x\"",
+        ] {
+            let (message, _) = one_error(&format!("struct S(#[file({attribute})] T);"));
+            assert!(
+                message.contains("flatten") || message.contains("no values"),
+                "{attribute}: {message}"
+            );
+        }
+        // Labels and a layout are what a flattened field has.
+        let input = "struct S(#[file(title = \"X\", own_section)] T);";
+        assert!(expand(&syn::parse_str(input).expect("valid Rust")).is_ok());
+    }
+
+    #[test]
     fn optional_on_a_non_option_is_an_error_at_it() {
         let (message, at) = one_error("struct S { #[file(optional)] a: u8 }");
         assert!(
@@ -1306,6 +1448,35 @@ mod tests {
                 "\"ignore\"",
             ),
             ("#[file(short_form = \"b\")] struct S { a: u8 }", "\"b\""),
+            // A newtype flattens its field: there's no key to rename, or default to give.
+            (
+                "#[file(rename_all = \"kebab-case\")] struct S(T);",
+                "\"kebab-case\"",
+            ),
+            ("struct S(#[file(default = 1)] T);", "1"),
+            ("struct S { #[file(flatten, default = 1)] a: T }", "1"),
+            // Options that can't fit, as far as the type's path says.
+            (
+                "struct S { #[file(fixed, exactly_one)] a: Vec<u8> }",
+                "exactly_one",
+            ),
+            (
+                "struct S { #[file(ignore_case, fixed)] a: Vec<u8> }",
+                "ignore_case",
+            ),
+            ("struct S { #[file(fixed)] a: u8 }", "fixed"),
+            (
+                "struct S { #[file(ignore_case)] a: Option<String> }",
+                "ignore_case",
+            ),
+            (
+                "struct S { #[file(exactly_one)] a: Vec<u8> }",
+                "exactly_one",
+            ),
+            (
+                "#[file(tag = \"t\")] enum E { A { #[file(order = f)] a: bool } }",
+                "f",
+            ),
             // Where the `=` is missing.
             ("#[file(ignored(\"a\"))] struct S { a: u8 }", ")"),
             ("enum E { A { a: u8 } }", "A"),
