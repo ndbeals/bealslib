@@ -1,8 +1,10 @@
 //! Merging template changes into project files. Every input is LF.
 
+mod json;
 mod text;
 mod toml;
 
+pub use json::merge_json;
 pub use text::{merge_lines, merge_text};
 pub use toml::merge_toml;
 

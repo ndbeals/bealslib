@@ -4,8 +4,11 @@ use std::collections::HashSet;
 
 use anyhow::{Context, Result};
 
+use gix_merge::blob::Resolution;
+use gix_merge::blob::builtin_driver;
+use gix_merge::blob::builtin_driver::text::{Labels, Options};
+
 use super::{Merged, Note, NoteKind};
-use crate::git;
 
 /// Adds the template's new lines where they don't override the project's rules (git uses the last
 /// matching line); lines it removed are only reported.
@@ -106,20 +109,36 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
 ///
 /// # Errors
 ///
-/// Fails if the temporary files cannot be written or `git merge-file` fails.
+/// Fails if the merged text is not UTF-8, which cannot happen for UTF-8 input.
 pub fn merge_text(path: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
-    let dir = tempfile::tempdir()?;
-    for (name, text) in [("base", base), ("current", current), ("new", new)] {
-        std::fs::write(dir.path().join(name), text)?;
-    }
-    let (content, conflicts) =
-        git::merge_file(dir.path()).with_context(|| format!("merging {path}"))?;
+    let mut out = Vec::new();
+    let mut input = gix::diff::blob::InternedInput::default();
+    let labels = Labels {
+        ancestor: Some("base".into()),
+        current: Some("yours".into()),
+        other: Some("template".into()),
+    };
+    // The default options keep conflicts as git's `merge` style markers, whatever the user's git config says.
+    let resolution = builtin_driver::text(
+        &mut out,
+        &mut input,
+        labels,
+        current.as_bytes(),
+        base.as_bytes(),
+        new.as_bytes(),
+        Options::default(),
+    );
+    let content = String::from_utf8(out).with_context(|| format!("merging {path}"))?;
     let mut notes = Vec::new();
-    if conflicts > 0 {
+    if resolution == Resolution::Conflict {
+        let conflicts = content
+            .lines()
+            .filter(|l| l.starts_with("<<<<<<< yours"))
+            .count();
         notes.push(Note {
             kind: NoteKind::Conflict,
             path: path.to_owned(),
-            detail: format!("{conflicts} conflict(s)"),
+            detail: format!("{} conflict(s)", conflicts.max(1)),
         });
     }
     Ok(Merged { content, notes })

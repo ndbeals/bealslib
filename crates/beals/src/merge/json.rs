@@ -1,0 +1,246 @@
+//! Key-by-key JSON merge. Array items that carry a string under the tag key are matched by it;
+//! every other item is matched by whole-value equality.
+
+use std::collections::HashSet;
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize as _;
+use serde_json::ser::PrettyFormatter;
+use serde_json::{Map, Serializer, Value};
+
+use super::{Merged, Note, NoteKind};
+
+type Object = Map<String, Value>;
+
+/// Merges the template's change from `base` to `new` into `current`, keeping the project's file as
+/// it is unless something changes. `tag` is the key that identifies array items.
+///
+/// # Errors
+///
+/// Fails if `current` or `new` is not a JSON object, `base` is neither empty nor one, or an array
+/// holds two items with the same tag.
+pub fn merge_json(path: &str, tag: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
+    let parse = |text: &str, what: &str, empty_ok: bool| -> Result<Object> {
+        if empty_ok && text.trim().is_empty() {
+            return Ok(Object::new());
+        }
+        match serde_json::from_str(text)
+            .with_context(|| format!("{path}: {what} is not valid JSON"))?
+        {
+            Value::Object(map) => Ok(map),
+            _ => bail!("{path}: {what} is not a JSON object"),
+        }
+    };
+    let base = parse(base, "the template's last render", true)?;
+    let mut doc = parse(current, "the file", false)?;
+    let new = parse(new, "the template", false)?;
+
+    let mut merge = Merge {
+        path,
+        tag,
+        keys: Vec::new(),
+        notes: Vec::new(),
+        changed: false,
+    };
+    merge.object(&mut doc, Some(&base), &new)?;
+    let content = if merge.changed {
+        render(&doc, current)?
+    } else {
+        current.to_owned()
+    };
+    Ok(Merged {
+        content,
+        notes: merge.notes,
+    })
+}
+
+struct Merge<'a> {
+    path: &'a str,
+    tag: &'a str,
+    keys: Vec<String>,
+    notes: Vec<Note>,
+    changed: bool,
+}
+
+impl Merge<'_> {
+    fn object(&mut self, cur: &mut Object, base: Option<&Object>, new: &Object) -> Result<()> {
+        for (k, nv) in new {
+            self.keys.push(k.clone());
+            self.entry(cur, k, base.and_then(|b| b.get(k)), nv)?;
+            self.keys.pop();
+        }
+        for k in base.into_iter().flat_map(Object::keys) {
+            if !new.contains_key(k) && cur.contains_key(k) {
+                self.keys.push(k.clone());
+                self.note(
+                    NoteKind::Removed,
+                    "removed from the template, left in place",
+                );
+                self.keys.pop();
+            }
+        }
+        Ok(())
+    }
+
+    fn entry(&mut self, cur: &mut Object, k: &str, bv: Option<&Value>, nv: &Value) -> Result<()> {
+        let Some(cv) = cur.get_mut(k) else {
+            if bv.is_none() {
+                cur.insert(k.to_owned(), nv.clone());
+                self.changed = true;
+            } else if bv != Some(nv) {
+                self.note(
+                    NoteKind::Deleted,
+                    &format!("stays deleted (template: {nv})"),
+                );
+            }
+            return Ok(());
+        };
+        if let (Value::Object(c), Value::Object(n)) = (&mut *cv, nv) {
+            return self.object(c, bv.and_then(Value::as_object), n);
+        }
+        if let (Value::Array(c), Value::Array(n)) = (&mut *cv, nv) {
+            let base = bv.and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+            return self.array(c, base, n);
+        }
+        if *cv == *nv || bv == Some(nv) {
+        } else if bv == Some(&*cv) {
+            *cv = nv.clone();
+            self.changed = true;
+        } else if bv.is_none() {
+            self.note(
+                NoteKind::Conflict,
+                &format!("kept {cv} (template adds {nv})"),
+            );
+        } else {
+            self.note(
+                NoteKind::Conflict,
+                &format!("kept {cv} (template changed it to {nv})"),
+            );
+        }
+        Ok(())
+    }
+
+    fn array(&mut self, cur: &mut Vec<Value>, base: &[Value], new: &[Value]) -> Result<()> {
+        for (items, what) in [
+            (cur.as_slice(), "the file"),
+            (base, "the template's last render"),
+            (new, "the template"),
+        ] {
+            self.unique(items, what)?;
+        }
+        let tag = self.tag;
+        for nv in new {
+            let Some(t) = tag_of(tag, nv) else {
+                // shortcut: an untagged item you edited cannot be recognised, so a template change
+                // to it is appended beside yours; give the item a tag if that matters.
+                if !cur.contains(nv) && !base.contains(nv) {
+                    cur.push(nv.clone());
+                    self.changed = true;
+                }
+                continue;
+            };
+            let bi = base.iter().find(|b| tag_of(tag, b) == Some(t));
+            self.keys.push(format!("[{t}]"));
+            match cur.iter().position(|c| tag_of(tag, c) == Some(t)) {
+                Some(i) => {
+                    if let (Value::Object(c), Value::Object(n)) = (&mut cur[i], nv) {
+                        self.object(c, bi.and_then(Value::as_object), n)?;
+                    }
+                }
+                None if bi.is_none() => {
+                    cur.push(nv.clone());
+                    self.changed = true;
+                }
+                None if bi != Some(nv) => {
+                    self.note(NoteKind::Deleted, "stays deleted (the template changed it)");
+                }
+                None => {}
+            }
+            self.keys.pop();
+        }
+        for bi in base {
+            let t = tag_of(tag, bi);
+            let in_new = new.iter().any(|n| match t {
+                Some(t) => tag_of(tag, n) == Some(t),
+                None => n == bi,
+            });
+            if in_new {
+                continue;
+            }
+            let at = cur.iter().position(|c| match t {
+                Some(t) => tag_of(tag, c) == Some(t),
+                None => c == bi,
+            });
+            let Some(i) = at else { continue };
+            if cur[i] == *bi {
+                cur.remove(i);
+                self.changed = true;
+                self.note(
+                    NoteKind::Removed,
+                    &format!("removed {bi}: the template dropped it"),
+                );
+            } else {
+                self.note(
+                    NoteKind::Removed,
+                    &format!("the template dropped {bi}, but you edited it; kept"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn unique(&self, items: &[Value], what: &str) -> Result<()> {
+        let mut seen = HashSet::new();
+        for t in items.iter().filter_map(|i| tag_of(self.tag, i)) {
+            if !seen.insert(t) {
+                bail!(
+                    "{}: {}: two items with {} {t:?} in {what}",
+                    self.path,
+                    self.key(),
+                    self.tag
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn key(&self) -> String {
+        let mut key = String::new();
+        for k in &self.keys {
+            if !key.is_empty() && !k.starts_with('[') {
+                key.push('.');
+            }
+            key.push_str(k);
+        }
+        key
+    }
+
+    fn note(&mut self, kind: NoteKind, what: &str) {
+        self.notes.push(Note {
+            kind,
+            path: self.path.to_owned(),
+            detail: format!("{}: {what}", self.key()),
+        });
+    }
+}
+
+fn tag_of<'a>(tag: &str, item: &'a Value) -> Option<&'a str> {
+    item.as_object()?.get(tag)?.as_str()
+}
+
+/// Serialises `doc` with the indent and final newline of `original`.
+fn render(doc: &Object, original: &str) -> Result<String> {
+    let indent = original
+        .lines()
+        .find(|l| l.starts_with([' ', '\t']) && !l.trim().is_empty())
+        .map_or("  ", |l| &l[..l.len() - l.trim_start().len()]);
+    let mut out = Vec::new();
+    let mut ser =
+        Serializer::with_formatter(&mut out, PrettyFormatter::with_indent(indent.as_bytes()));
+    doc.serialize(&mut ser)?;
+    let mut text = String::from_utf8(out)?;
+    if original.ends_with('\n') {
+        text.push('\n');
+    }
+    Ok(text)
+}

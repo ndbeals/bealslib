@@ -1,148 +1,207 @@
-//! git subprocess helpers.
+//! Repository helpers, in process (no `git` binary needed).
 
-use std::path::Path;
-use std::process::Command;
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
+use gix::bstr::{BStr, BString, ByteSlice};
+use gix::diff::blob::unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader};
+use gix::diff::blob::{Algorithm, InternedInput, UnifiedDiff, diff_with_slider_heuristics};
+use gix::index::entry::{Flags, Mode, Stage};
 
-/// True if `dir` is inside a git work tree.
+/// True if `dir` is inside a git work tree (not inside its `.git` folder).
 #[must_use]
 pub fn is_work_tree(dir: &Path) -> bool {
-    Command::new("git")
-        .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(dir)
-        .output()
-        .is_ok_and(|o| o.status.success() && o.stdout.trim_ascii() == b"true")
+    let Ok(repo) = gix::discover(dir) else {
+        return false;
+    };
+    let (Some(work), Ok(dir)) = (repo.workdir(), std::fs::canonicalize(dir)) else {
+        return false;
+    };
+    let git_dir = std::fs::canonicalize(repo.git_dir()).ok();
+    std::fs::canonicalize(work).is_ok_and(|work| dir.starts_with(work))
+        && !git_dir.is_some_and(|git_dir| dir.starts_with(git_dir))
 }
 
-/// `git config user.name` as seen from `dir` (or anywhere, if `dir` does not exist yet); empty if unset.
+/// `user.name` from git's config as seen from `dir` (or from the global files only, if `dir` is not
+/// in a repository or does not exist yet); empty if unset.
 #[must_use]
 pub fn user_name(dir: &Path) -> String {
-    let mut git = Command::new("git");
-    git.args(["config", "user.name"]);
-    if dir.is_dir() {
-        git.current_dir(dir);
-    }
-    git.output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map_or_default(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    let from_repo = dir
+        .is_dir()
+        .then(|| gix::discover(dir).ok())
+        .flatten()
+        .and_then(|repo| {
+            repo.config_snapshot()
+                .string("user.name")
+                .map(|v| v.to_string())
+        });
+    // shortcut: [include] directives in the global files are not followed outside a repository.
+    from_repo
+        .or_else(|| {
+            gix::config::File::from_globals()
+                .ok()
+                .and_then(|file| file.string("user.name").map(|v| v.to_string()))
+        })
+        .map_or_default(|name| name.trim().to_owned())
 }
 
 /// True only if git can bring back the file at `path` (relative to `dir`) exactly as it is now.
 ///
 /// # Errors
 ///
-/// Fails if git cannot be run or `git ls-files` fails.
+/// Fails if the repository cannot be opened or its status cannot be read.
 pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
-    let run = |args: &[&str]| {
-        Command::new("git")
-            // Not `-C`, which cannot take a Windows verbatim (\\?\) path.
-            .current_dir(dir)
-            // A fsmonitor can report a stale "clean".
-            .args(["--literal-pathspecs", "-c", "core.fsmonitor=false"])
-            .args(args)
-            .args(["--", path])
-            .output()
-            .context("running git")
+    let repo = gix::discover(dir).with_context(|| format!("{path}: opening the git repository"))?;
+    let Some(work) = repo.workdir() else {
+        return Ok(false);
     };
+    let rel = relative_to(work, dir, path)?;
     // Empty status is not proof: it also covers assume-unchanged and skip-worktree files, submodule
     // contents and another spelling of the name. So the index must hold this exact path as a plain
-    // file: tag `H`, mode 100..., stage 0.
-    let listed = run(&["ls-files", "-s", "-v", "-z"])?;
-    ensure!(
-        listed.status.success(),
-        "{path}: git ls-files failed: {}",
-        String::from_utf8_lossy(&listed.stderr).trim()
-    );
-    let entry = String::from_utf8_lossy(&listed.stdout);
-    let tracked = entry.starts_with("H 100")
-        && entry.ends_with(&format!(" 0\t{path}\0"))
-        && entry.matches('\0').count() == 1;
+    // file at stage 0, and nothing else under that name.
+    let index = repo
+        .index_or_empty()
+        .with_context(|| format!("{path}: reading the git index"))?;
+    let name: &BStr = rel.as_str().into();
+    let Some(entry) = index.entry_by_path_and_stage(name, Stage::Unconflicted) else {
+        return Ok(false);
+    };
+    let under = format!("{rel}/");
+    let tracked = matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
+        && !entry
+            .flags
+            .intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE | Flags::INTENT_TO_ADD)
+        && [Stage::Base, Stage::Ours, Stage::Theirs]
+            .iter()
+            .all(|stage| index.entry_by_path_and_stage(name, *stage).is_none())
+        && index
+            .prefixed_entries(under.as_str().into())
+            .is_none_or(<[_]>::is_empty);
     if !tracked {
         return Ok(false);
     }
-    let status = run(&["status", "--porcelain", "--ignored"])?;
-    Ok(status.status.success() && status.stdout.is_empty())
+    // Any change against HEAD, the index or the work tree makes the path show up here.
+    let literal = BString::from(format!(":(literal){rel}"));
+    let mut status = repo
+        .status(gix::progress::Discard)
+        .with_context(|| format!("{path}: preparing git status"))?
+        .into_iter([literal])
+        .with_context(|| format!("{path}: starting git status"))?;
+    match status.next() {
+        None => Ok(true),
+        Some(Ok(_)) => Ok(false),
+        Some(Err(err)) => Err(err).with_context(|| format!("{path}: reading git status")),
+    }
 }
 
-/// `git diff` from `old` to `new` (None: no file), both named `path`, whatever the user's git config.
+/// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.
+fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<String> {
+    // Both sides canonical, so a verbatim (\\?\) or short-name spelling of one cannot hide the other.
+    let work = std::fs::canonicalize(work)?;
+    let dir = std::fs::canonicalize(dir)?;
+    let sub: PathBuf = dir
+        .strip_prefix(&work)
+        .with_context(|| format!("{} is not inside {}", dir.display(), work.display()))?
+        .to_owned();
+    let mut parts: Vec<String> = sub
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.push(path.to_owned());
+    Ok(parts.join("/"))
+}
+
+/// Unified diff from `old` to `new` (None: no file), both named `path`, in git's `diff` format.
 ///
 /// # Errors
 ///
-/// Fails if a temporary copy cannot be written, git cannot be run, or `git diff` fails.
-///
-/// # Panics
-///
-/// Panics if a temporary copy's path has no parent, which the `a/` or `b/` prefix rules out.
+/// Fails if the diff cannot be rendered.
 pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
-    let tmp = tempfile::tempdir()?;
-    let put = |side: &str, text: &[u8]| -> Result<String> {
-        let name = format!("{side}/{path}");
-        let full = tmp.path().join(&name);
-        std::fs::create_dir_all(full.parent().expect("under the temp dir"))?;
-        std::fs::write(full, text).with_context(|| format!("{path}: writing a temporary copy"))?;
-        Ok(name)
+    let old = old.as_bytes();
+    let short = |data: &[u8]| -> Result<String> {
+        let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, data)
+            .context("hashing a file")?;
+        Ok(id.to_hex_with_len(7).to_string())
     };
-    let old = put("a", old.as_bytes())?;
-    let new = match new {
-        Some(text) => put("b", text)?,
-        None => "/dev/null".to_owned(),
+    let mut out = format!("diff --git a/{path} b/{path}\n");
+    let Some(new_bytes) = new else {
+        let _ = writeln!(
+            out,
+            "deleted file mode 100644\nindex {}..0000000",
+            short(old)?
+        );
+        if old.contains(&0) {
+            let _ = writeln!(out, "Binary files a/{path} and /dev/null differ");
+            return Ok(out);
+        }
+        let _ = writeln!(out, "--- a/{path}\n+++ /dev/null");
+        out += &hunks(old, b"")?;
+        return Ok(out);
     };
-    let output = Command::new("git")
-        .args([
-            "-c",
-            "core.attributesFile=/dev/null",
-            "-c",
-            "core.quotePath=false",
-        ])
-        .args(["diff", "--no-index", "--no-prefix", "--no-color"])
-        .args(["--no-ext-diff", "--no-textconv", "--", &old, &new])
-        .current_dir(tmp.path())
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        // A repository around the temp directory must not lend it config or attributes.
-        .env(
-            "GIT_CEILING_DIRECTORIES",
-            tmp.path().parent().unwrap_or(tmp.path()),
-        )
-        .env_remove("GIT_CONFIG_COUNT")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_DIFF_OPTS")
-        .output()
-        .context("running git diff")?;
-    // 1 means the files differ.
-    ensure!(
-        matches!(output.status.code(), Some(0 | 1)),
-        "{path}: git diff failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let _ = writeln!(out, "index {}..{} 100644", short(old)?, short(new_bytes)?);
+    if old.contains(&0) || new_bytes.contains(&0) {
+        let _ = writeln!(out, "Binary files a/{path} and b/{path} differ");
+        return Ok(out);
+    }
+    let _ = writeln!(out, "--- a/{path}\n+++ b/{path}");
+    out += &hunks(old, new_bytes)?;
+    Ok(out)
 }
 
-/// 3-way merges the files `current`, `base` and `new` in `dir`; returns the text and conflict count.
-///
-/// # Errors
-///
-/// Fails if git cannot be run, `git merge-file` fails (not just conflicts), or its output is not UTF-8.
-pub fn merge_file(dir: &Path) -> Result<(String, i32)> {
-    let output = Command::new("git")
-        // The user's conflictStyle must not change the markers.
-        .args(["-c", "merge.conflictStyle=merge", "merge-file", "-p"])
-        .args(["-L", "yours", "-L", "base", "-L", "template"])
-        .args(["current", "base", "new"])
-        .current_dir(dir)
-        .output()
-        .context("running git merge-file")?;
-    // 1-127 is the number of conflicts.
-    match output.status.code() {
-        Some(conflicts @ 0..=127) => Ok((String::from_utf8(output.stdout)?, conflicts)),
-        _ => bail!(
-            "git merge-file failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
+fn hunks(old: &[u8], new: &[u8]) -> Result<String> {
+    let input = InternedInput::new(old, new);
+    let diff = diff_with_slider_heuristics(Algorithm::Myers, &input);
+    let hunks = UnifiedDiff::new(
+        &diff,
+        &input,
+        Hunks(String::new()),
+        ContextSize::symmetrical(3),
+    )
+    .consume()
+    .context("rendering the diff")?;
+    Ok(hunks)
+}
+
+/// Renders hunks the way `git diff` does, including the missing-final-newline marker.
+struct Hunks(String);
+
+impl ConsumeHunk for Hunks {
+    type Out = String;
+
+    fn consume_hunk(
+        &mut self,
+        header: HunkHeader,
+        lines: &[(DiffLineKind, &[u8])],
+    ) -> io::Result<()> {
+        // A range of one line is written without its length; an empty one points at the line before.
+        let range = |start: u32, len: u32| match len {
+            1 => start.to_string(),
+            0 => format!("{},0", start.saturating_sub(1)),
+            _ => format!("{start},{len}"),
+        };
+        let _ = writeln!(
+            self.0,
+            "@@ -{} +{} @@",
+            range(header.before_hunk_start, header.before_hunk_len),
+            range(header.after_hunk_start, header.after_hunk_len)
+        );
+        for (kind, line) in lines {
+            self.0.push(match kind {
+                DiffLineKind::Context => ' ',
+                DiffLineKind::Add => '+',
+                DiffLineKind::Remove => '-',
+            });
+            self.0.push_str(&line.to_str_lossy());
+            if !line.ends_with(b"\n") {
+                self.0.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> String {
+        self.0
     }
 }

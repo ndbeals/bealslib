@@ -9,6 +9,53 @@ fn set() -> Vec<String> {
 }
 
 #[test]
+fn two_templates_share_a_json_file_and_repeat_updates_change_nothing() {
+    let p = Proj::new();
+    let a = tpl(
+        "a",
+        &[(
+            ".claude/settings.json",
+            "{\n  \"env\": {\"A\": \"1\"},\n  \"hooks\": {\"Pre\": [{\"_tag\": \"a/g\", \"matcher\": \"Bash\"}]}\n}\n",
+        )],
+    );
+    let b = tpl(
+        "b",
+        &[(
+            ".claude/settings.json",
+            "{\n  \"env\": {\"B\": \"2\"},\n  \"hooks\": {\"Pre\": [{\"_tag\": \"b/g\", \"matcher\": \"Read\"}]}\n}\n",
+        )],
+    );
+    let templates = [a, b];
+    let engine = Engine {
+        templates: &templates,
+        version: "0.1.0",
+    };
+
+    p.put(&engine.plan_apply(p.path(), "a", &set()).unwrap());
+    p.git_init();
+    p.commit();
+    let plan = engine.plan_apply(p.path(), "b", &set()).unwrap();
+    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    p.put(&plan);
+    p.commit();
+
+    let merged: serde_json::Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
+    assert_eq!(merged["env"]["A"], "1");
+    assert_eq!(merged["env"]["B"], "2");
+    let tags: Vec<_> = merged["hooks"]["Pre"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["_tag"].as_str().unwrap())
+        .collect();
+    assert_eq!(tags, ["a/g", "b/g"]);
+
+    let plan = engine.plan_update(p.path(), None).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+}
+
+#[test]
 fn apply_never_overwrites_owned_file() {
     let p = Proj::new();
     p.write("CLAUDE.md", "mine\n");

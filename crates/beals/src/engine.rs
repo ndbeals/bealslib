@@ -10,7 +10,7 @@ use toml::Value;
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
-use crate::merge::{Note, NoteKind, merge_lines, merge_text, merge_toml};
+use crate::merge::{Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
 use crate::template::{Template, parse_set};
 
 pub struct Engine<'a> {
@@ -267,6 +267,7 @@ impl Engine<'_> {
             let old = old.map_or("", String::as_str);
             let merged = match kind {
                 Kind::Toml => merge_toml(path, old, &text.body, new)?,
+                Kind::Json => merge_json(path, t.tag_key(path), old, &text.body, new)?,
                 Kind::Lines => merge_lines(path, old, &text.body, new),
                 Kind::Owned => merge_text(path, old, &text.body, new)?,
             };
@@ -293,6 +294,7 @@ impl Engine<'_> {
 #[derive(PartialEq)]
 enum Kind {
     Toml,
+    Json,
     Lines,
     Owned,
 }
@@ -305,6 +307,11 @@ impl Kind {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
         {
             Kind::Toml
+        } else if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            Kind::Json
         } else if name == ".gitignore" || name == ".gitattributes" {
             Kind::Lines
         } else {

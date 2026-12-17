@@ -4,6 +4,34 @@ fn t(src: &str) -> Template {
     Template::new("t", "[vars]\ngui = false\n", &[("a.toml.jinja", src)]).unwrap()
 }
 
+#[test]
+fn json_tag_key_defaults_and_can_be_chosen() {
+    let src = [("a.json.jinja", "{}\n")];
+    let plain = Template::new("t", "[vars]\ngui = false\n", &src).unwrap();
+    assert_eq!(plain.tag_key("a.json"), "_tag");
+    let custom = Template::new(
+        "t",
+        "[vars]\ngui = false\n[json]\ntag = \"id\"\n[json.files]\n\"b/c.json\" = \"name\"\n",
+        &src,
+    )
+    .unwrap();
+    assert_eq!(custom.tag_key("a.json"), "id");
+    assert_eq!(custom.tag_key("b/c.json"), "name");
+}
+
+#[test]
+fn bad_json_config_is_an_error() {
+    for manifest in [
+        "[vars]\n[json]\ntag = \"\"\n",
+        "[vars]\n[json]\ntag = 3\n",
+        "[vars]\n[json]\nfiles = 1\n",
+        "[vars]\n[json]\nnope = 1\n",
+        "[vars]\n[json.files]\n\"a.json\" = 1\n",
+    ] {
+        assert!(Template::new("t", manifest, &[]).is_err(), "{manifest}");
+    }
+}
+
 fn vars(s: &str) -> toml::Table {
     s.parse().unwrap()
 }

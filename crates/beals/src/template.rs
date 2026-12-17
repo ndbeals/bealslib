@@ -15,6 +15,10 @@ pub struct Template {
     pub defaults: toml::Table,
     /// Output path ('/' separated, no `.jinja`) to source.
     pub files: BTreeMap<String, String>,
+    /// The key that identifies array items in JSON files (default `_tag`).
+    pub json_tag: String,
+    /// Per-file overrides of `json_tag`, from `[json.files]`.
+    pub json_tags: BTreeMap<String, String>,
 }
 
 impl Template {
@@ -31,6 +35,7 @@ impl Template {
         let Some(Value::Table(defaults)) = manifest.remove("vars") else {
             bail!("{name}: template.toml has no [vars] table");
         };
+        let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;
         let files = sources
             .iter()
             .map(|(path, source)| {
@@ -44,7 +49,15 @@ impl Template {
             name: name.to_owned(),
             defaults,
             files,
+            json_tag,
+            json_tags,
         })
+    }
+
+    /// The key that identifies array items when merging the JSON file `path`.
+    #[must_use]
+    pub fn tag_key(&self, path: &str) -> &str {
+        self.json_tags.get(path).unwrap_or(&self.json_tag)
     }
 
     /// Renders every file with `vars`, leaving out those that come out blank.
@@ -77,6 +90,36 @@ impl Template {
         }
         Ok(rendered)
     }
+}
+
+/// Reads the optional `[json]` table of a manifest: `tag` and a `[json.files]` table of overrides.
+fn json_config(name: &str, json: Option<Value>) -> Result<(String, BTreeMap<String, String>)> {
+    let key = |what: &str, value: Value| match value {
+        Value::String(s) if !s.is_empty() => Ok(s),
+        _ => bail!("{name}: {what} must be a non-empty string"),
+    };
+    let Some(json) = json else {
+        return Ok(("_tag".to_owned(), BTreeMap::new()));
+    };
+    let Value::Table(mut json) = json else {
+        bail!("{name}: [json] must be a table");
+    };
+    let tag = match json.remove("tag") {
+        None => "_tag".to_owned(),
+        Some(v) => key("json.tag", v)?,
+    };
+    let files = match json.remove("files") {
+        None => BTreeMap::new(),
+        Some(Value::Table(files)) => files
+            .into_iter()
+            .map(|(path, v)| Ok((path.clone(), key(&format!("json.files.{path}"), v)?)))
+            .collect::<Result<_>>()?,
+        Some(_) => bail!("{name}: [json.files] must be a table"),
+    };
+    if let Some(unknown) = json.keys().next() {
+        bail!("{name}: unknown key json.{unknown} (known: tag, files)");
+    }
+    Ok((tag, files))
 }
 
 /// The templates under `templates/`, as built into this binary.
