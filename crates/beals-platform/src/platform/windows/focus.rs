@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, GetForegr
 
 use super::hook::{Com, WindowEventHook, install_hook};
 use super::list::{app_of_window, listed_now, root_owner};
-use super::msgloop::{quit, spawn_loop};
+use super::msgloop::{quit, spawn_loop, spawn_loop_then};
 use super::window_id;
 use crate::backend::FOCUS;
 use crate::focus::apply_filter;
@@ -97,7 +97,7 @@ fn start_hook(
     filter: FocusFilter,
     mut on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> io::Result<Watch> {
-    let (thread_id, thread) = spawn_loop("beals-focus", move || {
+    let setup = move || {
         // The report has nowhere to go from here; a slower focus thread still works.
         let _ = make_thread_urgent();
         let com = com();
@@ -110,7 +110,11 @@ fn start_hook(
         }))?;
         // Unhooked, and `on` dropped, before COM ends: a tuple drops its fields in order.
         Ok((hook, com))
-    })?;
+    };
+    // The first app id read after COM starts is slow (7 ms, far more on a busy PC), so it is done
+    // here rather than at the first change.
+    let warm_up = || drop(focused());
+    let (thread_id, thread) = spawn_loop_then("beals-focus", setup, warm_up)?;
     Ok(Watch::new(
         WINEVENT,
         vec![],

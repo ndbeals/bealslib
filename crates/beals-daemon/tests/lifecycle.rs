@@ -446,7 +446,7 @@ async fn live_root_daemon_acts_for_the_user() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(t.daemon.protocol(&client).await.unwrap(), "0.1.0");
+    assert_eq!(t.daemon.info(&client).await.unwrap(), "0.1.0");
     let outcome = stop_daemon(&t.daemon, &home, &t.instance, &StopOptions::new(STEM))
         .await
         .unwrap();
