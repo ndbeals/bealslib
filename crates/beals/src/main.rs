@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
-use beals::engine::{Engine, Plan, execute};
+use beals::engine::{AllDecisions, Engine, Plan, execute};
 use beals::merge::NoteKind;
 use beals::list::table;
 use beals::template::builtin;
@@ -100,7 +100,7 @@ fn run(command: Commands) -> Result<ExitCode> {
         Commands::Update(a) => {
             let dir = a.dir.unwrap_or_else(here);
             let set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
-            let plan = engine.plan_update_with(&dir, a.template.as_deref(), &set)?;
+            let plan = engine.plan_update_with(&dir, a.template.as_deref(), &set, &AllDecisions::new())?;
             carry_out(&dir, &plan)?;
             if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
                 return Ok(ExitCode::from(1));

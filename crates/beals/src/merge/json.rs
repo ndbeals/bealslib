@@ -8,18 +8,27 @@ use serde::Serialize as _;
 use serde_json::ser::PrettyFormatter;
 use serde_json::{Map, Serializer, Value};
 
-use super::{Merged, Note, NoteKind};
+use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 
 type Object = Map<String, Value>;
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's file as
-/// it is unless something changes. `tag` is the key that identifies array items.
+/// it is unless something changes. `tag` is the key that identifies array items. A key both changed
+/// keeps the project's value unless `decisions` has the conflict's id (`path#key`, like `a.b` or
+/// `hooks[tag].x`) as `Template`.
 ///
 /// # Errors
 ///
 /// Fails if `current` or `new` is not a JSON object, `base` is neither empty nor one, or an array
 /// holds two items with the same tag.
-pub fn merge_json(path: &str, tag: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
+pub fn merge_json(
+    path: &str,
+    tag: &str,
+    base: &str,
+    current: &str,
+    new: &str,
+    decisions: &Decisions,
+) -> Result<Merged> {
     let parse = |text: &str, what: &str, empty_ok: bool| -> Result<Object> {
         if empty_ok && text.trim().is_empty() {
             return Ok(Object::new());
@@ -38,8 +47,10 @@ pub fn merge_json(path: &str, tag: &str, base: &str, current: &str, new: &str) -
     let mut merge = Merge {
         path,
         tag,
+        decisions,
         keys: Vec::new(),
         notes: Vec::new(),
+        conflicts: Vec::new(),
         changed: false,
     };
     merge.object(&mut doc, Some(&base), &new)?;
@@ -51,15 +62,17 @@ pub fn merge_json(path: &str, tag: &str, base: &str, current: &str, new: &str) -
     Ok(Merged {
         content,
         notes: merge.notes,
-        conflicts: Vec::new(),
+        conflicts: merge.conflicts,
     })
 }
 
 struct Merge<'a> {
     path: &'a str,
     tag: &'a str,
+    decisions: &'a Decisions,
     keys: Vec<String>,
     notes: Vec<Note>,
+    conflicts: Vec<Conflict>,
     changed: bool,
 }
 
@@ -107,16 +120,13 @@ impl Merge<'_> {
         } else if bv == Some(&*cv) {
             *cv = nv.clone();
             self.changed = true;
-        } else if bv.is_none() {
-            self.note(
-                NoteKind::Conflict,
-                &format!("kept {cv} (template adds {nv})"),
-            );
         } else {
-            self.note(
-                NoteKind::Conflict,
-                &format!("kept {cv} (template changed it to {nv})"),
-            );
+            let detail = if bv.is_none() {
+                format!("kept {cv} (template adds {nv})")
+            } else {
+                format!("kept {cv} (template changed it to {nv})")
+            };
+            self.conflict(cv, bv, nv, &detail);
         }
         Ok(())
     }
@@ -188,6 +198,31 @@ impl Merge<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Both sides changed the key at `self.keys`: the project's value stays, unless the template's
+    /// was chosen. Only an undecided or `Leave` conflict is noted.
+    fn conflict(&mut self, cv: &mut Value, bv: Option<&Value>, nv: &Value, detail: &str) {
+        let key = self.key();
+        let id = format!("{}#{key}", self.path);
+        self.conflicts.push(Conflict {
+            id: id.clone(),
+            path: self.path.to_owned(),
+            what: What::Key {
+                key,
+                base: bv.map(ToString::to_string),
+                yours: cv.to_string(),
+                template: nv.to_string(),
+            },
+        });
+        match self.decisions.get(&id) {
+            Some(Choice::Template) => {
+                *cv = nv.clone();
+                self.changed = true;
+            }
+            Some(Choice::Yours | Choice::Both) => {}
+            Some(Choice::Leave) | None => self.note(NoteKind::Conflict, detail),
+        }
     }
 
     fn unique(&self, items: &[Value], what: &str) -> Result<()> {

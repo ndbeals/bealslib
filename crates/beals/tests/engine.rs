@@ -1,8 +1,8 @@
 mod common;
 
-use beals::engine::{Engine, NeedsVars};
+use beals::engine::{AllDecisions, Engine, NeedsVars};
 use beals::lock::{LOCK_PATH, Lock};
-use beals::merge::NoteKind;
+use beals::merge::{Choice, NoteKind};
 use beals::template::{Template, builtin};
 use common::{Proj, tpl};
 
@@ -292,7 +292,7 @@ fn update_set_overrides_stored() {
     let t = applied_gui(&p);
     let engine = Engine { templates: &t, version: "0.1.0" };
     let set = engine.parse_update_set(None, p.path(), &["gui=true".to_owned()]).unwrap();
-    let plan = engine.plan_update_with(p.path(), None, &set).unwrap();
+    let plan = engine.plan_update_with(p.path(), None, &set, &AllDecisions::new()).unwrap();
     assert_eq!(plan.writes[GUI_TEMPLATE], "base\ngui\n");
     assert_eq!(plan.lock.templates["a"].vars["gui"].as_bool(), Some(true));
 }
@@ -342,7 +342,7 @@ fn update_new_var_is_fixed_by_set() {
     let v2 = with_new_var();
     let engine = Engine { templates: &v2, version: "0.1.0" };
     let set = engine.parse_update_set(None, p.path(), &["name=Bob".to_owned()]).unwrap();
-    let plan = engine.plan_update_with(p.path(), None, &set).unwrap();
+    let plan = engine.plan_update_with(p.path(), None, &set, &AllDecisions::new()).unwrap();
     assert_eq!(plan.writes[GUI_TEMPLATE], "base\nBob\n");
     assert_eq!(plan.lock.templates["a"].vars["name"].as_str(), Some("Bob"));
 }
@@ -362,4 +362,128 @@ fn proposed_vars_are_defaults_over_set_without_validation() {
     assert!(!vars.contains_key("name"));
     let err = engine.plan_apply_vars(p.path(), "a", vars).unwrap_err();
     assert!(err.downcast_ref::<NeedsVars>().is_some());
+}
+
+fn plain(name: &str, files: &[(&str, &str)]) -> Template {
+    let sources: Vec<(String, &str)> = files.iter().map(|(p, s)| (format!("{p}.jinja"), *s)).collect();
+    let sources: Vec<(&str, &str)> = sources.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+    Template::new(name, "[vars]\n", &sources).unwrap()
+}
+
+fn decisions(all: &[(&str, &str, Choice)]) -> AllDecisions {
+    let mut out = AllDecisions::new();
+    for (template, id, choice) in all {
+        out.entry((*template).to_owned()).or_default().insert((*id).to_owned(), *choice);
+    }
+    out
+}
+
+fn conflict_ids(plan: &beals::engine::Plan) -> Vec<(&str, &str)> {
+    plan.conflicts.iter().map(|c| (c.template.as_str(), c.conflict.id.as_str())).collect()
+}
+
+/// Templates `a` and `b` both own `x.toml` with `k = 1`; the project then sets `k = 9`.
+fn two_templates_on_one_key(p: &Proj) {
+    let v1 = [
+        plain("a", &[("x.toml", "[s]\nk = 1\n")]),
+        plain("b", &[("x.toml", "[s]\nk = 1\n")]),
+    ];
+    let engine = Engine { templates: &v1, version: "0.1.0" };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.put(&engine.plan_apply(p.path(), "b", &[]).unwrap());
+    p.write("x.toml", "[s]\nk = 9\n");
+    p.git_init();
+    p.commit();
+}
+
+fn v2_changing_k() -> [Template; 2] {
+    [
+        plain("a", &[("x.toml", "[s]\nk = 2\n")]),
+        plain("b", &[("x.toml", "[s]\nk = 3\n")]),
+    ]
+}
+
+#[test]
+fn decisions_apply_per_template() {
+    let p = Proj::new();
+    two_templates_on_one_key(&p);
+    let v2 = v2_changing_k();
+    let engine = Engine { templates: &v2, version: "0.2.0" };
+    let none = toml::Table::new();
+    let id = "x.toml#s.k";
+    let plan = |all: &AllDecisions| engine.plan_update_with(p.path(), None, &none, all).unwrap();
+
+    assert_eq!(conflict_ids(&plan(&AllDecisions::new())), [("a", id), ("b", id)]);
+    // a takes its value; b then sees 2 against its own 3 and keeps yours.
+    let r = plan(&decisions(&[("a", id, Choice::Template), ("b", id, Choice::Yours)]));
+    assert_eq!(r.writes["x.toml"], "[s]\nk = 2\n");
+    assert!(r.notes.iter().all(|n| n.kind != NoteKind::Conflict), "{:?}", r.notes);
+    // Swapped: the same ids decide the other way round.
+    let r = plan(&decisions(&[("a", id, Choice::Yours), ("b", id, Choice::Template)]));
+    assert_eq!(r.writes["x.toml"], "[s]\nk = 3\n");
+    assert!(r.notes.iter().all(|n| n.kind != NoteKind::Conflict), "{:?}", r.notes);
+    // Deciding only a leaves b's conflict noted.
+    let r = plan(&decisions(&[("a", id, Choice::Yours)]));
+    assert_eq!(r.notes.iter().filter(|n| n.kind == NoteKind::Conflict).count(), 1);
+}
+
+#[test]
+fn stale_decisions_are_ignored() {
+    let p = Proj::new();
+    two_templates_on_one_key(&p);
+    let v2 = v2_changing_k();
+    let engine = Engine { templates: &v2, version: "0.2.0" };
+    let none = toml::Table::new();
+    let plain_plan = engine.plan_update_with(p.path(), None, &none, &AllDecisions::new()).unwrap();
+    let stale = decisions(&[
+        ("a", "x.toml#s.gone", Choice::Template),
+        ("a", "other.toml#s.k", Choice::Template),
+        ("zzz", "x.toml#s.k", Choice::Template),
+    ]);
+    let r = engine.plan_update_with(p.path(), None, &none, &stale).unwrap();
+    assert_eq!(r.writes, plain_plan.writes);
+    assert_eq!(r.notes.len(), plain_plan.notes.len());
+    assert_eq!(r.conflicts.len(), 2);
+}
+
+#[test]
+fn crlf_file_keeps_endings_when_hunk_takes_template() {
+    let p = Proj::new();
+    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
+    let v1 = [plain("a", &[("CLAUDE.md", &body("2"))])];
+    let engine = Engine { templates: &v1, version: "0.1.0" };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.write("CLAUDE.md", &body("mine").replace('\n', "\r\n"));
+    p.git_init();
+    p.commit();
+
+    let v2 = [plain("a", &[("CLAUDE.md", &body("theirs"))])];
+    let engine = Engine { templates: &v2, version: "0.2.0" };
+    let none = toml::Table::new();
+    let all = decisions(&[("a", "CLAUDE.md#0", Choice::Template)]);
+    let plan = engine.plan_update_with(p.path(), None, &none, &all).unwrap();
+    let text = &plan.writes["CLAUDE.md"];
+    assert!(text.contains("theirs"), "{text:?}");
+    assert_eq!(text.matches("\r\n").count(), text.matches('\n').count(), "{text:?}");
+    assert!(plan.notes.iter().all(|n| n.kind != NoteKind::Conflict), "{:?}", plan.notes);
+}
+
+#[test]
+fn plan_conflicts_list_all_undecided() {
+    let p = Proj::new();
+    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
+    let v1 = [plain("a", &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")])];
+    let engine = Engine { templates: &v1, version: "0.1.0" };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.write("CLAUDE.md", &body("mine"));
+    p.write("x.toml", "k = 9\n");
+    p.git_init();
+    p.commit();
+    let v2 = [plain("a", &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")])];
+    let engine = Engine { templates: &v2, version: "0.2.0" };
+    let plan = engine.plan_update(p.path(), None).unwrap();
+    assert_eq!(conflict_ids(&plan), [("a", "CLAUDE.md#0"), ("a", "x.toml#k")]);
+    // Nothing decided: the files are as before this change.
+    assert!(plan.writes["CLAUDE.md"].contains("<<<<<<< yours"));
+    assert!(!plan.writes.contains_key("x.toml"));
 }

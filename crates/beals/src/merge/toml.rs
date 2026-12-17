@@ -4,14 +4,22 @@ use ::toml::{Table, Value};
 use anyhow::{Context, Result};
 use toml_edit::{Decor, DocumentMut, Item, Key, KeyMut, TableLike};
 
-use super::{Merged, Note, NoteKind};
+use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 
-/// Merges the template's change from `base` to `new` into `current`, keeping the project's text.
+/// Merges the template's change from `base` to `new` into `current`, keeping the project's text. A
+/// key both changed keeps the project's value unless `decisions` has the conflict's id
+/// (`path#dotted.key`) as `Template`.
 ///
 /// # Errors
 ///
 /// Fails if `base`, `current` or `new` is not valid TOML.
-pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Merged> {
+pub fn merge_toml(
+    path: &str,
+    base: &str,
+    current: &str,
+    new: &str,
+    decisions: &Decisions,
+) -> Result<Merged> {
     let parse = |text: &str, what: &str| -> Result<Table> {
         ::toml::from_str(text).with_context(|| format!("{path}: {what} is not valid TOML"))
     };
@@ -29,8 +37,10 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
 
     let mut merge = Merge {
         path,
+        decisions,
         keys: Vec::new(),
         notes: Vec::new(),
+        conflicts: Vec::new(),
         changed: false,
     };
     merge.table(
@@ -45,7 +55,7 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
         return Ok(Merged {
             content: current.to_owned(),
             notes: merge.notes,
-            conflicts: Vec::new(),
+            conflicts: merge.conflicts,
         });
     }
     keep_closing_comments(&mut doc);
@@ -55,14 +65,16 @@ pub fn merge_toml(path: &str, base: &str, current: &str, new: &str) -> Result<Me
     Ok(Merged {
         content,
         notes: merge.notes,
-        conflicts: Vec::new(),
+        conflicts: merge.conflicts,
     })
 }
 
 struct Merge<'a> {
     path: &'a str,
+    decisions: &'a Decisions,
     keys: Vec<String>,
     notes: Vec<Note>,
+    conflicts: Vec<Conflict>,
     changed: bool,
 }
 
@@ -112,14 +124,15 @@ impl Merge<'_> {
                             replace(&mut cur_key, cur_item, new_item);
                             self.changed = true;
                         }
-                        _ if bv.is_none() => self.note(
-                            NoteKind::Conflict,
-                            &format!("kept {cv} (template adds {nv})"),
-                        ),
-                        _ => self.note(
-                            NoteKind::Conflict,
-                            &format!("kept {cv} (template changed it to {nv})"),
-                        ),
+                        _ => {
+                            let detail = if bv.is_none() {
+                                format!("kept {cv} (template adds {nv})")
+                            } else {
+                                format!("kept {cv} (template changed it to {nv})")
+                            };
+                            let found = Found { base: bv, yours: cv, template: nv };
+                            self.conflict(&mut cur_key, cur_item, new_item, &found, &detail);
+                        }
                     }
                 }
             }
@@ -153,19 +166,61 @@ impl Merge<'_> {
         self.changed = true;
     }
 
-    fn note(&mut self, kind: NoteKind, what: &str) {
-        let key = self
-            .keys
+    /// Both sides changed the key at `self.keys`: the project's value stays, unless the template's
+    /// was chosen. Only an undecided or `Leave` conflict is noted.
+    fn conflict(
+        &mut self,
+        key: &mut KeyMut,
+        cur: &mut Item,
+        new_item: &Item,
+        found: &Found,
+        detail: &str,
+    ) {
+        let name = self.key();
+        let id = format!("{}#{name}", self.path);
+        self.conflicts.push(Conflict {
+            id: id.clone(),
+            path: self.path.to_owned(),
+            what: What::Key {
+                key: name,
+                base: found.base.map(ToString::to_string),
+                yours: found.yours.to_string(),
+                template: found.template.to_string(),
+            },
+        });
+        match self.decisions.get(&id) {
+            Some(Choice::Template) => {
+                replace(key, cur, new_item);
+                self.changed = true;
+            }
+            Some(Choice::Yours | Choice::Both) => {}
+            Some(Choice::Leave) | None => self.note(NoteKind::Conflict, detail),
+        }
+    }
+
+    /// The dotted path of the key being merged, quoted where TOML needs it.
+    fn key(&self) -> String {
+        self.keys
             .iter()
             .map(|k| Key::new(k.as_str()).display_repr().into_owned())
             .collect::<Vec<_>>()
-            .join(".");
+            .join(".")
+    }
+
+    fn note(&mut self, kind: NoteKind, what: &str) {
         self.notes.push(Note {
             kind,
             path: self.path.to_owned(),
-            detail: format!("{key}: {what}"),
+            detail: format!("{}: {what}", self.key()),
         });
     }
+}
+
+/// The three values of a key both sides changed.
+struct Found<'a> {
+    base: Option<&'a Value>,
+    yours: &'a Value,
+    template: &'a Value,
 }
 
 /// Puts the template's item in place of the project's, keeping the project's comments and spacing.

@@ -9,7 +9,9 @@ use semver::Version;
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
-use crate::merge::{Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
+use crate::merge::{
+    Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
+};
 use crate::template::{Template, parse_set, read_set};
 use crate::vars::{self, Problem};
 
@@ -23,8 +25,20 @@ pub struct Plan {
     /// Path to the file's final text.
     pub writes: BTreeMap<String, String>,
     pub notes: Vec<Note>,
+    /// Every conflict found, whether or not a decision settled it, with the template it is from.
+    pub conflicts: Vec<TemplateConflict>,
     pub lock: Lock,
 }
+
+/// A conflict and the template whose merge found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateConflict {
+    pub template: String,
+    pub conflict: Conflict,
+}
+
+/// Template name to its decisions.
+pub type AllDecisions = BTreeMap<String, Decisions>;
 
 impl Engine<'_> {
     /// Plans applying `template` to `dir`, with the `name=value` pairs in `set` over its defaults.
@@ -65,9 +79,11 @@ impl Engine<'_> {
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
+            conflicts: Vec::new(),
             lock,
         };
-        self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &mut plan)?;
+        let none = Decisions::new();
+        self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
         Ok(plan)
     }
 
@@ -90,13 +106,15 @@ impl Engine<'_> {
     ///
     /// # Errors
     ///
-    /// As [`Engine::plan_update_with`], with no values given.
+    /// As [`Engine::plan_update_with`], with no values and no decisions.
     pub fn plan_update(&self, dir: &Path, only: Option<&str>) -> Result<Plan> {
-        self.plan_update_with(dir, only, &toml::Table::new())
+        self.plan_update_with(dir, only, &toml::Table::new(), &AllDecisions::new())
     }
 
     /// Plans bringing the applied templates (or just `only`) up to this beals's version, with the
-    /// values in `set` over the stored ones for every template that declares them.
+    /// values in `set` over the stored ones for every template that declares them, and each
+    /// conflict settled as `decisions` (a template's name, then the conflict's id) says. A decision
+    /// whose conflict does not exist is ignored.
     ///
     /// # Errors
     ///
@@ -112,6 +130,7 @@ impl Engine<'_> {
         dir: &Path,
         only: Option<&str>,
         set: &toml::Table,
+        decisions: &AllDecisions,
     ) -> Result<Plan> {
         ensure!(
             git::is_work_tree(dir),
@@ -122,6 +141,7 @@ impl Engine<'_> {
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
+            conflicts: Vec::new(),
             lock,
         };
         // Each template sees the writes planned by those before it.
@@ -129,7 +149,8 @@ impl Engine<'_> {
             let t = self.find(&name)?;
             let old = plan.lock.templates.remove(&name).expect("listed above");
             let vars = stored_vars(t, old.vars, set, dir)?;
-            self.plan_template(dir, t, vars, &old.files, &old.skipped, &mut plan)?;
+            let own = decisions.get(&name).cloned().unwrap_or_default();
+            self.plan_template(dir, t, vars, &old.files, &old.skipped, &own, &mut plan)?;
         }
         Ok(plan)
     }
@@ -260,6 +281,7 @@ impl Engine<'_> {
         vars: toml::Table,
         base: &BTreeMap<String, String>,
         old_skipped: &[String],
+        decisions: &Decisions,
         plan: &mut Plan,
     ) -> Result<()> {
         let rendered = t.render(&vars)?;
@@ -346,12 +368,16 @@ impl Engine<'_> {
                 text.with_context(|| format!("{path}: not UTF-8 text, so it cannot be merged"))?;
             let old = old.map_or("", String::as_str);
             let merged = match kind {
-                Kind::Toml => merge_toml(path, old, &text.body, new)?,
-                Kind::Json => merge_json(path, t.tag_key(path), old, &text.body, new)?,
+                Kind::Toml => merge_toml(path, old, &text.body, new, decisions)?,
+                Kind::Json => merge_json(path, t.tag_key(path), old, &text.body, new, decisions)?,
                 Kind::Lines => merge_lines(path, old, &text.body, new),
-                Kind::Owned => merge_text(path, old, &text.body, new, &Decisions::new())?,
+                Kind::Owned => merge_text(path, old, &text.body, new, decisions)?,
             };
             plan.notes.extend(merged.notes);
+            plan.conflicts.extend(merged.conflicts.into_iter().map(|conflict| TemplateConflict {
+                template: t.name.clone(),
+                conflict,
+            }));
             if merged.content != text.body {
                 let out = text.encode(&merged.content);
                 write(dir, &mut plan.writes, path, out)?;
