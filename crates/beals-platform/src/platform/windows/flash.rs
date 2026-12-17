@@ -8,8 +8,9 @@ use std::sync::{Mutex, mpsc};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DeregisterShellHookWindow, GetWindowThreadProcessId, HSHELL_HIGHBIT,
-    HSHELL_REDRAW, PostQuitMessage, RegisterShellHookWindow, RegisterWindowMessageW,
+    ChangeWindowMessageFilterEx, DefWindowProcW, DeregisterShellHookWindow,
+    GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_REDRAW, MSGFLT_ALLOW, PostQuitMessage,
+    RegisterShellHookWindow, RegisterWindowMessageW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -28,10 +29,11 @@ struct Flash {
     /// The `"SHELLHOOK"` message number.
     shell_message: u32,
     /// The `"TaskbarCreated"` message number: Explorer sends it to every top-level window when it
-    /// makes its taskbar, so after a restart, which has lost the shell-hook registrations.
+    /// makes its taskbar: after a restart, which has lost the shell-hook registrations, and also
+    /// when the primary display's DPI changes, which hasn't.
     taskbar_created: u32,
-    /// Registers a window for the shell hook: `register_shell_hook`, but a test's own.
-    register: fn(HWND) -> bool,
+    /// Registers a window for the shell hook again: `register_again`, but a test's own.
+    register_again: fn(HWND),
     /// `None` once it has panicked.
     on: Option<Box<dyn FnMut(App)>>,
 }
@@ -54,10 +56,17 @@ impl Drop for ShellHook {
 fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
     // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
     let window = unsafe { Hidden::create(w!("beals-platform-flash"), &CLASS, Some(window_proc)) }?;
+    let taskbar_created = message(w!("TaskbarCreated"))?;
+    // Explorer runs at medium integrity, so a window of an elevated process would not get its
+    // message; the most another program can do with it is make us register again. A failure only
+    // leaves an elevated app without the re-registration.
+    // SAFETY: `window` is the live window this thread just made; no filter struct is asked for.
+    let _ =
+        unsafe { ChangeWindowMessageFilterEx(window.hwnd(), taskbar_created, MSGFLT_ALLOW, None) };
     FLASH.set(Some(Flash {
         shell_message: message(w!("SHELLHOOK"))?,
-        taskbar_created: message(w!("TaskbarCreated"))?,
-        register: register_shell_hook,
+        taskbar_created,
+        register_again,
         on: Some(on),
     }));
     let hook = ShellHook(window);
@@ -81,6 +90,15 @@ fn register_shell_hook(window: HWND) -> bool {
     unsafe { RegisterShellHookWindow(window) }.as_bool()
 }
 
+/// Registers `window` after a `TaskbarCreated`, first removing a registration that survived (a
+/// DPI change sends it too), so the window is never registered twice. A failure has nobody to
+/// report to, so it is ignored.
+fn register_again(window: HWND) {
+    // SAFETY: any handle is fine: one that isn't registered only fails the call.
+    let _ = unsafe { DeregisterShellHookWindow(window) };
+    let _ = register_shell_hook(window);
+}
+
 /// # Safety
 /// Only Windows calls it, with a message for a window of this thread.
 unsafe extern "system" fn window_proc(
@@ -96,8 +114,7 @@ unsafe extern "system" fn window_proc(
         let mut flash = cell.try_borrow_mut().ok()?;
         let flash = flash.as_mut()?;
         if msg == flash.taskbar_created {
-            // Explorer restarted, so the registration is gone. Nobody can be told of a failure here.
-            let _ = (flash.register)(hwnd);
+            (flash.register_again)(hwnd);
             return Some(LRESULT(0));
         }
         if msg != flash.shell_message {
@@ -191,7 +208,7 @@ mod tests {
         let mut flash = Flash {
             shell_message: 0,
             taskbar_created: 0,
-            register: |_| true,
+            register_again: |_| {},
             on: Some(Box::new(move |_| {
                 let _ = &captured;
                 panic!("the app's callback")
@@ -224,10 +241,7 @@ mod tests {
         FLASH.set(Some(Flash {
             shell_message: message(w!("SHELLHOOK")).unwrap(),
             taskbar_created,
-            register: |window| {
-                REGISTERED.with_borrow_mut(|all| all.push(window));
-                false // a failed registration is ignored
-            },
+            register_again: |window| REGISTERED.with_borrow_mut(|all| all.push(window)),
             on: None,
         }));
         let send = |msg| {
