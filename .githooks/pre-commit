@@ -1,2 +1,2 @@
-#!/usr/bin/env bash
-exec bash "$(dirname "$0")/check-paths.sh" staged
+#!/bin/sh
+exec sh "$(dirname "$0")/check-paths.sh" staged

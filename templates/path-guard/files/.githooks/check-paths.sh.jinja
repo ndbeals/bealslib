@@ -1,12 +1,12 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Keeps machine-specific paths, personal mail addresses and non-noreply commit emails out of
 # commits and out of the remote. Looks only at what a change ADDS. Allowed: a file listed in
 # allow-paths, or a line that carries `path-ok`.
 #   check-paths.sh staged           what is staged            (pre-commit)
 #   check-paths.sh commits <args>   the commits `git log <args>` lists   (pre-push, CI)
 # Set up once per clone: `mise run hooks`.
-set -u -o pipefail
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-}
 shift || true
 
@@ -28,11 +28,13 @@ staged)
         fi
     done
     # The commit email isn't in the diff, so the awk script is told not to check emails here.
-    # A pipe, not <(...): pipefail then counts a failing git too.
-    git diff --cached -U0 --no-color --no-ext-diff --diff-filter=ACMR | PATH_GUARD_EMAIL_RE= awk -f "$here/check-paths.awk" || status=1
+    # Captured first, not piped: POSIX sh (dash) has no pipefail, and a failing git must count.
+    out=$(git diff --cached -U0 --no-color --no-ext-diff --diff-filter=ACMR) || status=1
+    printf '%s\n' "$out" | PATH_GUARD_EMAIL_RE= awk -f "$here/check-paths.awk" || status=1
     ;;
 commits)
-    git log -p -U0 --no-color --no-ext-diff --format='@@COMMIT %H %ae %ce' "$@" | awk -f "$here/check-paths.awk" || status=1
+    out=$(git log -p -U0 --no-color --no-ext-diff --format='@@COMMIT %H %ae %ce' "$@") || status=1
+    printf '%s\n' "$out" | awk -f "$here/check-paths.awk" || status=1
     ;;
 *)
     echo "usage: check-paths.sh staged | commits <git log args>" >&2

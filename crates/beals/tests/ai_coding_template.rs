@@ -143,6 +143,17 @@ fn rust_and_ai_coding_share_settings_gitignore_and_mise_in_either_order() {
             "{start}"
         );
 
+        // Claude Code runs hooks with /bin/sh, which is dash on Debian and Ubuntu: no bash-only
+        // printf %q there.
+        for (event, groups) in settings["hooks"].as_object().unwrap() {
+            for group in groups.as_array().unwrap() {
+                for hook in group["hooks"].as_array().unwrap() {
+                    let command = hook["command"].as_str().unwrap();
+                    assert!(!command.contains("%q"), "{event}: {command}");
+                }
+            }
+        }
+
         let mise: toml::Table = p.read("mise.toml").parse().unwrap();
         assert!(
             mise["tools"]

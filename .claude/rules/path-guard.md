@@ -8,7 +8,7 @@ The path guard in `.githooks/` checks what a commit adds: machine paths, persona
 this machine's user name and commit emails that aren't noreply addresses.
 
 - `mise run hooks`: turn on its pre-commit and pre-push hooks, once per clone.
-- `bash .githooks/check-paths.sh staged`: check what is staged now.
+- `sh .githooks/check-paths.sh staged`: check what is staged now.
 - `mise run check-paths`: check the commits not yet on `origin/main`.
 - `mise run hooks-test`: test the guard itself.
 - CI runs it on every push and pull request (`.github/workflows/path-guard.yml`).

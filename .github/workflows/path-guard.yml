@@ -27,7 +27,7 @@ jobs:
         run: |
           zero=0000000000000000000000000000000000000000
           if [ -n "$BASE" ] && [ "$BASE" != "$zero" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            bash .githooks/check-paths.sh commits "$BASE..$SHA"
+            sh .githooks/check-paths.sh commits "$BASE..$SHA"
           else
-            bash .githooks/check-paths.sh commits "$SHA"  # a new branch, or a rewritten one: everything
+            sh .githooks/check-paths.sh commits "$SHA"  # a new branch, or a rewritten one: everything
           fi

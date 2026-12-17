@@ -1,8 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # Tests for check-paths.sh in a throwaway repo. Run: mise run hooks-test
 # The bad examples are built from pieces so this file never holds a real-looking path itself.
 set -u
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd)
 guard="$here/check-paths.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -27,7 +27,7 @@ stage() { printf '%s\n' "$2" > "$1"; git add "$1"; }
 unstage() { git reset -q; rm -f -- "$@"; }
 
 d='H'; drive="$d:/Home/code/x"
-expect_staged() { want=$1; what=$2; file=$3; line=$4; stage "$file" "$line"; expect "$want" "$what" bash "$guard" staged; unstage "$file"; }
+expect_staged() { want=$1; what=$2; file=$3; line=$4; stage "$file" "$line"; expect "$want" "$what" sh "$guard" staged; unstage "$file"; }
 
 expect_staged 0 "plain text passes" a.md "see ../other-repo/src/lib.rs and https://example.com/a/b"
 expect_staged 0 "a Rust newline escape after a colon passes" a.rs 'panic!("{text:?} missing in:\n{}")'
@@ -60,13 +60,13 @@ expect_staged 1 "a file that is not allowed is not" other.md "see $drive"
 stage old.md "see $drive"
 GIT_AUTHOR_EMAIL=1+t@users.noreply.github.com git commit -q --no-verify -m seed
 git rm -q old.md
-expect 0 "a deleted path passes" bash "$guard" staged
+expect 0 "a deleted path passes" sh "$guard" staged
 git reset -q --hard
 
 # The identity the commit gets.
 stage a.md fine
-GIT_AUTHOR_EMAIL=me@example.com expect 1 "a non-noreply author fails" bash "$guard" staged
-GIT_COMMITTER_EMAIL=me@example.com expect 1 "a non-noreply committer fails" bash "$guard" staged
+GIT_AUTHOR_EMAIL=me@example.com expect 1 "a non-noreply author fails" sh "$guard" staged
+GIT_COMMITTER_EMAIL=me@example.com expect 1 "a non-noreply committer fails" sh "$guard" staged
 unstage a.md
 
 # Commit ranges (pre-push, CI).
@@ -76,12 +76,12 @@ stage b.md "see $drive"
 git commit -q --no-verify -m leak
 stage c.md "clean"
 git commit -q --no-verify -m clean
-expect 1 "a range holding a leaked commit fails" bash "$guard" commits "$base..HEAD"
-expect 1 "the leaked commit alone fails" bash "$guard" commits "$base..HEAD~1"
-expect 0 "the clean commit alone passes" bash "$guard" commits "HEAD~1..HEAD"
-expect 1 "a range that does not exist fails" bash "$guard" commits "no-such-ref..HEAD"
+expect 1 "a range holding a leaked commit fails" sh "$guard" commits "$base..HEAD"
+expect 1 "the leaked commit alone fails" sh "$guard" commits "$base..HEAD~1"
+expect 0 "the clean commit alone passes" sh "$guard" commits "HEAD~1..HEAD"
+expect 1 "a range that does not exist fails" sh "$guard" commits "no-such-ref..HEAD"
 git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
-expect 1 "a commit with another author email fails" bash "$guard" commits "HEAD~1..HEAD"
+expect 1 "a commit with another author email fails" sh "$guard" commits "HEAD~1..HEAD"
 
 # The hooks, wired up as git would.
 git config core.hooksPath "$here"

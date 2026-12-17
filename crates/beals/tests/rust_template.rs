@@ -32,12 +32,13 @@ fn renders_both_ways() {
             .iter()
             .find(|e| e["matcher"] == "PowerShell")
             .unwrap();
-        // The file has no execute bit outside Windows, so the hook runs it through bash.
+        // The file has no execute bit outside Windows, so the hook runs it through sh, which is
+        // dash on Debian and Ubuntu: the script must stay POSIX.
         assert!(
             pwsh["hooks"][0]["command"]
                 .as_str()
                 .unwrap()
-                .starts_with("bash ")
+                .starts_with("sh ")
         );
         assert_eq!(
             files[".claude/hooks/mise-path-pwsh.sh"],

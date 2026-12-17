@@ -59,14 +59,14 @@ fn applies_cleanly_and_stays_up_to_date() {
     assert!(plan.writes.contains_key(".githooks/check-paths.sh"));
     p.put(&plan);
     p.git_init();
-    // The project's own guard, started by git so that its bash is the one that runs (on Windows,
-    // a bare `bash` can be the WSL launcher).
+    // The project's own guard, started by git so that its sh is the one that runs (on Windows,
+    // that is Git's own shell).
     let noreply = "1+test@users.noreply.github.com";
     let guard = || {
         Command::new("git")
             .args([
                 "-c",
-                "alias.guard=!bash .githooks/check-paths.sh staged",
+                "alias.guard=!sh .githooks/check-paths.sh staged",
                 "guard",
             ])
             .current_dir(p.path())

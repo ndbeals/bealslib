@@ -115,11 +115,11 @@ run = "git config core.hooksPath .githooks"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
-run = "bash .githooks/check-paths.sh commits origin/main..HEAD"
+run = "sh .githooks/check-paths.sh commits origin/main..HEAD"
 
 [tasks.hooks-test]
 description = "Test the path guard"
-run = "bash .githooks/test.sh"
+run = "sh .githooks/test.sh"
 
 [tasks.fmt]
 description = "Format all crates"
