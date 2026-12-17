@@ -1,5 +1,24 @@
-[vars]
-gui = false
-license = false
-holder = ""
-year = 0
+description = "Rust workspace: toolchain, lints, mise tasks, nextest"
+
+[vars.gui]
+type = "boolean"
+description = "Uses GPUI: adds cmake and optimised hot crates"
+default = false
+
+[vars.license]
+type = "boolean"
+description = "Add a LICENSE (MIT) and set license in Cargo.toml"
+default_expr = "not exists('Cargo.toml') and not exists('LICENSE*')"
+
+[vars.holder]
+type = "string"
+description = "Name in the LICENSE"
+default_expr = "git_user_name()"
+minLength = 1
+when = "license"
+
+[vars.edition]
+type = "string"
+description = "Rust edition"
+enum = ["2021", "2024"]
+default = "2024"

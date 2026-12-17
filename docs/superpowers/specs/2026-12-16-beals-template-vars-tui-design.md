@@ -1,6 +1,6 @@
 # beals template variables, apply form, template list and update resolver: design
 
-2026-12-16. Status: draft, waiting for approval. Builds on the working tree that splits `ai-coding` out of `rust` (`2026-12-16-ai-coding-template-split-design.md`, not committed yet): implement after that is committed, since both touch `templates/*/template.toml` and `.claude/settings.json`.
+2026-12-16. Status: implemented. Built on the split of `ai-coding` out of `rust` (`2026-12-16-ai-coding-template-split-design.md`).
 
 ## Intent
 

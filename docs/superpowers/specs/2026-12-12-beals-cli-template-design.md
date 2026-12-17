@@ -19,7 +19,7 @@ The tool is our own Rust CLI, using usage-rs for argument parsing. It is expecte
 
 - Changing alt-tab, PCPanel-rs or lghub-rs. Adopting them is a later, separate request.
 - Publishing to crates.io, a git remote, or CI.
-- A TUI. diff prints plain text.
+- A TUI for diff. (apply and update have one: see 2026-12-16-beals-template-vars-tui-design.md.)
 - Templates other than `rust` (the mechanism supports several; only one ships now).
 - CI, cargo-deny or release profiles in the template (no app has them today).
 - Packaging, diagnostics and app-specific mise tasks.
@@ -51,9 +51,9 @@ Templates are built into the binary, so a template edit takes effect after reins
 
 | Command | Behaviour |
 |---|---|
-| `beals apply TEMPLATE [DIR] [--set name=value]...` | Creates DIR if needed. Adds what is missing and never changes what exists (see Merge rules). Records the result in the lock file. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or variable. |
+| `beals apply [TEMPLATE] [DIR] [--set name=value]... [--no-tui]` | With no TEMPLATE, or `list`, prints the table of templates. Otherwise creates DIR if needed, resolves the variables (a form on a terminal, else `--set` then the defaults), adds what is missing and never changes what exists (see Merge rules). Records the result in the lock file. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or a variable that is unknown, missing or invalid. |
 | `beals diff [DIR] [--template NAME]` | Prints how the project differs from the applied templates, as plain text. |
-| `beals update [DIR] [--template NAME]` | Merges template changes since the saved base. All applied templates unless one is named. |
+| `beals update [DIR] [--template NAME] [--set name=value]... [--no-tui]` | Merges template changes since the saved base. All applied templates unless one is named. On a terminal, asks for variables it needs and shows a resolver for conflicts. `--set` supplies variables the update needs. |
 
 ## State in the project (committed)
 
@@ -69,7 +69,7 @@ One file, `.config/beals.lock`, written only by the CLI:
     gui = true
     license = false
     holder = "Your Name"
-    year = 2026
+    edition = "2024"
 
     [template.rust.files]
     "rust-toolchain.toml" = '''
@@ -125,7 +125,7 @@ MiniJinja (Jinja2 syntax, default delimiters), configured with:
 - `keep_trailing_newline` (without it every rendered file loses its final newline), `trim_blocks` and `lstrip_blocks`,
 - `set_debug(true)`, so errors name the problem in release builds.
 
-Text with its own braces (mise's `{{config_root}}`, GitHub's `${{ }}`) goes in `{% raw %}`. So does `{#`, which starts a comment. Variables of the `rust` template: `gui` (default false), `holder` (default `git config user.name`), `year`, and `license`.
+Text with its own braces (mise's `{{config_root}}`, GitHub's `${{ }}`) goes in `{% raw %}`. So does `{#`, which starts a comment. Variables of the `rust` template: `gui` (default false), `license`, `holder` (default `git config user.name`, needed only when `license` is on) and `edition` (2021 or 2024, default 2024). Variables are declared as a schema in `template.toml`: see 2026-12-16-beals-template-vars-tui-design.md.
 
 A license is added only to a brand-new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, the lock file records `license = false`, and update never adds them.
 

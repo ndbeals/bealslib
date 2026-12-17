@@ -1,7 +1,12 @@
-use beals::merge::{Merged, NoteKind, merge_toml};
+use beals::merge::{Choice, Conflict, Decisions, Merged, NoteKind, What, merge_toml};
 
 fn m(base: &str, current: &str, new: &str) -> Merged {
-    merge_toml("x.toml", base, current, new).unwrap()
+    merge_toml("x.toml", base, current, new, &Decisions::new()).unwrap()
+}
+
+fn decided(base: &str, current: &str, new: &str, id: &str, choice: Choice) -> Merged {
+    let decisions: Decisions = [(id.to_owned(), choice)].into();
+    merge_toml("x.toml", base, current, new, &decisions).unwrap()
 }
 
 fn only_note(merged: &Merged, kind: NoteKind) {
@@ -154,7 +159,7 @@ fn replacing_tables_keeps_comments() {
 
 #[test]
 fn unparseable_current_is_an_error() {
-    let err = merge_toml("x.toml", "", "a = ", "a = 1").unwrap_err();
+    let err = merge_toml("x.toml", "", "a = ", "a = 1", &Decisions::new()).unwrap_err();
     assert!(format!("{err:#}").contains("x.toml"), "{err:#}");
 }
 
@@ -190,4 +195,58 @@ fn comment_after_blank_line_stays_with_next_table() {
         r.content,
         "[tasks.run]\nrun = \"x\"\n\n[tasks.build]\nrun = \"y\"\n\n# about env\n[env]\nA = \"1\"\n"
     );
+}
+
+const A_B: [&str; 3] = ["[a]\nb = 1\n", "[a]\nb = 2 # mine\n", "[a]\nb = 3\n"];
+
+#[test]
+fn conflict_is_reported_with_id_and_values() {
+    let r = m(A_B[0], A_B[1], A_B[2]);
+    assert_eq!(
+        r.conflicts,
+        [Conflict {
+            id: "x.toml#a.b".into(),
+            path: "x.toml".into(),
+            what: What::Key {
+                key: "a.b".into(),
+                base: Some("1".into()),
+                yours: "2".into(),
+                template: "3".into(),
+            },
+        }]
+    );
+    assert_eq!(r.content, A_B[1]);
+    only_note(&r, NoteKind::Conflict);
+    // A key the template adds that the project already has, with no base.
+    let r = m("", "a = 1", "a = 2");
+    assert!(matches!(&r.conflicts[0].what, What::Key { base: None, .. }));
+}
+
+#[test]
+fn template_choice_replaces_value() {
+    let r = decided(A_B[0], A_B[1], A_B[2], "x.toml#a.b", Choice::Template);
+    assert_eq!(r.content, "[a]\nb = 3 # mine\n");
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    assert_eq!(r.conflicts.len(), 1);
+}
+
+#[test]
+fn yours_both_and_leave_keep_the_value() {
+    for choice in [Choice::Yours, Choice::Both, Choice::Leave] {
+        let r = decided(A_B[0], A_B[1], A_B[2], "x.toml#a.b", choice);
+        assert_eq!(r.content, A_B[1], "{choice:?}");
+        // Only Leave still asks to be looked at.
+        assert_eq!(
+            r.notes.len(),
+            usize::from(choice == Choice::Leave),
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn decisions_for_other_ids_are_ignored() {
+    let r = decided(A_B[0], A_B[1], A_B[2], "x.toml#a.c", Choice::Template);
+    assert_eq!(r.content, A_B[1]);
+    only_note(&r, NoteKind::Conflict);
 }

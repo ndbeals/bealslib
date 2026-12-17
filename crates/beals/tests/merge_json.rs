@@ -1,7 +1,12 @@
-use beals::merge::{Merged, NoteKind, merge_json};
+use beals::merge::{Choice, Conflict, Decisions, Merged, NoteKind, What, merge_json};
 
 fn m(base: &str, current: &str, new: &str) -> Merged {
-    merge_json("x.json", "_tag", base, current, new).unwrap()
+    merge_json("x.json", "_tag", base, current, new, &Decisions::new()).unwrap()
+}
+
+fn decided(base: &str, current: &str, new: &str, id: &str, choice: Choice) -> Merged {
+    let decisions: Decisions = [(id.to_owned(), choice)].into();
+    merge_json("x.json", "_tag", base, current, new, &decisions).unwrap()
 }
 
 fn parsed(text: &str) -> serde_json::Value {
@@ -187,7 +192,7 @@ fn another_tag_key_can_be_chosen() {
     let new = r#"{"h":[{"id":"a","v":2}]}"#;
     let base = r#"{"h":[{"id":"a","v":1}]}"#;
     let cur = r#"{"h":[{"id":"a","v":1,"mine":true}]}"#;
-    let r = merge_json("x.json", "id", base, cur, new).unwrap();
+    let r = merge_json("x.json", "id", base, cur, new, &Decisions::new()).unwrap();
     assert_eq!(
         parsed(&r.content),
         parsed(r#"{"h":[{"id":"a","v":2,"mine":true}]}"#)
@@ -200,15 +205,33 @@ fn another_tag_key_can_be_chosen() {
 #[test]
 fn duplicate_tags_are_an_error() {
     let dup = r#"{"h":[{"_tag":"a"},{"_tag":"a"}]}"#;
-    let err = merge_json("x.json", "_tag", "{}", dup, r#"{"h":[]}"#).unwrap_err();
+    let err = merge_json(
+        "x.json",
+        "_tag",
+        "{}",
+        dup,
+        r#"{"h":[]}"#,
+        &Decisions::new(),
+    )
+    .unwrap_err();
     assert!(err.to_string().starts_with("x.json: h:"), "{err}");
-    assert!(merge_json("x.json", "_tag", "{}", r#"{"h":[]}"#, dup).is_err());
+    assert!(
+        merge_json(
+            "x.json",
+            "_tag",
+            "{}",
+            r#"{"h":[]}"#,
+            dup,
+            &Decisions::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
 fn invalid_input_is_an_error_naming_the_file() {
     for (cur, new) in [("{", "{}"), ("[]", "{}"), ("", "{}"), ("{}", "[1]")] {
-        let err = merge_json("x.json", "_tag", "{}", cur, new).unwrap_err();
+        let err = merge_json("x.json", "_tag", "{}", cur, new, &Decisions::new()).unwrap_err();
         assert!(err.to_string().starts_with("x.json:"), "{err}");
     }
 }
@@ -232,4 +255,52 @@ fn keeps_order_indent_and_final_newline() {
     );
     let tabs = m("{}", "{\n\t\"a\": 1\n}", r#"{"b":2}"#);
     assert_eq!(tabs.content, "{\n\t\"a\": 1,\n\t\"b\": 2\n}");
+}
+
+#[test]
+fn nested_key_conflict_has_id_and_values() {
+    let (b, c, n) = (r#"{"a":{"b":1}}"#, r#"{"a":{"b":2}}"#, r#"{"a":{"b":3}}"#);
+    let r = m(b, c, n);
+    assert_eq!(
+        r.conflicts,
+        [Conflict {
+            id: "x.json#a.b".into(),
+            path: "x.json".into(),
+            what: What::Key {
+                key: "a.b".into(),
+                base: Some("1".into()),
+                yours: "2".into(),
+                template: "3".into(),
+            },
+        }]
+    );
+    only_note(&r, NoteKind::Conflict);
+    let r = decided(b, c, n, "x.json#a.b", Choice::Template);
+    assert_eq!(parsed(&r.content), parsed(n));
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    for choice in [Choice::Yours, Choice::Both, Choice::Leave] {
+        let r = decided(b, c, n, "x.json#a.b", choice);
+        assert_eq!(parsed(&r.content), parsed(c), "{choice:?}");
+        assert_eq!(
+            r.notes.len(),
+            usize::from(choice == Choice::Leave),
+            "{choice:?}"
+        );
+    }
+}
+
+#[test]
+fn conflict_inside_a_tagged_array_item_has_the_tag_in_its_id() {
+    let item = |x: u8| format!(r#"{{"h":[{{"_tag":"t","x":{x}}}]}}"#);
+    let r = m(&item(1), &item(2), &item(3));
+    assert_eq!(r.conflicts[0].id, "x.json#h[t].x");
+    let r = decided(
+        &item(1),
+        &item(2),
+        &item(3),
+        "x.json#h[t].x",
+        Choice::Template,
+    );
+    assert_eq!(parsed(&r.content), parsed(&item(3)));
+    assert!(r.notes.is_empty());
 }

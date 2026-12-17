@@ -11,6 +11,7 @@ fn plan(paths: &[&str]) -> Plan {
             .map(|p| (p.to_string(), "template\n".to_string()))
             .collect(),
         notes: Vec::new(),
+        conflicts: Vec::new(),
         lock: Lock::default(),
     }
 }

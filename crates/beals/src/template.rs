@@ -2,17 +2,22 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::Serde;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
+use crate::vars::{Var, parse_vars};
+
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
 pub struct Template {
     pub name: String,
-    pub defaults: toml::Table,
+    /// One line for the template table; empty if the manifest has none.
+    pub description: String,
+    /// The variables, in manifest order.
+    pub vars: Vec<Var>,
     /// Output path ('/' separated, no `.jinja`) to source.
     pub files: BTreeMap<String, String>,
     /// The key that identifies array items in JSON files (default `_tag`).
@@ -26,15 +31,25 @@ impl Template {
     ///
     /// # Errors
     ///
-    /// Fails if the manifest is not valid TOML or has no `[vars]` table, or a source path does not
-    /// end in `.jinja`.
+    /// Fails if the manifest is not valid TOML, has no `[vars]` table or an invalid variable, or the
+    /// template is named `list` (reserved by `apply list`), or a source path does not end in `.jinja`.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
             .with_context(|| format!("{name}: template.toml"))?;
-        let Some(Value::Table(defaults)) = manifest.remove("vars") else {
+        ensure!(
+            name != "list",
+            "{name}: this name is reserved by `apply list`"
+        );
+        let description = match manifest.remove("description") {
+            None => String::new(),
+            Some(Value::String(s)) => s,
+            Some(_) => bail!("{name}: description must be a string"),
+        };
+        let Some(Value::Table(vars)) = manifest.remove("vars") else {
             bail!("{name}: template.toml has no [vars] table");
         };
+        let vars = parse_vars(name, vars)?;
         let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;
         let files = sources
             .iter()
@@ -47,7 +62,8 @@ impl Template {
             .collect::<Result<_>>()?;
         Ok(Template {
             name: name.to_owned(),
-            defaults,
+            description,
+            vars,
             files,
             json_tag,
             json_tags,
@@ -134,34 +150,39 @@ pub fn builtin() -> Result<Vec<Template>> {
         .collect()
 }
 
-/// Parses `name=value` pairs, typing each value like its default. Returns only the given keys.
+/// Parses `name=value` pairs, typed and checked by the variables' schemas. Returns only the given
+/// keys.
 ///
 /// # Errors
 ///
-/// Fails if a pair has no `=`, names an unknown variable, or has a value that does not parse as
-/// the variable's type.
-pub fn parse_set(defaults: &toml::Table, pairs: &[String]) -> Result<toml::Table> {
+/// Fails if a pair has no `=`, names an unknown variable, or has a value that is not of the
+/// variable's type or fails its schema.
+pub fn parse_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
+    parse_pairs(vars, pairs, true)
+}
+
+/// Like [`parse_set`], but a value only has to be of the variable's type: the schema is not checked.
+///
+/// # Errors
+///
+/// Fails if a pair has no `=`, names an unknown variable, or has a value that is not of the
+/// variable's type.
+pub fn read_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
+    parse_pairs(vars, pairs, false)
+}
+
+fn parse_pairs(vars: &[Var], pairs: &[String], check: bool) -> Result<toml::Table> {
     let mut set = toml::Table::new();
     for pair in pairs {
         let (key, raw) = pair
             .split_once('=')
             .with_context(|| format!("--set {pair}: expected name=value"))?;
-        let Some(default) = defaults.get(key) else {
-            let known: Vec<&str> = defaults.keys().map(String::as_str).collect();
+        let Some(var) = vars.iter().find(|v| v.name == key) else {
+            let known: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
             bail!("unknown variable {key} (known: {})", known.join(", "));
         };
-        let value = match default {
-            Value::Boolean(_) => Value::Boolean(
-                raw.parse()
-                    .with_context(|| format!("--set {pair}: expected true or false"))?,
-            ),
-            Value::Integer(_) => Value::Integer(
-                raw.parse()
-                    .with_context(|| format!("--set {pair}: expected an integer"))?,
-            ),
-            Value::String(_) => Value::String(raw.to_owned()),
-            other => bail!("--set {pair}: cannot set a {} variable", other.type_str()),
-        };
+        let value = if check { var.parse(raw) } else { var.read(raw) }
+            .map_err(|message| anyhow::anyhow!("--set {pair}: variable {key}: {message}"))?;
         set.insert(key.to_owned(), value);
     }
     Ok(set)
