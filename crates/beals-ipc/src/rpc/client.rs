@@ -33,7 +33,9 @@ pub type Client = jsonrpsee::core::client::Client<RpcLogger<Members>>;
 ///
 /// A line that is not a request jsonrpsee was asked for gets its members when it is written, on
 /// jsonrpsee's own task, where the caller's span and task-locals are not current: a notification,
-/// and the line jsonrpsee sends by itself when a subscription is dropped.
+/// and the line jsonrpsee sends by itself when a subscription is dropped. If the closure panics
+/// there, the line goes out without members (the panic costs only those), so read a task-local
+/// with `try_with`, not `with`.
 pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 
 /// The members noted per request not yet written (an empty list too: the request has its answer
@@ -207,8 +209,12 @@ impl TransportSenderT for LineSender {
     type Error = LineError;
 
     async fn send(&mut self, msg: String) -> Result<(), LineError> {
+        // A panic here would end this task, and with it every later call on the client.
+        let ask_now = |ask: &MembersFn| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask())).unwrap_or_default()
+        };
         let members = take_members(&msg, &self.noted)
-            .unwrap_or_else(|| self.ask.as_ref().map_or_else(Vec::new, |ask| ask()));
+            .unwrap_or_else(|| self.ask.as_ref().map_or_else(Vec::new, ask_now));
         let mut line = add_members(&msg, &members);
         line.push('\n');
         self.writer.write_all(line.as_bytes()).await?;
@@ -518,6 +524,23 @@ mod tests {
         assert!(seen.iter().all(|(_, member)| *member == cli), "{seen:?}");
     }
 
+    /// A closure that reads a task-local with `with` panics where the line is written (not the
+    /// caller's task): that costs the members of that line, not the client.
+    #[tokio::test]
+    async fn a_members_closure_that_panics_on_the_writer_task_costs_only_the_members() {
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let members: MembersFn = Arc::new(|| vec![("client", CALLER.with(ToString::to_string))]);
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        client
+            .notification("echo", jsonrpsee::core::rpc_params!["x"])
+            .await
+            .unwrap();
+        let echoed = CALLER.scope("a", client.echo("y".into())).await;
+        assert_eq!(echoed.unwrap(), "y");
+    }
+
     /// The client's `rpc_logger` prints each request and response whole at TRACE (the README warns
     /// about it).
     #[tokio::test]
@@ -530,13 +553,17 @@ mod tests {
         let _guard = tracing::subscriber::set_default(capture.clone());
         client.echo("hunter2".into()).await.unwrap();
         let lines = capture.lines();
-        for what in ["request = ", "response = "] {
-            let wanted = format!("TRACE jsonrpsee: {what}");
+        // The last is the raw line the client receives, whole.
+        for wanted in [
+            "TRACE jsonrpsee: request = ",
+            "TRACE jsonrpsee: response = ",
+            "TRACE jsonrpsee-client: rx: ",
+        ] {
             assert!(
                 lines
                     .iter()
-                    .any(|l| l.starts_with(&wanted) && l.contains("hunter2")),
-                "{what}: {lines:#?}"
+                    .any(|l| l.starts_with(wanted) && l.contains("hunter2")),
+                "{wanted}: {lines:#?}"
             );
         }
     }
