@@ -42,7 +42,8 @@ use syn::{
 /// - Kind: an `Option` is optional (`optional` says so again), `required`, `flatten`, `sized`
 ///   (the default is what an empty table reads as), `secret = "where it goes"`, or `with = expr`, a
 ///   `FieldKind` of its own.
-/// - Values: `range = min..=max` for a number, `values = expr` (any `Values`), or for text
+/// - Values: `range = min..=max` for a number (`u64` and `usize` hold at most `i64::MAX` in a file; a
+///   larger value is an error from `check` and `patch`), `values = expr` (any `Values`), or for text
 ///   `min_len = n`, `check = path` (a `StrCheck`) and `pattern = ".."` (beals-config's `regex`
 ///   feature) or `ecma_pattern = ".."` (its `regress` feature), each with `rule = ".."` that says
 ///   what it allows.
