@@ -37,7 +37,7 @@ pub fn user_name(dir: &Path) -> String {
                 .string("user.name")
                 .map(|v| v.to_string())
         });
-    // shortcut: [include] directives in the global files are not followed outside a repository.
+    // shortcut: outside a repository only plain [include] is followed in the global files; includeIf is not (gix `File::from_globals`), so a name set only behind one is missed.
     from_repo
         .or_else(|| {
             gix::config::File::from_globals()
