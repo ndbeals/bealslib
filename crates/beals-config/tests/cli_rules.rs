@@ -3,7 +3,7 @@
 //! and expected texts are the CLI's own tests' (`crates/beals/tests/merge_toml.rs`).
 
 use beals_config::{
-    Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NodeKind, NoteKind, Seg, Shape,
+    Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NoteKind, Seg, Shape,
     Value, merge, patch, patch_from,
 };
 
@@ -11,23 +11,9 @@ use beals_config::{
 
 /// What `text` holds.
 fn value(text: &str) -> Value {
-    fn of(node: &Node) -> Value {
-        match &node.kind {
-            NodeKind::Bool(value) => Value::Bool(*value),
-            NodeKind::Int(value) => Value::Int(*value),
-            NodeKind::Float(value) => Value::Float(*value),
-            NodeKind::Str(text) => Value::Str(text.clone()),
-            NodeKind::Datetime(value) => Value::Datetime(*value),
-            NodeKind::List(items) => Value::List(items.iter().map(of).collect()),
-            NodeKind::Table(entries) => {
-                let entries = entries
-                    .iter()
-                    .map(|(key, node)| (key.name.clone(), of(node)));
-                Value::Table(entries.collect())
-            }
-        }
-    }
-    of(&Node::parse(text).unwrap_or_else(|diagnostics| panic!("{diagnostics:#?}")))
+    Node::parse(text)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics:#?}"))
+        .to_value()
 }
 
 /// The CLI's merge of the template's change from `base` to `new` into the project's `current`:

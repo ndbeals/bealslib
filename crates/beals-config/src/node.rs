@@ -94,6 +94,25 @@ impl Node {
         })
     }
 
+    /// What this node holds, without positions: the inverse of [`Node::from_value`]. For the
+    /// value of a text, parse it first: `Node::parse(text)?.to_value()`.
+    #[must_use]
+    pub fn to_value(&self) -> Value {
+        match &self.kind {
+            NodeKind::Bool(value) => Value::Bool(*value),
+            NodeKind::Int(value) => Value::Int(*value),
+            NodeKind::Float(value) => Value::Float(*value),
+            NodeKind::Str(text) => Value::Str(text.clone()),
+            NodeKind::Datetime(value) => Value::Datetime(*value),
+            NodeKind::List(items) => Value::List(items.iter().map(Node::to_value).collect()),
+            NodeKind::Table(entries) => Value::Table(
+                (entries.iter())
+                    .map(|(key, node)| (key.name.clone(), node.to_value()))
+                    .collect(),
+            ),
+        }
+    }
+
     /// `value` as if it had been read from a file, with empty spans.
     pub fn from_value(value: &Value) -> Node {
         let kind = match value {
