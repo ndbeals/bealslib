@@ -39,7 +39,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "schemars",
 ]
@@ -115,7 +115,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beals"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "anyhow",
  "gix",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "beals-config"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "app-core",
  "beals-config-derive",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "beals-config-derive"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "beals-daemon"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "beals-files",
  "beals-instance",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "beals-files"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "beals-platform",
  "jiff",
@@ -194,14 +194,14 @@ dependencies = [
 
 [[package]]
 name = "beals-golden"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "beals-instance"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "beals-platform",
  "directories",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "beals-ipc"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "beals-daemon",
  "beals-instance",
@@ -233,7 +233,7 @@ dependencies = [
 
 [[package]]
 name = "beals-otlp-file"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "futures-executor",
  "opentelemetry",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "beals-platform"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "rustix",
  "windows",
@@ -259,7 +259,7 @@ dependencies = [
 
 [[package]]
 name = "beals-telemetry"
-version = "0.1.3"
+version = "0.1.9"
 dependencies = [
  "beals-daemon",
  "beals-otlp-file",
