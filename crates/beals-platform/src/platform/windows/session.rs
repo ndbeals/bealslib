@@ -14,13 +14,12 @@ use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{
     HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
-    UnregisterPowerSettingNotification,
 };
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
 };
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP, OpenInputDesktop,
+    DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP, OpenInputDesktop,
 };
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -30,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_TIMER, WM_WTSSESSION_CHANGE,
     WNDCLASSW, WNDPROC, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{Owned, PCWSTR, w};
 
 use super::io_error;
 use super::msgloop::spawn_loop;
@@ -98,7 +97,7 @@ struct Window {
     /// Some while session notifications aren't registered and the input desktop is polled.
     lock_poll: Option<LockPoll>,
     polls: u32,
-    display: Option<HPOWERNOTIFY>,
+    display: Option<Owned<HPOWERNOTIFY>>,
     /// Whether the display state's first message, which only reports the state at registration,
     /// has come.
     display_seen: bool,
@@ -207,10 +206,8 @@ impl Drop for Opened {
             // SAFETY: `hwnd` is still alive (M24: unregistered before `Hidden` destroys it).
             let _ = unsafe { WTSUnRegisterSessionNotification(hwnd) };
         }
-        if let Some(handle) = window.display {
-            // SAFETY: the handle came from RegisterPowerSettingNotification, unregistered once.
-            let _ = unsafe { UnregisterPowerSettingNotification(handle) };
-        }
+        // Unregistered here, also before `Hidden` destroys the window.
+        drop(window.display);
     }
 }
 
@@ -246,7 +243,9 @@ fn open(
             DEVICE_NOTIFY_WINDOW_HANDLE,
         )
     }
-    .ok();
+    .ok()
+    // SAFETY: the call just returned this registration, and nothing else ends it.
+    .map(|handle| unsafe { Owned::new(handle) });
     if display.is_none() {
         missing.push(EventKind::Display);
     }
@@ -433,11 +432,11 @@ fn register_sessions(hwnd: HWND) -> bool {
 
 /// Whether the input desktop can't be opened, as when the secure lock-screen desktop is up.
 fn input_desktop_locked() -> bool {
-    // SAFETY: plain call; the handle it returns is closed right below.
+    // SAFETY: plain call, no pointers.
     match unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_SWITCHDESKTOP) } {
         Ok(desktop) => {
-            // SAFETY: `desktop` was just opened and is closed only here.
-            let _ = unsafe { CloseDesktop(desktop) };
+            // SAFETY: the call just returned this open handle, and nothing else closes it.
+            drop(unsafe { Owned::new(desktop) });
             false
         }
         Err(_) => true,
