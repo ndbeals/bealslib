@@ -1,5 +1,7 @@
 //! Key-by-key TOML merge: edits the project's document, compares values as parsed TOML.
 
+use std::collections::HashSet;
+
 use ::toml::{Table, Value};
 use anyhow::{Context, Result};
 use toml_edit::{Decor, DocumentMut, Item, Key, KeyMut, TableLike};
@@ -8,7 +10,9 @@ use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's text. A
 /// key both changed keeps the project's value unless `decisions` has the conflict's id
-/// (`path#dotted.key`) as `Template`.
+/// (`path#dotted.key`) as `Template`. Only values are merged: when the template's comments changed
+/// and some of the change did not come along, one `Kept` note says so. It looks at whole-line
+/// comments only, so a comment at the end of a line can change without a note.
 ///
 /// # Errors
 ///
@@ -51,31 +55,49 @@ pub fn merge_toml(
         &current_v,
         &new_v,
     );
-    // Same values, other text: only comments or layout changed, and this merge carries values only.
-    if base_v == new_v && base != new && current != new {
-        merge.notes.push(Note {
-            kind: NoteKind::Kept,
-            path: path.to_owned(),
-            detail: "the template changed only comments or layout here; nothing was applied"
-                .to_owned(),
-        });
+    let content = if merge.changed {
+        keep_closing_comments(&mut doc);
+        let content = doc.to_string();
+        // Never hand back a file that would not parse.
+        parse(&content, "the merged file")?;
+        content
+    } else {
+        current.to_owned()
+    };
+    if base != new && !base.is_empty() {
+        let detail = if base_v == new_v && current != new {
+            Some("the template changed only comments or layout here; nothing was applied")
+        } else if comments_lost(base, new, &content) {
+            Some("the template's comment changes in this file were not applied")
+        } else {
+            None
+        };
+        if let Some(detail) = detail {
+            merge.notes.push(Note {
+                kind: NoteKind::Kept,
+                path: path.to_owned(),
+                detail: detail.to_owned(),
+            });
+        }
     }
-    if !merge.changed {
-        return Ok(Merged {
-            content: current.to_owned(),
-            notes: merge.notes,
-            conflicts: merge.conflicts,
-        });
-    }
-    keep_closing_comments(&mut doc);
-    let content = doc.to_string();
-    // Never hand back a file that would not parse.
-    parse(&content, "the merged file")?;
     Ok(Merged {
         content,
         notes: merge.notes,
         conflicts: merge.conflicts,
     })
+}
+
+/// Whether `new` has a whole-line comment that `base` and the `merged` text both lack. Comments at
+/// the end of a line are not looked at.
+fn comments_lost(base: &str, new: &str, merged: &str) -> bool {
+    let known: HashSet<&str> = [base, merged].into_iter().flat_map(comment_lines).collect();
+    comment_lines(new).any(|line| !known.contains(line))
+}
+
+fn comment_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('#'))
 }
 
 struct Merge<'a> {

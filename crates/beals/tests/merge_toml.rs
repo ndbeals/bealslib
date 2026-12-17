@@ -33,12 +33,31 @@ fn a_comment_only_template_change_is_reported_not_applied() {
 }
 
 #[test]
-fn comments_that_come_with_a_value_change_are_not_reported() {
-    // Known gap: the value is merged and the project keeps its own comments; the template's new
-    // comment text is lost without a note.
+fn comments_that_come_with_a_value_change_are_reported() {
+    // The value is merged and the project keeps its own comments: the template's new comment
+    // text is not applied, and one note says so.
     let r = m("# old\na = 1\n", "# mine\na = 1\n", "# new words\na = 2\n");
     assert_eq!(r.content, "# mine\na = 2\n");
+    only_note(&r, NoteKind::Kept);
+    assert!(
+        r.notes[0].detail.contains("comment"),
+        "{}",
+        r.notes[0].detail
+    );
+}
+
+#[test]
+fn a_new_key_brings_its_comment_and_needs_no_note() {
+    let r = m("a = 1\n", "a = 1\n", "a = 1\n# about b\nb = 2\n");
+    assert!(r.content.contains("# about b"), "{}", r.content);
     assert!(r.notes.is_empty(), "{:?}", r.notes);
+}
+
+#[test]
+fn comment_notes_are_one_per_file() {
+    // Comment-only change and a lost comment together: still one note.
+    let r = m("# old\na = 1\n", "# mine\na = 1\n", "# one\n# two\na = 1\n");
+    only_note(&r, NoteKind::Kept);
 }
 
 #[test]
