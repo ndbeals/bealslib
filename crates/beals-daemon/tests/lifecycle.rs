@@ -23,8 +23,20 @@ const SPEC: ExeSpec = ExeSpec {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+fn app() -> App {
+    App::new("beals-test-daemon", "beals-test", "BEALS_TEST")
+}
+
+/// The test daemon's folders, in the same temp folder it uses (the child inherits the temp
+/// folder), so the tests leave the account's own folders alone.
 fn home() -> Home {
-    Home::new(App::new("beals-test-daemon", "beals-test", "BEALS_TEST")).unwrap()
+    Home::at(app(), &std::env::temp_dir().join("beals-test-daemon")).unwrap()
+}
+
+/// The account's real folders, where a daemon started with `--act-for-invoker` works.
+#[cfg(unix)]
+fn real_home() -> Home {
+    Home::new(app()).unwrap()
 }
 
 fn opts() -> StartOptions<'static> {
@@ -101,11 +113,15 @@ struct TestInstance {
 
 impl TestInstance {
     fn new() -> TestInstance {
+        TestInstance::with(home())
+    }
+
+    fn with(home: Home) -> TestInstance {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("t-{}-{n}", std::process::id());
         TestInstance {
             instance: Instance::new(&name).unwrap(),
-            daemon: TestDaemon { home: home() },
+            daemon: TestDaemon { home },
         }
     }
 
@@ -453,8 +469,8 @@ async fn live_root_daemon_acts_for_the_user() {
         sudo_ok.is_ok_and(|s| s.success()),
         "BEALS_SUDO_TESTS=1 is set but passwordless sudo is not available"
     );
-    let t = TestInstance::new();
-    let home = home();
+    let t = TestInstance::with(real_home());
+    let home = real_home();
     let mut child = Command::new("sudo")
         .args([
             "-n",
@@ -529,7 +545,7 @@ async fn live_root_daemon_acts_for_the_user() {
         }
     }
     let _unlink = Unlink(config.clone());
-    let t = TestInstance::new();
+    let t = TestInstance::with(real_home());
     let mut child = Command::new("sudo")
         .args([
             "-n",

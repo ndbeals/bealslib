@@ -151,6 +151,23 @@ impl Home {
         })
     }
 
+    /// [`Home::new`] with its folders under `base` (`config` and `data`) and never acting for another
+    /// user, so that a test leaves the account's own folders alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the user can't be found.
+    #[doc(hidden)]
+    pub fn at(app: App, base: &Path) -> io::Result<Home> {
+        let mut home = Home::new(app)?;
+        home.bases = Bases {
+            config: base.join("config"),
+            data: base.join("data"),
+        };
+        home.owner = None;
+        Ok(home)
+    }
+
     #[must_use]
     pub fn app(&self) -> &App {
         &self.app
@@ -442,6 +459,20 @@ mod tests {
         let paths = Paths::for_dir(tmp.path().to_path_buf());
         assert!(paths.hand_over(tmp.path()).is_ok());
         assert!(paths.hand_over(&tmp.path().join("missing")).is_ok());
+    }
+
+    #[test]
+    fn at_keeps_everything_under_its_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::at(App::new("t", "lghub", "T"), tmp.path()).unwrap();
+        assert!(home.config_base().starts_with(tmp.path()));
+        for instance in [Instance::default_instance(), Instance::new("x").unwrap()] {
+            let p = home.paths(&instance).unwrap();
+            assert!(p.instance_dir.starts_with(tmp.path()), "{p:?}");
+        }
+        assert_eq!(home.owner(), None);
+        let real = Home::new(App::new("t", "lghub", "T")).unwrap();
+        assert_eq!(home.user_id(), real.user_id());
     }
 
     #[test]

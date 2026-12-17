@@ -161,8 +161,10 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// Tests that use `RpcDaemon::at` make nothing there; the others use their own folder.
     fn home() -> Home {
-        Home::new(App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST")).unwrap()
+        let app = App::new("beals-ipc-test", "bealsipctest", "BEALSIPCTEST");
+        Home::at(app, &std::env::temp_dir().join("beals-ipc-test")).unwrap()
     }
 
     fn info_module(info: serde_json::Value) -> RpcModule<()> {
