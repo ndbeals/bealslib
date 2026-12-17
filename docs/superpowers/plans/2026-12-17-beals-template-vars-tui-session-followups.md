@@ -12,15 +12,15 @@ What the session that implemented `2026-12-16-beals-template-vars-tui.md` (spec 
 
 ## Shortcuts with a known limit
 
-- **Scrolling** counts lines, not wrapped rows (`tui/resolve.rs`, `last_line`), so a very long line can still be cut off. The form's cursor column counts characters, not display width (wide characters misplace it).
+- **Scrolling and the cursor:** done (`53b7fe5`), the resolver counts wrapped rows and the form's cursor goes by display width. Some emoji and zero-width characters can still make the resolver count a row too few.
 - **`exists()`** in manifest expressions: only the last path part is case-insensitive and only a trailing `*` is a wildcard (`vars.rs`).
 - **`when` failing to evaluate** after the form starts shows the variable (`Form::refresh`); the form's start surfaces the error once. A hidden variable keeps whatever was typed in it rather than going back to its default.
-- **`update` on a terminal** loops plan, form, plan. Two templates declaring one variable with clashing schemas would ask in turn until Esc (`main.rs`, `plan_update`).
+- **`update` on a terminal** loops plan, form, plan. Done (`5856cdc`, `ebc62fa`): when two templates keep undoing each other's value it stops and names both, even if some value would fit both.
 - **`apply --help`** shows the template table indented four spaces, because the help renderer reflows anything else; `build.rs` writes it and shares `src/table.rs` with `list::table` through `#[path]` (two compile units, one source).
 - **A computed empty string that fails its schema means "no default"** (`vars::defaults`): a template author whose expression returns `""` on purpose gets "is required" rather than an error.
-- **`default_expr` is only syntax-checked at load**; an unknown function or a wrong result type shows when it is evaluated.
+- **`default_expr`:** done (`d0de7b7`), an unknown function fails at load. A wrong result type still shows only when it is evaluated.
 - **`toml`'s `preserve_order` is on for the whole workspace build** (needed so variables keep manifest order). The lock's variables are written sorted to hide it, but other crates using `toml::Table` now get insertion order. All tests pass with it.
-- **`jsonschema`** is used with default features off, so `idn-email` / `idn-hostname` formats and external `$ref` are off. Nothing tests the `format` keyword.
+- **`jsonschema`** is used with default features off, so `idn-email` / `idn-hostname` formats and external `$ref` are off. Done (`d0de7b7`, `9578aaa`): `format` is now checked (it was ignored), tested, and a misspelled one fails at load.
 
 ## Left for others to rule on (the final reviewer's "declined to judge")
 
@@ -28,7 +28,7 @@ What the session that implemented `2026-12-16-beals-template-vars-tui.md` (spec 
 - A file edited on disk while the resolver is open (hunk indexes could shift).
 - `TERM=dumb` or a CI pty that reports as a terminal: `--no-tui` is the way out.
 - Unknown JSON Schema keywords (a typo like `minlength`) pass through silently, as the spec says.
-- `update --set` overrides a valid stored value for every selected template declaring the name.
+- `update --set` overrides a valid stored value for every selected template declaring the name. Done (`5856cdc`): kept, and the help says so.
 
 ## Process
 

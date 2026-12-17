@@ -10,9 +10,10 @@ use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's text. A
 /// key both changed keeps the project's value unless `decisions` has the conflict's id
-/// (`path#dotted.key`) as `Template`. Only values are merged: when the template's comments changed
-/// and some of the change did not come along, one `Kept` note says so. It looks at whole-line
-/// comments only, so a comment at the end of a line can change without a note.
+/// (`path#dotted.key`) as `Template`. Only values are merged: one `Kept` note says when the template
+/// changed only comments or layout, or when a whole-line comment it added or reworded did not come
+/// along with its value changes. No note for a comment it only removed next to a value change, or for
+/// one at the end of a line. A `#` line inside a multi-line string counts as a comment.
 ///
 /// # Errors
 ///

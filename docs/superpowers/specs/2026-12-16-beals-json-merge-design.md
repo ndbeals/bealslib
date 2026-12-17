@@ -50,7 +50,7 @@ Values must be non-empty strings; unknown keys under `[json]` are an error. Each
 
 ## JSON rules
 
-A "value" is compared structurally; key order is ignored.
+A "value" is compared structurally; key order is ignored. Numbers are compared by spelling (`1.0` and `1.00` differ), so that the project's digits survive a merge.
 
 **Objects**, key by key, recursively:
 
