@@ -49,6 +49,8 @@ enum SemverCommands {
     Check(CheckArgs),
     /// Print the workspace version
     Get(GetArgs),
+    /// Fail unless the newest vX.Y.Z tag reachable from HEAD is the workspace version
+    CheckTag(GetArgs),
     /// Write the workspace version
     Set(SetArgs),
     /// Bump the workspace version, commit and tag it locally (push only with --push)
@@ -235,6 +237,16 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
                 "{}",
                 semver::read_version(&a.dir.unwrap_or_else(|| ".".into()))?
             );
+        }
+        SemverCommands::CheckTag(a) => {
+            match semver::check_tag(&a.dir.unwrap_or_else(|| ".".into())) {
+                Ok(version) => println!("v{version}"),
+                Err(e) if e.is::<semver::TagDrift>() => {
+                    eprintln!("error: {e}");
+                    return Ok(ExitCode::from(1));
+                }
+                Err(e) => return Err(e),
+            }
         }
         SemverCommands::Set(a) => {
             semver::write_version(

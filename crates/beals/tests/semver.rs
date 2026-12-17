@@ -321,6 +321,7 @@ fn failure_after_write_restores_cargo_toml() {
     let before = snapshot(&p);
     let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
     assert!(err.contains("cargo update"), "{err}");
+    assert!(err.contains("cargo fetch"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
 
@@ -434,4 +435,77 @@ fn release_leaves_an_ignored_lockfile_out_of_the_commit() {
     release(p.path(), Part::Patch, false).unwrap();
     let files = git_out(&p, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(files, "Cargo.toml\n");
+}
+
+fn check_tag(p: &Proj) -> Output {
+    beals(&["semver", "check-tag", p.path().to_str().unwrap()])
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn check_tag_passes_when_the_newest_tag_is_the_manifest_version() {
+    let p = repo();
+    p.git(&["tag", "v0.1.0"]);
+    let out = check_tag(&p);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "v0.1.0\n");
+}
+
+#[test]
+fn check_tag_fails_with_both_versions_on_drift() {
+    let p = repo();
+    p.git(&["tag", "v0.1.0"]);
+    let bumped = p.read("Cargo.toml").replace("0.1.0", "0.1.1");
+    p.write("Cargo.toml", &bumped);
+    let out = check_tag(&p);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(
+        err.starts_with("error:") && err.contains("0.1.1") && err.contains("v0.1.0"),
+        "{err}"
+    );
+}
+
+#[test]
+fn check_tag_without_a_tag_says_so() {
+    let p = repo();
+    // Tags that are not releases do not count.
+    p.git(&["tag", "nightly"]);
+    p.git(&["tag", "v0.1.0-rc.1"]);
+    let out = check_tag(&p);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("no vX.Y.Z tag"), "{}", stderr(&out));
+}
+
+#[test]
+fn check_tag_orders_versions_by_number_not_text() {
+    let p = repo();
+    p.git(&["tag", "v0.1.9"]);
+    p.git(&["tag", "v0.1.10"]);
+    let bumped = p.read("Cargo.toml").replace("0.1.0", "0.1.10");
+    p.write("Cargo.toml", &bumped);
+    assert_eq!(check_tag(&p).status.code(), Some(0));
+}
+
+#[test]
+fn check_tag_ignores_tags_not_reachable_from_head() {
+    let p = repo();
+    p.git(&["tag", "v0.1.0"]);
+    p.git(&["switch", "-q", "-c", "elsewhere"]);
+    p.write("other.txt", "x");
+    p.commit();
+    p.git(&["tag", "v0.2.0"]);
+    p.git(&["switch", "-q", "main"]);
+    assert_eq!(check_tag(&p).status.code(), Some(0));
+}
+
+#[test]
+fn check_tag_outside_a_repository_is_an_error_not_a_no() {
+    let p = Proj::new();
+    p.write("Cargo.toml", WORKSPACE);
+    let out = check_tag(&p);
+    assert_eq!(out.status.code(), Some(2));
 }

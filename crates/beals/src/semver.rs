@@ -135,15 +135,29 @@ const LOCK: &str = "Cargo.lock";
 /// Stages the manifest and, unless git ignores it, the lockfile: nothing else.
 fn stage(dir: &Path) -> Result<()> {
     run(dir, "git", &["add", "--", "Cargo.toml"])?;
-    let ignored = Command::new("git")
+    let check = Command::new("git")
         .args(["check-ignore", "-q", LOCK])
         .current_dir(dir)
-        .status()
-        .is_ok_and(|status| status.success());
+        .output()
+        .context("running git")?;
+    let ignored = is_ignored(check.status.code(), &String::from_utf8_lossy(&check.stderr))?;
     if dir.join(LOCK).exists() && !ignored {
         run(dir, "git", &["add", "--", LOCK])?;
     }
     Ok(())
+}
+
+/// Reads the exit of `git check-ignore -q`: 0 is ignored, 1 is not, and anything else (128 for an
+/// error) is git failing, which must not pass as "not ignored".
+fn is_ignored(code: Option<i32>, stderr: &str) -> Result<bool> {
+    match code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => bail!(
+            "git check-ignore {LOCK} failed ({code:?}): {}",
+            stderr.trim()
+        ),
+    }
 }
 
 /// Moves HEAD back to `start` and puts the manifest and lockfile back as it has them. The tree
@@ -206,7 +220,10 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
     let start = run(dir, "git", &["rev-parse", "HEAD"])?;
     write_version(dir, &version)?;
     // `--offline`: refreshing the workspace crates' own entries needs no registry.
-    let commit = run(dir, "cargo", &["update", "--workspace", "--offline"]).and_then(|_| {
+    let updated = run(dir, "cargo", &["update", "--workspace", "--offline"]).context(
+        "if cargo's cache of the dependencies is empty, run `cargo fetch` once, then release again",
+    );
+    let commit = updated.and_then(|_| {
         stage(dir)?;
         run(
             dir,
@@ -221,4 +238,57 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
         return Err(restored(dir, &start, e));
     }
     Ok(version)
+}
+
+/// The workspace version and the newest release tag disagree, or there is no tag: the answer of
+/// [`check_tag`] is no, as opposed to git or the manifest failing.
+#[derive(Debug)]
+pub struct TagDrift(String);
+
+impl std::fmt::Display for TagDrift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TagDrift {}
+
+/// Checks that the newest `vX.Y.Z` tag reachable from HEAD is the workspace version.
+///
+/// # Errors
+/// [`TagDrift`] if there is no such tag or it differs from the manifest's version; otherwise if
+/// the manifest cannot be read or git fails.
+pub fn check_tag(dir: &Path) -> Result<Version> {
+    let version = read_version(dir)?;
+    let tags = run(dir, "git", &["tag", "--merged", "HEAD", "--list", "v*"])?;
+    let newest = tags
+        .lines()
+        .filter_map(|tag| parse(tag).ok())
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .max_by(compare);
+    let Some(newest) = newest else {
+        return Err(TagDrift("no vX.Y.Z tag is reachable from HEAD".to_owned()).into());
+    };
+    if compare(&version, &newest) != Ordering::Equal {
+        let drift = format!(
+            "Cargo.toml says {version} but the newest tag reachable from HEAD is v{newest}"
+        );
+        return Err(TagDrift(drift).into());
+    }
+    Ok(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_ignored;
+
+    #[test]
+    fn check_ignore_exit_codes() {
+        assert!(is_ignored(Some(0), "").unwrap());
+        assert!(!is_ignored(Some(1), "").unwrap());
+        // 128 is git failing; it must not read as "not ignored".
+        let e = is_ignored(Some(128), "fatal: bad config\n").unwrap_err();
+        assert!(e.to_string().contains("fatal: bad config"), "{e}");
+        assert!(is_ignored(None, "").is_err());
+    }
 }
