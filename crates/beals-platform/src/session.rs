@@ -11,6 +11,7 @@ pub enum SessionEvent {
     Locked(bool),
     /// The PC is about to sleep.
     Sleeping(Hold),
+    /// The PC woke up. Sent once for each wake.
     Woke,
     /// The display turned on (dimmed counts as on) or off.
     DisplayOn(bool),

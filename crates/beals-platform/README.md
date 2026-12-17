@@ -26,7 +26,8 @@ beals-platform = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", 
 ```
 
 A watch runs on its own thread and stops when its `Watch` is dropped (also from inside its own
-callback). `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
+callback). It ends by itself if the callback panics: `watch.is_running()` is false then, and a new
+watch takes its place. `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
 sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that.
 

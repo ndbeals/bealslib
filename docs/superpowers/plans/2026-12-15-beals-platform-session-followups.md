@@ -22,10 +22,10 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 
 1. `Watch` is `Sync` (one word on the stop-closure bound), so apps can keep it in `Arc` state.
 2. `spawn_loop`'s setup can return a value that stays alive on the loop thread (hooks and COM need it). It also forces the thread's message queue to exist before returning the thread id, and `msgloop` gained a `quit(id)` helper.
-3. The session and flash watches stop with `WM_CLOSE` to their own window, not a thread `WM_QUIT`, because a posted thread message is lost in a modal loop.
+3. The session and flash watches stop with a message to their own window, not a thread `WM_QUIT`, because a posted thread message is lost in a modal loop. (It was `WM_CLOSE`; now a private one, since other programs post `WM_CLOSE`.)
 4. `Process::query` (query-only handle) is new. `app_of_pid` and `read_app` use it; `Process::open` keeps terminate rights for `end_if_same`. Reason: the source apps open query-only, and anti-cheat software watches for terminate rights on a game's process.
 5. `Window`'s `Debug` prints the title as `<private>`.
-6. `Watch::drop` skips `stop` when the thread already finished (a reused window handle could otherwise get `WM_CLOSE`). A small race remains: the thread can end between the check and the stop.
+6. `Watch::drop` skips `stop` when the thread already finished (a reused window handle could otherwise get the stop message). A small race remains: the thread can end between the check and the stop.
 7. `hold()` measures the limit from when the message arrives, so the callback's own time counts.
 8. A foreground change to no window reaches the focus callback as `None` (`All`).
 9. `beals-instance`'s `platform/windows.rs` is now `cfg(all(windows, test))` and its `windows` dependency a dev-dependency.

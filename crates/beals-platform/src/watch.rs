@@ -50,6 +50,16 @@ impl Watch {
         self.backend
     }
 
+    /// Whether the watch can still deliver events. One that ended by itself doesn't start again: drop
+    /// it and make a new one. That happens when the app's callback panics, or on Windows when the
+    /// callback ends the thread's message loop (`PostQuitMessage`).
+    #[must_use]
+    pub fn is_running(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
     /// The kinds of event this watch can't deliver here.
     #[must_use]
     pub fn missing(&self) -> &[EventKind] {
@@ -212,6 +222,7 @@ mod tests {
         );
         assert_eq!(watch.backend(), "test");
         assert_eq!(watch.missing(), [EventKind::Display]);
+        assert!(watch.is_running());
         drop(watch); // would hang if stop were not called before the join
     }
 
@@ -227,6 +238,7 @@ mod tests {
             Box::new(|| panic!("stopped a thread that had ended")),
             thread,
         );
+        assert!(!watch.is_running());
         drop(watch);
     }
 

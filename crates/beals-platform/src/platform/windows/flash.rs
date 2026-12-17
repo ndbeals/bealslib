@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Mutex, mpsc};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -15,14 +15,14 @@ use windows::core::w;
 
 use super::msgloop::spawn_loop;
 use super::process::app_of_pid;
-use super::session::{Hidden, post_close, quit_on_close};
+use super::session::{Hidden, post_stop, stop_or_close};
 use crate::watch::guarded;
 use crate::{App, Unsupported, Watch};
 
 /// A taskbar button flashes.
 const HSHELL_FLASH: u32 = HSHELL_REDRAW | HSHELL_HIGHBIT;
 
-static CLASS: OnceLock<u16> = OnceLock::new();
+static CLASS: Mutex<bool> = Mutex::new(false);
 
 struct Flash {
     /// The `"SHELLHOOK"` message number.
@@ -41,7 +41,7 @@ struct ShellHook(Hidden);
 impl Drop for ShellHook {
     fn drop(&mut self) {
         // SAFETY: `self.0` is this thread's live window; deregistering one never registered fails.
-        let _ = unsafe { DeregisterShellHookWindow(self.0.0) };
+        let _ = unsafe { DeregisterShellHookWindow(self.0.hwnd()) };
         FLASH.take();
     }
 }
@@ -60,7 +60,7 @@ fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
     }));
     let hook = ShellHook(window);
     // SAFETY: `hook.0` is the live window this thread just made.
-    if !unsafe { RegisterShellHookWindow(hook.0.0) }.as_bool() {
+    if !unsafe { RegisterShellHookWindow(hook.0.hwnd()) }.as_bool() {
         return Err(io::Error::last_os_error());
     }
     Ok(hook)
@@ -74,7 +74,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if quit_on_close(msg) {
+    if stop_or_close(msg) {
         return LRESULT(0);
     }
     let handled = FLASH.with(|cell| {
@@ -128,7 +128,7 @@ pub fn watch_flash(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupp
     let (opened_tx, opened) = mpsc::channel();
     let (_, thread) = spawn_loop("beals-flash", move || {
         let hook = open(Box::new(on))?;
-        let _ = opened_tx.send(hook.0.0.0 as isize);
+        let _ = opened_tx.send(hook.0.hwnd().0 as isize);
         Ok(hook)
     })
     .map_err(failed)?;
@@ -137,7 +137,7 @@ pub fn watch_flash(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupp
     Ok(Watch::new(
         "shellhook",
         vec![],
-        Box::new(move || post_close(hwnd)),
+        Box::new(move || post_stop(hwnd)),
         thread,
     ))
 }

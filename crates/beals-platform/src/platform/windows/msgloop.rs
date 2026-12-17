@@ -58,7 +58,7 @@ pub(crate) fn spawn_loop<T>(
     not(any(test, feature = "windows-list")),
     expect(
         dead_code,
-        reason = "the session and flash watches post WM_CLOSE instead"
+        reason = "the session and flash watches post a message to their window instead"
     )
 )]
 pub(crate) fn quit(id: u32) {

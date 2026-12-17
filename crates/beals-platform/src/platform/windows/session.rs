@@ -7,7 +7,8 @@
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io;
-use std::sync::{OnceLock, mpsc};
+use std::marker::PhantomData;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -24,10 +25,10 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, KillTimer,
-    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE,
-    PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, WINDOW_EX_STYLE, WM_CLOSE,
-    WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WNDPROC, WS_OVERLAPPED, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage,
+    RegisterClassW, SetTimer, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WNDPROC, WS_OVERLAPPED,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 use windows::core::{Owned, PCWSTR, w};
 
@@ -50,7 +51,7 @@ const RESUME_RECHECKS: u8 = 5;
 /// While polling, session notifications are retried every this many polls.
 const RETRY_EVERY: u32 = 5;
 
-static CLASS: OnceLock<u16> = OnceLock::new();
+static CLASS: Mutex<bool> = Mutex::new(false);
 
 /// A window message the session window acts on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +78,8 @@ pub(crate) fn kind_of(msg: u32, wparam: usize) -> Option<Message> {
         },
         WM_POWERBROADCAST => match u32::try_from(wparam) {
             Ok(PBT_APMSUSPEND) => Suspend,
-            Ok(PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => Resume,
+            // On every wake. PBT_APMRESUMESUSPEND follows it when a user is there: not a second one.
+            Ok(PBT_APMRESUMEAUTOMATIC) => Resume,
             Ok(PBT_POWERSETTINGCHANGE) => PowerSetting,
             _ => return None,
         },
@@ -98,6 +100,8 @@ struct Window {
     lock_poll: Option<LockPoll>,
     polls: u32,
     display: Option<Owned<HPOWERNOTIFY>>,
+    /// Whether the clock told of the last wake: its message, if it still comes, isn't a new one.
+    woke_by_clock: bool,
     /// Whether the display state's first message, which only reports the state at registration,
     /// has come.
     display_seen: bool,
@@ -109,23 +113,27 @@ thread_local! {
     static WINDOW: RefCell<Option<Window>> = const { RefCell::new(None) };
 }
 
-/// A hidden top-level window of this thread, destroyed on drop.
-pub(super) struct Hidden(pub(super) HWND);
+/// A hidden top-level window of this thread, destroyed on drop. The marker makes it `!Send`: only
+/// the thread that made a window can destroy it.
+pub(super) struct Hidden(HWND, PhantomData<*const ()>);
 
 impl Hidden {
-    /// Creates a window of `class`, which is registered with `proc` the first time.
+    /// Creates a window of `class`, which is registered with `proc` unless `registered` says that
+    /// it was.
     ///
     /// # Safety
     /// `class` is a NUL-terminated string that lives as long as the process, and `proc` is sound
     /// to call with any message Windows sends to a window of this thread.
     pub(super) unsafe fn create(
         class: PCWSTR,
-        registered: &OnceLock<u16>,
+        registered: &Mutex<bool>,
         proc: WNDPROC,
     ) -> io::Result<Hidden> {
         // SAFETY: a null name asks for this executable's own module; no pointers are passed.
         let instance = unsafe { GetModuleHandleW(None) }.map_err(io_error)?;
-        let atom = *registered.get_or_init(|| {
+        // Held while registering, so a second thread waits for the class instead of failing.
+        let mut registered = registered.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*registered {
             let wc = WNDCLASSW {
                 lpfnWndProc: proc,
                 hInstance: instance.into(),
@@ -134,11 +142,13 @@ impl Hidden {
             };
             // SAFETY: `wc` is a live, initialised WNDCLASSW; the caller vouches for its name and
             // its procedure.
-            unsafe { RegisterClassW(&raw const wc) }
-        });
-        if atom == 0 {
-            return Err(io::Error::other("RegisterClassW failed"));
+            if unsafe { RegisterClassW(&raw const wc) } == 0 {
+                // Also when the name is taken: that class has another window procedure.
+                return Err(io::Error::last_os_error());
+            }
+            *registered = true;
         }
+        drop(registered);
         // SAFETY: the class is registered; the caller vouches for the string; no parent, menu or
         // creation parameter. The window is never shown.
         let hwnd = unsafe {
@@ -158,7 +168,11 @@ impl Hidden {
             )
         }
         .map_err(io_error)?;
-        Ok(Hidden(hwnd))
+        Ok(Hidden(hwnd, PhantomData))
+    }
+
+    pub(super) fn hwnd(&self) -> HWND {
+        self.0
     }
 }
 
@@ -169,27 +183,25 @@ impl Drop for Hidden {
     }
 }
 
+/// Ends the thread of a watch's window. A message of our own: other programs post `WM_CLOSE` to all
+/// of an app's windows to close it, and the app may live on.
+const STOP: u32 = WM_APP;
+
 /// The watch's stop: asks the thread of window `hwnd` to end. A window message rather than a
 /// thread `WM_QUIT`, which a modal loop in the app's callback would drop.
-pub(super) fn post_close(hwnd: isize) {
+pub(super) fn post_stop(hwnd: isize) {
     // SAFETY: plain call; posting to a window that is gone just fails.
-    let _ = unsafe {
-        PostMessageW(
-            Some(HWND(hwnd as *mut c_void)),
-            WM_CLOSE,
-            WPARAM(0),
-            LPARAM(0),
-        )
-    };
+    let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), STOP, WPARAM(0), LPARAM(0)) };
 }
 
-/// Ends the thread's message loop on `WM_CLOSE`: true when `msg` was it.
-pub(super) fn quit_on_close(msg: u32) -> bool {
-    if msg == WM_CLOSE {
+/// Ends the thread's message loop on `STOP`, and ignores `WM_CLOSE`, for which `DefWindowProcW`
+/// would destroy the window. True when `msg` was one of them: the answer is 0.
+pub(super) fn stop_or_close(msg: u32) -> bool {
+    if msg == STOP {
         // SAFETY: plain call; sets this thread's quit flag.
         unsafe { PostQuitMessage(0) };
     }
-    msg == WM_CLOSE
+    msg == STOP || msg == WM_CLOSE
 }
 
 /// The session window, kept on its thread: dropping it unregisters, then destroys the window.
@@ -197,7 +209,7 @@ struct Opened(Hidden);
 
 impl Drop for Opened {
     fn drop(&mut self) {
-        let hwnd = self.0.0;
+        let hwnd = self.0.hwnd();
         let window = WINDOW.take();
         // SAFETY: `hwnd` is this thread's live window; a timer it never got just fails.
         let _ = unsafe { KillTimer(Some(hwnd), TICK_ID) };
@@ -220,18 +232,9 @@ fn open(
     let window =
         unsafe { Hidden::create(w!("beals-platform-session"), &CLASS, Some(window_proc)) }?;
     let opened = Opened(window);
-    let hwnd = opened.0.0;
+    let hwnd = opened.0.hwnd();
     // Set before registering: the display's first message may come at once.
-    WINDOW.set(Some(Window {
-        on: Some(on),
-        limits,
-        lock_poll: None,
-        polls: 0,
-        display: None,
-        display_seen: false,
-        last_tick: SystemTime::now(),
-        recheck: Recheck::default(),
-    }));
+    WINDOW.set(Some(Window::new(limits, on)));
     let polling = !register_sessions(hwnd);
     let mut missing = Vec::new();
     // SAFETY: `hwnd` is our live window, passed as the recipient DEVICE_NOTIFY_WINDOW_HANDLE asks
@@ -279,7 +282,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if quit_on_close(msg) {
+    if stop_or_close(msg) {
         return LRESULT(0);
     }
     // try_borrow: a message sent while the state is borrowed (from inside the app's callback)
@@ -330,14 +333,35 @@ unsafe fn display_on(setting: *const POWERBROADCAST_SETTING) -> Option<bool> {
 }
 
 impl Window {
+    fn new(limits: (Duration, Duration), on: Box<dyn FnMut(SessionEvent)>) -> Window {
+        Window {
+            on: Some(on),
+            limits,
+            lock_poll: None,
+            polls: 0,
+            display: None,
+            woke_by_clock: false,
+            display_seen: false,
+            last_tick: SystemTime::now(),
+            recheck: Recheck::default(),
+        }
+    }
+
     /// `display_on` is what a `PowerSetting` message says about the display, if anything.
     fn handle(&mut self, hwnd: HWND, kind: Message, display_on: Option<bool>) -> LRESULT {
         use Message::{End, Lock, PowerSetting, QueryEnd, Resume, Suspend, Tick, Unlock};
         match kind {
             Lock => self.send(SessionEvent::Locked(true)),
             Unlock => self.send(SessionEvent::Locked(false)),
-            Suspend => self.hold(SessionEvent::Sleeping, self.limits.0),
-            Resume => self.resumed(),
+            Suspend => {
+                self.woke_by_clock = false;
+                self.hold(SessionEvent::Sleeping, self.limits.0);
+            }
+            Resume => {
+                if !std::mem::take(&mut self.woke_by_clock) {
+                    self.resumed();
+                }
+            }
             PowerSetting => {
                 if let Some(on) = display_on
                     && std::mem::replace(&mut self.display_seen, true)
@@ -366,17 +390,18 @@ impl Window {
         release.wait(limit.saturating_sub(started.elapsed()));
     }
 
-    /// Once a second: watches for a wall-clock jump, and polls the lock state while session
+    /// Once a second: watches for a wall-clock jump (a wake whose message hasn't come), and polls the lock state while session
     /// notifications aren't registered.
     fn tick(&mut self, hwnd: HWND) {
         let now = SystemTime::now();
-        if now
+        let jumped = now
             .duration_since(self.last_tick)
-            .is_ok_and(|gap| gap > CLOCK_JUMP)
-        {
+            .is_ok_and(|gap| gap > CLOCK_JUMP);
+        self.last_tick = now;
+        if jumped {
+            self.woke_by_clock = true;
             self.resumed();
         }
-        self.last_tick = now;
 
         if self.recheck.sample_if_pending(input_desktop_locked) {
             self.send(SessionEvent::Locked(false));
@@ -412,6 +437,8 @@ impl Window {
         }
         self.send(SessionEvent::Locked(locked));
         self.recheck = Recheck(RESUME_RECHECKS);
+        // The time asleep isn't a clock jump for the next tick: this wake has been reported.
+        self.last_tick = SystemTime::now();
     }
 
     fn send(&mut self, event: SessionEvent) {
@@ -514,18 +541,13 @@ pub(crate) fn start_session(
     let (opened_tx, opened) = mpsc::channel();
     let (_, thread) = spawn_loop("beals-session", move || {
         let (window, missing) = open(limits, Box::new(on))?;
-        let _ = opened_tx.send((window.0.0.0 as isize, missing));
+        let _ = opened_tx.send((window.0.hwnd().0 as isize, missing));
         Ok(window)
     })
     .map_err(failed)?;
     // Sent before the thread reported ready.
     let (hwnd, missing) = opened.recv().map_err(|e| failed(io::Error::other(e)))?;
-    let watch = Watch::new(
-        "window",
-        missing,
-        Box::new(move || post_close(hwnd)),
-        thread,
-    );
+    let watch = Watch::new("window", missing, Box::new(move || post_stop(hwnd)), thread);
     Ok((watch, hwnd))
 }
 
@@ -538,11 +560,13 @@ pub(crate) fn watch_session(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use std::thread;
     use std::time::Instant;
 
-    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindow, PBT_APMRESUMESUSPEND, SendMessageW, UnregisterClassW,
+    };
 
     use super::*;
 
@@ -652,7 +676,7 @@ mod tests {
         );
         assert_eq!(power(PBT_APMSUSPEND), Some(Suspend));
         assert_eq!(power(PBT_APMRESUMEAUTOMATIC), Some(Resume));
-        assert_eq!(power(PBT_APMRESUMESUSPEND), Some(Resume));
+        assert_eq!(power(PBT_APMRESUMESUSPEND), None, "follows the other one");
         assert_eq!(power(PBT_POWERSETTINGCHANGE), Some(PowerSetting));
         assert_eq!(kind_of(WM_QUERYENDSESSION, 0), Some(QueryEnd));
         assert_eq!(kind_of(WM_ENDSESSION, 0), Some(End(false)));
@@ -777,6 +801,68 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(SessionEvent::Locked(_))));
     }
 
+    /// Sends `kinds` to a window's state alone, with the last tick an hour ago, and returns how many
+    /// wakes it reported. Reads the real lock state, changes nothing.
+    fn wakes(kinds: &[Message]) -> usize {
+        let (tx, rx) = mpsc::channel();
+        let on = move |event| {
+            if matches!(event, SessionEvent::Woke) {
+                let _ = tx.send(());
+            }
+        };
+        let mut window = Window::new(LIMITS, Box::new(on));
+        window.last_tick -= Duration::from_hours(1);
+        for &kind in kinds {
+            window.handle(HWND::default(), kind, None);
+        }
+        rx.try_iter().count()
+    }
+
+    #[test]
+    fn a_wake_is_reported_once() {
+        use Message::{Resume, Suspend, Tick};
+        assert_eq!(
+            wakes(&[Suspend, Resume, Tick]),
+            1,
+            "the message, then a tick"
+        );
+        assert_eq!(wakes(&[Tick, Tick]), 1, "no message: the clock tells");
+        assert_eq!(wakes(&[Tick, Resume, Tick]), 1, "the message comes late");
+        assert_eq!(wakes(&[Tick, Suspend, Resume]), 2, "asleep again");
+        assert_eq!(
+            wakes(&[Tick, Resume, Resume]),
+            2,
+            "a late one, then a new one"
+        );
+    }
+
+    /// What another program posts to close an app, which may well live on.
+    #[test]
+    fn a_close_from_another_program_changes_nothing() {
+        let (watch, hwnd, events) = started();
+        assert_eq!(send(hwnd, WM_CLOSE, 0), 0);
+        send(hwnd, WM_WTSSESSION_CHANGE, LOCK);
+        assert!(matches!(events.try_recv(), Ok(SessionEvent::Locked(true))));
+        drops_within_2s(watch);
+    }
+
+    /// A class of that name exists already: an error, not that class's window procedure.
+    #[test]
+    fn a_failed_class_registration_is_tried_again() {
+        const NAME: PCWSTR = w!("beals-platform-test-class");
+        const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
+        let (other, ours) = (Mutex::new(false), Mutex::new(false));
+        // SAFETY: the name is a static literal, and `window_proc` takes any message.
+        let create = |registered| unsafe { Hidden::create(NAME, registered, Some(window_proc)) };
+        drop(create(&other).unwrap());
+        let failed = create(&ours).err().unwrap();
+        assert_eq!(failed.raw_os_error(), Some(ERROR_CLASS_ALREADY_EXISTS));
+        // SAFETY: the class's only window is gone.
+        unsafe { UnregisterClassW(NAME, None) }.unwrap();
+        create(&ours).unwrap();
+        create(&ours).unwrap();
+    }
+
     #[test]
     fn two_session_watches_run_at_once() {
         let (a, a_hwnd, a_events) = started();
@@ -801,7 +887,13 @@ mod tests {
     #[test]
     fn a_panicking_callback_ends_only_its_watch() {
         let (watch, hwnd) = start_session(LIMITS, |_| panic!("the app's callback")).unwrap();
+        assert!(watch.is_running());
         send(hwnd, WM_WTSSESSION_CHANGE, LOCK);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while watch.is_running() {
+            assert!(Instant::now() < deadline, "the watch still runs");
+            thread::sleep(Duration::from_millis(10));
+        }
         drops_within_2s(watch);
     }
 
