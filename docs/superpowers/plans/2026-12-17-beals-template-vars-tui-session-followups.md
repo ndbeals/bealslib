@@ -39,4 +39,4 @@ What the session that implemented `2026-12-16-beals-template-vars-tui.md` (spec 
 
 ## Pre-existing, not from this work
 
-- `mise run build` warns that `beals-ipc` has an unused dependency (`tracing`).
+- Done (`dee324a`): `mise run build` warned that `beals-ipc` has an unused dependency (`tracing`).

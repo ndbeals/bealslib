@@ -27,7 +27,7 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
   - `export CARGO_TARGET_DIR=~/beals-target RUSTC_WRAPPER=`
   - `export PATH=$HOME/.rustup/toolchains/<pinned version>-x86_64-unknown-linux-gnu/bin:$PATH` (the toolchain's own `cargo`, not the shim)
   - `cargo --config 'build.rustc-wrapper=""' test -p beals-ipc --all-features`
-- [ ] **`beals-ipc/README.md` links `../beals-daemon`** as a repo-relative path: fine on GitHub, dead on a docs site.
+- [x] (`a81c095`) **`beals-ipc/README.md` links `../beals-daemon`** as a repo-relative path: fine on GitHub, dead on a docs site.
 - [x] (refreshed 2026-12-17) **The graphify graph on `main` was not refreshed after the merge** (it was updated in the worktree, and `graphify-out/` is ignored). Run `mise run graph`.
 
 ## Test hygiene
@@ -37,12 +37,11 @@ What the session that built `crates/beals-ipc` (plan `2026-12-15-beals-ipc.md`) 
 
 ## Set aside by the final review (judged out of scope, not fixed)
 
-- The `InstanceLock` is not tied to an instance or role, so `bind` cannot check it matches the endpoint (the spec calls it a guard against mistakes).
+- The `InstanceLock` is not tied to an instance or role, so `bind` cannot check it matches the endpoint (the spec calls it a guard against mistakes; the docs of `bind` say so).
 - A leftover socket is checked and then removed in two steps; only the same user or a wrong-lock caller could race it.
-- The connections hook can see counts out of order, as in PCPanel-rs. jsonrpsee also puts `ConnectionId(0)` into the extensions beside `Peer`, as in both apps.
-- The socket-path limit is 104 on the BSDs, but only macOS gets 104 here; BSDs are not targets.
-- `Endpoint::raw` checks the `\\.\pipe\\` prefix case-sensitively.
-- `RpcDaemon::shutdown` fails if a daemon closes the connection before answering `daemon.shutdown`; both apps answer first.
+- Done (`b8d0964`): the connections hook sees the counts in order, under a lock, so it must not block. jsonrpsee also puts `ConnectionId(0)` into the extensions beside `Peer`, as in both apps.
+- Done (`1449ac8`, `3010311`): the BSDs and Apple's systems get the 104-byte socket path limit (left to CI), and `Endpoint::raw` takes the pipe prefix in any case.
+- Done (`c47bb1a`): `RpcDaemon::shutdown` succeeds when the daemon closes the connection before it answers; `stop_daemon` still waits for the lock.
 - The Unix path-length check runs after `for_instance` has created the instance folder.
 
 ## Rulings made during the build

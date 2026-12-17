@@ -31,4 +31,4 @@ The spec covers `--push` and how `release` refreshes `Cargo.lock`. The rest of t
 ## Process notes
 
 - Another session was committing to the main checkout at the same time: it moved the version (0.1.8, 0.1.2, 0.1.3, 0.1.9) and overwrote an uncommitted `set 0.1.8` before I could commit it, so the planned "set 0.1.8, then release-patch" path was dropped. A worktree per session avoids this.
-- A pre-existing unused-dependency warning (`tracing` in `beals-ipc`) shows in `mise run build`; not touched.
+- Done (`dee324a`): a pre-existing unused-dependency warning (`tracing` in `beals-ipc`) showed in `mise run build`.
