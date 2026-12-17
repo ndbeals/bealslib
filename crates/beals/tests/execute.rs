@@ -183,3 +183,28 @@ fn a_target_tracked_under_another_case_is_refused_with_the_real_reason() {
     assert!(!err.contains("cannot restore"), "{err}");
     assert_eq!(p.read("Mise.toml"), "a\n");
 }
+
+/// A rename over a file needs every program holding it open to allow deleting it. One that does
+/// not must stop the run before the first file is written, not half way through.
+#[cfg(windows)]
+#[test]
+fn a_file_held_open_without_delete_sharing_is_refused_before_anything_is_written() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let p = Proj::new();
+    p.write("a.txt", "a\n");
+    p.write("b.txt", "b\n");
+    p.git_init();
+    p.commit();
+    // Read and write sharing, no delete sharing.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(p.path().join("b.txt"))
+        .unwrap();
+
+    refused(p.path(), &["a.txt", "b.txt"], "b.txt");
+    assert_eq!(p.read("a.txt"), "a\n");
+    assert_eq!(p.read("b.txt"), "b\n");
+    assert!(!p.path().join(LOCK_PATH).exists());
+}

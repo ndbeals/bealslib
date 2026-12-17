@@ -511,10 +511,7 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             continue;
         }
         // Read-only or locked files must fail now, not after other files are written.
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(dir.join(path))
-            .with_context(|| format!("{path}: cannot be written"))?;
+        writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
         // Read before git is asked, so an edit made in between is never taken as the content.
         seen.push(Some(
             std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?,
@@ -551,6 +548,22 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Opens `path` the way writing it needs, then closes it: for append, and on Windows also for delete,
+/// because the write renames a new file over it, which a program holding it open can forbid.
+fn writable(path: &Path) -> std::io::Result<()> {
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_APPEND_DATA: u32 = 0x0004;
+        open.access_mode(DELETE | FILE_APPEND_DATA);
+    }
+    #[cfg(not(windows))]
+    open.append(true);
+    open.open(path).map(drop)
 }
 
 /// True if a file is at `path`, false if nothing is. Errors on anything that must not be written

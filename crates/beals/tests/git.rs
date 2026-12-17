@@ -222,3 +222,26 @@ fn another_spelling_of_a_tracked_name_cannot_be_restored() {
     );
     assert_eq!(tracked_as(p.path(), "new.txt").unwrap(), None, "untracked");
 }
+
+#[test]
+fn a_name_tracked_in_both_spellings_is_not_a_respelling() {
+    // A repository made on Linux can track README.md and readme.md. Neither is "another
+    // spelling": an edit in one needs a commit, not a rename.
+    let p = committed();
+    let id = git_out(&p, &["hash-object", "-w", "a.txt"]);
+    for name in ["README.md", "readme.md"] {
+        p.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("100644,{id},{name}"),
+        ]);
+    }
+    p.git(&["commit", "-q", "-m", "both"]);
+    assert_eq!(tracked_as(p.path(), "readme.md").unwrap(), None);
+    assert_eq!(tracked_as(p.path(), "README.md").unwrap(), None);
+    assert_eq!(
+        tracked_as(p.path(), "Readme.md").unwrap().as_deref(),
+        Some("README.md")
+    );
+}

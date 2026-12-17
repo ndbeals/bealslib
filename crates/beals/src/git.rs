@@ -112,11 +112,19 @@ pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
     let index = repo
         .index_or_empty()
         .with_context(|| format!("{path}: reading the git index"))?;
-    Ok(index.entries().iter().find_map(|entry| {
+    let mut other = None;
+    for entry in index.entries() {
         let name = entry.path(&index);
-        (name.eq_ignore_ascii_case(rel.as_bytes()) && name != rel.as_str())
-            .then(|| name.to_string())
-    }))
+        if !name.eq_ignore_ascii_case(rel.as_bytes()) {
+            continue;
+        }
+        // Tracked in this exact spelling too (a repository made on Linux): not a respelling.
+        if name == rel.as_str() {
+            return Ok(None);
+        }
+        other.get_or_insert_with(|| name.to_string());
+    }
+    Ok(other)
 }
 
 /// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.
