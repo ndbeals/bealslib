@@ -43,6 +43,8 @@ fn renders_both_ways() {
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);
         assert_eq!(files.contains_key("LICENSE"), license);
+        // `cargo new --lib crates/x` starts a nested repository when crates/ doesn't exist yet.
+        assert!(files.contains_key("crates/.gitkeep"));
         let lints = |text: &str| text.parse::<toml::Table>().unwrap()["workspace"]["lints"].clone();
         assert_eq!(
             lints(&files["Cargo.toml"]),
