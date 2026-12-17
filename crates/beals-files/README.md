@@ -8,6 +8,7 @@ used to copy:
 - **A watcher** that notices hand edits (feature `watch`).
 - **Rolling backups** and kept copies (feature `backup`).
 - **An undo history** (feature `history`).
+- **A file only the app writes** (feature `serde-file`): a TOML value loaded and saved, a bad file moved aside.
 - **A fault-injecting file system** for your own tests (feature `testing`).
 
 The core (`Fs`, `RealFs`, `Replaced`, `is_temp_name`) is always on. The features are off by
@@ -139,6 +140,45 @@ history.push(Step {
 assert_eq!(history.status(), (true, false)); // can undo, cannot redo
 history.undone(); // once the app has made and saved the change
 assert_eq!(history.status(), (false, true));
+# }
+```
+
+## State the app keeps: `serde_file`
+
+For a file nobody edits, such as the daemon's `state.toml`. `load` never fails: it gives the value (the
+default when there is no file) and what went wrong, for the app to log. A file that doesn't parse, or isn't
+UTF-8, is moved to `<file>.bad` (the latest one wins) and the default is used. `save` writes the value after
+a header of comment lines, through `Fs::replace`, so it is atomic and fails if someone changed the file in
+between. The folder must exist. The types are reached through the module (`beals_files::serde_file::Loaded`),
+since `beals-config` has a `Loaded` too. TOML only; a file people edit is `beals-config`'s job.
+
+```rust
+# #[cfg(feature = "serde-file")] {
+use beals_files::RealFs;
+use beals_files::serde_file::{load, save};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+const HEADER: &str = "# Written by myappd. Do not edit by hand.\n\n";
+
+// Every field has a default, so a file from an older version still reads.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Data {
+    stage: BTreeMap<String, usize>,
+}
+
+# let tmp = tempfile::tempdir().unwrap();
+# let path = tmp.path().join("state.toml");
+let fs = RealFs::new("myapp");
+let loaded = load::<Data>(&fs, &path);
+if let Some(problem) = &loaded.problem {
+    eprintln!("starting without the state file: {problem}");
+}
+let mut data = loaded.value;
+data.stage.insert("main".to_owned(), 3);
+save(&fs, &path, &data, HEADER).unwrap();
+assert_eq!(load::<Data>(&fs, &path).value, data);
 # }
 ```
 

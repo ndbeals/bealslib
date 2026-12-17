@@ -13,10 +13,13 @@ watch = ["dep:notify", "dep:tokio", "dep:tracing"]
 backup = ["dep:jiff", "dep:tracing"]
 history = []
 testing = []
+serde-file = ["dep:serde", "dep:toml_edit"]
 
 [dependencies]
 jiff = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+toml_edit = { workspace = true, optional = true, features = ["serde"] }
 tokio = { workspace = true, optional = true, features = ["sync", "time"] }
 tracing = { workspace = true, optional = true }
 

@@ -65,6 +65,7 @@ run = [
     "cargo check -p beals-files --no-default-features --features backup --all-targets",
     "cargo check -p beals-files --no-default-features --features history --all-targets",
     "cargo check -p beals-files --no-default-features --features testing --all-targets",
+    "cargo check -p beals-files --no-default-features --features serde-file --all-targets",
     "cargo check -p beals-config --no-default-features --all-targets",
     "cargo check -p beals-config --features json-schema --all-targets",
     "cargo check -p beals-config --features files --all-targets",
