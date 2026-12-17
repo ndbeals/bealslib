@@ -245,20 +245,14 @@ fn everything_else_in_the_file_stays() {
     let text = format!("\u{feff}{}", profile());
     let crlf = text.replace('\n', "\r\n");
     for text in [&text, &crlf, &crlf[..crlf.len() - 2].to_owned()] {
-        // CRLF stays CRLF.
-        let expected = if text.contains("\r\n") {
-            normalize(text).replace('\n', "\r\n")
-        } else {
-            normalize(text).into_owned()
-        };
-        // The unknown key has a layout that can't be edited, which doesn't matter. Nothing changed,
-        // so the text comes back byte for byte, even without a final newline.
+        // The unknown key has a layout that can't be edited, which doesn't matter. CRLF stays
+        // CRLF, and a missing final newline stays missing.
         let unchanged = try_change(text, |_| ()).unwrap();
         assert_text(&unchanged, text);
         assert_change(
             text,
             |profile| profile.name = "CS".into(),
-            &replaced(&expected, &[("\"Counter-Strike 2\"", "\"CS\"")]),
+            &replaced(text, &[("\"Counter-Strike 2\"", "\"CS\"")]),
         );
     }
 }
@@ -289,11 +283,13 @@ fn mixed_line_endings_stay_where_nothing_changed() {
             "version = 1\r\nname = \"A\"\n",
             "version = 1\r\nname = \"B\"\r\n",
         ),
-        // The last line had no ending: a changed file always ends with one.
+        // The last line had no ending, so it still has none, changed or not.
         (
             "version = 1\nname = \"A\"\nparent = \"p\"\r\nauto_switch = true",
-            "version = 1\nname = \"B\"\nparent = \"p\"\r\nauto_switch = true\n",
+            "version = 1\nname = \"B\"\nparent = \"p\"\r\nauto_switch = true",
         ),
+        ("version = 1\r\nname = \"A\"", "version = 1\r\nname = \"B\""),
+        ("version = 1\nname = \"A\"", "version = 1\nname = \"B\""),
     ] {
         assert_change(text, name_b, expected);
     }
@@ -311,6 +307,32 @@ fn mixed_line_endings_stay_where_nothing_changed() {
          [mice.g100]\r\nreport_rate = 500\r\n\r\n[mice.g502]\nreport_rate = 1000\r\n\r\n\
          [mice.g903]\r\nreport_rate = 250\r\n\n# the end\r\n",
     );
+}
+
+#[test]
+fn a_missing_final_newline_stays_missing_when_the_last_line_changes() {
+    // The last line is deleted: the one before it, which had an ending, is now the last.
+    for (text, expected) in [
+        (
+            "version = 1\nname = \"A\"\nparent = \"p\"",
+            "version = 1\nname = \"A\"",
+        ),
+        (
+            "version = 1\nname = \"A\"\r\nparent = \"p\"",
+            "version = 1\nname = \"A\"",
+        ),
+    ] {
+        assert_change(text, |profile| profile.parent = None, expected);
+    }
+    // A line is added after it.
+    assert_change(
+        "version = 1\nname = \"A\"",
+        |profile| profile.parent = Some("p".into()),
+        "version = 1\nname = \"A\"\nparent = \"p\"",
+    );
+    // A new file ends with a newline.
+    let new = ProfileFile(default_profile()).patch("").unwrap();
+    assert!(new.ends_with('\n'), "{new}");
 }
 
 #[test]

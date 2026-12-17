@@ -21,7 +21,7 @@ Works on Windows, Linux and macOS. Not on crates.io: use a git dependency with a
 
 ```toml
 [dependencies]
-beals-ipc = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["rpc"] }
+beals-ipc = { git = "https://github.com/ndbeals/bealslib", tag = "vX.Y.Z", features = ["rpc"] } # the newest tag
 ```
 
 | feature | adds |
@@ -73,8 +73,11 @@ members you name (a trace parent, say), the span it made (`finished` gets it bac
 so it can record the outcome on it), the outcome and the duration, never params or results.
 A method declared `with_extensions` can read who is calling: `ext.get::<rpc::Peer>()`.
 
+For no span, return `tracing::Span::none()` from `Hooks::span`.
+
 The server takes lines up to 1 MiB, runs 16 calls at once per connection and queues 256 lines per
-connection and per subscription.
+connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
+calls are answered one at a time, in the order they were sent.
 
 ## A client
 
@@ -124,7 +127,7 @@ let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &op
 # }
 ```
 
-`RpcDaemon` asks for `daemon.info` (only `protocol_version` is read) and sends
+`RpcDaemon` asks for `daemon.info` (only `protocol_version` is read, into `rpc::DaemonInfo`) and sends
 `daemon.shutdown`. Set its `timeout` and `members` fields to change the defaults, and `name` and `restart_hint` for how a
 protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`").
 

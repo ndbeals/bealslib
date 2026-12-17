@@ -12,6 +12,26 @@ pub struct Dpi {
     pub shift: u16,
 }
 
+/// Names a thing, and is also its file's name. `con` isn't one: Windows reserves it.
+#[derive(Clone, Debug, PartialEq, JsonSchema)]
+pub struct Id(String);
+
+impl Id {
+    /// The id `text` is, if it's a valid one.
+    pub fn new(text: &str) -> Option<Id> {
+        let valid = !text.is_empty()
+            && text != "con"
+            && text.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+        valid.then(|| Id(text.to_owned()))
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Which icon set to draw.
 #[derive(Clone, Copy, Debug, PartialEq, Default, JsonSchema)]
 #[serde(rename_all = "snake_case")]

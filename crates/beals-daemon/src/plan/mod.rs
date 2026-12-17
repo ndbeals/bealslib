@@ -9,6 +9,8 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 #[doc(hidden)]
 pub use check::{Shape, check};
 
@@ -83,26 +85,34 @@ pub struct Report {
 /// A checked plan, built by [`stop_plan!`].
 pub struct Plan<'a> {
     shapes: &'static [Shape],
+    limit: Duration,
     futures: Vec<StageFuture<'a>>,
 }
 
 enum State<'a> {
     Waiting(StageFuture<'a>),
-    Running(Pin<Box<tokio::time::Timeout<StageFuture<'a>>>>),
+    /// With the time it was given.
+    Running(Duration, Pin<Box<tokio::time::Timeout<StageFuture<'a>>>>),
     Done(Outcome),
 }
 
 impl<'a> Plan<'a> {
     #[doc(hidden)]
     #[must_use]
-    pub fn new(shapes: &'static [Shape], futures: Vec<StageFuture<'a>>) -> Self {
+    pub fn new(shapes: &'static [Shape], limit: Duration, futures: Vec<StageFuture<'a>>) -> Self {
         assert_eq!(shapes.len(), futures.len());
-        Self { shapes, futures }
+        Self {
+            shapes,
+            limit,
+            futures,
+        }
     }
 
     /// Runs the stages in the calling task: each starts once its `after` and `needs` stages
-    /// have ended, and is dropped past its max. A failure, time-out or panic is logged.
+    /// have ended, and is dropped past its max (or, for `rest_of_limit`, once the limit has
+    /// passed since this was first polled). A failure, time-out or panic is logged.
     pub async fn run(self) -> Report {
+        let deadline = Instant::now() + self.limit.min(LOGOFF_LIMIT);
         let shapes = self.shapes;
         let mut states: Vec<State<'a>> = self.futures.into_iter().map(State::Waiting).collect();
         let mut report = Report {
@@ -131,11 +141,13 @@ impl<'a> Plan<'a> {
                             tracing::warn!(stage = shape.name, "shutdown stage skipped: a stage it needs did not succeed");
                             report.stages.push((shape.name, Outcome::Skipped));
                         } else {
-                            states[i] = State::Running(Box::pin(tokio::time::timeout(shape.max, f)));
+                            let left = deadline.saturating_duration_since(Instant::now());
+                            let max = if shape.rest { shape.max.max(left) } else { shape.max };
+                            states[i] = State::Running(max, Box::pin(tokio::time::timeout(max, f)));
                         }
                         changed = true;
                     }
-                    if let State::Running(f) = &mut states[i] {
+                    if let State::Running(max, f) = &mut states[i] {
                         let outcome = match catch_unwind(AssertUnwindSafe(|| f.as_mut().poll(cx))) {
                             Ok(Poll::Pending) => continue,
                             Ok(Poll::Ready(Ok(Ok(())))) => Outcome::Ok,
@@ -144,7 +156,7 @@ impl<'a> Plan<'a> {
                                 Outcome::Failed(e)
                             }
                             Ok(Poll::Ready(Err(_))) => {
-                                tracing::warn!(stage = shape.name, max = ?shape.max, "shutdown stage timed out");
+                                tracing::warn!(stage = shape.name, ?max, "shutdown stage timed out");
                                 Outcome::TimedOut
                             }
                             Err(_) => {
@@ -178,15 +190,22 @@ impl<'a> Plan<'a> {
 ///     limit: secs(4);
 ///     ipc   (ms(1500))                         => async {},
 ///     hid   (ms(500), after [ipc])             => async {},
-///     store (secs(2), after [ipc, hid])        => async { Ok::<(), std::io::Error>(()) },
+///     store (secs(2), rest_of_limit, after [ipc, hid]) => async { Ok::<(), std::io::Error>(()) },
 /// };
 /// let report = stop.run().await;
 /// # }
 /// ```
 ///
 /// `after` stages must have ended in any way; `needs` stages must have ended `Ok`, or this
-/// stage is skipped. The build fails if two stages share a name, the stages have a cycle, or
-/// the longest chain of max times is over `limit` or [`LOGOFF_LIMIT`]. A misspelt stage name
+/// stage is skipped. Stages that don't wait for each other run side by side.
+///
+/// `rest_of_limit` (right after the max time) lets a stage run until `limit` has passed since
+/// the plan started, so it also gets whatever the stages before it left. Its max time is then
+/// what it's sure to get. Any number of stages can have it, but none can come after one that does.
+///
+/// The build fails if two stages share a name, the stages have a cycle, or
+/// the longest chain of max times is over `limit` or [`LOGOFF_LIMIT`], or a stage comes after a
+/// `rest_of_limit` one. A misspelt stage name
 /// in `after` or `needs` is a compile error at the typo. Max times and `limit` must be
 /// constant expressions.
 #[macro_export]
@@ -194,7 +213,7 @@ macro_rules! stop_plan {
     (
         limit: $limit:expr;
         $(
-            $name:ident ( $max:expr $(, after [$($a:ident),* $(,)?])? $(, needs [$($n:ident),* $(,)?])? )
+            $name:ident ( $max:expr $(, rest_of_limit $($rest:lifetime)?)? $(, after [$($a:ident),* $(,)?])? $(, needs [$($n:ident),* $(,)?])? )
                 => $fut:expr
         ),* $(,)?
     ) => {{
@@ -204,22 +223,26 @@ macro_rules! stop_plan {
             $crate::plan::Shape {
                 name: stringify!($name),
                 max: $max,
+                // One item if `rest_of_limit` is there. A repetition needs a variable to count, so
+                // `$rest` is one that never matches anything.
+                rest: !<[&[&str]]>::is_empty(&[$(&[$(stringify!($rest))?])?]),
                 after: &[$($(__Stage::$a as usize),*)?],
                 needs: &[$($(__Stage::$n as usize),*)?],
             }
         ),*];
         const _: () = $crate::plan::check(&__SHAPES, $limit);
-        $crate::plan::Plan::new(&__SHAPES, ::std::vec![$($crate::plan::stage($fut)),*])
+        $crate::plan::Plan::new(&__SHAPES, $limit, ::std::vec![$($crate::plan::stage($fut)),*])
     }};
 }
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
     use std::time::Duration;
 
     use tokio::time::{Instant, sleep};
 
-    use super::{Outcome, ms, secs};
+    use super::{LOGOFF_LIMIT, Outcome, ms, secs};
 
     fn names(r: &super::Report) -> Vec<&'static str> {
         r.stages.iter().map(|(n, _)| *n).collect()
@@ -308,6 +331,51 @@ mod tests {
         assert_eq!(outcome(&report, "a"), Outcome::Ok);
         assert_eq!(outcome(&report, "b"), Outcome::Ok);
         assert_eq!(start.elapsed(), Duration::from_millis(400));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rest_of_limit_takes_the_time_an_early_stage_left() {
+        let report = stop_plan! {
+            limit: secs(4);
+            ipc     (ms(1500)) => sleep(ms(100)),
+            devices (ms(2500), rest_of_limit, after [ipc]) => sleep(ms(3800)),
+        }
+        .run()
+        .await;
+        assert_eq!(outcome(&report, "devices"), Outcome::Ok);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn parallel_rest_of_limit_stages_all_run_to_the_limit() {
+        for ipc in [ms(100), secs(60)] {
+            let start = Instant::now();
+            let report = stop_plan! {
+                limit: secs(4);
+                ipc     (ms(1500)) => sleep(ipc),
+                devices (ms(2500), rest_of_limit, after [ipc]) => pending::<()>(),
+                store   (ms(500), rest_of_limit, after [ipc]) => pending::<()>(),
+                alone   (ms(500), rest_of_limit) => pending::<()>(),
+            }
+            .run()
+            .await;
+            for name in ["devices", "store", "alone"] {
+                assert_eq!(outcome(&report, name), Outcome::TimedOut, "{name}");
+            }
+            assert_eq!(start.elapsed(), secs(4), "ipc takes {ipc:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rest_of_limit_never_passes_the_logoff_limit() {
+        let start = Instant::now();
+        let report = stop_plan! {
+            limit: secs(10);
+            devices (ms(500), rest_of_limit) => pending::<()>(),
+        }
+        .run()
+        .await;
+        assert_eq!(outcome(&report, "devices"), Outcome::TimedOut);
+        assert_eq!(start.elapsed(), LOGOFF_LIMIT);
     }
 
     #[tokio::test(start_paused = true)]

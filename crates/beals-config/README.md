@@ -34,8 +34,14 @@ impl Default for Settings {
 impl ConfigFile for Settings {
     /// Files start with `version = 1`; newer ones are refused.
     const VERSION: Option<i64> = Some(1);
+    /// Named in that error: "this file is from a newer version of MyApp: …".
+    const PROGRAM: &'static str = "MyApp";
 }
 ```
+
+A type that parses itself from a string, such as an id, takes one line:
+`string_type!(ProfileId, StrCheck::ID, |text| ProfileId::new(text).ok());`. The `StrCheck` gives the
+error's text, and the type's `Display` gives what's written.
 
 ## Types from another crate
 
@@ -120,7 +126,7 @@ assert_eq!(lenient.problems.len(), 1);
 ## Patching
 
 `patch` changes a file's text to hold a new value and leaves everything else (comments, order,
-line endings) as it was.
+line endings, a missing final newline) as it was.
 
 ```rust
 # use beals_config::{ConfigFile, FileType};

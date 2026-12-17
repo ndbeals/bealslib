@@ -27,11 +27,16 @@ const POLL: Duration = Duration::from_millis(100);
 pub trait Daemon {
     type Client;
     type Error: std::error::Error + Send + Sync + 'static;
+    /// What the daemon says about itself, with its protocol version in it. A `String` will do for
+    /// a daemon that gives only the version.
+    type Info;
 
     /// Connects to the running daemon of `instance`.
     async fn connect(&self, instance: &Instance) -> Result<Self::Client, Connect<Self::Error>>;
-    /// The protocol version the daemon speaks.
-    async fn protocol(&self, client: &Self::Client) -> Result<String, Self::Error>;
+    /// Asks the daemon about itself.
+    async fn info(&self, client: &Self::Client) -> Result<Self::Info, Self::Error>;
+    /// The protocol version in `info`.
+    fn protocol_of(info: &Self::Info) -> &str;
     /// Asks the daemon to shut down.
     async fn shutdown(&self, client: &Self::Client) -> Result<(), Self::Error>;
 
@@ -237,7 +242,7 @@ pub fn protocol_compatible(ours: &str, theirs: &str) -> bool {
 /// Why [`ensure_compatible`] failed.
 #[derive(Debug)]
 pub enum CompatError<E> {
-    /// Asking the daemon for its protocol failed.
+    /// Asking the daemon for its info failed.
     Protocol(E),
     Incompatible {
         daemon: String,
@@ -275,23 +280,24 @@ impl<E: std::error::Error + 'static> std::error::Error for CompatError<E> {
     }
 }
 
-/// Asks the daemon for its protocol and checks it against `ours`; returns the daemon's version.
+/// Asks the daemon for its info and checks its protocol against `ours`; returns the info.
 ///
 /// # Errors
 ///
-/// Fails when the protocol request fails, or when the daemon's protocol is not compatible with
+/// Fails when the info request fails, or when the daemon's protocol is not compatible with
 /// `ours` (see [`protocol_compatible`]).
 pub async fn ensure_compatible<D: Daemon>(
     d: &D,
     client: &D::Client,
     ours: &str,
-) -> Result<String, CompatError<D::Error>> {
-    let theirs = d.protocol(client).await.map_err(CompatError::Protocol)?;
-    if protocol_compatible(ours, &theirs) {
-        Ok(theirs)
+) -> Result<D::Info, CompatError<D::Error>> {
+    let info = d.info(client).await.map_err(CompatError::Protocol)?;
+    let theirs = D::protocol_of(&info);
+    if protocol_compatible(ours, theirs) {
+        Ok(info)
     } else {
         Err(CompatError::Incompatible {
-            daemon: theirs,
+            daemon: theirs.to_owned(),
             ours: ours.to_owned(),
             name: d.name().to_owned(),
             restart: d
@@ -451,15 +457,29 @@ mod tests {
         named: bool,
     }
 
+    /// An info reply with more in it than the version.
+    #[derive(Debug, PartialEq)]
+    struct FakeInfo {
+        protocol: String,
+        pid: u32,
+    }
+
     impl Daemon for Fake {
         type Client = ();
         type Error = io::Error;
+        type Info = FakeInfo;
 
         async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
             Err(Connect::NotRunning)
         }
-        async fn protocol(&self, (): &()) -> io::Result<String> {
-            Ok(self.protocol.to_owned())
+        async fn info(&self, (): &()) -> io::Result<FakeInfo> {
+            Ok(FakeInfo {
+                protocol: self.protocol.to_owned(),
+                pid: 42,
+            })
+        }
+        fn protocol_of(info: &FakeInfo) -> &str {
+            &info.protocol
         }
         async fn shutdown(&self, (): &()) -> io::Result<()> {
             Ok(())
@@ -511,9 +531,20 @@ mod tests {
             err.to_string(),
             "the daemon speaks protocol 9.0.0, this client expects 1.0.0; restart the daemon"
         );
+    }
+
+    #[tokio::test]
+    async fn a_compatible_daemons_whole_info_is_handed_back() {
+        let daemon = Fake {
+            protocol: "9.0.0",
+            named: true,
+        };
         assert_eq!(
-            ensure_compatible(&named, &(), "9.0.1").await.unwrap(),
-            "9.0.0"
+            ensure_compatible(&daemon, &(), "9.0.1").await.unwrap(),
+            FakeInfo {
+                protocol: "9.0.0".to_owned(),
+                pid: 42
+            }
         );
     }
 

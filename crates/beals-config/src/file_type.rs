@@ -4,6 +4,7 @@
 //!   listed on the derive.
 //! - A struct: [`file_struct!`](crate::file_struct).
 //! - An enum without data: [`file_enum!`](crate::file_enum).
+//! - A type that parses itself from a string: [`string_type!`](crate::string_type).
 //! - A type from another crate: the same macros with `in Marker`, or `impl FileType<Marker> for ..`
 //!   (see [`FileType`]).
 //! - Anything else: implement [`FileType`] by hand, with the `read_*` functions and, for tables,
@@ -440,6 +441,36 @@ macro_rules! file_enum {
 
             fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
                 $crate::read_choice(node, cx, [$(($value, Self::$variant)),+])
+            }
+        }
+    };
+}
+
+/// Implements [`FileType`] for a type that's a string in the file, and that parses itself from one.
+/// For a type from another crate, write `string_type!(Type in Marker, ..)` (see [`FileType`]).
+///
+/// ```ignore
+/// string_type!(ProfileId, StrCheck::ID, |text| ProfileId::new(text).ok());
+/// ```
+///
+/// The [`StrCheck`](crate::StrCheck) describes the string, and its `rule` is the error when the
+/// parser, from `&str` to an `Option`, gives `None`. The type's `Display` gives what's written, which
+/// the parser must take back.
+#[macro_export]
+macro_rules! string_type {
+    ($ty:ident $(in $ctx:ty)?, $check:expr, $parse:expr $(,)?) => {
+        impl $crate::FileType<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
+            fn shape() -> $crate::Shape {
+                $crate::Shape::Str($crate::StrRule::checked($check))
+            }
+
+            fn to_value(&self) -> $crate::Value {
+                $crate::Value::Str(::std::string::ToString::to_string(self))
+            }
+
+            fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
+                let check: $crate::StrCheck = $check;
+                $crate::parse_str(node, cx, check.rule, $parse)
             }
         }
     };

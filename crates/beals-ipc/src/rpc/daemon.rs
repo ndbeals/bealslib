@@ -66,6 +66,12 @@ impl<'a> RpcDaemon<'a> {
     }
 }
 
+/// What [`RpcDaemon`] reads of the [`INFO_METHOD`] reply.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DaemonInfo {
+    pub protocol_version: String,
+}
+
 /// Why a [`RpcDaemon`] call failed.
 #[derive(Debug)]
 pub enum RpcDaemonError {
@@ -96,6 +102,7 @@ impl std::error::Error for RpcDaemonError {
 impl Daemon for RpcDaemon<'_> {
     type Client = Client;
     type Error = RpcDaemonError;
+    type Info = DaemonInfo;
 
     async fn connect(&self, instance: &Instance) -> Result<Client, Connect<RpcDaemonError>> {
         self.open(instance).await.map_err(|e| match e {
@@ -104,16 +111,15 @@ impl Daemon for RpcDaemon<'_> {
         })
     }
 
-    async fn protocol(&self, client: &Client) -> Result<String, RpcDaemonError> {
-        #[derive(Deserialize)]
-        struct Info {
-            protocol_version: String,
-        }
-        let info: Info = client
+    async fn info(&self, client: &Client) -> Result<DaemonInfo, RpcDaemonError> {
+        client
             .request(INFO_METHOD, rpc_params![])
             .await
-            .map_err(RpcDaemonError::Call)?;
-        Ok(info.protocol_version)
+            .map_err(RpcDaemonError::Call)
+    }
+
+    fn protocol_of(info: &DaemonInfo) -> &str {
+        &info.protocol_version
     }
 
     async fn shutdown(&self, client: &Client) -> Result<(), RpcDaemonError> {
@@ -164,7 +170,7 @@ mod tests {
             .connect(&Instance::default_instance())
             .await
             .unwrap_or_else(|_| panic!("connect"));
-        daemon.protocol(&client).await
+        daemon.info(&client).await.map(|info| info.protocol_version)
     }
 
     #[tokio::test]
