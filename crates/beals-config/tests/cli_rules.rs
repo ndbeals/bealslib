@@ -3,31 +3,17 @@
 //! and expected texts are the CLI's own tests' (`crates/beals/tests/merge_toml.rs`).
 
 use beals_config::{
-    Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NodeKind, NoteKind, Seg, Shape,
-    Value, merge, patch, patch_from,
+    Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NoteKind, Seg, Shape, Value, merge,
+    patch, patch_from,
 };
 
 // ---- Helpers ----
 
 /// What `text` holds.
 fn value(text: &str) -> Value {
-    fn of(node: &Node) -> Value {
-        match &node.kind {
-            NodeKind::Bool(value) => Value::Bool(*value),
-            NodeKind::Int(value) => Value::Int(*value),
-            NodeKind::Float(value) => Value::Float(*value),
-            NodeKind::Str(text) => Value::Str(text.clone()),
-            NodeKind::Datetime(value) => Value::Datetime(*value),
-            NodeKind::List(items) => Value::List(items.iter().map(of).collect()),
-            NodeKind::Table(entries) => {
-                let entries = entries
-                    .iter()
-                    .map(|(key, node)| (key.name.clone(), of(node)));
-                Value::Table(entries.collect())
-            }
-        }
-    }
-    of(&Node::parse(text).unwrap_or_else(|diagnostics| panic!("{diagnostics:#?}")))
+    Node::parse(text)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics:#?}"))
+        .to_value()
 }
 
 /// The CLI's merge of the template's change from `base` to `new` into the project's `current`:
@@ -174,6 +160,31 @@ fn a_value_only_the_template_changed_is_updated() {
         text,
         "[[bin]]\nname = \"a\"\n# path = \"src/a.rs\"\n\n[[bin]]\nname = \"b\"\n\n[env]\nA = \"1\"\n"
     );
+}
+
+#[test]
+fn a_table_the_template_rewrote_keeps_the_projects_comments_and_extra_keys() {
+    // The table half of the CLI's `replacing_tables_keeps_comments`: the template changes a
+    // table's form.
+    let (text, _) = m(
+        "[a]\nx = 1\n",
+        "# note about a\n[a]\nx = 1 # why one\n",
+        "a = { x = 2 }\n",
+    );
+    // The CLI writes the template's form (`a = { x = 2 }`); this crate only merges values and
+    // keeps the file's own form, which is the same data.
+    for part in ["# note about a", "# why one"] {
+        assert!(text.contains(part), "{part:?} missing in:\n{text}");
+    }
+    assert_eq!(value(&text), value("a = { x = 2 }"), "{text}");
+
+    // The CLI's `inline_table_in_app`: the project's inline table, with a key of its own.
+    let (text, _) = m(
+        "[d]\nv = \"1\"",
+        "d = { v = \"1\", x = true }",
+        "[d]\nv = \"2\"",
+    );
+    assert_eq!(value(&text), value("d = { v = \"2\", x = true }"), "{text}");
 }
 
 #[test]

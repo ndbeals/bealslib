@@ -172,6 +172,35 @@ fn a_file_changed_to_what_the_draft_has_is_left_byte_for_byte() {
 }
 
 #[test]
+fn a_save_that_changes_nothing_writes_nothing() {
+    let (_tmp, path) = folder();
+    let original = "# mine\r\nversion = 1\r\nswitch_delay_ms = 300\r\n";
+    std::fs::write(&path, original).unwrap();
+    let fs = TestFs::new();
+    // A replace would fail the save.
+    fs.fail(Op::Replace, &path, 1);
+    let saved = set_delay(&fs, &path, |_| {}, 300).unwrap();
+    assert_eq!(saved.bytes, original.as_bytes());
+    assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
+}
+
+#[test]
+fn a_save_that_changes_nothing_still_merges_a_hand_edit_made_meanwhile() {
+    let (_tmp, path) = folder();
+    std::fs::write(&path, "version = 1\nswitch_delay_ms = 300\n").unwrap();
+    let edit = |path: &Path| {
+        std::fs::write(
+            path,
+            "version = 1\nswitch_delay_ms = 300\nbattery_warn_percent = 20\n",
+        )
+        .unwrap();
+    };
+    let saved = set_delay(&TestFs::new(), &path, edit, 300).unwrap();
+    assert!(text(&path).contains("battery_warn_percent = 20"));
+    assert_eq!(saved.bytes, std::fs::read(&path).unwrap());
+}
+
+#[test]
 fn a_file_that_isnt_readable_is_never_overwritten() {
     let (_tmp, path) = folder();
     std::fs::write(&path, "version = 1\n").unwrap();

@@ -8,8 +8,9 @@ pub enum Value {
     Int(i64),
     Float(f64),
     Str(String),
-    /// A date, a time or both, compared by value (`1979-05-27T07:32:00Z` is
-    /// `1979-05-27 07:32:00Z`). It's written in its RFC 3339 form.
+    /// A date, a time or both, compared by its parts (`1979-05-27T07:32:00Z` is
+    /// `1979-05-27 07:32:00Z`), not by the moment it names: the offsets `Z` and `+00:00` differ.
+    /// It's written in its RFC 3339 form.
     Datetime(toml_edit::Datetime),
     List(Vec<Value>),
     /// The keys are unique and in Rust field order.

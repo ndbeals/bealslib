@@ -2,8 +2,8 @@
 
 use crate::patch::{patch_around, restore_endings};
 use crate::{
-    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKey, NodeKind, Presence,
-    ReadCx, Seg, Severity, Shape, TableShape, Value, normalize,
+    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKind, Presence, ReadCx, Seg,
+    Severity, Shape, TableShape, Value, normalize,
 };
 
 /// What [`ConfigFile::patch_with`] gives.
@@ -90,7 +90,7 @@ impl<C, T: FileType<C>> FileType<C> for Entry<T> {
         Some(value.map_or_else(
             || {
                 Entry::Raw(Raw {
-                    value: value_of(node),
+                    value: node.to_value(),
                     text: raw_text(cx.text(), node),
                 })
             },
@@ -111,22 +111,6 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for Entry<T> {
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         T::json_schema(generator)
-    }
-}
-
-/// What `node` holds, without positions.
-pub(crate) fn value_of(node: &Node) -> Value {
-    match &node.kind {
-        NodeKind::Bool(value) => Value::Bool(*value),
-        NodeKind::Int(value) => Value::Int(*value),
-        NodeKind::Float(value) => Value::Float(*value),
-        NodeKind::Str(text) => Value::Str(text.clone()),
-        NodeKind::Datetime(value) => Value::Datetime(*value),
-        NodeKind::List(items) => Value::List(items.iter().map(value_of).collect()),
-        NodeKind::Table(entries) => {
-            let entry = |(key, value): &(NodeKey, Node)| (key.name.clone(), value_of(value));
-            Value::Table(entries.iter().map(entry).collect())
-        }
     }
 }
 

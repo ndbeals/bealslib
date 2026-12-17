@@ -12,6 +12,15 @@ pub struct Dpi {
     pub shift: u16,
 }
 
+/// A step with a name.
+#[derive(Clone, Debug, PartialEq, Default, JsonSchema)]
+pub struct Preset {
+    /// What it's called; unique in a list.
+    pub id: String,
+    /// How far to shift.
+    pub shift: u16,
+}
+
 /// Names a thing, and is also its file's name. `con` isn't one: Windows reserves it.
 #[derive(Clone, Debug, PartialEq, JsonSchema)]
 pub struct Id(String);
