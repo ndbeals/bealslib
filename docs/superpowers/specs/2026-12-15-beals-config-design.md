@@ -115,6 +115,50 @@ One pipeline. Parse, then walk the shape and collect every problem: line, column
 - **B:** `#[derive(FileType)]` on structs, unit enums and tagged enums. It reads `///` docs (a leading `# Title` line becomes the title), `Default` for defaults (and per-field `default =` overrides), infers `optional` from `Option<T>`, and takes attributes for: file key rename and `rename_all`, kind (required, flatten, empty-default, secret, custom field kind), ranges and other values, text minimum length and pattern, case-insensitive choices, the six PCPanel-rs options, layout hints, and the labels below. A field missing a needed attribute is a compile error pointing at that field.
 - A test (with `json-schema` on) declares the same types both ways and checks that A and B give the same shape and read the same files identically.
 
+### Types from another crate
+
+An app can keep its domain types in a core crate that doesn't depend on beals-config, and describe
+them in its config crate. The orphan rule forbids `impl FileType for Dpi` there, but allows
+`impl FileType<MyApp> for Dpi` when `MyApp` is local. So the traits take a *marker*:
+
+```rust
+pub struct MyApp; // once, in the config crate
+
+file_enum!(Icon in MyApp { Material => "material", Lucide => "lucide" });
+file_struct!(Settings in MyApp, default = Settings::default(), { delay_ms in 0..=5000, icon });
+impl FileType<MyApp> for Dpi { /* by hand, as for a local type */ }
+
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+pub struct SettingsFile { #[file(flatten)] pub settings: Settings }
+impl ConfigFile for SettingsFile {}
+```
+
+- **The marker** is a type parameter that defaults to `()`: `FileType<C = ()>`,
+  `FileFields<C = ()>`, `Values<T, C = ()>` and `FieldKind<T, C = ()>`. Code for local types never
+  names it. A field's marker is inferred, so a type can mix fields with and without one.
+- **Built-in types implement the traits for `()` only**, never for every `C`. Otherwise
+  `u16::from_node(..)` is ambiguous, in apps without a marker too. `Vec<T>` and `Entry<T>` pass their
+  item's marker on, and so do the field kinds.
+- **`ConfigFile`, `patch`, `rebase`, `load`, `save` and `schema_for` don't have one**, so a whole file
+  is a local type: a struct whose only field is the foreign one, with `flatten`. The file's type
+  description, labels and `unknown` are then the local struct's.
+- **Maps** stay a `FieldKind` of the app's own, which can be generic over the marker.
+- **Descriptions** come from the core crate's doc comments, as with A: the core type derives
+  `JsonSchema` when the `json-schema` feature is on.
+
+What Rust can't rule out is a compile error that says what to do:
+
+| Mistake | Error |
+|---|---|
+| The same type described with two markers | `E0283`, which lists both impls. Remove one: an app has one marker |
+| A foreign type nobody described | `E0277`, with a note that shows the marker and the macros |
+| A foreign type used as a whole file | `E0277`, with a note that shows the `flatten` struct |
+
+Not chosen: one `Values` adapter per type (more code in the app, and no `flatten`), deriving in the
+core crate (it would link beals-config), a mirror copy of each struct, a second trait with a blanket
+impl (a coherence error, `E0119`), and a marker on `ConfigFile` (`load::<T>` would need a second type
+argument everywhere).
+
 ### Labels for UI and docs
 
 Fields and tables carry: title, description, group, icon, custom widget name, and "what a good value looks like". alt-tab's settings pages and its `docs/config.md` tables are built from these by the app. A helper checks one field's candidate value (alt-tab's `Field::accepts`), and a helper lists the paths that differ between two values (alt-tab's dirty count and diff).
