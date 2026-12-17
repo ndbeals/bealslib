@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::process::{Command, Output};
 
-use beals::semver::{Part, bump, compare, parse, read_version, write_version};
+use beals::semver::{Part, bump, compare, parse, read_version, release, write_version};
 
 mod common;
 use common::Proj;
@@ -145,4 +145,121 @@ fn cli_set_writes_without_a_leading_v() {
     let out = beals(&["semver", "set", "v0.3.1", p.path().to_str().unwrap()]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(p.read("Cargo.toml").contains("version = \"0.3.1\" # bumped"));
+}
+
+/// A temp git repo on `main` holding a one-crate workspace at 0.1.0, committed with its lockfile.
+fn repo() -> Proj {
+    let p = Proj::new();
+    p.git_init();
+    p.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[workspace.package]\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    p.write(
+        "crates/a/Cargo.toml",
+        "[package]\nname = \"a\"\nversion.workspace = true\nedition.workspace = true\n",
+    );
+    p.write("crates/a/src/lib.rs", "");
+    let lock = Command::new("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    assert!(lock.status.success(), "{}", String::from_utf8_lossy(&lock.stderr));
+    p.commit();
+    p.git(&["branch", "-M", "main"]);
+    p
+}
+
+fn git_out(p: &Proj, args: &[&str]) -> String {
+    let out = Command::new("git").args(args).current_dir(p.path()).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Everything a refusal must leave alone: HEAD, tags, the index and work tree, and the manifest.
+fn snapshot(p: &Proj) -> (String, String, String, String, String) {
+    (
+        git_out(p, &["rev-parse", "HEAD"]),
+        git_out(p, &["tag"]),
+        git_out(p, &["status", "--porcelain", "-uall"]),
+        p.read("Cargo.toml"),
+        p.read("Cargo.lock"),
+    )
+}
+
+#[test]
+fn release_patch_commits_and_tags() {
+    let p = repo();
+    let version = release(p.path(), Part::Patch, false).unwrap();
+    assert_eq!(version.to_string(), "0.1.1");
+    assert_eq!(git_out(&p, &["log", "-1", "--format=%s"]), "release v0.1.1\n");
+    assert_eq!(git_out(&p, &["tag"]), "v0.1.1\n");
+    assert!(p.read("Cargo.toml").contains("version = \"0.1.1\""));
+    assert!(p.read("Cargo.lock").contains("version = \"0.1.1\""));
+    assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
+}
+
+#[test]
+fn dry_run_changes_nothing() {
+    let p = repo();
+    let before = snapshot(&p);
+    let version = release(p.path(), Part::Minor, true).unwrap();
+    assert_eq!(version.to_string(), "0.2.0");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn refuses_dirty_tree() {
+    let p = repo();
+    p.write("untracked.txt", "x");
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("uncommitted"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn refuses_other_branch() {
+    let p = repo();
+    p.git(&["switch", "-q", "-c", "topic"]);
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("main"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn refuses_existing_tag() {
+    let p = repo();
+    p.git(&["tag", "v0.1.1"]);
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("v0.1.1"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn failure_after_write_restores_cargo_toml() {
+    let p = repo();
+    // A member that is not on disk makes `cargo update` fail after the version was written.
+    let broken = p.read("Cargo.toml").replace("crates/*", "crates/gone");
+    p.write("Cargo.toml", &broken);
+    p.commit();
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("cargo update"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn cli_release_prints_the_tag_and_the_push_line() {
+    let p = repo();
+    let dir = p.path().to_str().unwrap();
+    let dry = beals(&["semver", "release", "patch", dir, "--dry-run"]);
+    assert!(dry.status.success(), "{}", String::from_utf8_lossy(&dry.stderr));
+    assert!(stdout(&dry).starts_with("v0.1.1\n"));
+    assert!(!stdout(&dry).contains("git push"));
+    let out = beals(&["semver", "release", "patch", dir]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(stdout(&out), "v0.1.1\npush with: git push origin main v0.1.1\n");
 }

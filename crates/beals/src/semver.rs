@@ -2,8 +2,9 @@
 
 use std::cmp::Ordering;
 use std::path::Path;
+use std::process::Command;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use semver::{BuildMetadata, Prerelease, Version};
 use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
@@ -92,4 +93,55 @@ pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
     *new.decor_mut() = decor;
     *item = Item::Value(new);
     std::fs::write(&path, doc.to_string()).with_context(|| format!("writing {path}"))
+}
+
+/// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.
+fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
+    let out = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .with_context(|| format!("running {program}"))?;
+    if !out.status.success() {
+        bail!("{program} {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Bumps the workspace version, commits it with the refreshed `Cargo.lock` and tags `vX.Y.Z`,
+/// all locally. Refuses, writing nothing, on a dirty tree (untracked files too), any branch but
+/// `main`, or an existing tag. With `dry_run` it stops after those checks.
+///
+/// # Errors
+/// If a check fails, or a step after the version was written fails (the tree is then restored).
+pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
+    let version = bump(&read_version(dir)?, part);
+    let tag = format!("v{version}");
+    if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
+        bail!("uncommitted changes (untracked files count); commit or remove them first");
+    }
+    let branch = run(dir, "git", &["branch", "--show-current"])?;
+    if branch != "main" {
+        bail!("on branch {branch:?}, not main");
+    }
+    if run(dir, "git", &["tag", "--list", &tag])? == tag {
+        bail!("tag {tag} already exists");
+    }
+    if dry_run {
+        return Ok(version);
+    }
+    write_version(dir, &version)?;
+    let commit = run(dir, "cargo", &["update", "--workspace"]).and_then(|_| {
+        run(dir, "git", &["add", "-A"])?;
+        run(dir, "git", &["commit", "-q", "-m", &format!("release {tag}")])
+    });
+    if let Err(e) = commit {
+        // The tree was clean (and had nothing untracked) at the start, so this loses only our edits.
+        // `reset` rather than `checkout`, because `add -A` may have staged them.
+        let _ = run(dir, "git", &["reset", "-q", "--hard", "HEAD"]);
+        let _ = run(dir, "git", &["clean", "-fdq", "--", "Cargo.lock"]);
+        return Err(e);
+    }
+    run(dir, "git", &["tag", &tag])?;
+    Ok(version)
 }

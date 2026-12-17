@@ -51,6 +51,8 @@ enum SemverCommands {
     Get(GetArgs),
     /// Write the workspace version
     Set(SetArgs),
+    /// Bump the workspace version, commit and tag it locally (never pushes)
+    Release(ReleaseArgs),
 }
 
 #[derive(Args)]
@@ -77,6 +79,18 @@ struct CheckArgs {
 struct GetArgs {
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct ReleaseArgs {
+    /// Which part to increase: major, minor or patch
+    #[usage(value_enum)]
+    part: Part,
+    /// Project directory (default: `.`)
+    dir: Option<PathBuf>,
+    /// Check and print the tag, but change nothing
+    #[usage(long)]
+    dry_run: bool,
 }
 
 #[derive(Args)]
@@ -199,6 +213,13 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
         }
         SemverCommands::Set(a) => {
             semver::write_version(&a.dir.unwrap_or_else(|| ".".into()), &semver::parse(&a.version)?)?;
+        }
+        SemverCommands::Release(a) => {
+            let version = semver::release(&a.dir.unwrap_or_else(|| ".".into()), a.part, a.dry_run)?;
+            println!("v{version}");
+            if !a.dry_run {
+                println!("push with: git push origin main v{version}");
+            }
         }
         SemverCommands::Check(a) => {
             if let Err(e) = semver::parse(&a.version) {
