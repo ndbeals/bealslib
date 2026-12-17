@@ -11,7 +11,7 @@ bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) sha
 tool, used by those apps through git tags. Crates (each `Cargo.toml` `description` says more; most
 have a README):
 
-- `beals`: CLI that applies and updates project templates (`templates/`)
+- `beals`: CLI that applies and updates project templates (`templates/`) and bumps and tags releases (`semver`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon

@@ -24,14 +24,27 @@ fn stdout(out: &Output) -> String {
 #[test]
 fn bump_clears_lower_parts() {
     let version = v("1.2.3");
-    assert_eq!(bump(&version, Part::Major).to_string(), "2.0.0");
-    assert_eq!(bump(&version, Part::Minor).to_string(), "1.3.0");
-    assert_eq!(bump(&version, Part::Patch).to_string(), "1.2.4");
+    assert_eq!(bump(&version, Part::Major).unwrap().to_string(), "2.0.0");
+    assert_eq!(bump(&version, Part::Minor).unwrap().to_string(), "1.3.0");
+    assert_eq!(bump(&version, Part::Patch).unwrap().to_string(), "1.2.4");
 }
 
 #[test]
 fn bump_clears_pre_release_and_build() {
-    assert_eq!(bump(&v("1.2.3-rc.1+x"), Part::Patch).to_string(), "1.2.4");
+    assert_eq!(
+        bump(&v("1.2.3-rc.1+x"), Part::Patch).unwrap().to_string(),
+        "1.2.4"
+    );
+}
+
+#[test]
+fn bump_errors_instead_of_overflowing() {
+    let max = u64::MAX;
+    assert!(bump(&v(&format!("{max}.0.0")), Part::Major).is_err());
+    assert!(bump(&v(&format!("1.{max}.0")), Part::Minor).is_err());
+    assert!(bump(&v(&format!("1.2.{max}")), Part::Patch).is_err());
+    let out = beals(&["semver", "bump", "patch", &format!("1.2.{max}")]);
+    assert_eq!(out.status.code(), Some(2));
 }
 
 #[test]
@@ -148,6 +161,19 @@ fn set_does_not_create_a_missing_version() {
         let err = format!("{:#}", write_version(p.path(), &v("1.0.0")).unwrap_err());
         assert!(err.contains("workspace.package"), "{err}");
         assert_eq!(p.read("Cargo.toml"), manifest);
+    }
+}
+
+#[test]
+fn get_rejects_a_version_that_is_not_a_string_or_not_cargo_valid() {
+    for (value, want) in [("1", "not a string"), ("\"v1.2.3\"", "v1.2.3")] {
+        let p = Proj::new();
+        p.write(
+            "Cargo.toml",
+            &format!("[workspace]\n\n[workspace.package]\nversion = {value}\n"),
+        );
+        let err = format!("{:#}", read_version(p.path()).unwrap_err());
+        assert!(err.contains(want), "{value}: {err}");
     }
 }
 
@@ -308,8 +334,10 @@ fn cli_release_prints_the_tag_and_the_push_line() {
         "{}",
         String::from_utf8_lossy(&dry.stderr)
     );
-    assert!(stdout(&dry).starts_with("v0.1.1\n"));
-    assert!(!stdout(&dry).contains("git push"));
+    assert_eq!(
+        stdout(&dry),
+        "would release v0.1.1 (dry run, nothing changed)\n"
+    );
     let out = beals(&["semver", "release", "patch", dir]);
     assert!(
         out.status.success(),
@@ -320,4 +348,56 @@ fn cli_release_prints_the_tag_and_the_push_line() {
         stdout(&out),
         "v0.1.1\npush with: git push origin main v0.1.1\n"
     );
+}
+
+#[test]
+fn failed_tag_removes_the_release_commit() {
+    let p = repo();
+    // A tag named `v0.1.1/x` makes `git tag v0.1.1` fail after the commit, but passes the
+    // exact-name check beforehand.
+    p.git(&["tag", "v0.1.1/x"]);
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("git tag"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn failed_commit_restores_the_tree() {
+    let p = repo();
+    let hook = p.path().join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho hook says no >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    assert!(err.contains("git commit"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn failed_tag_removes_a_lockfile_release_created() {
+    let p = repo();
+    p.git(&["rm", "-q", "Cargo.lock"]);
+    p.git(&["commit", "-q", "-m", "no lock"]);
+    p.git(&["tag", "v0.1.1/x"]);
+    let head = git_out(&p, &["rev-parse", "HEAD"]);
+    release(p.path(), Part::Patch, false).unwrap_err();
+    assert_eq!(git_out(&p, &["rev-parse", "HEAD"]), head);
+    assert!(!p.path().join("Cargo.lock").exists());
+    assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
+}
+
+#[test]
+fn release_leaves_an_ignored_lockfile_out_of_the_commit() {
+    let p = repo();
+    p.write(".gitignore", "Cargo.lock\n");
+    p.git(&["rm", "-q", "--cached", "Cargo.lock"]);
+    p.commit();
+    release(p.path(), Part::Patch, false).unwrap();
+    let files = git_out(&p, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files, "Cargo.toml\n");
 }

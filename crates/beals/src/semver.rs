@@ -28,21 +28,26 @@ pub fn parse(text: &str) -> Result<Version> {
 }
 
 /// The next version: the chosen part goes up, the lower parts, pre-release and build clear.
-#[must_use]
-pub fn bump(version: &Version, part: Part) -> Version {
-    let (major, minor, patch) = (version.major, version.minor, version.patch);
-    let (major, minor, patch) = match part {
-        Part::Major => (major + 1, 0, 0),
-        Part::Minor => (major, minor + 1, 0),
-        Part::Patch => (major, minor, patch + 1),
+///
+/// # Errors
+/// If the part is already at its maximum, so going up would overflow.
+pub fn bump(version: &Version, part: Part) -> Result<Version> {
+    let up = |n: u64| {
+        n.checked_add(1)
+            .with_context(|| format!("{version}: the {part:?} part is at its maximum"))
     };
-    Version {
+    let (major, minor, patch) = match part {
+        Part::Major => (up(version.major)?, 0, 0),
+        Part::Minor => (version.major, up(version.minor)?, 0),
+        Part::Patch => (version.major, version.minor, up(version.patch)?),
+    };
+    Ok(Version {
         major,
         minor,
         patch,
         pre: Prerelease::EMPTY,
         build: BuildMetadata::EMPTY,
-    }
+    })
 }
 
 /// Orders two versions; build metadata does not count (semver spec).
@@ -82,10 +87,12 @@ fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
 /// If the file, the table or the key is missing, or the value is not a version.
 pub fn read_version(dir: &Path) -> Result<Version> {
     let (mut doc, path) = manifest(dir)?;
-    let text = version_item(&mut doc)
-        .and_then(|item| item.as_str())
-        .ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
-    parse(text).with_context(|| format!("{path}: {KEY}"))
+    let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
+    let text = item
+        .as_str()
+        .ok_or_else(|| anyhow!("{path}: {KEY} is not a string"))?;
+    // Not `parse`: cargo rejects a leading `v`, so the manifest must too.
+    Version::parse(text).with_context(|| format!("{path}: {KEY} {text:?} is not a version"))
 }
 
 /// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments and layout.
@@ -123,6 +130,44 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+const LOCK: &str = "Cargo.lock";
+
+/// Stages the manifest and, unless git ignores it, the lockfile: nothing else.
+fn stage(dir: &Path) -> Result<()> {
+    run(dir, "git", &["add", "--", "Cargo.toml"])?;
+    let ignored = Command::new("git")
+        .args(["check-ignore", "-q", LOCK])
+        .current_dir(dir)
+        .status()
+        .is_ok_and(|status| status.success());
+    if dir.join(LOCK).exists() && !ignored {
+        run(dir, "git", &["add", "--", LOCK])?;
+    }
+    Ok(())
+}
+
+/// Moves HEAD back to `start` and puts the manifest and lockfile back as it has them. The tree
+/// was clean, with nothing untracked, when `release` started, so this loses only the release's own
+/// edits to those two files; a file a hook rewrote is left as it is.
+fn restore(dir: &Path, start: &str) -> Result<()> {
+    run(dir, "git", &["reset", "-q", start])?;
+    run(dir, "git", &["checkout", "-q", "HEAD", "--", "Cargo.toml"])?;
+    if !run(dir, "git", &["ls-files", "--", LOCK])?.is_empty() {
+        run(dir, "git", &["checkout", "-q", "HEAD", "--", LOCK])?;
+    }
+    // An untracked lockfile that is not ignored can only be the one `cargo update` just made.
+    run(dir, "git", &["clean", "-fq", "--", LOCK])?;
+    Ok(())
+}
+
+/// `error`, with a note if putting the tree back failed too (so the user knows to look).
+fn restored(dir: &Path, start: &str, error: anyhow::Error) -> anyhow::Error {
+    match restore(dir, start) {
+        Ok(()) => error,
+        Err(e) => anyhow!("{error:#}; restoring the tree also failed: {e:#}"),
+    }
+}
+
 /// Bumps the workspace version, commits it with the refreshed `Cargo.lock` and tags `vX.Y.Z`,
 /// all locally. Refuses, writing nothing, on a dirty tree (untracked files too), any branch but
 /// `main`, or an existing tag. With `dry_run` it stops after those checks.
@@ -130,7 +175,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
 /// # Errors
 /// If a check fails, or a step after the version was written fails (the tree is then restored).
 pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
-    let version = bump(&read_version(dir)?, part);
+    let version = bump(&read_version(dir)?, part)?;
     let tag = format!("v{version}");
     if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
         bail!("uncommitted changes (untracked files count); commit or remove them first");
@@ -145,9 +190,11 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
     if dry_run {
         return Ok(version);
     }
+    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
     write_version(dir, &version)?;
-    let commit = run(dir, "cargo", &["update", "--workspace"]).and_then(|_| {
-        run(dir, "git", &["add", "-A"])?;
+    // `--offline`: refreshing the workspace crates' own entries needs no registry.
+    let commit = run(dir, "cargo", &["update", "--workspace", "--offline"]).and_then(|_| {
+        stage(dir)?;
         run(
             dir,
             "git",
@@ -155,12 +202,10 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
         )
     });
     if let Err(e) = commit {
-        // The tree was clean (and had nothing untracked) at the start, so this loses only our edits.
-        // `reset` rather than `checkout`, because `add -A` may have staged them.
-        let _ = run(dir, "git", &["reset", "-q", "--hard", "HEAD"]);
-        let _ = run(dir, "git", &["clean", "-fdq", "--", "Cargo.lock"]);
-        return Err(e);
+        return Err(restored(dir, &start, e));
     }
-    run(dir, "git", &["tag", &tag])?;
+    if let Err(e) = run(dir, "git", &["tag", &tag]) {
+        return Err(restored(dir, &start, e));
+    }
     Ok(version)
 }
