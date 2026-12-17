@@ -7,7 +7,7 @@ use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
@@ -126,24 +126,25 @@ fn millis(t: FILETIME) -> u64 {
 fn thread_count() -> u64 {
     let pid = std::process::id();
     // SAFETY: takes flags only. Needed because Windows has no per-process thread count call.
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
         return 0;
     };
     // SAFETY: the call just returned this open handle, and nothing else closes it.
     let snapshot = unsafe { Owned::new(snapshot) };
-    let mut entry = THREADENTRY32 {
-        dwSize: u32::try_from(size_of::<THREADENTRY32>()).expect("a small struct"),
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(size_of::<PROCESSENTRY32W>()).expect("a small struct"),
         ..Default::default()
     };
-    let mut count = 0;
     // SAFETY: `snapshot` is open, and `entry` is a live struct with its size set.
-    let mut more = unsafe { Thread32First(*snapshot, &raw mut entry) }.is_ok();
+    let mut more = unsafe { Process32FirstW(*snapshot, &raw mut entry) }.is_ok();
     while more {
-        count += u64::from(entry.th32OwnerProcessID == pid);
-        // SAFETY: as for `Thread32First`.
-        more = unsafe { Thread32Next(*snapshot, &raw mut entry) }.is_ok();
+        if entry.th32ProcessID == pid {
+            return entry.cntThreads.into();
+        }
+        // SAFETY: as for `Process32FirstW`.
+        more = unsafe { Process32NextW(*snapshot, &raw mut entry) }.is_ok();
     }
-    count
+    0
 }
 
 #[cfg(test)]
@@ -155,8 +156,17 @@ mod tests {
         let s = sample();
         assert!(s.working_set > 0 && s.private_bytes > 0 && s.handles > 0);
         assert!(s.peak_working_set >= s.working_set);
-        // Ours alone, not every thread on the system.
-        assert!((1..500).contains(&thread_count()));
+        // Ours, with the ones started here, and not every thread on the system.
+        let wait = std::sync::Barrier::new(21);
+        let threads = std::thread::scope(|scope| {
+            for _ in 0..20 {
+                scope.spawn(|| wait.wait());
+            }
+            let threads = thread_count();
+            wait.wait();
+            threads
+        });
+        assert!((21..500).contains(&threads), "{threads}");
         let filetime = FILETIME {
             dwHighDateTime: 1,
             dwLowDateTime: 20_000,
