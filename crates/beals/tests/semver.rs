@@ -351,6 +351,40 @@ fn cli_release_prints_the_tag_and_the_push_line() {
 }
 
 #[test]
+fn cli_release_push_sends_main_and_the_tag_to_origin() {
+    let p = repo();
+    let remote = Proj::new();
+    remote.git(&["init", "-q", "--bare"]);
+    p.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let out = beals(&[
+        "semver",
+        "release",
+        "patch",
+        p.path().to_str().unwrap(),
+        "--push",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(stdout(&out), "v0.1.1\npushed main and v0.1.1 to origin\n");
+    let at = |args: &[&str]| {
+        let o = Command::new("git")
+            .args(args)
+            .current_dir(remote.path())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert_eq!(at(&["tag"]), "v0.1.1\n");
+    assert_eq!(
+        at(&["rev-parse", "main"]),
+        git_out(&p, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
 fn failed_tag_removes_the_release_commit() {
     let p = repo();
     // A tag named `v0.1.1/x` makes `git tag v0.1.1` fail after the commit, but passes the
