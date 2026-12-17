@@ -112,9 +112,7 @@ fn show_duration(d: Duration) -> String {
 /// `IgnoredWhileElevated` stays its own error.
 fn exe_error<E>(e: ExeError) -> StartError<E> {
     match e {
-        ExeError::NotFound { .. } => {
-            StartError::Spawn(io::Error::new(io::ErrorKind::NotFound, e.to_string()))
-        }
+        ExeError::NotFound { .. } => StartError::Spawn(io::Error::new(io::ErrorKind::NotFound, e)),
         e @ ExeError::IgnoredWhileElevated { .. } => StartError::Exe(e),
     }
 }
@@ -541,6 +539,9 @@ mod tests {
             panic!("expected Spawn");
         };
         assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        // The paths stay available as data.
+        let inner = e.get_ref().and_then(|i| i.downcast_ref::<ExeError>());
+        assert!(matches!(inner, Some(ExeError::NotFound { tried }) if tried.len() == 2));
         assert_eq!(
             StartError::<io::Error>::Spawn(e).to_string(),
             "could not start the daemon: daemon executable not found; tried a b"
