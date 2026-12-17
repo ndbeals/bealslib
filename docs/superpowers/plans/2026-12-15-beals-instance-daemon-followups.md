@@ -18,7 +18,7 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 ### Security, root acting for a user
 
-- **`force_stop` trusts a PID file the user owns.** In "act for user" mode the user owns the lock and PID files, so they can write any PID and set its modified time. A root `force_stop` then kills any process with the same exe name (for example another user's instance). Fix: decide from the lock holder, not from the user-controlled file. Existed before the symlink fix.
+- Done (`ecbec67`; Linux and macOS never ran outside CI): `force_stop` no longer trusts a PID file the user owns. Linux asks the kernel who holds the lock, and the lock file must be the user's. macOS also wants the process to run as that user, so it refuses a root-run daemon there.
 - **Root still reads some user paths by path** in `beals-daemon/src/force.rs`, `beals-files/src/watch.rs` and `beals-instance/src/config_dir.rs`. None of them can lead to a write. Check again if one starts to.
 - **Two open limits: fix both before an app first uses `ActFor::Invoker`.** What was checked (2026-12-17, by reading): tavo sets `ActFor::Me`, and the tracked files of alt-tab, PCPanel-rs and lghub-rs don't mention these crates. That doesn't rule out root: an `ActFor::Me` app started with `sudo` while `HOME` is kept also works in the user's folders as root, and then beals-instance and beals-files have no owner to protect either.
     - A folder of root's can be given to the user. Root makes a missing folder, opens it by name and hands it over. In between, the user can move a root-owned folder that already lies in their own folder to that name, and is given that one: its listing and names, not the contents of root's files in it. `Paths::hand_over` on a folder has the same gap without a race. A fix could make two first starts at once fail (`nofollow.rs`, here and in beals-files).
@@ -33,8 +33,7 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 Breaking changes so an app can keep its own messages; each has a test that pins the text.
 
-- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance"). `acquire_with_retry` is still test-only and says "instance".
-- `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
+- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance").- `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
 - `StartError::Timeout` gained `after`. A missing exe is now `StartError::Spawn` (kind `NotFound`); `Exe` only holds `IgnoredWhileElevated`.
 - `CompatError::Incompatible` gained `name` and `restart`; `Daemon` gained `name` and `restart_hint` (defaults, not breaking).
 - `StopError::UnverifiedPid` gained `exe`; its text changed from "another program" to "not `<exe>`".
@@ -50,7 +49,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 ### Platform limits (documented in the code)
 
-- **Linux:** the start time comes from whole-second `btime`, so it can be up to 1 s early. Kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`.
+- **Linux:** kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`. It also refuses where a lock doesn't show in `/proc/<pid>/fdinfo`; network file systems weren't checked.
 - **macOS:** the PID can be reused between the check and the kill in `force_stop`.
 - **Other Unix:** `Proof` is re-exported for every Unix but is only defined for Linux and macOS, so FreeBSD would not compile.
 - **Windows lock-file test** accepts Authenticated Users, Users, Everyone or the `LA` alias for the built-in Administrator. It proves the user is not locked out, not that the user has an explicit access entry.
@@ -73,7 +72,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 ### Shortcuts, deviations and what was not checked
 
-Code shortcuts (also marked `shortcut:` in the source): `beals-daemon/src/platform/unix.rs` (Linux start time from whole-second `btime`), `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
+Code shortcuts (also marked `shortcut:` in the source): `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
 
 Not tested or never run:
 - **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): the three-line match has no test, because setting environment variables in a test is unsafe in edition 2024. Test it through a pure helper.

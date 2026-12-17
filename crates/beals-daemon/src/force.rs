@@ -88,9 +88,9 @@ fn is_holder(
 
 /// Opens `pid` if it is provably the lock holder's process and the PID file still names it: its
 /// executable's file name is `exe_name` (see [`is_daemon_exe`]), and [`is_holder`] (any error
-/// counts as no). The process is opened first: on Linux a pidfd means the
-/// signal can only reach this process (if it died and `/proc/<pid>` is another one by now, the
-/// kill fails), and on Windows the handle pins it. `owner` is who root acts for (`Paths::owner`), if anyone.
+/// counts as no). The process is opened first: on Linux a pidfd means the signal can only reach
+/// this process (if it died and `/proc/<pid>` is another one by now, the kill fails), and on
+/// Windows the handle pins it. `owner` is who root acts for (`Paths::owner`), if anyone.
 fn open_daemon_process(
     paths: &Paths,
     stem: &str,
@@ -111,7 +111,8 @@ fn open_daemon_process(
 /// Kills only a process that is provably the lock holder: the lock must be held, and the PID in
 /// the PID file must belong to the daemon executable `exe` names, and to a process that holds the
 /// lock. On Linux the kernel says so (an exclusive flock through one of the process's open files,
-/// so a PID file someone forged can only name the holder or be refused). Windows and macOS can't
+/// so a PID file someone forged can only name the holder or be refused; when root acts for a user,
+/// the lock file must also be that user's). Windows and macOS can't
 /// ask that, so the process must have started no later than the PID file was written; on macOS,
 /// when root acts for a user, it must also be one that user runs, so a root-run daemon is refused
 /// (`StopError::UnverifiedPid`) there. A stale PID (left by a killed daemon, or read while a
