@@ -798,3 +798,177 @@ fn lock_variables_are_written_sorted() {
         "{lock}"
     );
 }
+
+fn kinds(plan: &beals::engine::Plan) -> Vec<(NoteKind, &str)> {
+    plan.notes
+        .iter()
+        .map(|n| (n.kind, n.path.as_str()))
+        .collect()
+}
+
+/// Template `a` at 0.1.0 with these files, applied and committed in `p`.
+fn applied_files(p: &Proj, files: &[(&str, &str)]) {
+    let t = [plain("a", files)];
+    let engine = Engine {
+        templates: &t,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.git_init();
+    p.commit();
+}
+
+#[test]
+fn update_rows_for_deleted_new_removed_and_unchanged_files() {
+    let p = Proj::new();
+    applied_files(
+        &p,
+        &[
+            ("same.txt", "same\n"),
+            ("gone.txt", "gone\n"),
+            ("gone-too.txt", "gone too\n"),
+            ("old.txt", "old\n"),
+        ],
+    );
+    std::fs::remove_file(p.path().join("gone.txt")).unwrap();
+    std::fs::remove_file(p.path().join("gone-too.txt")).unwrap();
+    p.commit();
+
+    let v2 = [plain(
+        "a",
+        &[
+            ("same.txt", "same\n"),
+            ("gone.txt", "gone\n"),
+            ("gone-too.txt", "gone too, changed\n"),
+            ("new.txt", "new\n"),
+        ],
+    )];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+
+    // Only the new file is written; both deleted files stay deleted, the unchanged one is silent
+    // and the one the template changed says so. The file the template dropped is reported, kept.
+    let written: Vec<_> = plan.writes.keys().map(String::as_str).collect();
+    assert_eq!(written, ["new.txt"]);
+    assert_eq!(plan.writes["new.txt"], "new\n");
+    assert_eq!(
+        kinds(&plan),
+        [
+            (NoteKind::Deleted, "gone-too.txt"),
+            (NoteKind::Removed, "old.txt")
+        ]
+    );
+    assert_eq!(p.read("old.txt"), "old\n");
+    let files: Vec<_> = plan.lock.templates["a"]
+        .files
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(files, ["gone-too.txt", "gone.txt", "new.txt", "same.txt"]);
+    assert_eq!(plan.lock.templates["a"].beals, "0.2.0");
+}
+
+#[test]
+fn a_second_template_never_merges_into_a_file_another_owns() {
+    let p = Proj::new();
+    let v1 = [
+        plain("a", &[("x.txt", "from a\n")]),
+        plain("b", &[("x.txt", "from b\n")]),
+    ];
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.git_init();
+    p.commit();
+
+    let plan = engine.plan_apply(p.path(), "b", &[]).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    assert_eq!(kinds(&plan), [(NoteKind::Skipped, "x.txt")]);
+    assert!(
+        plan.notes[0].detail.contains("template a owns it"),
+        "{:?}",
+        plan.notes
+    );
+    assert_eq!(plan.lock.templates["b"].skipped, ["x.txt"]);
+    assert!(plan.lock.templates["b"].files.is_empty());
+    p.put(&plan);
+    p.commit();
+    assert_eq!(p.read("x.txt"), "from a\n");
+
+    // An update keeps it skipped and untouched, even when both templates change the file.
+    let v2 = [
+        plain("a", &[("x.txt", "from a, v2\n")]),
+        plain("b", &[("x.txt", "from b, v2\n")]),
+    ];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), Some("b"))
+    .unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    assert_eq!(kinds(&plan), [(NoteKind::Skipped, "x.txt")]);
+    assert_eq!(plan.lock.templates["b"].skipped, ["x.txt"]);
+    assert_eq!(p.read("x.txt"), "from a\n");
+}
+
+#[test]
+fn refusals_say_why() {
+    let p = Proj::new();
+    let templates = [tpl("a", &[("x.txt", "x\n")])];
+    let engine = |version| Engine {
+        templates: &templates,
+        version,
+    };
+    let message = |e: anyhow::Error| format!("{e:#}");
+
+    let err = engine("0.1.0")
+        .plan_apply(p.path(), "nope", &set())
+        .unwrap_err();
+    assert_eq!(message(err), "unknown template nope (known: a)");
+    let err = engine("0.1.0")
+        .plan_apply(p.path(), "a", &["nope=1".to_owned()])
+        .unwrap_err();
+    let text = message(err);
+    assert!(
+        text.starts_with("unknown variable nope (known: gui"),
+        "{text}"
+    );
+
+    let err = engine("0.1.0").plan_update(p.path(), None).unwrap_err();
+    assert!(message(err).contains("is not in a git work tree; update needs one"));
+    p.git_init();
+    let err = engine("0.1.0").plan_update(p.path(), None).unwrap_err();
+    let text = message(err);
+    assert!(
+        text.contains("has no .config/beals.lock; use apply"),
+        "{text}"
+    );
+
+    p.put(&engine("0.2.0").plan_apply(p.path(), "a", &set()).unwrap());
+    p.commit();
+    let err = engine("0.2.0")
+        .plan_apply(p.path(), "a", &set())
+        .unwrap_err();
+    assert_eq!(message(err), "a is already applied; use update");
+    // Written by a newer beals: refused by every way in.
+    for err in [
+        engine("0.1.0").plan_update(p.path(), None).unwrap_err(),
+        engine("0.1.0")
+            .plan_apply(p.path(), "a", &set())
+            .unwrap_err(),
+        engine("0.1.0").diff(p.path(), None).unwrap_err(),
+    ] {
+        let text = message(err);
+        assert!(
+            text.contains("a was last written by beals 0.2.0, newer than this beals 0.1.0"),
+            "{text}"
+        );
+    }
+}

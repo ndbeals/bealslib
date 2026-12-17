@@ -105,3 +105,138 @@ fn apply_list_apply_and_help_print_the_same_table() {
     // Nothing was written.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+fn beals(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_beals"))
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap()
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn repeated_set_flags_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = beals(
+        dir.path(),
+        &["apply", "rust", "--set", "holder=Test", "--set", "gui=true"],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert!(read("LICENSE").contains("Copyright (c) Test"));
+    assert!(
+        read("mise.toml").contains("cmake"),
+        "gui=true reached the template"
+    );
+}
+
+#[test]
+fn diff_shows_project_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = beals(dir.path(), &["apply", "rust", "--set", "holder=Test"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let license = dir.path().join("LICENSE");
+    let text = std::fs::read_to_string(&license).unwrap();
+    std::fs::write(
+        &license,
+        text.replace("Copyright (c) Test", "Copyright (c) Mine"),
+    )
+    .unwrap();
+
+    let out = beals(dir.path(), &["diff"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let diff = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        diff.starts_with("diff --git a/LICENSE b/LICENSE\n"),
+        "{diff}"
+    );
+    assert!(
+        diff.contains("-Copyright (c) Test\n+Copyright (c) Mine\n"),
+        "{diff}"
+    );
+    assert_eq!(diff.matches("diff --git").count(), 1, "{diff}");
+}
+
+#[test]
+fn update_conflict_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    let out = beals(dir.path(), &["apply", "rust", "--set", "holder=Test"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // The project edits the line the update's new holder changes.
+    let license = dir.path().join("LICENSE");
+    let text = std::fs::read_to_string(&license).unwrap();
+    std::fs::write(
+        &license,
+        text.replace("Copyright (c) Test", "Copyright (c) Mine"),
+    )
+    .unwrap();
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "x"]);
+
+    let out = beals(dir.path(), &["update", "--set", "holder=Other", "--no-tui"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("conflict LICENSE"), "{stdout}");
+    let text = std::fs::read_to_string(&license).unwrap();
+    assert!(
+        text.contains("Mine") && text.contains("Other") && text.contains("<<<<<<<"),
+        "{text}"
+    );
+}
+
+#[test]
+fn unknown_template_exits_2() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = beals(dir.path(), &["apply", "nope"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("unknown template nope (known:"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// The `[include]` in the global git config is followed for `user.name` outside a repository.
+#[test]
+fn holder_defaults_to_a_name_behind_an_include() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config.path().join("included"),
+        "[user]\n\tname = Included Name\n",
+    )
+    .unwrap();
+    let global = config.path().join("gitconfig");
+    std::fs::write(&global, "[include]\n\tpath = included\n").unwrap();
+    let project = dir.path().join("project");
+    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        .args(["apply", "rust", "project", "--no-tui"])
+        .env("GIT_CONFIG_GLOBAL", &global)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let license = std::fs::read_to_string(project.join("LICENSE")).unwrap();
+    assert!(license.contains("Copyright (c) Included Name"), "{license}");
+}
