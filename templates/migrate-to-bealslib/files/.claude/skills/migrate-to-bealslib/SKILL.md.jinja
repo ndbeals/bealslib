@@ -1,0 +1,70 @@
+---
+name: migrate-to-bealslib
+description: Use when switching this app's own copies of shared code (golden-file tests, safe config files, instance and daemon lifecycle, IPC, TOML settings, Windows helpers, telemetry) to the bealslib crates, or moving this app to a newer bealslib tag.
+---
+
+# Migrate to bealslib
+
+bealslib holds the code the owner's apps share, published as crates in one git repo
+(https://github.com/ndbeals/bealslib) and used through git tags. Much of it was extracted from
+these apps, so a switch is often a rename that lets you delete the app's own copy. The goal: the
+app's behaviour stays the same and its duplicate code goes away.
+
+## 1. Find bealslib and the tag
+
+- The checkout sits beside this repo's main checkout: `../bealslib` from the main checkout's
+  root. From a worktree, that is `$(git rev-parse --path-format=absolute --git-common-dir)/../../bealslib`.
+  If there is no checkout, ask before cloning it.
+- Use the newest tag: `git -C <bealslib> tag --sort=-v:refname | head -1`. If the app needs
+  something only on bealslib's `main`, or there is no tag, stop and ask the user to tag a release.
+- If the app already depends on bealslib, this is an upgrade: read bealslib's commits since the
+  app's tag (`git -C <bealslib> log --oneline <old-tag>..<new-tag>`), bump the tag, fix what
+  broke, then look for new crates that replace more of the app's code.
+
+## 2. Map the app onto the crates
+
+- Read bealslib's `CLAUDE.md` (its crate list), `docs/candidates.md` and each crate's README.
+- For each crate, find the app code it replaces (use the app's graphify graph if it has one).
+- Show the user a table: crate, the app code it replaces, the behaviour changes you expect, and
+  the order. Start with the crates that have the fewest dependents and change no formats (a
+  golden-file helper is a good first one). Wait for the user's OK before you change code.
+
+## 3. Dependencies
+
+- Add each crate once to the root `Cargo.toml` `[workspace.dependencies]`, turning on only the
+  features the app uses:
+  `beals-golden = { git = "https://github.com/ndbeals/bealslib", tag = "<tag>" }`
+  Each crate that needs it uses `beals-golden.workspace = true`, under `[dev-dependencies]` when
+  only tests use it. Without a workspace, put the full line in the crate's own `Cargo.toml`.
+- To build against an untagged bealslib change, ask the user first, then use an uncommitted
+  `.cargo/config.toml` in the folder that holds both repos. Cargo reads config from parent
+  folders, and a path there is relative to that folder:
+  ```toml
+  [patch."https://github.com/ndbeals/bealslib"]
+  beals-golden = { path = "bealslib/crates/beals-golden" }
+  ```
+  Never commit a path dependency or a `[patch]` to bealslib.
+
+## 4. One crate per commit
+
+For each crate, in the agreed order:
+
+- Read its README, `docs/superpowers/specs/*-design.md` and `docs/superpowers/plans/*-followups.md`
+  in bealslib: known gaps, and where it differs from the code it came from.
+- Point the app's call sites at the crate, delete the app's copy and any dependencies it no longer
+  uses, and keep behaviour the same.
+- **Stop and ask** when the switch changes something a user or another program can see: file
+  locations or formats, config keys, pipe or socket names, log or telemetry output, error
+  messages, or the process lifecycle.
+- Don't fork or patch bealslib code inside the app. If a crate is missing something the app needs,
+  add it to `docs/superpowers/plans/bealslib-adoption-followups.md` (what, where, why), keep the
+  app's code for that one piece, and go on.
+- Run only the affected tests while working (`cargo nextest run -p <crate> <filter>`). Don't run
+  `live_*` tests or anything that uses hardware, the desktop or the user's real config without
+  asking.
+- Commit with a message like `refactor(<area>): use beals-<crate>`.
+
+## 5. Finish
+
+Run the app's full lint and test tasks once. Report, for each crate: the code removed, any
+behaviour change, and what went into the follow-ups file.
