@@ -238,12 +238,6 @@ pub fn acquire_as(
     acquire_within(paths, stem, what, ACQUIRE_RETRY)
 }
 
-/// [`acquire`] with a longer wait for probes (the 30 s variant of the PCPanel-rs daemon).
-#[cfg(test)]
-fn acquire_with_retry(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
-    acquire_within(paths, stem, "instance", Duration::from_secs(30))
-}
-
 fn acquire_within(
     paths: &Paths,
     stem: &str,
@@ -693,7 +687,7 @@ mod tests {
 
     /// The longer retry still waits out a probe and still refuses a holder at once.
     #[test]
-    fn acquire_with_retry_waits_out_a_probe_but_not_a_holder() {
+    fn a_longer_retry_waits_out_a_probe_but_not_a_holder() {
         let (_t, paths) = temp_dir();
         let probe_file = open_lock(&lock_file(&paths, "appd")).unwrap();
         probe_file.try_lock_shared().unwrap();
@@ -701,12 +695,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             probe_file.unlock().unwrap();
         });
-        let held = acquire_with_retry(&paths, "appd");
+        let held = acquire_within(&paths, "appd", "instance", Duration::from_secs(30));
         release.join().unwrap();
         assert!(held.is_ok(), "{held:?}");
         let started = Instant::now();
         assert!(matches!(
-            acquire_with_retry(&paths, "appd"),
+            acquire_within(&paths, "appd", "instance", Duration::from_secs(30)),
             Err(LockError::AlreadyRunning { .. })
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
