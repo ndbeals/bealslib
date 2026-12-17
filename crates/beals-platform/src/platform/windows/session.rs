@@ -352,7 +352,11 @@ impl Window {
         use Message::{End, Lock, PowerSetting, QueryEnd, Resume, Suspend, Tick, Unlock};
         match kind {
             Lock => self.send(SessionEvent::Locked(true)),
-            Unlock => self.send(SessionEvent::Locked(false)),
+            Unlock => {
+                // The sign-in after a locked wake is the unlock the rechecks look for.
+                self.recheck = Recheck(0);
+                self.send(SessionEvent::Locked(false));
+            }
             Suspend => {
                 self.woke_by_clock = false;
                 self.hold(SessionEvent::Sleeping, self.limits.0);
@@ -856,6 +860,15 @@ mod tests {
         let (mut window, events) = after_a_wake_reading(true);
         window.lock_read_after_wake(false);
         assert_eq!(window.recheck.0, 0);
+        window.handle(HWND::default(), Message::Tick, None);
+        assert_eq!(*events.borrow(), ["Locked(true)", "Locked(false)"]);
+    }
+
+    /// The user signs in while rechecks are pending: the unlock is reported, and the rechecks end.
+    #[test]
+    fn an_unlock_ends_the_rechecks_of_a_locked_wake() {
+        let (mut window, events) = after_a_wake_reading(true);
+        window.handle(HWND::default(), Message::Unlock, None);
         window.handle(HWND::default(), Message::Tick, None);
         assert_eq!(*events.borrow(), ["Locked(true)", "Locked(false)"]);
     }
