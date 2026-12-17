@@ -1,6 +1,9 @@
 //! Template variables: a JSON-Schema-like manifest entry, checked with the `jsonschema` crate.
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
+use minijinja::value::ValueKind;
 use toml::Value;
 
 /// The types a variable can have.
@@ -162,4 +165,135 @@ impl Var {
         self.check(&value)?;
         Ok(value)
     }
+}
+
+/// A variable whose value is missing or fails its schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub name: String,
+    pub message: String,
+}
+
+/// The initial value of every variable with a `default` or `default_expr`, evaluated for the
+/// project in `dir`. A computed empty string that its schema rejects (git has no `user.name`) means
+/// "nothing computed": that variable is left out, so it shows up in [`problems`] as required.
+///
+/// # Errors
+///
+/// Fails, naming the variable, if an expression does not evaluate, gives something other than a
+/// boolean, integer or string, or gives a value its schema rejects.
+pub fn defaults(vars: &[Var], dir: &Path) -> Result<toml::Table> {
+    let mut values = toml::Table::new();
+    for var in vars {
+        match &var.default {
+            Default::Value(value) => {
+                values.insert(var.name.clone(), value.clone());
+            }
+            Default::Expr(expr) => {
+                let value = evaluate(expr, dir, &toml::Table::new())
+                    .with_context(|| format!("variable {}: default_expr {expr:?}", var.name))?;
+                match var.check(&value) {
+                    Ok(()) => {
+                        values.insert(var.name.clone(), value);
+                    }
+                    Err(_) if value.as_str() == Some("") => {}
+                    Err(e) => bail!("variable {}: default_expr {expr:?} gave {value}: {e}", var.name),
+                }
+            }
+            Default::None => {}
+        }
+    }
+    Ok(values)
+}
+
+/// Whether `var` is shown: true unless its `when` expression is false over `values`.
+///
+/// # Errors
+///
+/// Fails, naming the variable, if the expression does not evaluate.
+pub fn is_visible(var: &Var, values: &toml::Table, dir: &Path) -> Result<bool> {
+    let Some(when) = &var.when else {
+        return Ok(true);
+    };
+    let shown = evaluate_with(when, dir, values, |v| v.is_true())
+        .with_context(|| format!("variable {}: when {when:?}", var.name))?;
+    Ok(shown)
+}
+
+/// What is wrong with `values`: each visible variable that is missing or fails its schema.
+///
+/// # Errors
+///
+/// Fails if a `when` expression does not evaluate.
+pub fn problems(vars: &[Var], values: &toml::Table, dir: &Path) -> Result<Vec<Problem>> {
+    let mut found = Vec::new();
+    for var in vars {
+        if !is_visible(var, values, dir)? {
+            continue;
+        }
+        let message = match values.get(&var.name) {
+            None => "is required".to_owned(),
+            Some(value) => match var.check(value) {
+                Ok(()) => continue,
+                Err(message) => message,
+            },
+        };
+        found.push(Problem {
+            name: var.name.clone(),
+            message,
+        });
+    }
+    Ok(found)
+}
+
+/// Evaluates `expr` and reads the result as a boolean, integer or string.
+fn evaluate(expr: &str, dir: &Path, values: &toml::Table) -> Result<Value> {
+    evaluate_with(expr, dir, values, |v| match v.kind() {
+        ValueKind::Bool => Ok(Value::Boolean(v.is_true())),
+        ValueKind::Number => v
+            .as_i64()
+            .map(Value::Integer)
+            .context("expected a whole number"),
+        ValueKind::String => Ok(Value::String(v.as_str().unwrap_or_default().to_owned())),
+        other => bail!("gave a {other}, not a boolean, integer or string"),
+    })?
+}
+
+fn evaluate_with<T>(
+    expr: &str,
+    dir: &Path,
+    values: &toml::Table,
+    read: impl FnOnce(minijinja::Value) -> T,
+) -> Result<T> {
+    let mut env = minijinja::Environment::new();
+    env.add_function("current_year", || i64::from(jiff::ZonedDateTime::now().year()));
+    let git_dir = dir.to_owned();
+    env.add_function("git_user_name", move || crate::git::user_name(&git_dir));
+    let exists_dir = dir.to_owned();
+    env.add_function("exists", move |name: &str| exists(&exists_dir, name));
+    let value = env
+        .compile_expression(expr)?
+        .eval(minijinja::value::Serde(values))?;
+    Ok(read(value))
+}
+
+/// Whether `name` is in `dir`, ignoring case. A trailing `*` matches any ending.
+// shortcut: only the last path part is case-insensitive and only a trailing `*` is a wildcard;
+// upgrade when a template needs more.
+fn exists(dir: &Path, name: &str) -> bool {
+    let (parent, leaf) = name
+        .rsplit_once('/')
+        .map_or((dir.to_owned(), name), |(p, l)| (dir.join(p), l));
+    let (leaf, prefix) = match leaf.strip_suffix('*') {
+        Some(p) => (p, true),
+        None => (leaf, false),
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let found = entry.file_name().to_string_lossy().to_lowercase();
+        let want = leaf.to_lowercase();
+        if prefix { found.starts_with(&want) } else { found == want }
+    })
 }

@@ -6,13 +6,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
-use toml::Value;
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
 use crate::template::{Template, parse_set};
-use crate::vars::Default;
+use crate::vars;
 
 pub struct Engine<'a> {
     pub templates: &'a [Template],
@@ -33,8 +32,8 @@ impl Engine<'_> {
     /// # Errors
     ///
     /// Fails if `dir` exists but is not a directory, the template is unknown or already applied,
-    /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a new project has no
-    /// license holder, or a file cannot be rendered, read or merged.
+    /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a variable has no value
+    /// or an invalid one, or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
         ensure!(
             !dir.exists() || dir.is_dir(),
@@ -46,13 +45,9 @@ impl Engine<'_> {
         if lock.templates.contains_key(template) {
             bail!("{template} is already applied; use update");
         }
-        let mut vars = value_defaults(t);
-        vars.extend(computed(dir, t)?);
+        let mut vars = vars::defaults(&t.vars, dir)?;
         vars.extend(parse_set(&t.vars, set)?);
-        let license = vars.get("license") == Some(&Value::Boolean(true));
-        if license && vars.get("holder").and_then(Value::as_str) == Some("") {
-            bail!("a new project gets a LICENSE, but git has no user.name: pass --set holder=NAME");
-        }
+        ensure_valid(t, &vars, dir)?;
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
@@ -88,7 +83,7 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let old = plan.lock.templates.remove(&name).expect("listed above");
-            let vars = stored_vars(t, old.vars);
+            let vars = stored_vars(t, old.vars, dir)?;
             self.plan_template(dir, t, vars, &old.files, &old.skipped, &mut plan)?;
         }
         Ok(plan)
@@ -106,7 +101,7 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let applied = &lock.templates[&name];
-            for (path, new) in t.render(&stored_vars(t, applied.vars.clone()))? {
+            for (path, new) in t.render(&stored_vars(t, applied.vars.clone(), dir)?)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -397,58 +392,33 @@ fn exists(dir: &Path, path: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// The template's defaults, overridden by those stored values it still declares.
-fn stored_vars(t: &Template, stored: toml::Table) -> toml::Table {
-    let mut vars = value_defaults(t);
+/// The values to render `t` with for an applied template: those stored that it still declares, and
+/// the defaults for declared variables the lock lacks.
+fn stored_vars(t: &Template, stored: toml::Table, dir: &Path) -> Result<toml::Table> {
+    let mut vars = vars::defaults(&t.vars, dir)?;
     vars.extend(
         stored
             .into_iter()
             .filter(|(k, _)| t.vars.iter().any(|v| &v.name == k)),
     );
-    vars
-}
-
-/// The fixed defaults of the template's variables. Temporary: replaced by `vars::defaults`.
-fn value_defaults(t: &Template) -> toml::Table {
-    t.vars
-        .iter()
-        .filter_map(|v| match &v.default {
-            Default::Value(value) => Some((v.name.clone(), value.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Values beals works out itself, for the variables the template declares.
-fn computed(dir: &Path, t: &Template) -> Result<toml::Table> {
-    let declared = |name: &str| t.vars.iter().any(|v| v.name == name);
-    let mut vars = toml::Table::new();
-    if declared("holder") {
-        vars.insert("holder".into(), git::user_name(dir).into());
-    }
-    if declared("year") {
-        let year = jiff::ZonedDateTime::now().year();
-        vars.insert("year".into(), i64::from(year).into());
-    }
-    if declared("license") {
-        let mut license = !dir.join("Cargo.toml").exists();
-        if license && dir.is_dir() {
-            for entry in
-                std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?
-            {
-                let name = entry?.file_name();
-                if name
-                    .to_string_lossy()
-                    .to_ascii_uppercase()
-                    .starts_with("LICENSE")
-                {
-                    license = false;
-                }
-            }
-        }
-        vars.insert("license".into(), license.into());
-    }
+    ensure_valid(t, &vars, dir)?;
     Ok(vars)
+}
+
+/// Fails with every problem in `vars`, one `name: message` line each.
+fn ensure_valid(t: &Template, vars: &toml::Table, dir: &Path) -> Result<()> {
+    let found = vars::problems(&t.vars, vars, dir)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let lines: String = found
+        .iter()
+        .map(|p| format!("\n  {}: {}", p.name, p.message))
+        .collect();
+    bail!(
+        "{}: variables need a value:{lines}\npass --set NAME=VALUE",
+        t.name
+    )
 }
 
 /// A relative '/'-separated path that stays inside the project and is not the lock file.

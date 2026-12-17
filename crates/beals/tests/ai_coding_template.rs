@@ -46,7 +46,8 @@ fn renders_valid_files() {
     let rust = templates.iter().find(|t| t.name == "rust").unwrap();
     let mut vars = common::value_defaults(rust);
     vars.insert("holder".into(), "Test".into());
-    vars.insert("year".into(), 2026.into());
+    vars.insert("license".into(), false.into());
+    vars.insert("edition".into(), "2024".into());
     let rust_files = rust.render(&vars).unwrap();
     for path in [
         "CLAUDE.md",

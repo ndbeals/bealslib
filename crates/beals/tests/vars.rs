@@ -1,5 +1,5 @@
 use beals::template::{Template, parse_set};
-use beals::vars::{Default, VarType};
+use beals::vars::{Default, Problem, VarType, defaults, is_visible, problems};
 use toml::Value;
 
 fn tpl(manifest: &str) -> Template {
@@ -130,4 +130,86 @@ fn parse_set_validates() {
     assert_eq!(set["gui"], Value::Boolean(true));
     assert_eq!(set["edition"], Value::String("2021".into()));
     assert_eq!(set.len(), 2);
+}
+
+fn empty() -> toml::Table {
+    toml::Table::new()
+}
+
+#[test]
+fn default_expr_current_year() {
+    let t = tpl("[vars.year]\ntype = \"integer\"\ndefault_expr = \"current_year()\"\n");
+    let dir = tempfile::tempdir().unwrap();
+    let values = defaults(&t.vars, dir.path()).unwrap();
+    let year = i64::from(jiff::ZonedDateTime::now().year());
+    assert_eq!(values["year"], Value::Integer(year));
+}
+
+#[test]
+fn default_expr_exists() {
+    let t = tpl("[vars.a]
+type = \"boolean\"
+default_expr = \"exists('Cargo.toml')\"
+[vars.b]
+type = \"boolean\"
+default_expr = \"exists('LICENSE*')\"
+[vars.c]
+type = \"boolean\"
+default_expr = \"exists('sub/inner.txt')\"
+");
+    let dir = tempfile::tempdir().unwrap();
+    let flags = |d: &std::path::Path| {
+        let v = defaults(&t.vars, d).unwrap();
+        ["a", "b", "c"].map(|k| v[k].as_bool().unwrap())
+    };
+    assert_eq!(flags(dir.path()), [false, false, false]);
+    assert_eq!(flags(&dir.path().join("missing")), [false, false, false]);
+    std::fs::write(dir.path().join("Cargo.toml"), "").unwrap();
+    std::fs::write(dir.path().join("license.md"), "").unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    std::fs::write(dir.path().join("sub").join("INNER.txt"), "").unwrap();
+    assert_eq!(flags(dir.path()), [true, true, true]);
+}
+
+#[test]
+fn default_expr_result_must_fit_schema() {
+    let t = tpl("[vars.pick]\ntype = \"string\"\nenum = [\"a\"]\ndefault_expr = \"'x'\"\n");
+    let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
+    assert!(format!("{err:#}").contains("pick"), "{err:#}");
+    let t = tpl("[vars.bad]\ntype = \"string\"\ndefault_expr = \"1 +\"\n");
+    let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
+    assert!(format!("{err:#}").contains("bad"), "{err:#}");
+}
+
+#[test]
+fn empty_computed_string_that_fails_the_schema_means_no_default() {
+    let t = tpl("[vars.holder]\ntype = \"string\"\nminLength = 1\ndefault_expr = \"''\"\n");
+    let dir = tempfile::tempdir().unwrap();
+    assert!(defaults(&t.vars, dir.path()).unwrap().is_empty());
+    let found = problems(&t.vars, &empty(), dir.path()).unwrap();
+    assert_eq!(found, [Problem { name: "holder".into(), message: "is required".into() }]);
+}
+
+#[test]
+fn when_hides_and_skips_validation() {
+    let t = tpl("[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\ndefault = \"x\"\nwhen = \"license\"\n");
+    let dir = tempfile::tempdir().unwrap();
+    let off: toml::Table = "license = false\nholder = \"\"".parse().unwrap();
+    let on: toml::Table = "license = true\nholder = \"\"".parse().unwrap();
+    assert!(!is_visible(&t.vars[1], &off, dir.path()).unwrap());
+    assert!(is_visible(&t.vars[1], &on, dir.path()).unwrap());
+    assert!(is_visible(&t.vars[0], &off, dir.path()).unwrap());
+    assert!(problems(&t.vars, &off, dir.path()).unwrap().is_empty());
+    let found = problems(&t.vars, &on, dir.path()).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].name, "holder");
+}
+
+#[test]
+fn required_var_without_default_is_a_problem() {
+    let t = tpl("[vars.name]\ntype = \"string\"\n");
+    let dir = tempfile::tempdir().unwrap();
+    let found = problems(&t.vars, &empty(), dir.path()).unwrap();
+    assert_eq!(found, [Problem { name: "name".into(), message: "is required".into() }]);
+    assert!(defaults(&t.vars, dir.path()).unwrap().is_empty());
 }

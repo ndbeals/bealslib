@@ -75,18 +75,18 @@
   - `pub struct Problem { pub name: String, pub message: String }` and `pub fn problems(vars: &[Var], values: &toml::Table, dir: &Path) -> anyhow::Result<Vec<Problem>>`: for each visible var, missing (`"is required"`) or failing `check`
   - Expression functions available in `default_expr` and `when`: `current_year()`, `git_user_name()` (via `crate::git::user_name`, empty if unset), `exists(name)` (relative to `dir`, case-insensitive, trailing `*` wildcard)
 
-- [ ] **Step 1: Write failing tests** in `tests/vars.rs`:
+- [x] **Step 1: Write failing tests** in `tests/vars.rs`:
   - `default_expr_current_year`: `default_expr = "current_year()"` equals `jiff::Zoned::now().year()` as an integer.
   - `default_expr_exists`: in a temp dir, `exists('Cargo.toml')` false then true after creating it; `exists('LICENSE*')` true for `license.md`.
   - `default_expr_result_must_fit_schema`: an expression returning `"x"` for an `enum = ["a"]` var is an Err naming the variable.
   - `when_hides_and_skips_validation`: `holder` with `minLength = 1`, `when = "license"`: with `license = false` and `holder = ""`, `problems` is empty; with `license = true` it has one entry for `holder`.
   - `required_var_without_default_is_a_problem`: `problems` has `{name, message: "is required"}`.
-- [ ] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test vars`. Expected: FAIL.
-- [ ] **Step 3: Implement** the three functions with one `minijinja::Environment` per call (`add_function` closures capturing `dir`; `compile_expression` then `eval`); convert the result to `toml::Value` (bool, i64, string; anything else is an error).
-- [ ] **Step 4: Rewrite the rust manifest** (`templates/rust/template.toml`) as in the spec: top-level `description`, vars `gui`, `license` (default_expr `not exists('Cargo.toml') and not exists('LICENSE*')`), `holder` (`git_user_name()`, `minLength = 1`, `when = "license"`), `edition` (string, enum 2021/2024, default `"2024"`); no `year`. `LICENSE.jinja` line 4 becomes `Copyright (c) {{ holder }}`; `Cargo.toml.jinja` renders `edition = "{{ edition }}"`. Give `templates/ai-coding/template.toml` a `description`.
-- [ ] **Step 5: Engine.** Delete `computed()`, `value_defaults` and the `holder` bail in `plan_apply`. `plan_apply` builds values = `defaults` then `parse_set`, then fails with one error listing every `Problem` as `name: message` lines plus a hint `pass --set NAME=VALUE`. `stored_vars` becomes: stored values for names still declared, then `defaults` for declared names the lock lacks; `plan_update` and `diff` fail with the same problems error if any remain. Update `tests/rust_template.rs` and `tests/engine.rs` for `year`/`edition`; add `engine.rs` tests `old_lock_with_year_updates_cleanly` (a lock holding `year = 2026` and no `edition` updates without error and records `edition = "2024"`) and `apply_without_holder_in_new_project_lists_problem` (git has no user: error mentions `holder` and `--set`).
-- [ ] **Step 6: Run** `mise exec -- cargo nextest run -p beals`. Expected: all pass.
-- [ ] **Step 7: Commit** `feat(beals): computed defaults and when; rust template edition`
+- [x] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test vars`. Expected: FAIL.
+- [x] **Step 3: Implement** the three functions with one `minijinja::Environment` per call (`add_function` closures capturing `dir`; `compile_expression` then `eval`); convert the result to `toml::Value` (bool, i64, string; anything else is an error).
+- [x] **Step 4: Rewrite the rust manifest** (`templates/rust/template.toml`) as in the spec: top-level `description`, vars `gui`, `license` (default_expr `not exists('Cargo.toml') and not exists('LICENSE*')`), `holder` (`git_user_name()`, `minLength = 1`, `when = "license"`), `edition` (string, enum 2021/2024, default `"2024"`); no `year`. `LICENSE.jinja` line 4 becomes `Copyright (c) {{ holder }}`; `Cargo.toml.jinja` renders `edition = "{{ edition }}"`. Give `templates/ai-coding/template.toml` a `description`.
+- [x] **Step 5: Engine.** Delete `computed()`, `value_defaults` and the `holder` bail in `plan_apply`. `plan_apply` builds values = `defaults` then `parse_set`, then fails with one error listing every `Problem` as `name: message` lines plus a hint `pass --set NAME=VALUE`. `stored_vars` becomes: stored values for names still declared, then `defaults` for declared names the lock lacks; `plan_update` and `diff` fail with the same problems error if any remain. Update `tests/rust_template.rs` and `tests/engine.rs` for `year`/`edition`; add `engine.rs` tests `old_lock_with_year_updates_cleanly` (a lock holding `year = 2026` and no `edition` updates without error and records `edition = "2024"`) and `apply_without_holder_in_new_project_lists_problem` (git has no user: error mentions `holder` and `--set`).
+- [x] **Step 6: Run** `mise exec -- cargo nextest run -p beals`. Expected: all pass.
+- [x] **Step 7: Commit** `feat(beals): computed defaults and when; rust template edition`
 
 ### Task 3: Resolving values API, `update --set`, `--no-tui`
 

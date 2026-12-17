@@ -1,7 +1,9 @@
 mod common;
 
 use beals::engine::Engine;
+use beals::lock::{LOCK_PATH, Lock};
 use beals::merge::NoteKind;
+use beals::template::{Template, builtin};
 use common::{Proj, tpl};
 
 fn set() -> Vec<String> {
@@ -217,4 +219,52 @@ fn bad_toml_is_an_error() {
     .plan_update(p.path(), None)
     .unwrap_err();
     assert!(format!("{err:#}").contains("mise.toml"), "{err:#}");
+}
+
+#[test]
+fn old_lock_with_year_updates_cleanly() {
+    let templates = builtin().unwrap();
+    let engine = Engine {
+        templates: &templates,
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let p = Proj::new();
+    p.put(&engine.plan_apply(p.path(), "rust", &set()).unwrap());
+    // A lock from before `edition` existed: it holds `year` and no `edition`.
+    let mut lock = Lock::load(p.path()).unwrap().unwrap();
+    let vars = &mut lock.templates.get_mut("rust").unwrap().vars;
+    vars.remove("edition");
+    vars.insert("year".into(), 2026.into());
+    p.write(LOCK_PATH, &lock.to_toml().unwrap());
+    p.git_init();
+    p.commit();
+
+    let plan = engine.plan_update(p.path(), Some("rust")).unwrap();
+    let vars = &plan.lock.templates["rust"].vars;
+    assert_eq!(vars["edition"].as_str(), Some("2024"));
+    assert!(!vars.contains_key("year"), "{vars:?}");
+}
+
+#[test]
+fn apply_without_holder_in_new_project_lists_problem() {
+    let manifest = "[vars.license]
+type = \"boolean\"
+default = true
+[vars.holder]
+type = \"string\"
+minLength = 1
+default_expr = \"''\"
+when = \"license\"
+";
+    let templates = [Template::new("a", manifest, &[("x.jinja", "{{ holder }}\n")]).unwrap()];
+    let engine = Engine {
+        templates: &templates,
+        version: "0.1.0",
+    };
+    let p = Proj::new();
+    let err = engine.plan_apply(p.path(), "a", &[]).unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("holder") && message.contains("--set"), "{message}");
+    // Passing it fixes the error.
+    engine.plan_apply(p.path(), "a", &set()).unwrap();
 }

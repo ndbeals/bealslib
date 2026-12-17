@@ -47,3 +47,10 @@ fn keeps_final_newline_and_trims_block_lines() {
         .unwrap();
     assert_eq!(out["a.toml"], "x = 1\ny = 2\n");
 }
+
+#[test]
+fn every_builtin_has_a_description() {
+    for t in beals::template::builtin().unwrap() {
+        assert!(!t.description.trim().is_empty(), "{}", t.name);
+    }
+}
