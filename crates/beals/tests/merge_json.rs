@@ -347,17 +347,22 @@ fn array_items<'a>(
     }
 }
 
-/// The key paths of arrays that both documents have, where an item has no string under `tag`.
-fn untagged(tag: &str, a: &Value, b: &Value) -> Vec<String> {
+/// How many arrays both documents have, and the items of those without a string under `tag`.
+fn untagged(tag: &str, a: &Value, b: &Value) -> (usize, Vec<String>) {
     let (mut ia, mut ib) = (BTreeMap::new(), BTreeMap::new());
     array_items(tag, a, "", &mut ia);
     array_items(tag, b, "", &mut ib);
-    ia.iter()
+    let shared: Vec<_> = ia
+        .iter()
         .filter(|(path, _)| ib.contains_key(*path))
-        .flat_map(|(path, items)| items.iter().chain(&ib[path]).map(move |i| (path, i)))
+        .collect();
+    let bad = shared
+        .iter()
+        .flat_map(|(path, items)| items.iter().chain(&ib[*path]).map(move |i| (path, i)))
         .filter(|(_, i)| i.get(tag).and_then(Value::as_str).is_none())
         .map(|(path, i)| format!("{path}: {i}"))
-        .collect()
+        .collect();
+    (shared.len(), bad)
 }
 
 // The merge removes an untagged item that two templates both list when one of them drops it
@@ -381,29 +386,30 @@ fn arrays_that_builtin_templates_share_are_tagged() {
                 let Some(other_text) = other.get(path) else {
                     continue;
                 };
-                shared += 1;
                 let (a, b) = (parsed(text), parsed(other_text));
                 for template in [t, u] {
-                    let bad = untagged(template.tag_key(path), &a, &b);
+                    let (arrays, bad) = untagged(template.tag_key(path), &a, &b);
                     assert!(bad.is_empty(), "{path} ({}): {bad:?}", template.name);
+                    shared += arrays;
                 }
             }
         }
     }
-    assert!(
-        shared > 0,
-        "no JSON file is shared any more: drop this test"
-    );
+    assert!(shared > 0, "no array is shared any more: drop this test");
 }
 
 #[test]
 fn an_untagged_item_in_a_shared_array_is_found() {
     let a = parsed(r#"{"h":[{"_tag":"x"},{"_tag":"y"}],"only_a":[{}]}"#);
     let b = parsed(r#"{"h":[{"_tag":"z"},{"n":1}]}"#);
-    assert_eq!(untagged("_tag", &a, &b), [r#".h: {"n":1}"#]);
+    assert_eq!(
+        untagged("_tag", &a, &b),
+        (1, vec![r#".h: {"n":1}"#.to_owned()])
+    );
     // an array inside a tagged item is shared only when the item is
     let c = parsed(r#"{"h":[{"_tag":"x","i":[{}]}]}"#);
     let d = parsed(r#"{"h":[{"_tag":"x","i":[{}]},{"_tag":"w","i":[{}]}]}"#);
-    assert_eq!(untagged("_tag", &c, &d).len(), 2);
-    assert!(untagged("_tag", &c, &parsed(r#"{"h":[{"_tag":"w","i":[{}]}]}"#)).is_empty());
+    assert_eq!(untagged("_tag", &c, &d).1.len(), 2);
+    let e = parsed(r#"{"h":[{"_tag":"w","i":[{}]}]}"#);
+    assert_eq!(untagged("_tag", &c, &e), (1, vec![]));
 }

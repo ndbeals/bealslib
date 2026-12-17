@@ -17,8 +17,8 @@ type Object = Map<String, Value>;
 /// `arbitrary_precision`) but are compared by spelling: `1.0` and `1.00` differ, while `1E5` and
 /// `1e5` are one number (an exponent is written `e+5`). A number the project spells differently
 /// from the template counts as the project's own change. `tag` is the key that identifies array
-/// items. A key both changed keeps the project's value unless `decisions` has the conflict's id (`path#key`, like `a.b` or
-/// `hooks[tag].x`) as `Template`.
+/// items. A key both changed keeps the project's value unless `decisions` has the conflict's id
+/// (`path#key`, like `a.b` or `hooks[tag].x`) as `Template`.
 ///
 /// # Errors
 ///
