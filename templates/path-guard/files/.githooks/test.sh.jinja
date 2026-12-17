@@ -79,6 +79,7 @@ git commit -q --no-verify -m clean
 expect 1 "a range holding a leaked commit fails" bash "$guard" commits "$base..HEAD"
 expect 1 "the leaked commit alone fails" bash "$guard" commits "$base..HEAD~1"
 expect 0 "the clean commit alone passes" bash "$guard" commits "HEAD~1..HEAD"
+expect 1 "a range that does not exist fails" bash "$guard" commits "no-such-ref..HEAD"
 git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
 expect 1 "a commit with another author email fails" bash "$guard" commits "HEAD~1..HEAD"
 

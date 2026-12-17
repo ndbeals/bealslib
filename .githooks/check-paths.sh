@@ -28,10 +28,11 @@ staged)
         fi
     done
     # The commit email isn't in the diff, so the awk script is told not to check emails here.
-    PATH_GUARD_EMAIL_RE= awk -f "$here/check-paths.awk" < <(git diff --cached -U0 --no-color --no-ext-diff --diff-filter=ACMR) || status=1
+    # A pipe, not <(...): pipefail then counts a failing git too.
+    git diff --cached -U0 --no-color --no-ext-diff --diff-filter=ACMR | PATH_GUARD_EMAIL_RE= awk -f "$here/check-paths.awk" || status=1
     ;;
 commits)
-    awk -f "$here/check-paths.awk" < <(git log -p -U0 --no-color --no-ext-diff --format='@@COMMIT %H %ae %ce' "$@") || status=1
+    git log -p -U0 --no-color --no-ext-diff --format='@@COMMIT %H %ae %ce' "$@" | awk -f "$here/check-paths.awk" || status=1
     ;;
 *)
     echo "usage: check-paths.sh staged | commits <git log args>" >&2
