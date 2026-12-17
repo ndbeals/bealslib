@@ -35,7 +35,7 @@ run `cargo publish --dry-run`. The README's git-tag dependency line then changes
   relies on std's `sync_all` doing `F_FULLFSYNC`; no `libc` call.
 - **Compare-then-rename race:** another program can change a file in that instant. Documented; no
   crate closes it.
-- **Windows:** paths over 260 characters fail; read-only files are refused first.
+- **Windows:** watching a folder whose path is over 260 characters fails (`notify` passes it on as it is); read-only files are refused first.
 - **Mode on replace (Unix):** a replace always keeps the old file's mode, so a `private` replace
   does not tighten a hand-made `0644` file. Windows re-applies the private ACL. The spec says
   "keeps its mode", the plan said otherwise; I followed the spec.

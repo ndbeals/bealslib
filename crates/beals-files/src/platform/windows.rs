@@ -10,8 +10,9 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 
+use beals_platform::windows::io_error;
 use windows::Win32::Foundation::HLOCAL;
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -32,19 +33,36 @@ fn private_sddl(dir: bool) -> io::Result<String> {
     Ok(format!("D:P(A;{inherit};FA;;;{sid})(A;{inherit};FA;;;SY)"))
 }
 
-/// Turns what the `windows` crate reports into an `io::Error` with the Win32 code, so callers
-/// can tell a sharing violation or an existing name from other failures. (The crate's own
-/// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
-fn io_error(e: windows::core::Error) -> io::Error {
-    let code = e.code().0.cast_unsigned();
-    if code >> 16 == 0x8007 {
-        io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())
-    } else {
-        io::Error::other(e)
+/// The shortest of Windows' old limits on a path's length, the NUL included: a file's is 260, a new
+/// folder's 248. `std` uses the same one.
+const OLD_LIMIT: usize = 248;
+
+/// `path` made absolute, with the `\\?\` prefix that lifts the old limits: what `std` does for its
+/// own calls. `None` if it needs no prefix: it is short, has one already or names a device.
+fn verbatim(path: &Path) -> Option<Vec<u16>> {
+    // Another spelling of the prefix, which `Path` doesn't know.
+    if path.as_os_str().as_encoded_bytes().starts_with(br"\??\") {
+        return None;
     }
+    let absolute = std::path::absolute(path).ok()?;
+    let mut wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if wide.len() + 1 < OLD_LIMIT {
+        return None;
+    }
+    let Some(Component::Prefix(start)) = absolute.components().next() else {
+        return None;
+    };
+    let (replaced, prefix) = match start.kind() {
+        Prefix::Disk(_) => (0, r"\\?\"),
+        // `\\server\share` becomes `\\?\UNC\server\share`. (path-ok)
+        Prefix::UNC(..) => (2, r"\\?\UNC\"),
+        _ => return None,
+    };
+    wide.splice(..replaced, prefix.encode_utf16());
+    Some(wide)
 }
 
-/// A NUL-terminated UTF-16 copy of `path`, as the `W` functions want it.
+/// A NUL-terminated UTF-16 copy of `path`, as the `W` functions want it, of any length.
 fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     if wide.contains(&0) {
@@ -52,6 +70,9 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
             io::ErrorKind::InvalidInput,
             "path contains a NUL character",
         ));
+    }
+    if let Some(long) = verbatim(path) {
+        wide = long;
     }
     wide.push(0);
     Ok(wide)
@@ -219,4 +240,50 @@ pub(crate) fn dacl_of(path: &Path) -> io::Result<String> {
     }
     // SAFETY: the call succeeded, so this is its new descriptor, which only we have.
     unsafe { Descriptor::new(descriptor) }.dacl_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_long_path_gets_the_prefix() {
+        let long = "x".repeat(250);
+        let wide = |path: &str| {
+            let wide = wide(Path::new(path)).unwrap();
+            String::from_utf16(wide.strip_suffix(&[0]).unwrap()).unwrap()
+        };
+        let prefixed = [
+            (format!(r"C:\{long}"), format!(r"\\?\C:\{long}")), // path-ok
+            (format!("C:/a/../{long}"), format!(r"\\?\C:\{long}")), // path-ok
+            (
+                format!(r"\\srv\share\{long}"), // path-ok
+                format!(r"\\?\UNC\srv\share\{long}"),
+            ),
+        ];
+        for (path, want) in prefixed {
+            assert_eq!(wide(&path), want);
+        }
+        let relative = wide(&long);
+        assert!(
+            relative.starts_with(r"\\?\") && relative.ends_with(&long),
+            "{relative}"
+        );
+        let same = [
+            r"C:\short".to_owned(), // path-ok
+            "short/../relative".to_owned(),
+            String::new(),
+            format!(r"\\?\C:\{long}"), // path-ok
+            format!(r"\\?\UNC\srv\share\{long}"),
+            format!(r"\??\C:\{long}"), // path-ok
+            format!(r"\\.\pipe\{long}"),
+        ];
+        for path in same {
+            assert_eq!(wide(&path), path);
+        }
+        // Either side of the limit, the NUL counted.
+        let at = |len: usize| format!(r"C:\{}", "x".repeat(len - 4)); // path-ok
+        assert_eq!(wide(&at(247)), at(247));
+        assert_eq!(wide(&at(248)), format!(r"\\?\{}", at(248)));
+    }
 }

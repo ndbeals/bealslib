@@ -159,7 +159,7 @@ assert!(fs.replace(&path, None, Some(b"x"), false).is_ok());
 ## Known limits
 
 - Another program can change a file in the instant between the compare and the rename.
-- Windows: paths over 260 characters fail; read-only files are refused.
+- Windows: watching a folder whose path is over 260 characters fails; read-only files are refused.
 - The no-clobber move uses a hard link on Unix, which needs a file system that has them (not FAT or
   exFAT).
 - The watcher on macOS relies on `FSEvents`; it is tested only in CI.

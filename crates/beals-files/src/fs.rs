@@ -639,20 +639,44 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 
+    /// Checks the permissions read back from the disk: protected, and exactly the two entries.
+    #[cfg(windows)]
+    fn assert_private(path: &Path, dir: bool) {
+        use crate::platform::{dacl_of, private_dacl};
+
+        let aces = |sddl: &str| sddl[sddl.find('(').unwrap()..].to_owned();
+        let got = dacl_of(path).unwrap();
+        let flags = &got[..got.find('(').unwrap()];
+        assert!(flags.starts_with("D:") && flags.contains('P'), "{got}");
+        assert_eq!(aces(&got), aces(&private_dacl(dir).unwrap()), "{got}");
+    }
+
+    /// Longer than 260 characters, where Windows needs the `\\?\` prefix.
+    #[cfg(windows)]
+    #[test]
+    fn private_files_and_folders_can_have_long_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let deep = tmp.path().join("a".repeat(120)).join("b".repeat(120));
+        fs::create_dir_all(&deep).unwrap();
+        let folder = deep.join("backups");
+        FS.create_dir(&folder, true).unwrap();
+        assert_private(&folder, true);
+
+        // Written beside its place, then moved there without replacing.
+        let path = folder.join("private.toml");
+        let done = FS.replace(&path, None, Some(b"a"), true);
+        assert_eq!(done.unwrap(), Replaced::Done);
+        assert_private(&path, false);
+        let taken = FS.replace(&path, None, Some(b"b"), true);
+        assert_eq!(taken.unwrap(), Replaced::Changed);
+        assert_eq!(fs::read(&path).unwrap(), b"a");
+        assert_eq!(names(&folder), ["private.toml"]);
+    }
+
     #[cfg(windows)]
     #[test]
     fn private_files_and_folders_admit_only_the_user_and_system() {
         use crate::platform::{dacl_of, private_dacl};
-
-        /// Checks the permissions read back from the disk: protected, and exactly the two
-        /// entries.
-        fn assert_private(path: &Path, dir: bool) {
-            let aces = |sddl: &str| sddl[sddl.find('(').unwrap()..].to_owned();
-            let got = dacl_of(path).unwrap();
-            let flags = &got[..got.find('(').unwrap()];
-            assert!(flags.starts_with("D:") && flags.contains('P'), "{got}");
-            assert_eq!(aces(&got), aces(&private_dacl(dir).unwrap()), "{got}");
-        }
 
         let tmp = tempfile::tempdir().unwrap();
         let folder = tmp.path().join("backups");

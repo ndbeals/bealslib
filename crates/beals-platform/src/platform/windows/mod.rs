@@ -67,7 +67,11 @@ pub(crate) fn size_u32<T>() -> u32 {
 /// Turns what the `windows` crate reports into an `io::Error` with the Win32 code, so callers
 /// can tell a sharing violation or an existing name from other failures. (The crate's own
 /// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
-pub(crate) fn io_error(e: ::windows::core::Error) -> io::Error {
+///
+/// Only for this workspace's other crates, which use the same `windows` version.
+#[doc(hidden)]
+#[must_use]
+pub fn io_error(e: ::windows::core::Error) -> io::Error {
     let code = e.code().0.cast_unsigned();
     if code >> 16 == 0x8007 {
         io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())

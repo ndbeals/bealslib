@@ -5,6 +5,7 @@
 
 use std::io;
 
+use beals_platform::windows::io_error;
 use windows::Win32::Foundation::HLOCAL;
 use windows::core::{Owned, PWSTR};
 
@@ -57,16 +58,4 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
     let _free_text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
     // SAFETY: on success `text` is a valid NUL-terminated wide string, freed only on return.
     unsafe { text.to_string() }.map_err(io::Error::other)
-}
-
-/// Turns what the `windows` crate reports into an `io::Error` with the Win32 code, so callers
-/// can tell a sharing violation or an existing name from other failures. (The crate's own
-/// conversion keeps the whole HRESULT, whose Win32 errors look like `0x8007xxxx`.)
-fn io_error(e: windows::core::Error) -> io::Error {
-    let code = e.code().0.cast_unsigned();
-    if code >> 16 == 0x8007 {
-        io::Error::from_raw_os_error((code & 0xFFFF).cast_signed())
-    } else {
-        io::Error::other(e)
-    }
 }
