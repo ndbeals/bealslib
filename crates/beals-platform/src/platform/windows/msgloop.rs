@@ -94,6 +94,15 @@ impl Stop {
         ask();
     }
 
+    /// Whether the watch is stopped, for a callback that did slow work before it calls the app.
+    #[cfg_attr(
+        not(feature = "focus"),
+        expect(dead_code, reason = "the focus watch asks Explorer first")
+    )]
+    pub(super) fn is_stopped(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
     /// Runs `call`, which calls the app, on the watch's thread. Skipped once the watch is stopped, so
     /// a backlog of events doesn't delay the stop much. A message loop of the app's inside `call` may
     /// take that message, or the `WM_QUIT` it leads to, and drop it: so a stop during `call` ends the

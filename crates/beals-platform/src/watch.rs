@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::EventKind;
 
@@ -13,18 +13,27 @@ pub const SLEEP_HOLD_LIMIT: Duration = Duration::from_millis(1500);
 /// screen, and equal to `beals-daemon`'s `LOGOFF_LIMIT` (keep them equal).
 pub const ENDING_HOLD_LIMIT: Duration = Duration::from_millis(4500);
 
+/// How long dropping a `Watch` waits for its thread. Longer than `ENDING_HOLD_LIMIT`, so a hold
+/// the app keeps never makes the drop give up.
+const DROP_LIMIT: Duration = Duration::from_secs(5);
+
 /// A running watch: its backend's thread calls the app's callback. Dropping it stops the thread
-/// and waits for it, unless it is dropped on that thread (from inside the callback), where it only
-/// asks the thread to stop.
+/// and waits for it, at most 5 s, unless it is dropped on that thread (from inside the callback),
+/// where it only asks the thread to stop.
 ///
-/// The wait has no limit, so the callback must return: one that waits for something the dropping
-/// thread holds deadlocks. On Windows a focus watch with `FocusFilter::AppWindows` can also wait for
-/// Explorer, so dropping it can take as long as Explorer hangs.
+/// Once the drop has begun, the callback isn't called again. A call that was running goes on, and
+/// the drop waits for it. If it hasn't returned after 5 s (it waits for something the dropping
+/// thread holds, or for a hung Explorer: on Windows a focus watch with `FocusFilter::AppWindows`
+/// asks Explorer about some windows), the drop returns and leaves the thread behind. That thread
+/// finishes the call, then drops the callback, and with it what it captured, on itself, and ends.
+/// If the process exits first, none of that runs.
 pub struct Watch {
     backend: &'static str,
     missing: Vec<EventKind>,
     stop: Option<Box<dyn FnOnce() + Send + Sync>>,
     thread: Option<JoinHandle<()>>,
+    /// How long the drop waits for the thread: `DROP_LIMIT`, shorter in tests.
+    limit: Duration,
 }
 
 #[cfg_attr(
@@ -43,7 +52,14 @@ impl Watch {
             missing,
             stop: Some(stop),
             thread: Some(thread),
+            limit: DROP_LIMIT,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_drop_limit(mut self, limit: Duration) -> Watch {
+        self.limit = limit;
+        self
     }
 }
 
@@ -84,7 +100,15 @@ impl Drop for Watch {
         if let Some(thread) = self.thread.take()
             && thread.thread().id() != thread::current().id()
         {
-            let _ = thread.join();
+            // A `JoinHandle` has no join with a limit, so this looks every few ms.
+            let deadline = Instant::now() + self.limit;
+            while !thread.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if thread.is_finished() {
+                let _ = thread.join();
+            }
+            // Otherwise the handle drops here, which leaves the thread behind.
         }
     }
 }
@@ -240,6 +264,31 @@ mod tests {
             finished.load(Ordering::SeqCst),
             "the drop returned before the thread ended"
         );
+    }
+
+    #[test]
+    fn a_drop_gives_up_on_a_thread_that_does_not_end() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let (done, ended) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let _ = blocked.recv(); // a callback that ignores the stop
+            let _ = done.send(());
+        });
+        let limit = Duration::from_millis(200);
+        let watch = Watch::new("test", vec![], Box::new(|| {}), thread).with_drop_limit(limit);
+        let started = Instant::now();
+        drop(watch);
+        let took = started.elapsed();
+        assert!(took >= limit && took < Duration::from_secs(1), "{took:?}");
+        release.send(()).unwrap();
+        ended
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the thread left behind never ended");
+    }
+
+    #[test]
+    fn the_drop_waits_longer_than_a_kept_hold() {
+        assert!(DROP_LIMIT > ENDING_HOLD_LIMIT && DROP_LIMIT > SLEEP_HOLD_LIMIT);
     }
 
     #[test]

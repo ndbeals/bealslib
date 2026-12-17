@@ -162,7 +162,8 @@ into their own `windows` crate version's `HWND`.
 ### Watches
 
 Each watch runs a backend on a thread and calls the app's callback there. Dropping the `Watch` stops
-the thread and waits for it (posting `WM_QUIT` on Windows, as alt-tab's `WindowListHandle` does).
+the thread and waits for it (posting `WM_QUIT` on Windows, as alt-tab's `WindowListHandle` does), at most
+5 s: past that it leaves the thread behind, which ends once the callback returns.
 
 ```rust
 pub fn watch_focus(on: impl FnMut(Option<Focused>) + Send + 'static) -> Result<Watch, Unsupported>;
