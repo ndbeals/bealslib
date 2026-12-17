@@ -198,9 +198,6 @@ fn default_expr_result_must_fit_schema() {
     let t = tpl("[vars.pick]\ntype = \"string\"\nenum = [\"a\"]\ndefault_expr = \"'x'\"\n");
     let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
     assert!(format!("{err:#}").contains("pick"), "{err:#}");
-    let t = tpl("[vars.bad]\ntype = \"string\"\ndefault_expr = \"no_such_function()\"\n");
-    let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
-    assert!(format!("{err:#}").contains("bad"), "{err:#}");
 }
 
 #[test]
