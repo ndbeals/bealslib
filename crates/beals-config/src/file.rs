@@ -67,7 +67,7 @@ pub struct Raw {
     pub text: String,
 }
 
-impl<T: FileType> FileType for Entry<T> {
+impl<C, T: FileType<C>> FileType<C> for Entry<T> {
     const ID_KEY: Option<&'static str> = T::ID_KEY;
     const KIND_KEY: Option<&'static str> = T::KIND_KEY;
 
@@ -177,6 +177,12 @@ const NOT_SAVABLE: &str = "this config can't be saved as it is: reading it back 
                            gives something different";
 
 /// A whole file.
+///
+/// A type from another crate can't be one: `ConfigFile`, `load`, `save` and `patch` have no marker.
+/// Put it in a struct of your own as its only field, with `#[file(flatten)]`.
+#[diagnostic::on_unimplemented(
+    note = "if {Self} is from another crate, put it in a local struct as its only field, with `#[file(flatten)]`, and implement `ConfigFile` for that"
+)]
 pub trait ConfigFile: FileType + Clone + PartialEq {
     /// The `version` it's written with, and the newest one this program can read. With one, the
     /// file must start with `version`, which is checked before anything else, and isn't part of

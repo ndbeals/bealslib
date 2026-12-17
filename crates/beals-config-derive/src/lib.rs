@@ -13,7 +13,7 @@ use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::{
     Attribute, DeriveInput, Expr, ExprLit, ExprRange, GenericArgument, Generics, Ident, Lit,
-    LitStr, Meta, Path, PathArguments, RangeLimits, Token, Type, parse_quote,
+    LitStr, Member, Meta, Path, PathArguments, RangeLimits, Token, Type, parse_quote,
 };
 
 /// Implements `beals_config::FileType` for a struct with named fields (and `FileFields`), an enum
@@ -28,6 +28,12 @@ use syn::{
 /// `short_form = "key"` (the table can be written as just that field), `rename_all = ".."` (as in
 /// serde), `ignored("key" = "why", ..)` and the labels `title`, `group`, `icon`, `custom` and
 /// `wants`.
+///
+/// **On a newtype:** `struct SettingsFile(pub Settings);` is its one field flattened: that type's
+/// fields go directly in the table (it must have `FileFields`, from the derive, `file_struct!` or by
+/// hand, for a type from another crate with its marker), and the newtype's own attributes apply
+/// (`unknown`, the labels, `id_key`). Like a flattened field, it takes its default from the
+/// newtype's `Default`, or `default =`. Its field takes no attributes.
 ///
 /// **On a field:**
 /// - Key: `rename = ".."`.
@@ -100,7 +106,11 @@ fn json_schema(opts: &TypeOpts) -> TokenStream {
 // ---- Attributes ----
 
 #[derive(FromDeriveInput)]
-#[darling(attributes(file), forward_attrs(doc), supports(struct_named, enum_any))]
+#[darling(
+    attributes(file),
+    forward_attrs(doc),
+    supports(struct_named, struct_newtype, enum_any)
+)]
 struct TypeOpts {
     ident: Ident,
     generics: Generics,
@@ -442,6 +452,8 @@ fn check_ecma_pattern(pattern: &LitStr) -> Result<()> {
 /// What the generated code needs to know about one field.
 struct FieldPlan {
     ident: Ident,
+    /// How the struct names the field: its name, or `0` in a newtype.
+    member: Member,
     /// The local variable that holds the field's value.
     binding: Ident,
     key: String,
@@ -477,7 +489,12 @@ fn plan_field(
     default_from: DefaultFrom,
 ) -> Result<FieldPlan> {
     let mut errors = Error::accumulator();
-    let ident = field.ident.clone().expect("only named fields are planned");
+    // A newtype's only field has no name, and is flattened: the struct is its fields.
+    let (ident, member) = match &field.ident {
+        Some(ident) => (ident.clone(), Member::Named(ident.clone())),
+        None => (format_ident!("field{index}"), Member::Unnamed(index.into())),
+    };
+    let flatten = field.flatten.is_present() || field.ident.is_none();
     let name = ident.unraw().to_string();
     let key = match (&field.rename, rename_all) {
         (Some(rename), _) => rename.value(),
@@ -584,7 +601,7 @@ fn plan_field(
     // The kind.
     let kinds = [
         field.required.is_present(),
-        field.flatten.is_present(),
+        flatten,
         field.sized.is_present(),
         field.secret.is_some(),
         field.with.is_some(),
@@ -607,7 +624,7 @@ fn plan_field(
     } else if let Some(Code(with)) = &field.with {
         no_values(&mut errors, "with");
         quote!(#with)
-    } else if field.flatten.is_present() {
+    } else if flatten {
         no_values(&mut errors, "flatten");
         if let Some(rename) = &field.rename {
             let message = "a `flatten` field has no key of its own";
@@ -641,7 +658,7 @@ fn plan_field(
             }
             quote!((#default))
         }
-        (None, DefaultFrom::Struct) => quote!(__default.#ident),
+        (None, DefaultFrom::Struct) => quote!(__default.#member),
         (None, DefaultFrom::Type) => {
             let ty = &field.ty;
             quote!(<#ty as ::core::default::Default>::default())
@@ -662,6 +679,7 @@ fn plan_field(
     errors.finish_with(FieldPlan {
         binding: format_ident!("__field{index}"),
         ident,
+        member,
         key,
         doc,
         kind,
@@ -831,7 +849,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         .iter()
         .any(|plan| plan.default.to_string().starts_with("__default"));
     let let_default = uses_default.then(|| quote!(let __default: Self = #default;));
-    let idents: Vec<_> = plans.iter().map(|plan| &plan.ident).collect();
+    let idents: Vec<_> = plans.iter().map(|plan| &plan.member).collect();
     let bindings: Vec<_> = plans.iter().map(|plan| &plan.binding).collect();
     let ignored = opts.ignored.0.iter().map(|(key, why)| {
         quote!(__table.misplaced(#key, __cx, ::beals_config::Severity::Warning, #why);)
@@ -884,18 +902,20 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
                 }
             });
             let read =
-                quote!(<_ as ::beals_config::Values<#value_ty>>::read(&#values, __node, __cx)?);
+                quote!(<_ as ::beals_config::Values<#value_ty, _>>::read(&#values, __node, __cx)?);
             let read = if *is_option {
                 quote!(::std::option::Option::Some(#read))
             } else {
                 read
             };
             let fields = plans.iter().map(|other| {
-                let FieldPlan { ident, default, .. } = other;
+                let FieldPlan {
+                    member, default, ..
+                } = other;
                 if other.key == *key {
-                    quote!(#ident: #read)
+                    quote!(#member: #read)
                 } else {
-                    quote!(#ident: #default)
+                    quote!(#member: #default)
                 }
             });
             let from_node = quote!(if let ::beals_config::NodeKind::List(_) = &__node.kind {
@@ -1110,12 +1130,12 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                 // Its fields go directly in the table.
                 let ty = &variant.fields.fields[0].ty;
                 (
-                    quote!(<#ty as ::beals_config::FileFields>::fields()),
+                    quote!(<#ty as ::beals_config::FileFields<_>>::fields()),
                     quote!(Self::#variant_ident(__inner) => {
                         #push_tag
-                        ::beals_config::FileFields::write_fields(__inner, __out);
+                        <#ty as ::beals_config::FileFields<_>>::write_fields(__inner, __out);
                     }),
-                    quote!(<#ty as ::beals_config::FileFields>::read_fields(__table, __cx)
+                    quote!(<#ty as ::beals_config::FileFields<_>>::read_fields(__table, __cx)
                         .map(Self::#variant_ident)),
                 )
             }
@@ -1222,6 +1242,14 @@ mod tests {
             panic!("{found:?}")
         };
         error.clone()
+    }
+
+    #[test]
+    fn only_a_newtype_may_be_a_tuple_struct() {
+        let (message, _) = one_error("struct S(u8, u8);");
+        assert!(message.contains("Unsupported shape"), "{message}");
+        let (message, _) = one_error("struct S(#[file(range = 1..=2)] u8);");
+        assert!(message.contains("flatten"), "{message}");
     }
 
     #[test]

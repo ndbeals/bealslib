@@ -37,6 +37,54 @@ impl ConfigFile for Settings {
 }
 ```
 
+## Types from another crate
+
+An app can keep its domain types in a core crate that doesn't depend on beals-config. Its config
+crate describes them: the orphan rule forbids `impl FileType for Dpi` there, but allows
+`impl FileType<MyApp> for Dpi` when `MyApp` is a type of the config crate. `FileType`,
+`FileFields`, `Values` and `FieldKind` take that marker as a second parameter that defaults to
+`()`, so code for local types never names it. Declare the marker once, and add `in MyApp` to the
+macros (or write `impl FileType<MyApp> for ..` by hand, as for a local type):
+
+```rust
+use app_core::{Dpi, Icon};
+use beals_config::{ConfigFile, FileType, file_enum, file_struct};
+
+pub struct MyApp;
+
+file_enum!(Icon in MyApp { Material => "material", Lucide => "lucide" });
+file_struct!(Dpi in MyApp, default = Dpi::default(), { shift in 0..=100 });
+
+// A whole file is a local type: a struct of your own, with the foreign one as a field.
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+pub struct SettingsFile {
+    pub icon: Icon,
+    #[file(flatten)]
+    pub dpi: Dpi,
+}
+
+impl ConfigFile for SettingsFile {}
+
+let parsed = SettingsFile::read("icon = \"lucide\"\nshift = 7\n").unwrap();
+assert_eq!(parsed.value, SettingsFile { icon: Icon::Lucide, dpi: Dpi { shift: 7 } });
+```
+
+- **A field's marker is inferred**, so a type can mix fields with and without one. A derived
+  struct, a list, an `Entry`, an `Option`, `flatten` and `#[file(values = ..)]` all take foreign
+  types. The built-in types (numbers, `bool`, `String`, `Sides`) only have the `()` marker.
+- **`ConfigFile`, `load`, `save`, `patch`, `rebase` and `schema_for` have no marker**, so a whole
+  file is a local struct, as above, or a newtype, `struct SettingsFile(pub Settings);`, which is its
+  one field flattened. Its type description, labels and unknown-key setting are that struct's.
+- **An app has one marker.** Using a type that is described with two markers is `E0283` ("type
+  annotations needed"), which lists both impls: remove one.
+- **A map or another wrapper kind of your own** (an `impl FieldKind<..> for Map`) takes foreign
+  items only if it is generic over the marker: `impl<C, V: FileType<C>> FieldKind<BTreeMap<String, V>, C> for Map`.
+- **A foreign type nobody described**, or one used as a whole file, is `E0277` with a note that shows
+  the fix.
+- **With `json-schema`**, descriptions come from the core crate's doc comments, so its types derive
+  `JsonSchema`, and every type, field and variant has a doc comment (`file_struct!` and
+  `file_enum!` panic when the schema is built if one doesn't).
+
 ## Reading, strictly and leniently
 
 `ConfigFile::read` is strict: any error fails the read, and every problem comes back with its line

@@ -4,6 +4,8 @@
 //!   listed on the derive.
 //! - A struct: [`file_struct!`](crate::file_struct).
 //! - An enum without data: [`file_enum!`](crate::file_enum).
+//! - A type from another crate: the same macros with `in Marker`, or `impl FileType<Marker> for ..`
+//!   (see [`FileType`]).
 //! - Anything else: implement [`FileType`] by hand, with the `read_*` functions and, for tables,
 //!   [`TableReader`]. A field can also use [`Defaulted`], [`Required`], [`Optional`] or
 //!   [`Flatten`] through [`FieldKind`], as the macros do.
@@ -187,7 +189,14 @@ impl ReadCx {
 }
 
 /// A type that can be stored in a config file.
-pub trait FileType: Sized {
+///
+/// `C` is a marker that a type from another crate needs: an app's config crate declares
+/// `pub struct MyApp;` and describes the core crate's `Dpi` with `impl FileType<MyApp> for Dpi`,
+/// which the orphan rule allows. Types of this crate and local types leave it out, so it is `()`.
+#[diagnostic::on_unimplemented(
+    note = "derive `FileType` on a local type; if {Self} is from another crate, declare `pub struct MyApp;` and describe the type with `file_struct!(.. in MyApp, ..)`, `file_enum!(.. in MyApp ..)` or `impl FileType<MyApp> for {Self}`"
+)]
+pub trait FileType<C = ()>: Sized {
     /// In a list of these, the key that identifies an item, such as `id`.
     const ID_KEY: Option<&'static str> = None;
     /// In a list of these, the key that says what kind of item it is, such as `type`.
@@ -205,7 +214,7 @@ pub trait FileType: Sized {
 }
 
 /// A struct whose fields can go in a table of their own or directly in another type's table.
-pub trait FileFields: Sized {
+pub trait FileFields<C = ()>: Sized {
     fn fields() -> Vec<Field>;
 
     /// Like [`FileType::to_value`], but adds the fields to `out`.
@@ -225,6 +234,10 @@ pub trait FileFields: Sized {
 ///     note: optional,
 /// });
 /// ```
+///
+/// For a type from another crate, write `file_struct!(Type in Marker, default = .., { .. })`: it
+/// implements the traits for that marker (see [`FileType`]). The type must derive `JsonSchema` with
+/// the `json-schema` feature, with a doc comment on each field.
 ///
 /// `default` gives the values of missing fields. It must have every field, but required fields
 /// ignore their value there. `id_key` is optional: it's [`FileType::ID_KEY`]. `ignored` is
@@ -294,7 +307,11 @@ macro_rules! file_struct {
         }
     };
 
-    ($ty:ident, default = $default:expr, $(id_key = $id_key:literal,)?
+    // The marker of a type from another crate (see [`FileType`]): `()` without `in Marker`.
+    (@ctx []) => { () };
+    (@ctx [$ctx:ty]) => { $ctx };
+
+    ($ty:ident $(in $ctx:ty)?, default = $default:expr, $(id_key = $id_key:literal,)?
         $(ignored = [$($ignored:literal => $why:literal),+ $(,)?],)?
         $(unknown = $unknown:ident,)?
         $(labels = { $($table_label:ident : $table_value:literal),* $(,)? },)? {
@@ -302,7 +319,7 @@ macro_rules! file_struct {
             $(labels = { $($label:ident : $value:literal),* $(,)? })?
             $(in $values:expr)?),+ $(,)?
     }) => {
-        impl $crate::FileFields for $ty {
+        impl $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
             fn fields() -> Vec<$crate::Field> {
                 let docs = $crate::Docs::of::<Self>();
                 let default: Self = $default;
@@ -355,12 +372,12 @@ macro_rules! file_struct {
             }
         }
 
-        impl $crate::FileType for $ty {
+        impl $crate::FileType<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
             $(const ID_KEY: Option<&'static str> = Some($id_key);)?
 
             fn shape() -> $crate::Shape {
                 $crate::Shape::Named(stringify!($ty), || {
-                    let fields = <$ty as $crate::FileFields>::fields();
+                    let fields = <$ty as $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])>>::fields();
                     $crate::Shape::Table($crate::TableShape {
                         fields,
                         doc: $crate::Docs::of::<$ty>().type_doc().to_owned(),
@@ -373,14 +390,19 @@ macro_rules! file_struct {
 
             fn to_value(&self) -> $crate::Value {
                 let mut entries = Vec::new();
-                $crate::FileFields::write_fields(self, &mut entries);
+                <Self as $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])>>::write_fields(
+                    self,
+                    &mut entries,
+                );
                 $crate::Value::Table(entries)
             }
 
             fn from_node(node: &$crate::Node, cx: &mut $crate::ReadCx) -> Option<Self> {
                 $crate::read_table(node, cx, |table, cx| {
                     $(table.set_unknown($crate::file_struct!(@unknown $unknown));)?
-                    <Self as $crate::FileFields>::read_fields(table, cx)
+                    <Self as $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])>>::read_fields(
+                        table, cx,
+                    )
                 })
             }
         }
@@ -388,6 +410,7 @@ macro_rules! file_struct {
 }
 
 /// Implements [`FileType`] for an enum without data. List every variant, or it doesn't compile.
+/// For an enum from another crate, write `file_enum!(Type in Marker { .. })` (see [`FileType`]).
 /// Each needs the same text as its `snake_case` name, or its shape panics. Descriptions come
 /// from the variants' doc comments, with the `json-schema` feature.
 ///
@@ -396,8 +419,8 @@ macro_rules! file_struct {
 /// ```
 #[macro_export]
 macro_rules! file_enum {
-    ($ty:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
-        impl $crate::FileType for $ty {
+    ($ty:ident $(in $ctx:ty)? { $($variant:ident => $value:literal),+ $(,)? }) => {
+        impl $crate::FileType<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
             fn shape() -> $crate::Shape {
                 $crate::Shape::Named(stringify!($ty), || {
                     let docs = $crate::Docs::of::<$ty>();
@@ -423,7 +446,7 @@ macro_rules! file_enum {
 }
 
 /// Which values a field allows, when its type alone doesn't say. A range is one too.
-pub trait Values<T> {
+pub trait Values<T, C = ()> {
     fn shape(&self) -> Shape;
     /// Follows the same rules as [`FileType::from_node`].
     fn read(&self, node: &Node, cx: &mut ReadCx) -> Option<T>;
@@ -432,7 +455,7 @@ pub trait Values<T> {
 /// Anything the field's type allows.
 pub struct AnyValue;
 
-impl<T: FileType> Values<T> for AnyValue {
+impl<C, T: FileType<C>> Values<T, C> for AnyValue {
     fn shape(&self) -> Shape {
         T::shape()
     }
@@ -483,8 +506,10 @@ impl Values<String> for ValidIds {
     }
 }
 
-/// How a struct's field is stored in a table. `T` is the field's type.
-pub trait FieldKind<T> {
+/// How a struct's field is stored in a table. `T` is the field's type, and `C` the marker of a type
+/// from another crate (see [`FileType`]): a kind of your own that wraps another needs to be generic
+/// over it, as `impl<C, V: FileType<C>> FieldKind<Vec<V>, C> for MyKind`.
+pub trait FieldKind<T, C = ()> {
     /// Adds the field to a shape. `default` is its value in the struct's default.
     fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>);
 
@@ -503,7 +528,7 @@ pub trait FieldKind<T> {
 /// A field that has a default.
 pub struct Defaulted<V>(pub V);
 
-impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
+impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<T, C> for Defaulted<V> {
     fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>) {
         out.push(Field {
             name: key,
@@ -541,7 +566,7 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Defaulted<V> {
 /// A field that can't be missing.
 pub struct Required<V>(pub V);
 
-impl<T: FileType, V: Values<T>> FieldKind<T> for Required<V> {
+impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<T, C> for Required<V> {
     fn describe(&self, key: &'static str, doc: &str, _default: &T, out: &mut Vec<Field>) {
         out.push(Field {
             name: key,
@@ -571,7 +596,7 @@ impl<T: FileType, V: Values<T>> FieldKind<T> for Required<V> {
 /// A field that's `None` when it's missing.
 pub struct Optional<V>(pub V);
 
-impl<T: FileType, V: Values<T>> FieldKind<Option<T>> for Optional<V> {
+impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<Option<T>, C> for Optional<V> {
     fn describe(&self, key: &'static str, doc: &str, default: &Option<T>, out: &mut Vec<Field>) {
         assert!(
             default.is_none(),
@@ -607,7 +632,7 @@ impl<T: FileType, V: Values<T>> FieldKind<Option<T>> for Optional<V> {
 /// A field whose own fields go directly in the table. Its key and default aren't used.
 pub struct Flatten;
 
-impl<T: FileFields> FieldKind<T> for Flatten {
+impl<C, T: FileFields<C>> FieldKind<T, C> for Flatten {
     fn describe(&self, _key: &'static str, _doc: &str, _default: &T, out: &mut Vec<Field>) {
         out.extend(T::fields());
     }
@@ -630,7 +655,7 @@ impl<T: FileFields> FieldKind<T> for Flatten {
 /// A field that's a table, whose default is what an empty table reads as. Missing means empty.
 pub struct EmptyDefault<V>(pub V);
 
-impl<T: FileType, V: Values<T>> FieldKind<T> for EmptyDefault<V> {
+impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<T, C> for EmptyDefault<V> {
     fn describe(&self, key: &'static str, doc: &str, _default: &T, out: &mut Vec<Field>) {
         out.push(Field {
             name: key,
@@ -1003,7 +1028,7 @@ impl FileType for bool {
     }
 }
 
-impl<T: FileType> FileType for Vec<T> {
+impl<C, T: FileType<C>> FileType<C> for Vec<T> {
     fn shape() -> Shape {
         Shape::List {
             item: Box::new(T::shape()),

@@ -23,6 +23,7 @@ strsim.workspace = true
 toml_edit.workspace = true
 
 [dev-dependencies]
+app-core = { path = "tests/app-core" }
 beals-files = { path = "../beals-files", features = ["testing"] }
 tempfile.workspace = true
 proptest.workspace = true
