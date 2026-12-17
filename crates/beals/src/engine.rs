@@ -515,15 +515,16 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             .append(true)
             .open(dir.join(path))
             .with_context(|| format!("{path}: cannot be written"))?;
+        // Read before git is asked, so an edit made in between is never taken as the content.
+        seen.push(Some(
+            std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?,
+        ));
         if path != LOCK_PATH && !git::can_restore(dir, path)? {
             match git::tracked_as(dir, path)? {
                 Some(tracked) => respelled.push(format!("{path} is tracked by git as {tracked}")),
                 None => lost.push(path),
             }
         }
-        seen.push(Some(
-            std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?,
-        ));
     }
     ensure!(
         respelled.is_empty(),
