@@ -39,6 +39,142 @@ fn lines_never_override_project_rules_or_add_orphan_comments() {
 }
 
 #[test]
+fn lines_put_a_new_rule_above_the_projects_first_negation() {
+    // Git uses the last matching line: the project's negation must stay below the new rule.
+    let m = merge_lines(
+        ".gitignore",
+        "build/\n",
+        "build/\n!build/keep\n",
+        "build/\ndist/\n!dist/keep\n",
+    );
+    assert_eq!(m.content, "build/\ndist/\n!build/keep\n!dist/keep\n");
+    // With no negation of its own, the project's file just gets the lines at the end.
+    let m = merge_lines(".gitignore", "a\n", "a\n", "a\ndist/\n!dist/keep\n");
+    assert_eq!(m.content, "a\ndist/\n!dist/keep\n");
+}
+
+#[test]
+fn lines_above_the_anchor_do_not_split_the_projects_comment_from_it() {
+    let m = merge_lines(
+        ".gitignore",
+        "",
+        "a\n# my exception\n# (two lines)\n!keep\n",
+        "dist/\n",
+    );
+    assert_eq!(
+        m.content,
+        "a\ndist/\n# my exception\n# (two lines)\n!keep\n"
+    );
+    let m = merge_lines(
+        ".gitattributes",
+        "",
+        "# mine\n*.png binary\n",
+        "* text=auto\n",
+    );
+    assert_eq!(m.content, "* text=auto\n# mine\n*.png binary\n");
+}
+
+#[test]
+fn lines_attributes_for_all_files_go_on_top() {
+    let m = merge_lines(
+        ".gitattributes",
+        "",
+        "*.png binary\n*.rs text\n",
+        "*.sh text eol=lf\n* text=auto\n",
+    );
+    assert_eq!(
+        m.content,
+        "* text=auto\n*.png binary\n*.rs text\n*.sh text eol=lf\n"
+    );
+    // Nothing of the project's to go above: it ends up last like any other line.
+    let m = merge_lines(".gitattributes", "", "# nothing\n", "* text=auto\n");
+    assert_eq!(m.content, "# nothing\n* text=auto\n");
+}
+
+#[test]
+fn lines_a_comment_comes_with_the_line_under_it_and_only_once() {
+    let new = "# Build\ntarget/\n# Docs\ndocs/out/\n";
+    // Only the added line brings its comment, not the comment of a line the project has.
+    let m = merge_lines(".gitignore", "target/\n", "target/\n", new);
+    assert_eq!(m.content, "target/\n# Docs\ndocs/out/\n");
+    // A comment the project already has is not added again.
+    let m = merge_lines(".gitignore", "", "# Docs\nmine/\n", new);
+    assert_eq!(m.content, "# Docs\nmine/\n# Build\ntarget/\ndocs/out/\n");
+    // A comment before a blank line belongs to nothing.
+    let m = merge_lines(".gitignore", "", "x\n", "# lonely\n\ntarget/\n");
+    assert_eq!(m.content, "x\n\ntarget/\n");
+}
+
+#[test]
+fn lines_say_when_the_project_sets_a_pattern_itself() {
+    let m = merge_lines(
+        ".gitattributes",
+        "",
+        "*.png binary\n",
+        "*.png -text\n*.rs text\n",
+    );
+    assert_eq!(m.content, "*.png binary\n*.rs text\n");
+    let [note] = m.notes.as_slice() else {
+        panic!("{:?}", m.notes)
+    };
+    assert_eq!(note.kind, NoteKind::Kept);
+    assert_eq!(
+        note.detail,
+        "*.png -text: not added, the project sets this pattern itself"
+    );
+}
+
+#[test]
+fn lines_a_file_without_a_final_newline_still_gets_whole_lines() {
+    let m = merge_lines(".gitignore", "", "x", "y\n");
+    assert_eq!(m.content, "x\ny\n");
+    // The same above an anchor, where the new lines go in the middle.
+    let m = merge_lines(".gitignore", "", "a\n!k", "y\n");
+    assert_eq!(m.content, "a\ny\n!k\n");
+}
+
+const GROUPS: &str = "# One\na/\nb/\n\n# Two\nc/\n\n# Three\nd/\n";
+
+#[test]
+fn lines_keep_a_blank_line_between_the_groups_they_add() {
+    // Nothing at the very start of the file or of the lines added.
+    let m = merge_lines(".gitignore", "", "", GROUPS);
+    assert_eq!(m.content, GROUPS);
+    // A group that is not added leaves one blank line between its neighbours, not two.
+    let m = merge_lines(".gitignore", "", "c/\n", GROUPS);
+    assert_eq!(m.content, "c/\n# One\na/\nb/\n\n# Three\nd/\n");
+    // Lines of one group stay together.
+    let m = merge_lines(".gitignore", "", "# One\na/\n", GROUPS);
+    assert_eq!(m.content, GROUPS);
+}
+
+#[test]
+fn lines_start_an_added_group_after_a_blank_line_unless_there_is_one() {
+    let new = "# One\na/\n\n# Two\nc/\n";
+    let m = merge_lines(".gitignore", "# One\na/\n", "# One\na/\n", new);
+    assert_eq!(m.content, "# One\na/\n\n# Two\nc/\n");
+    let m = merge_lines(".gitignore", "# One\na/\n", "# One\na/\n\n", new);
+    assert_eq!(m.content, "# One\na/\n\n# Two\nc/\n");
+    // The same without a final newline.
+    let m = merge_lines(".gitignore", "# One\na/\n", "# One\na/", new);
+    assert_eq!(m.content, "# One\na/\n\n# Two\nc/\n");
+}
+
+#[test]
+fn lines_add_no_blank_line_where_nothing_is_added() {
+    // An update where the template did not change, with the project's file missing a group or
+    // spaced its own way.
+    for current in ["", "a/\n", "c/\n\n\nd/\n", GROUPS, "x\n"] {
+        let m = merge_lines(".gitignore", GROUPS, current, GROUPS);
+        assert_eq!(m.content, current);
+        assert!(m.notes.is_empty(), "{:?}", m.notes);
+    }
+    // Everything in the project already: the blank lines of the template are not copied.
+    let m = merge_lines(".gitignore", "", "a/\nb/\nc/\nd/\n", GROUPS);
+    assert_eq!(m.content, "a/\nb/\nc/\nd/\n");
+}
+
+#[test]
 fn text_merges_separate_edits() {
     let m = merge_text(
         "f",

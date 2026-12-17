@@ -51,9 +51,14 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
     // Comments wait here until a line of their group is added.
     let mut comments = Vec::new();
     let mut after_rule = false;
+    // The template has a blank line before what comes next: a group starts.
+    let mut gap = false;
+    // Whether a group added at the end of the project's file has something before it.
+    let follows = !current.trim().is_empty() && !current.ends_with("\n\n");
     for line in new.lines() {
         if line.trim().is_empty() {
             comments.clear();
+            gap = true;
             continue;
         }
         if line.starts_with('#') {
@@ -88,6 +93,11 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
         }
         let top = anchor.is_some() && (star || (!attributes && !line.starts_with('!')));
         let out = if top { &mut above } else { &mut below };
+        // Groups keep a blank line between them, but none at the very start.
+        if gap && (!out.is_empty() || (!top && follows)) {
+            out.push('\n');
+        }
+        gap = false;
         for added in comments.drain(..).filter(|c| seen.insert(c)).chain([line]) {
             out.push_str(added);
             out.push('\n');
