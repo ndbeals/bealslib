@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use beals_daemon::{
-    Connect, Daemon, ExeSpec, StartError, StartOptions, Started, StopError, StopOptions,
-    StopOutcome, connect_or_start, ensure_compatible, force_stop, protocol_compatible,
-    spawn_detached, stop_daemon, wait_stopped,
+    Connect, Daemon, EXIT_ALREADY_RUNNING, ExeSpec, StartError, StartOptions, Started, StopError,
+    StopOptions, StopOutcome, connect_or_start, daemon_command, ensure_compatible, force_stop,
+    protocol_compatible, spawn_detached, stop_daemon, wait_stopped,
 };
 use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
 
@@ -170,7 +170,8 @@ async fn a_lost_start_race_still_connects() {
         connect_or_start(&t.daemon, &home, &t.instance, &o),
         connect_or_start(&t.daemon, &home, &t.instance, &o),
     );
-    // The loser exits with code 3; its start keeps connecting to the winner.
+    // The loser exits with code 3 (see `a_second_daemon_exits_with_the_already_running_code`);
+    // its start keeps connecting to the winner.
     assert_eq!(a.unwrap(), b.unwrap());
     assert!(matches!(
         probe(&t.paths(), STEM).unwrap(),
@@ -180,6 +181,19 @@ async fn a_lost_start_race_still_connects() {
         .await
         .unwrap();
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+}
+
+/// The loser of a start race is a second daemon process: run one while the first holds the lock.
+#[tokio::test]
+async fn a_second_daemon_exits_with_the_already_running_code() {
+    let t = TestInstance::new();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_beals-test-daemon"));
+    let status = daemon_command(&t.instance, exe).status().unwrap();
+    assert_eq!(status.code(), Some(EXIT_ALREADY_RUNNING));
+    assert_eq!(EXIT_ALREADY_RUNNING, 3);
 }
 
 #[tokio::test]
@@ -222,6 +236,34 @@ async fn early_exit_is_reported_with_its_code() {
         "{err}"
     );
     assert!(started.elapsed() < o.timeout);
+}
+
+/// A daemon that takes its lock and never listens: the start times out, and the daemon it
+/// started is gone once its own timer ends.
+#[tokio::test]
+async fn a_daemon_that_never_listens_is_a_timeout() {
+    let t = TestInstance::new();
+    let hook = |mut cmd: std::process::Command| {
+        cmd.args(["--exit-after-lock", "2000"]);
+        spawn_detached(&mut cmd).map(Started::Child)
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    o.timeout = Duration::from_millis(500);
+    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, StartError::Timeout { after, .. } if *after == o.timeout),
+        "{err}"
+    );
+    // It was running, holding the lock, when the start gave up.
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    wait_stopped(&t.paths(), STEM, WAIT).await.unwrap();
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
 #[tokio::test]
