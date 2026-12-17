@@ -353,3 +353,25 @@ fn the_cursor_column_is_the_display_width_of_the_text_before_it() {
     press(&mut wide, KeyCode::Left);
     assert_eq!(cursor_x(&wide), end - 2);
 }
+
+#[test]
+fn a_second_template_asking_for_an_answered_variable_is_a_clash() {
+    use beals::tui::check_clash;
+    use beals::vars::Problem;
+    let problem = |name: &str| Problem {
+        name: name.to_owned(),
+        message: "must be at most 3 characters".to_owned(),
+    };
+    let answered = [("x".to_owned(), "a".to_owned())].into();
+    // Another variable, or the same template asking again, is no clash.
+    check_clash(&answered, "b", &[problem("y")]).unwrap();
+    check_clash(&answered, "a", &[problem("x")]).unwrap();
+    let e = check_clash(&answered, "b", &[problem("y"), problem("x")])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("variable x") && e.contains("a's form") && e.contains("fit b"),
+        "{e}"
+    );
+    assert!(e.contains("must be at most 3 characters"), "{e}");
+}

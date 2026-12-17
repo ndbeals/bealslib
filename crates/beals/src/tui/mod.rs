@@ -5,6 +5,7 @@ pub mod form;
 pub mod resolve;
 pub mod terminal;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Result, bail};
@@ -72,4 +73,32 @@ pub fn answers(asked: &toml::Table, problems: &[Problem], filled: toml::Table) -
             problems.iter().any(|p| &p.name == name) || asked.get(name) != Some(value)
         })
         .collect()
+}
+
+/// Fails if a template's problems include a variable that another template's form already gave a
+/// value (`answered`: variable to that template). The value fits one schema and not the other, so
+/// asking again would only undo the first answer.
+///
+/// # Errors
+///
+/// Names the variable, both templates and what is wrong with the value.
+pub fn check_clash(
+    answered: &BTreeMap<String, String>,
+    template: &str,
+    problems: &[Problem],
+) -> Result<()> {
+    for problem in problems {
+        if let Some(first) = answered
+            .get(&problem.name)
+            .filter(|first| *first != template)
+        {
+            bail!(
+                "variable {}: the value from {first}'s form does not fit {template} ({}); \
+                 the two templates declare it with schemas no one value satisfies",
+                problem.name,
+                problem.message
+            );
+        }
+    }
+    Ok(())
 }

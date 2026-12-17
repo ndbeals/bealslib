@@ -127,7 +127,8 @@ struct UpdateArgs {
     /// Only this applied template
     #[usage(long)]
     template: Option<String>,
-    /// Set a template variable the update needs, as name=value; repeatable
+    /// Set a template variable the update needs, as name=value; repeatable. It overrides a stored
+    /// value in every selected template that declares the name
     #[usage(long)]
     set: Vec<String>,
     /// Never ask questions on a terminal; list conflicts as markers and notes
@@ -286,9 +287,8 @@ fn find<'a>(templates: &'a [Template], name: &str) -> Result<&'a Template> {
 }
 
 /// Plans the update. On a terminal, a template whose variables need values gets the form, and the
-/// plan is tried again with the answers.
-// shortcut: two templates that declare one variable with clashing schemas would ask in turn until
-// the user cancels.
+/// plan is tried again with the answers. Two templates that declare one variable with schemas no
+/// single value fits stop with an error instead of asking in turn.
 fn plan_update(
     engine: &Engine,
     templates: &[Template],
@@ -297,13 +297,22 @@ fn plan_update(
     set: &mut toml::Table,
     ask: bool,
 ) -> Result<Plan> {
+    // The template whose form gave each variable its value.
+    let mut answered = std::collections::BTreeMap::new();
     loop {
         match engine.plan_update_with(dir, only, set, &AllDecisions::new()) {
             Err(e) if ask => {
                 let needs = e.downcast::<NeedsVars>()?;
+                tui::check_clash(&answered, &needs.template, &needs.problems)?;
                 let t = find(templates, &needs.template)?;
                 let filled = tui::fill(t, needs.vars.clone(), dir)?;
-                set.extend(tui::answers(&needs.vars, &needs.problems, filled));
+                let given = tui::answers(&needs.vars, &needs.problems, filled);
+                answered.extend(
+                    given
+                        .keys()
+                        .map(|name| (name.clone(), needs.template.clone())),
+                );
+                set.extend(given);
             }
             plan => return plan,
         }
