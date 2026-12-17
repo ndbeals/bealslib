@@ -17,8 +17,8 @@ pub use lock::{
     InstanceLock, LockError, LockState, acquire, acquire_as, lock_file, pid_file, probe, read_pid,
 };
 
-/// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names and lock files
-/// this crate builds. Looked up once.
+/// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names from
+/// `Home::endpoint_name`. Looked up once.
 ///
 /// # Errors
 /// The OS error when the process token or its SID can't be read.

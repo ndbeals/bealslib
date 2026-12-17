@@ -119,7 +119,10 @@ let _flash = beals_platform::windows::watch_flash(|app| println!("{} flashed", a
 ```no_run
 use beals_platform::{WindowEvent, app_windows};
 
-// The list thread pumps messages, so the hook can run there.
+// The list thread pumps messages, so the hook can run there. A panic in the callback is caught
+// and posts `WM_QUIT` to the thread that installed the hook, so on an app's own thread it ends
+// that thread's message loop, and the callback gets no more events. An app whose loop must go on
+// catches panics inside the callback.
 #[cfg(windows)]
 let _hook = beals_platform::windows::WindowEventHook::install(|event| match event {
     WindowEvent::Appeared(id) | WindowEvent::DetailsChanged(id) => {
@@ -137,5 +140,3 @@ eprintln!("{:?}", report.warnings);
 #[cfg(windows)]
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
 ```
-
-A panic in a `WindowEventHook` callback is caught and posts `WM_QUIT` to the thread that installed the hook, so on the app's own thread it ends that thread's message loop, and the callback gets no more events. An app whose loop must go on catches panics inside the callback.
