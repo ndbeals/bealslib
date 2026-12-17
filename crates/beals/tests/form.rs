@@ -332,3 +332,24 @@ fn pasted_text_is_typed_and_its_newlines_never_confirm() {
     }
     assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "abcd".into());
 }
+
+/// Where the terminal cursor is after drawing the form.
+fn cursor_x(form: &Form) -> u16 {
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| form.render(frame)).unwrap();
+    terminal.get_cursor_position().unwrap().x
+}
+
+#[test]
+fn the_cursor_column_is_the_display_width_of_the_text_before_it() {
+    let t = template("[vars.title]\ntype = \"string\"\ndefault = \"ab\"\n");
+    let narrow = form(&t, "");
+    let wide = form(&t, "title = \"\u{65e5}\u{672c}\"");
+    // Two wide characters take four columns, two narrow ones two.
+    assert_eq!(cursor_x(&wide), cursor_x(&narrow) + 2);
+    // Moving left over one of them gives back two columns.
+    let mut wide = wide;
+    let end = cursor_x(&wide);
+    press(&mut wide, KeyCode::Left);
+    assert_eq!(cursor_x(&wide), end - 2);
+}

@@ -322,3 +322,31 @@ fn the_summary_counts_clean_merges() {
     let r = Resolver::new(vec![key("a", "x#1")], vec![]);
     assert!(screen(&r).contains("0 clean merges"), "{}", screen(&r));
 }
+
+#[test]
+fn a_very_long_line_can_be_scrolled_to_its_end() {
+    // One character that shows nowhere else on the screen, so a wrap cannot split it.
+    let long = format!("{}Z\n", "x".repeat(499));
+    let mut c = hunk("a", "f#0");
+    c.conflict.what = What::Hunk {
+        base: "base\n".into(),
+        yours: long.clone(),
+        template: long,
+    };
+    let mut r = Resolver::new(vec![c], vec![]);
+    // A narrow terminal: the line wraps to dozens of rows in a pane a few rows high.
+    let draw = |r: &Resolver| {
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| r.render(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_owned())
+            .collect::<String>()
+    };
+    assert!(!draw(&r).contains('Z'));
+    for _ in 0..10 {
+        r.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+    }
+    assert!(draw(&r).contains('Z'), "{}", draw(&r));
+}
