@@ -134,8 +134,8 @@ pub(crate) fn give(file: &File, owner: Owner) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    /// The regression test for the owner rule: root writes only a file of the user's, however
-    /// many names it has, and reads one of someone else's only with one name.
+    /// The regression test for the owner rule: root writes only a file of the user's with one
+    /// name, and reads one of someone else's only with one name.
     #[test]
     fn regular_writes_only_the_owners_file() {
         let tmp = tempfile::tempdir().unwrap();
