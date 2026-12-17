@@ -80,6 +80,12 @@ Can go or be used afterwards:
 - `name_the_product` (`files/mod.rs:19-28`): `const PROGRAM` on both files
 - the fixed 2.5 s of the `rest` stage (`tavo-daemon/src/main.rs:332`): `rest_of_limit`
 - its own `stopped` token: `request_holding` and `finished`
+- the four hand-kept lists of `ErrorCode` (`tavo-ipc/src/types.rs`): `beals_ipc::error_codes!` makes the enum,
+  `ALL`, `code`, `name` and `description` from one line per code, and `DOCS` for the OpenRPC document. Needs the
+  tag that has the macro. Move `ErrorCode` into the macro and drop its own `#[derive(...)]` line (the macro derives
+  `Debug, Clone, Copy, PartialEq, Eq, Hash`); keep `error(message)` in an `impl` of its own. In `schema.rs`,
+  `with_api` passes `errors: ErrorCode::DOCS` instead of building a `Vec<ErrorDoc>`. `ALL` is a slice now, not
+  `[ErrorCode; 9]`; every use iterates, so none changes.
 - `string_type!` for `ProfileId`, and `Watch::is_running`
 
 Seen in tavo on the way, the same with v0.1.9:

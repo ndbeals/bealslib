@@ -14,7 +14,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
 - **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
   `connect_or_start` works with no glue.
 - **An API table** (feature `schema`): one declaration that feeds the `OpenRPC` document and the JSON
-  Schema bundle.
+  Schema bundle, and `error_codes!`, which declares the app's error codes once.
 - **Test helpers** (feature `testing`): a fresh endpoint and server per test.
 
 Works on Windows, Linux and macOS. Not on crates.io: use a git dependency with a tag.
@@ -28,7 +28,7 @@ beals-ipc = { git = "https://github.com/ndbeals/bealslib", tag = "vX.Y.Z", featu
 |---|---|
 | `tokio` | `bind_async`, `connect_async` |
 | `rpc` (implies `tokio`) | the `rpc` module, including `RpcDaemon` |
-| `schema` | the `schema` module |
+| `schema` | the `schema` module and the `error_codes!` macro |
 | `testing` (implies `rpc`) | the `testing` module |
 
 The README below is checked as doc tests when `rpc`, `schema` and `testing` are all on
@@ -137,7 +137,16 @@ protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.
 ## Document the API: `schema::Api`
 
 ```rust
-use beals_ipc::schema::{Api, ErrorDoc, method, param};
+use beals_ipc::schema::{Api, method, param};
+
+// One line per error code: the enum, `ALL`, `DOCS`, `code`, `name` and `description` come from it.
+beals_ipc::error_codes! {
+    /// The app's JSON-RPC errors.
+    pub enum ErrorCode {
+        /// The profile is not there.
+        NotFound = -32001 => "No such profile.",
+    }
+}
 
 let api = Api {
     title: "My daemon",
@@ -153,11 +162,12 @@ let api = Api {
             |g| g.subschema_for::<Vec<String>>(),
         ),
     ],
-    errors: &[ErrorDoc { name: "NotFound", code: -32001, description: "No such profile." }],
+    errors: ErrorCode::DOCS,
 };
 let openrpc = api.openrpc_document();      // serve it as `rpc.discover`
 let types = api.json_schema_bundle();      // for the typed clients
 assert_eq!(api.method_names(), ["daemon.info", "profile.get"]);
+assert_eq!(ErrorCode::NotFound.code(), -32001);
 # let _ = (openrpc, types);
 ```
 
