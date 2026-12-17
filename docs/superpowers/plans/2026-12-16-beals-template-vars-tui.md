@@ -119,11 +119,11 @@
 - Produces: `pub fn table(templates: &[Template]) -> String`: header `TEMPLATE   DESCRIPTION` style, columns padded to the longest name plus two spaces, sorted by name, one trailing newline, no width wrapping.
 - CLI: `ApplyArgs.template` becomes `Option<String>`; `None` or `"list"` prints the table and exits 0. `apply --help` shows the table after the options (`after_help`; `usage-derive` takes a `&'static str` expression, so build it once from `builtin()` into a leaked string or a `LazyLock`; if the derive cannot take it, use the smallest workaround and say so in the commit message).
 
-- [ ] **Step 1: Write failing tests.** `tests/list.rs`: `table_pads_and_sorts` with two templates built via `Template::new` (`b` described "second", `aa` described "first") equals `"TEMPLATE  DESCRIPTION\naa        first\nb         second\n"` (name column width = longest name `TEMPLATE` (8) + 2). `tests/cli.rs`: `apply_list_apply_and_help_print_the_same_table` runs `beals apply list`, `beals apply`, `beals apply --help`; the first two are equal and exit 0, and the help output contains that exact table text and a line starting `rust ` with the rust manifest's description.
-- [ ] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test list --test cli`. Expected: FAIL.
-- [ ] **Step 3: Implement** `list::table` and the CLI change.
-- [ ] **Step 4: Run** the same command. Expected: pass.
-- [ ] **Step 5: Commit** `feat(beals): template table in apply help, apply and apply list`
+- [x] **Step 1: Write failing tests.** `tests/list.rs`: `table_pads_and_sorts` with two templates built via `Template::new` (`b` described "second", `aa` described "first") equals `"TEMPLATE  DESCRIPTION\naa        first\nb         second\n"` (name column width = longest name `TEMPLATE` (8) + 2). `tests/cli.rs`: `apply_list_apply_and_help_print_the_same_table` runs `beals apply list`, `beals apply`, `beals apply --help`; the first two are equal and exit 0, and the help output contains that exact table text and a line starting `rust ` with the rust manifest's description.
+- [x] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test list --test cli`. Expected: FAIL.
+- [x] **Step 3: Implement** `list::table` and the CLI change.
+- [x] **Step 4: Run** the same command. Expected: pass.
+- [x] **Step 5: Commit** `feat(beals): template table in apply help, apply and apply list`
 
 ### Task 5: Structured text conflicts and decisions
 

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use beals::engine::{Engine, Plan, execute};
 use beals::merge::NoteKind;
+use beals::list::table;
 use beals::template::builtin;
 use usage_rs::{Args, Cli, Subcommands};
 
@@ -29,9 +30,10 @@ enum Commands {
 }
 
 #[derive(Args)]
+#[usage(after_help = include_str!(concat!(env!("OUT_DIR"), "/apply-help.txt")))]
 struct ApplyArgs {
-    /// Template to apply
-    template: String,
+    /// Template to apply; without one (or as `list`) print the templates
+    template: Option<String>,
     /// Project directory, created if needed (default: `.`)
     dir: Option<PathBuf>,
     /// Set a template variable, as name=value; repeatable
@@ -82,8 +84,13 @@ fn run(command: Commands) -> Result<ExitCode> {
     let here = || PathBuf::from(".");
     match command {
         Commands::Apply(a) => {
-            let dir = a.dir.unwrap_or_else(here);
-            carry_out(&dir, &engine.plan_apply(&dir, &a.template, &a.set)?)?;
+            match a.template.as_deref() {
+                None | Some("list") => print!("{}", table(&templates)),
+                Some(template) => {
+                    let dir = a.dir.unwrap_or_else(here);
+                    carry_out(&dir, &engine.plan_apply(&dir, template, &a.set)?)?;
+                }
+            }
         }
         Commands::Diff(a) => {
             let dir = a.dir.unwrap_or_else(here);

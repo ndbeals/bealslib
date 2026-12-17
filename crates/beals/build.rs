@@ -1,4 +1,8 @@
-//! Embeds `templates/` into the binary as `$OUT_DIR/builtin.rs`.
+//! Embeds `templates/` into the binary as `$OUT_DIR/builtin.rs`, and writes the template table for
+//! `apply --help` to `$OUT_DIR/apply-help.txt` (the derive only takes a constant there).
+
+#[path = "src/table.rs"]
+mod table;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -9,11 +13,21 @@ fn main() -> io::Result<()> {
     let templates =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../templates");
 
+    let mut rows = Vec::new();
     let mut out = String::from(
         "#[allow(clippy::type_complexity)]\nconst BUILTIN: &[(&str, &str, &[(&str, &str)])] = &[\n",
     );
     for dir in sorted(&templates)? {
         let manifest = dir.join("template.toml");
+        let parsed: toml::Table = fs::read_to_string(&manifest)?
+            .parse()
+            .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+        let description = parsed
+            .get("description")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        rows.push((name(&dir).to_owned(), description));
         let _ = writeln!(
             out,
             "({:?}, include_str!({}), &[",
@@ -24,9 +38,17 @@ fn main() -> io::Result<()> {
         out += "]),\n";
     }
     out += "];\n";
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    fs::write(out_dir.join("builtin.rs"), out)?;
+    let rows = rows.iter().map(|(n, d)| (n.as_str(), d.as_str())).collect();
+    // The help renderer reflows text, except lines indented four spaces (a code block).
+    let indented: String = table::render(rows)
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect();
     fs::write(
-        Path::new(&env::var_os("OUT_DIR").unwrap()).join("builtin.rs"),
-        out,
+        out_dir.join("apply-help.txt"),
+        format!("Templates:\n\n{indented}"),
     )
 }
 
