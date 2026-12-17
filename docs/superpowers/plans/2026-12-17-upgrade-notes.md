@@ -44,6 +44,12 @@ The `rust` template denies undocumented `unsafe` blocks and more than one operat
 PCPanel-rs and lghub-rs have about 460 `unsafe` blocks, and nobody counted how many break that. Plan it
 with the move, or start with the lints at `warn`.
 
+## alt-tab
+
+Its folders (`%APPDATA%\alt-tab`, `%LOCALAPPDATA%\alt-tab`) are not laid out as `beals-instance` does it
+(`...\alt-tab\config`, `...\data`). The owner's choice: alt-tab moves its files once when it switches; the
+crate gets no folder override.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
