@@ -42,6 +42,9 @@ expect_staged 1 "an escaped drive root fails" a.rs 'let p = "H:\\";'
 expect_staged 0 "a drive letter with no separator passes" a.md "the drive C: is full"
 expect_staged 0 "a printf %q before a colon and a quote passes" a.json '"command": "printf %q:\"$PATH\""'
 expect_staged 1 "a UNC path fails" a.md 'copy \\fileserver\share\x'
+expect_staged 1 "a UNC path in a Rust string, backslashes doubled, fails" a.rs 'let p = "\\\\fileserver\\share\\x";'
+expect_staged 0 "backslashes before a character class pass" a.rs 'let re = "\\\\[A-Za-z0-9_.-]+\\share";'
+expect_staged 0 "escaped newlines around a word pass" a.rs 'let s = "x\\\\nb\\\\ny";'
 expect_staged 0 "an escaped newline pair passes" a.rs 'let s = "a\\nb";'
 expect_staged 1 "a home folder fails" a.md "/home/someone/code"
 expect_staged 1 "a Users folder fails" a.md "/Users/someone/code"
