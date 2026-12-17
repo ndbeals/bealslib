@@ -55,8 +55,9 @@ cost: a user whose data folder is a symlink they made (a dotfile manager, say) i
 Root writes or gives away only files that already belong to the user, or that it made itself a
 moment before. The PID file is always made new: a link or file the user left under its name is
 removed, not written through. A lock file that is someone else's, or has a second name (a hard
-link), is refused (`PermissionDenied`); if an interrupted start left a root-owned one, delete it
-(the folder is the user's, so they can). `Paths::hand_over` takes folders only, and a relative
+link), is refused (`PermissionDenied`); if no daemon is running, delete it (an older version's interrupted
+start can leave a root-owned one; the folder is the user's, so they can). Don't delete one a daemon
+started as plain root holds, or a second daemon starts beside it. `Paths::hand_over` takes folders only, and a relative
 path, a symlink or a file is refused: pass only a folder the app has just made itself.
 
 Prefer not to run as root at all: a udev rule that gives the logged-in user access to the device

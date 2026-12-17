@@ -118,7 +118,7 @@ pub(crate) fn regular(file: &File, path: &Path, write: bool, owner: u32) -> io::
         io::ErrorKind::PermissionDenied,
         format!(
             "{}: not a regular file of that user's with one name, refused while acting for \
-             another user (if an interrupted start left it, delete it)",
+             another user (if no daemon is running, delete it)",
             path.display()
         ),
     ))
@@ -133,6 +133,24 @@ pub(crate) fn give(file: &File, owner: Owner) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The regression test for the owner rule: root writes only a file of the user's, however
+    /// many names it has, and reads one of someone else's only with one name.
+    #[test]
+    fn regular_writes_only_the_owners_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("appd.lock");
+        let file = File::create(&path).unwrap();
+        let uid = fstat(&file).unwrap().st_uid;
+        assert!(regular(&file, &path, true, uid).is_ok());
+        let e = regular(&file, &path, true, uid + 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        assert!(regular(&file, &path, false, uid + 1).is_ok());
+        std::fs::hard_link(&path, tmp.path().join("other")).unwrap();
+        assert!(regular(&file, &path, true, uid).is_err());
+        assert!(regular(&file, &path, false, uid).is_ok());
+        assert!(regular(&file, &path, false, uid + 1).is_err());
+    }
 
     #[test]
     fn every_no_such_user_code_is_not_found() {

@@ -224,7 +224,8 @@ const ACQUIRE_RETRY: Duration = Duration::from_millis(250);
 ///
 /// [`LockError::AlreadyRunning`] if another process holds the lock; [`LockError::Io`] if the lock
 /// or PID file can't be opened, locked or written, or when acting for another user the lock file
-/// is not theirs (an interrupted start of an older version can leave one: delete it).
+/// is not theirs (if no daemon is running, delete it: an older version's interrupted start can
+/// leave one, but a daemon started as plain root may hold one right now).
 pub fn acquire(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
     acquire_as(paths, stem, "instance")
 }
@@ -366,7 +367,8 @@ mod tests {
     }
 
     /// A lock file that can't be given to the user is removed, and a lock file that is someone
-    /// else's is refused, never written or given away (the regression test for the owner rule).
+    /// else's is refused, never written or given away (the owner rule itself is tested in
+    /// `platform::unix`).
     #[cfg(unix)]
     #[test]
     fn failed_hand_over_leaves_no_pid_file() {
@@ -538,8 +540,8 @@ mod tests {
     }
 
     /// Acting for a user: a FIFO as the lock file is refused at once (it would block root while it
-    /// holds the lock), a FIFO as the PID file is replaced, and so is reading a file of someone
-    /// else's with a second name.
+    /// holds the lock), and so is reading a file of someone else's with a second name. A FIFO as
+    /// the PID file is replaced.
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
