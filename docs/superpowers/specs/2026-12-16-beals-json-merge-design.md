@@ -107,4 +107,6 @@ Module layout, how key order and indentation are kept, note wording, the exact `
 - `beals diff` output follows git's format but is not byte-identical in every case (file mode is always 100644; a deleted file's header names `a/` and `b/` paths).
 - `user.name` outside a repository follows `[include]` in the global git config but not `includeIf`.
 - A `_tag` the project deletes makes that item match by whole value again.
+- Two applied templates with the same untagged item in one array: when one drops it, it is removed although the other still lists it, and an update doesn't bring it back while the other's render stays the same. Tag items that templates share. Plain strings can't be tagged; if a template ever needs that, the engine must keep an item that another applied template still has in the lock. No template does today.
+- Any change rewrites the whole file, so the project's layout changes: one-line arrays are spread over several lines and `\u` escapes become characters. The values mean the same. `beals diff` shows those lines as changed too. Keeping the layout needs a text-level JSON editor.
 - Hook group objects are matched by `_tag` only; two untagged groups with the same `matcher` stay separate.
