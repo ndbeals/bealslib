@@ -3,7 +3,8 @@
 //!
 //! It takes the instance lock (exit 3 when held), listens on a loopback port written to
 //! `<instance_dir>/beals-test-daemon.port`, answers `protocol` with `0.1.0` and, on `shutdown`,
-//! replies `ok`, releases the lock and exits.
+//! replies `ok`, releases the lock and exits. With `--exit-after-lock <ms>` it instead holds the lock
+//! that long without listening, then exits.
 
 use std::error::Error;
 use std::io::{BufRead, BufReader, Write};

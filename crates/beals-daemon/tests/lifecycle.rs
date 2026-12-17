@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use beals_daemon::{
-    Connect, Daemon, ExeSpec, StartError, StartOptions, Started, StopError, StopOptions,
-    StopOutcome, connect_or_start, ensure_compatible, force_stop, protocol_compatible,
-    spawn_detached, stop_daemon, wait_stopped,
+    Connect, Daemon, EXIT_ALREADY_RUNNING, ExeSpec, StartError, StartOptions, Started, StopError,
+    StopOptions, StopOutcome, connect_or_start, daemon_command, ensure_compatible, force_stop,
+    protocol_compatible, spawn_detached, stop_daemon, wait_stopped,
 };
 use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
 
@@ -28,7 +28,7 @@ fn home() -> Home {
 }
 
 fn opts() -> StartOptions<'static> {
-    let mut o = StartOptions::new(SPEC, STEM);
+    let mut o = StartOptions::new(SPEC);
     o.explicit_exe = Some(env!("CARGO_BIN_EXE_beals-test-daemon").into());
     o
 }
@@ -170,7 +170,8 @@ async fn a_lost_start_race_still_connects() {
         connect_or_start(&t.daemon, &home, &t.instance, &o),
         connect_or_start(&t.daemon, &home, &t.instance, &o),
     );
-    // The loser exits with code 3; its start keeps connecting to the winner.
+    // The loser exits with code 3 (see `a_second_daemon_exits_with_the_already_running_code`);
+    // its start keeps connecting to the winner.
     assert_eq!(a.unwrap(), b.unwrap());
     assert!(matches!(
         probe(&t.paths(), STEM).unwrap(),
@@ -182,16 +183,30 @@ async fn a_lost_start_race_still_connects() {
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
+/// The loser of a start race is a second daemon process: run one while the first holds the lock.
+#[tokio::test]
+async fn a_second_daemon_exits_with_the_already_running_code() {
+    let t = TestInstance::new();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_beals-test-daemon"));
+    // `--exit-after-lock 0` so that a broken lock ends the daemon instead of hanging the test.
+    let status = daemon_command(&t.instance, exe)
+        .args(["--exit-after-lock", "0"])
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(EXIT_ALREADY_RUNNING));
+    assert_eq!(EXIT_ALREADY_RUNNING, 3);
+}
+
 #[tokio::test]
 async fn a_missing_exe_is_a_spawn_error() {
     let t = TestInstance::new();
-    let mut o = StartOptions::new(
-        ExeSpec {
-            name: "beals-no-such-daemon",
-            env_var: "BEALS_NO_SUCH_DAEMON_PATH",
-        },
-        STEM,
-    );
+    let mut o = StartOptions::new(ExeSpec {
+        name: "beals-no-such-daemon",
+        env_var: "BEALS_NO_SUCH_DAEMON_PATH",
+    });
     o.timeout = Duration::from_secs(1);
     let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
         .await
@@ -225,6 +240,43 @@ async fn early_exit_is_reported_with_its_code() {
         "{err}"
     );
     assert!(started.elapsed() < o.timeout);
+}
+
+/// A daemon that takes its lock and never listens: the start times out, and the daemon it
+/// started is gone once its own timer ends.
+#[tokio::test]
+async fn a_daemon_that_never_listens_is_a_timeout() {
+    let t = TestInstance::new();
+    let paths = t.paths();
+    let hook = |mut cmd: std::process::Command| {
+        cmd.args(["--exit-after-lock", "2000"]);
+        let child = spawn_detached(&mut cmd)?;
+        // The start's deadline begins after the hook: wait for the lock so a slow start can't
+        // make the daemon miss the timeout window.
+        let deadline = Instant::now() + WAIT;
+        while !matches!(probe(&paths, STEM), Ok(LockState::Held { .. })) {
+            assert!(Instant::now() < deadline, "the daemon never took its lock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(Started::Child(child))
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    o.timeout = Duration::from_millis(100);
+    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, StartError::Timeout { after, .. } if *after == o.timeout),
+        "{err}"
+    );
+    // It was running, holding the lock, when the start gave up.
+    assert!(matches!(
+        probe(&t.paths(), STEM).unwrap(),
+        LockState::Held { .. }
+    ));
+    wait_stopped(&t.paths(), STEM, WAIT).await.unwrap();
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
 #[tokio::test]
@@ -432,8 +484,9 @@ async fn live_root_daemon_acts_for_the_user() {
         probe(&paths, STEM).unwrap(),
         LockState::Held { .. }
     ));
-    // The PID file exists only while the daemon runs, so check both files now. The daemon
-    // writes the PID first and hands the files over right after: wait for that.
+    // The PID file exists only while the daemon runs, so check both files now. The PID file
+    // appears just after the lock is taken, and both files are the user's from the moment they are
+    // made: wait for the PID file.
     let uid = rustix::process::getuid().as_raw();
     let running = [lock_file(&paths, STEM), pid_file(&paths, STEM)];
     while !running

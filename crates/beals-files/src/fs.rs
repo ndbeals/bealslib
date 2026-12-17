@@ -374,8 +374,10 @@ fn write_over(
             // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
             #[cfg(unix)]
             {
-                platform::copy_mode(target, temp.path())?;
+                // Owner first: a chown by root clears setuid/setgid, which the mode must keep. The
+                // temp file is 0600 until the mode is copied, so it is never more readable.
                 platform::copy_owner(target, temp.path())?;
+                platform::copy_mode(target, temp.path())?;
             }
             fs::rename(temp.path(), target)?;
             temp.moved();
@@ -960,8 +962,9 @@ mod tests {
         assert_eq!(fs::read(&via).unwrap(), b"new");
     }
 
-    /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and a
-    /// file with a second name is read only if it belongs to that user.
+    /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and so is
+    /// someone else's file with a second name (one name isn't enough either: everybody must be
+    /// allowed to read it, see for_user.rs).
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_fifos_and_others_hard_links() {

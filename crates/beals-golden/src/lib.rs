@@ -155,10 +155,15 @@ fn first_difference(old: &str, new: &str) -> String {
 #[track_caller]
 fn write(path: &Path, text: &str) {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .unwrap_or_else(|e| panic!("cannot create {}: {e}", parent.display()));
+        // Not `unwrap_or_else(|e| panic!(..))`: a closure isn't `track_caller`, so the panic would
+        // point here instead of at the caller.
+        if let Err(e) = fs::create_dir_all(parent) {
+            panic!("cannot create {}: {e}", parent.display());
+        }
     }
-    fs::write(path, text).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    if let Err(e) = fs::write(path, text) {
+        panic!("cannot write {}: {e}", path.display());
+    }
 }
 
 #[cfg(test)]
@@ -368,11 +373,14 @@ mod tests {
         assert!(msg.contains("file not found"), "{msg}");
     }
 
-    #[test]
-    fn marker_panic_points_at_the_caller() {
+    /// The line `f` panics at, and its message; fails the test if `f` returns.
+    fn panic_line_and_text(f: impl FnOnce() + std::panic::UnwindSafe) -> (u32, String) {
         use std::sync::{Arc, Mutex};
-        let dir = tempfile::tempdir().unwrap();
-        let path = doc_file(&dir, "no markers\n");
+        // The panic hook is process-wide: one swap at a time.
+        static HOOK: Mutex<()> = Mutex::new(());
+        let _guard = HOOK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let seen = Arc::new(Mutex::new(None));
         let (hook_seen, me) = (Arc::clone(&seen), std::thread::current().id());
         let previous = std::panic::take_hook();
@@ -382,11 +390,44 @@ mod tests {
                 *hook_seen.lock().unwrap() = info.location().map(std::panic::Location::line);
             }
         }));
-        let call_line = line!() + 1;
-        let result = std::panic::catch_unwind(|| check_region_with(&path, S, E, "U\n", "V", true));
+        let text = panic_text(f);
         std::panic::set_hook(previous);
-        assert!(result.is_err());
-        assert_eq!(*seen.lock().unwrap(), Some(call_line));
+        let line = seen.lock().unwrap().expect("the hook saw a panic");
+        (line, text)
+    }
+
+    #[test]
+    fn marker_panic_points_at_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = doc_file(&dir, "no markers\n");
+        let call_line = line!() + 1;
+        let (line, _) = panic_line_and_text(|| check_region_with(&path, S, E, "U\n", "V", true));
+        assert_eq!(line, call_line);
+    }
+
+    #[test]
+    fn read_and_write_panics_point_at_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        // A folder where the file should be: it can't be read or written as a file.
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let call_line = line!() + 1;
+        let (line, msg) = panic_line_and_text(|| check_with(&folder, "a\n", "V", false));
+        assert_eq!(line, call_line);
+        assert!(msg.starts_with("cannot read "), "{msg}");
+
+        let call_line = line!() + 1;
+        let (line, msg) = panic_line_and_text(|| write(&folder, "a\n"));
+        assert_eq!(line, call_line);
+        assert!(msg.starts_with("cannot write "), "{msg}");
+
+        // A file where the parent folder should be.
+        let file = dir.path().join("file");
+        fs::write(&file, "x").unwrap();
+        let call_line = line!() + 1;
+        let (line, msg) = panic_line_and_text(|| write(&file.join("x.txt"), "a\n"));
+        assert_eq!(line, call_line);
+        assert!(msg.starts_with("cannot create "), "{msg}");
     }
 
     #[test]

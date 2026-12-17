@@ -36,6 +36,10 @@ pub fn daemon_command(instance: &Instance, exe: &Path) -> Command {
 /// Spawns `cmd` detached: no console, its own process group, and outside a kill-on-close job
 /// the caller may run in when the job allows it. The caller sets stdio and working directory.
 ///
+/// Build a fresh `Command` with [`daemon_command`] for each spawn: on Unix every call adds its
+/// `setsid` hook to `cmd`, so spawning the same `Command` twice runs the hook twice, and the
+/// second `setsid` fails.
+///
 /// # Errors
 ///
 /// Fails when the process cannot be spawned.
@@ -58,6 +62,10 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
 }
 
 /// Spawns `cmd` in its own session, so it outlives the client and its terminal.
+///
+/// Build a fresh `Command` with [`daemon_command`] for each spawn: on Unix every call adds its
+/// `setsid` hook to `cmd`, so spawning the same `Command` twice runs the hook twice, and the
+/// second `setsid` fails.
 ///
 /// # Errors
 ///

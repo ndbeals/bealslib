@@ -252,6 +252,13 @@ mod tests {
         r.stages.iter().find(|(n, _)| *n == name).unwrap().1.clone()
     }
 
+    /// The two limits are the same number in two crates; only a comment tied them.
+    #[cfg(windows)]
+    #[test]
+    fn logoff_limit_equals_the_platform_ending_hold_limit() {
+        assert_eq!(LOGOFF_LIMIT, beals_platform::ENDING_HOLD_LIMIT);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn after_runs_even_when_its_predecessor_failed() {
         let report = stop_plan! {
