@@ -355,23 +355,40 @@ fn the_cursor_column_is_the_display_width_of_the_text_before_it() {
 }
 
 #[test]
-fn a_second_template_asking_for_an_answered_variable_is_a_clash() {
+fn a_template_asking_again_after_another_undid_its_value_is_a_clash() {
     use beals::tui::check_clash;
     use beals::vars::Problem;
     let problem = |name: &str| Problem {
         name: name.to_owned(),
         message: "must be at most 3 characters".to_owned(),
     };
-    let answered = [("x".to_owned(), "a".to_owned())].into();
-    // Another variable, or the same template asking again, is no clash.
-    check_clash(&answered, "b", &[problem("y")]).unwrap();
-    check_clash(&answered, "a", &[problem("x")]).unwrap();
-    let e = check_clash(&answered, "b", &[problem("y"), problem("x")])
-        .unwrap_err()
-        .to_string();
+    let gave = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(v, t)| ((*v).to_owned(), (*t).to_owned()))
+            .collect()
+    };
+    // a answered x; b has a problem with it. That is b's question to ask: "abc" may fit both.
+    check_clash(&gave(&[("x", "a")]), "b", &[problem("x")]).unwrap();
+    // a asking again with nobody in between is no clash (as before).
+    check_clash(&gave(&[("x", "a")]), "a", &[problem("x")]).unwrap();
+    // Another variable is no clash.
+    check_clash(&gave(&[("x", "a"), ("x", "b")]), "a", &[problem("y")]).unwrap();
+    // a, b, then a again: they keep undoing each other.
+    let e = check_clash(
+        &gave(&[("x", "a"), ("x", "b")]),
+        "a",
+        &[problem("y"), problem("x")],
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
-        e.contains("variable x") && e.contains("a's form") && e.contains("fit b"),
+        e.contains("variable x") && e.contains('a') && e.contains(" b "),
         "{e}"
     );
-    assert!(e.contains("must be at most 3 characters"), "{e}");
+    assert!(
+        e.contains("keep undoing") && e.contains("must be at most 3 characters"),
+        "{e}"
+    );
+    assert!(!e.contains("no one value"), "{e}");
 }

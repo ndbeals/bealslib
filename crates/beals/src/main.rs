@@ -287,8 +287,9 @@ fn find<'a>(templates: &'a [Template], name: &str) -> Result<&'a Template> {
 }
 
 /// Plans the update. On a terminal, a template whose variables need values gets the form, and the
-/// plan is tried again with the answers. Two templates that declare one variable with schemas no
-/// single value fits stop with an error instead of asking in turn.
+/// plan is tried again with the answers. If two templates keep undoing each other's value for a
+/// variable (one asks again after the other answered it) it stops with an error instead of asking
+/// in turn until the user cancels.
 fn plan_update(
     engine: &Engine,
     templates: &[Template],
@@ -297,8 +298,8 @@ fn plan_update(
     set: &mut toml::Table,
     ask: bool,
 ) -> Result<Plan> {
-    // The template whose form gave each variable its value.
-    let mut answered = std::collections::BTreeMap::new();
+    // Each variable a form gave a value, with the template whose form it was, in order.
+    let mut answered = Vec::new();
     loop {
         match engine.plan_update_with(dir, only, set, &AllDecisions::new()) {
             Err(e) if ask => {

@@ -5,7 +5,6 @@ pub mod form;
 pub mod resolve;
 pub mod terminal;
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Result, bail};
@@ -75,26 +74,32 @@ pub fn answers(asked: &toml::Table, problems: &[Problem], filled: toml::Table) -
         .collect()
 }
 
-/// Fails if a template's problems include a variable that another template's form already gave a
-/// value (`answered`: variable to that template). The value fits one schema and not the other, so
-/// asking again would only undo the first answer.
+/// Fails if `template` asks again for a variable it already answered, after another template
+/// answered it in between. `answered` lists, in order, each variable a form gave a value and the
+/// template whose form it was. Two templates whose schemas share no value would otherwise take
+/// turns undoing each other's answer until the user cancels; a template asked once, or again with
+/// nobody in between, is no clash (one value may fit both).
 ///
 /// # Errors
 ///
-/// Names the variable, both templates and what is wrong with the value.
+/// Names the variable, both templates and the problem's own text.
 pub fn check_clash(
-    answered: &BTreeMap<String, String>,
+    answered: &[(String, String)],
     template: &str,
     problems: &[Problem],
 ) -> Result<()> {
     for problem in problems {
-        if let Some(first) = answered
-            .get(&problem.name)
-            .filter(|first| *first != template)
-        {
+        let mine = answered
+            .iter()
+            .rposition(|(name, by)| *name == problem.name && by == template);
+        let other = mine.and_then(|at| {
+            answered[at..]
+                .iter()
+                .find(|(name, by)| *name == problem.name && by != template)
+        });
+        if let Some((_, other)) = other {
             bail!(
-                "variable {}: the value from {first}'s form does not fit {template} ({}); \
-                 the two templates declare it with schemas no one value satisfies",
+                "variable {}: {template} and {other} keep undoing each other's value ({})",
                 problem.name,
                 problem.message
             );
