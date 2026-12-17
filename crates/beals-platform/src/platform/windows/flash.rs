@@ -50,10 +50,11 @@ struct ShellHook(Hidden);
 
 impl Drop for ShellHook {
     fn drop(&mut self) {
+        // First: dropping the app's callback may pump messages, and must not register it again.
+        TASKBAR_CREATED.take();
         // SAFETY: `self.0` is this thread's live window; deregistering one never registered fails.
         let _ = unsafe { DeregisterShellHookWindow(self.0.hwnd()) };
         FLASH.take();
-        TASKBAR_CREATED.take();
     }
 }
 
