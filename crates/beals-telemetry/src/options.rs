@@ -14,7 +14,9 @@ pub struct Options {
     pub env_prefix: &'static str,
     /// `service.version`.
     pub version: &'static str,
-    /// Where the readable log and the OTLP files go.
+    /// Where the readable log and the OTLP files go. Reached by plain path, as `data_dir` is: a
+    /// root process must not point either at a folder another user can change, because it follows
+    /// their symlinks and leaves files of root's there.
     pub log_dir: PathBuf,
     /// Where the app keeps its data.
     pub data_dir: PathBuf,
