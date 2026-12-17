@@ -27,6 +27,9 @@ pub struct Listener {
 /// whatever file is at its address, and a successor daemon may already own it once the lock is
 /// released.
 ///
+/// Nothing ties `lock` to `endpoint`: it is the caller's word that it holds the lock of the
+/// instance the endpoint belongs to, and a lock of another instance is not detected.
+///
 /// # Errors
 ///
 /// Fails when the endpoint is for another user (acting as root), when the address is taken or
@@ -66,7 +69,7 @@ pub struct AsyncListener {
 }
 
 /// [`bind`] for tokio; call it inside a runtime. Keep the lock until the listener is dropped, as
-/// there.
+/// there; as there, nothing checks that `lock` belongs to `endpoint`'s instance.
 ///
 /// # Errors
 ///
