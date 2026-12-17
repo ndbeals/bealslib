@@ -27,7 +27,7 @@ use tracing::{Instrument as _, info_span};
 /// notifications.
 pub const SUBSCRIPTION_BUFFER: usize = 256;
 
-/// How many calls one connection may have running at once; further lines wait to be read.
+/// The default of [`Hooks::calls_per_connection`].
 const CALLS_PER_CONNECTION: usize = 16;
 
 /// Pause after a failed accept, so a persistent error doesn't spin.
@@ -61,10 +61,17 @@ pub enum Outcome {
     None,
 }
 
-/// Telemetry for [`serve`]. A message's params and results never reach it: only the method
+/// Telemetry and limits for [`serve`]. A message's params and results never reach it: only the method
 /// name, the string members named by [`Hooks::members`], the span, the [`Outcome`] and the
 /// duration.
 pub trait Hooks: Send + Sync + 'static {
+    /// How many lines (a call, or a whole batch) one connection may have running at once; further
+    /// lines wait to be read. With 1, each is answered before the next is read, so calls run in the
+    /// order they were sent. 0 counts as 1.
+    fn calls_per_connection(&self) -> usize {
+        CALLS_PER_CONNECTION
+    }
+
     /// Top-level members of a message (beside `jsonrpc`, `id`, `method`, `params`) to pass to
     /// [`Hooks::span`], such as a trace parent.
     fn members(&self) -> &'static [&'static str] {
@@ -73,7 +80,7 @@ pub trait Hooks: Send + Sync + 'static {
 
     /// The span one message is answered in. `method` is `"unknown"` for a method the module
     /// doesn't have; `members` is in the order of [`Hooks::members`], `None` where a member is
-    /// missing or not a string.
+    /// missing or not a string. Return `Span::none()` for no span.
     fn span(&self, method: &'static str, members: &[Option<String>]) -> tracing::Span {
         let _ = members;
         info_span!("ipc.request", rpc.method = method)
@@ -176,7 +183,7 @@ impl Drop for Counted {
     }
 }
 
-/// One client: answers up to [`CALLS_PER_CONNECTION`] lines side by side, so a slow call doesn't
+/// One client: answers up to [`Hooks::calls_per_connection`] lines side by side, so a slow call doesn't
 /// hold up the ones behind it (each response carries its id); each line's task then forwards its
 /// subscription notifications into the same writer.
 async fn connection(
@@ -202,7 +209,11 @@ async fn connection(
     // One task per line: it answers the line, then forwards its subscriptions' notifications.
     let mut calls = JoinSet::new();
     // A permit per call being answered (not while it forwards notifications).
-    let running = Arc::new(Semaphore::new(CALLS_PER_CONNECTION));
+    let running = Arc::new(Semaphore::new(
+        hooks
+            .calls_per_connection()
+            .clamp(1, Semaphore::MAX_PERMITS),
+    ));
 
     loop {
         let next = tokio::select! {
@@ -749,6 +760,42 @@ mod tests {
             .send(r#"{"jsonrpc":"2.0","id":9,"method":"slow"}"#)
             .await;
         assert_echo(&mut client).await;
+    }
+
+    /// [`Hooks`] that only set how many calls run at once.
+    struct Calls(usize);
+
+    impl Hooks for Calls {
+        fn calls_per_connection(&self) -> usize {
+            self.0
+        }
+    }
+
+    /// With one call at a time, a quick call waits for the slower one sent before it. 0 counts as
+    /// 1, and a huge number as no limit.
+    #[tokio::test]
+    async fn calls_per_connection_is_the_apps_choice() {
+        for (calls, first) in [(1, "nap"), (0, "nap"), (2, "hi"), (usize::MAX, "hi")] {
+            let (mut module, _) = stub_module();
+            module
+                .register_async_method("nap", |_, _, _| async {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    "nap"
+                })
+                .unwrap();
+            let endpoint = unique_endpoint();
+            let listener = bind_async(&endpoint.endpoint, None).unwrap();
+            let shutdown = CancellationToken::new();
+            let _stop = shutdown.clone().drop_guard();
+            tokio::spawn(serve(listener, module, shutdown, Arc::new(Calls(calls))));
+            let mut client = LineClient::connect(&endpoint.endpoint).await;
+            client
+                .send(r#"{"jsonrpc":"2.0","id":9,"method":"nap"}"#)
+                .await;
+            client.send(ECHO).await;
+            assert_eq!(client.recv_json().await["result"], first, "{calls} calls");
+            client.recv_json().await;
+        }
     }
 
     #[tokio::test]
