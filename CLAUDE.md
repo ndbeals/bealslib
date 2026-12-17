@@ -113,8 +113,7 @@ To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` 
 `action: "keep"`, or `cd` to the root checkout), then run the merge from the root checkout.
 `main` is checked out there, so it can't be checked out or merged into from inside a worktree.
 
-`EnterWorktree` with no arguments makes a new worktree from `origin/main`, not local `HEAD`. For a
-worktree you made with `git worktree add`, pass `path`. Sibling repos are four levels up from a
+For a worktree you made with `git worktree add`, pass `path` to `EnterWorktree`. Sibling repos are four levels up from a
 worktree (`../../../../alt-tab`), so a plan's `../alt-tab` doesn't resolve there.
 Merges often conflict in the root `Cargo.toml` `[workspace.dependencies]`, the `mise.toml` `features`
 task and `Cargo.lock`: keep both sides in the first two, take `main`'s `Cargo.lock`, then run

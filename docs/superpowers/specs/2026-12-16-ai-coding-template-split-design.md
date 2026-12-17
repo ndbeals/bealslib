@@ -12,6 +12,7 @@
 |---|---|---|
 | `.claude/settings.json` | both (JSON merge) | `ai-coding`: `env`, `worktree`, `enabledPlugins` (superpowers, context7, claude-md-management, ponytail, i-have-adhd), `extraKnownMarketplaces` (official, ponytail, i-have-adhd; the plugin directory is built in), graphify hook groups. `rust`: mise PATH hook groups. Every hook group carries a `_tag` (`ai-coding/...`, `rust/...`) |
 | `.claude/rules/{git,worktrees-and-docs,agent-safety,graphify}.md` | `ai-coding` | The old `CLAUDE.md` sections, one topic per file; Claude Code loads `.claude/rules/` on its own |
+| `.claude/rules/testing.md` | `ai-coding` | General test etiquette (run only what you need, one heavy command at a time, `live_*` opt-ins); `rust.md` keeps the cargo commands. `git.md` also holds the commit subject style |
 | `.claude/rules/plugins.md`, `scripts/install-ai-plugins.sh` | `ai-coding` | Enabling a plugin does not install it: the script (user-run, agents never run it) adds the marketplaces and installs the five plugins at project scope |
 | `CLAUDE.md` | `ai-coding` | Thin skeleton: what this is, project-specific safety. Project-owned after the first apply |
 | `.claude/rules/rust.md` | `rust` | The old Toolchain, Tasks and Testing sections plus the Windows exe-lock note |

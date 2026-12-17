@@ -36,6 +36,7 @@ fn renders_valid_files() {
         ".claude/rules/agent-safety.md",
         ".claude/rules/graphify.md",
         ".claude/rules/plugins.md",
+        ".claude/rules/testing.md",
         "scripts/install-ai-plugins.sh",
     ] {
         assert!(files.contains_key(path), "{path}");

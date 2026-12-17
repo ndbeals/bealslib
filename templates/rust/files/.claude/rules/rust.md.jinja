@@ -40,15 +40,12 @@ Machine-specific tweaks (linkers, env) go in uncommitted local config.
 
 ## Testing
 
-Full builds and test runs slow down the user's machine. While working, run only the tests you need:
-`mise exec -- cargo nextest run -p <crate> <filter>`. Run one cargo command at a time, and rerun
-only failures. Save `mise run lint`, `test` and `build` for one check at the end.
+Run only the tests you need: `mise exec -- cargo nextest run -p <crate> <filter>`. Save
+`mise run lint`, `test` and `build` for one check at the end (the general rules are in
+`testing.md`).
 
 Tests that use the real desktop, devices or services are named `live_*` and marked `#[ignore]`;
 `.config/nextest.toml` runs them one at a time.
-
-- By default, they only read, or act on things the test created.
-- A test that changes anything else also needs an opt-in environment variable. Agents never set it.
 
 ## Running it safely
 
