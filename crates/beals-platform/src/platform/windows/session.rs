@@ -441,9 +441,8 @@ impl Window {
             poll.streak = 0;
         }
         self.send(SessionEvent::Locked(locked));
-        if locked {
-            self.recheck = Recheck(RESUME_RECHECKS);
-        }
+        // A newer wake replaces what an older one left pending.
+        self.recheck = Recheck(if locked { RESUME_RECHECKS } else { 0 });
         // The time asleep isn't a clock jump for the next tick: this wake has been reported.
         self.last_tick = SystemTime::now();
     }
@@ -849,6 +848,16 @@ mod tests {
         assert_eq!(window.recheck.0, 0);
         window.handle(HWND::default(), Message::Tick, None);
         assert_eq!(*events.borrow(), ["Locked(false)"]);
+    }
+
+    /// A locked wake leaves rechecks pending; the next wake, reading unlocked, ends them.
+    #[test]
+    fn an_unlocked_wake_ends_the_rechecks_of_a_locked_one() {
+        let (mut window, events) = after_a_wake_reading(true);
+        window.lock_read_after_wake(false);
+        assert_eq!(window.recheck.0, 0);
+        window.handle(HWND::default(), Message::Tick, None);
+        assert_eq!(*events.borrow(), ["Locked(true)", "Locked(false)"]);
     }
 
     #[test]
