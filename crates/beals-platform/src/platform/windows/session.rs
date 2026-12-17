@@ -33,7 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Owned, PCWSTR, w};
 
 use super::io_error;
-use super::msgloop::spawn_loop;
+use super::msgloop::{Stop, spawn_loop};
 use crate::backend::SESSION;
 use crate::watch::guarded;
 use crate::{
@@ -547,13 +547,16 @@ const BACKEND: &str = "window";
 /// also returns the window's handle, for tests.
 pub(crate) fn start_session(
     limits: (Duration, Duration),
-    on: impl FnMut(SessionEvent) + Send + 'static,
+    mut on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<(Watch, isize), Unsupported> {
     let failed = |e: io::Error| Unsupported {
         tried: vec![(BACKEND, e.to_string())],
     };
+    let stop = Stop::default();
+    let stopped = stop.clone();
     let (opened_tx, opened) = mpsc::channel();
     let (_, thread) = spawn_loop("beals-session", move || {
+        let on = move |event| stopped.unless_stopped(|| on(event));
         let (window, missing) = open(limits, Box::new(on))?;
         let _ = opened_tx.send((window.0.hwnd().0 as isize, missing));
         Ok(window)
@@ -561,7 +564,8 @@ pub(crate) fn start_session(
     .map_err(failed)?;
     // Sent before the thread reported ready.
     let (hwnd, missing) = opened.recv().map_err(|e| failed(io::Error::other(e)))?;
-    let watch = Watch::new(BACKEND, missing, Box::new(move || post_stop(hwnd)), thread);
+    let stop = move || stop.stop(|| post_stop(hwnd));
+    let watch = Watch::new(BACKEND, missing, Box::new(stop), thread);
     Ok((watch, hwnd))
 }
 
@@ -584,6 +588,9 @@ mod tests {
         IsWindow, PBT_APMRESUMESUSPEND, SendMessageW, UnregisterClassW,
     };
 
+    use super::super::msgloop::tests::{
+        drop_thread_messages, drops_during_the_callback, drops_itself_in_the_callback,
+    };
     use super::*;
 
     const LIMITS: (Duration, Duration) = (Duration::from_millis(300), Duration::from_millis(300));
@@ -1065,6 +1072,23 @@ mod tests {
         let (watch, hwnd) = start_session(LIMITS, on).unwrap();
         send(hwnd, WM_WTSSESSION_CHANGE, LOCK);
         drops_within_2s(watch);
+    }
+
+    #[test]
+    fn a_session_watch_stops_though_its_callback_drops_the_quit_message() {
+        let (tx, running) = mpsc::channel();
+        let (watch, hwnd) = start_session(LIMITS, move |_| drop_thread_messages(&tx)).unwrap();
+        thread::spawn(move || send(hwnd, WM_WTSSESSION_CHANGE, LOCK));
+        drops_during_the_callback(watch, &running);
+    }
+
+    #[test]
+    fn a_session_watch_dropped_from_its_own_callback_ends_its_thread() {
+        drops_itself_in_the_callback(|mut call| {
+            let (watch, hwnd) = start_session(LIMITS, move |_| call()).unwrap();
+            thread::spawn(move || send(hwnd, WM_WTSSESSION_CHANGE, LOCK));
+            watch
+        });
     }
 
     #[test]

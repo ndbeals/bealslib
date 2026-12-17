@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use super::msgloop::spawn_loop;
+use super::msgloop::{Stop, spawn_loop};
 use super::process::app_of_pid;
 use super::session::{Hidden, post_stop, stop_or_close};
 use crate::watch::guarded;
@@ -175,12 +175,15 @@ impl Flash {
 /// # Errors
 /// `Unsupported` when the hidden window, the shell hook or the thread can't be created, such as
 /// when Explorer isn't running.
-pub fn watch_flash(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
+pub fn watch_flash(mut on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
     let failed = |e: io::Error| Unsupported {
         tried: vec![("shellhook", e.to_string())],
     };
+    let stop = Stop::default();
+    let stopped = stop.clone();
     let (opened_tx, opened) = mpsc::channel();
     let (_, thread) = spawn_loop("beals-flash", move || {
+        let on = move |app| stopped.unless_stopped(|| on(app));
         let hook = open(Box::new(on))?;
         let _ = opened_tx.send(hook.0.hwnd().0 as isize);
         Ok(hook)
@@ -191,7 +194,7 @@ pub fn watch_flash(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupp
     Ok(Watch::new(
         "shellhook",
         vec![],
-        Box::new(move || post_stop(hwnd)),
+        Box::new(move || stop.stop(|| post_stop(hwnd))),
         thread,
     ))
 }

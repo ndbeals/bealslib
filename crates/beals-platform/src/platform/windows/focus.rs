@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, GetForegr
 
 use super::hook::{Com, WindowEventHook, install_hook};
 use super::list::{app_of_window, listed_now, root_owner};
-use super::msgloop::{quit, spawn_loop, spawn_loop_then};
+use super::msgloop::{Stop, quit, spawn_loop, spawn_loop_then};
 use super::window_id;
 use crate::backend::FOCUS;
 use crate::focus::apply_filter;
@@ -95,30 +95,45 @@ fn com() -> Option<Com> {
 /// Foreground changes from the `WinEvent` hook, on thread `beals-focus`, which runs urgent.
 fn start_hook(
     filter: FocusFilter,
-    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+    on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> io::Result<Watch> {
+    // The first app id read after COM starts is slow (7 ms, far more on a busy PC), so it is done
+    // here rather than at the first change.
+    start_hook_with(filter, on, hook, || drop(focused()))
+}
+
+/// `start_hook` with the hook that `install` makes (a test's own calls nothing real), running
+/// `first` before the first message.
+fn start_hook_with(
+    filter: FocusFilter,
+    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+    install: impl FnOnce(Box<dyn FnMut(u32, WindowId)>) -> io::Result<WindowEventHook> + Send + 'static,
+    first: impl FnOnce() + Send + 'static,
+) -> io::Result<Watch> {
+    let stop = Stop::default();
+    let stopped = stop.clone();
     let setup = move || {
         // The report has nowhere to go from here; a slower focus thread still works.
         let _ = make_thread_urgent();
         let com = com();
-        let hook = hook(Box::new(move |_, window| {
-            // A null id is a change to no window.
-            let window = (window.0 != 0).then_some(window);
-            if let Change::To(change) = report(filter, window) {
-                on(change);
-            }
+        let hook = install(Box::new(move |_, window| {
+            // Around `report` too, which can wait for Explorer.
+            stopped.unless_stopped(|| {
+                // A null id is a change to no window.
+                let window = (window.0 != 0).then_some(window);
+                if let Change::To(change) = report(filter, window) {
+                    on(change);
+                }
+            });
         }))?;
         // Unhooked, and `on` dropped, before COM ends: a tuple drops its fields in order.
         Ok((hook, com))
     };
-    // The first app id read after COM starts is slow (7 ms, far more on a busy PC), so it is done
-    // here rather than at the first change.
-    let warm_up = || drop(focused());
-    let (thread_id, thread) = spawn_loop_then("beals-focus", setup, warm_up)?;
+    let (thread_id, thread) = spawn_loop_then("beals-focus", setup, first)?;
     Ok(Watch::new(
         WINEVENT,
         vec![],
-        Box::new(move || quit(thread_id)),
+        Box::new(move || stop.stop(|| quit(thread_id))),
         thread,
     ))
 }
@@ -187,7 +202,11 @@ mod tests {
     };
     use windows::core::w;
 
+    use super::super::hook::tests::{ComOnDrop, null_hook, send};
     use super::super::list::own_com;
+    use super::super::msgloop::tests::{
+        drop_thread_messages, drops_during_the_callback, drops_itself_in_the_callback,
+    };
     use super::*;
 
     /// Destroys its window on drop, on the thread that made it.
@@ -237,14 +256,8 @@ mod tests {
     /// The callback may hold interface pointers, so COM ends only after it is dropped.
     #[test]
     fn the_poll_thread_has_com_until_its_callback_is_dropped() {
-        struct SendsOnDrop(mpsc::Sender<bool>);
-        impl Drop for SendsOnDrop {
-            fn drop(&mut self) {
-                let _ = self.0.send(own_com().is_some());
-            }
-        }
         let (tx, rx) = mpsc::channel();
-        let sender = SendsOnDrop(tx);
+        let sender = ComOnDrop(tx);
         let watch = start_poll(FocusFilter::All, move |_| {
             let _ = sender.0.send(own_com().is_some());
         })
@@ -252,6 +265,37 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
         drop(watch);
         assert_eq!(rx.iter().last(), Some(true));
+    }
+
+    /// The focus watch on a null hook, sent a change to no window once it runs: that reads nothing.
+    fn started_hook(on: impl FnMut(Option<Focused>) + Send + 'static) -> Watch {
+        let first = || assert!(send(0));
+        start_hook_with(FocusFilter::All, on, |on| Ok(null_hook(on)), first).unwrap()
+    }
+
+    #[test]
+    fn a_focus_watch_stops_though_its_callback_drops_the_quit_message() {
+        let (tx, running) = mpsc::channel();
+        let watch = started_hook(move |_| drop_thread_messages(&tx));
+        drops_during_the_callback(watch, &running);
+    }
+
+    #[test]
+    fn a_focus_watch_dropped_from_its_own_callback_ends_its_thread() {
+        drops_itself_in_the_callback(|mut call| started_hook(move |_| call()));
+    }
+
+    /// As for the poll thread: the callback may hold interface pointers.
+    #[test]
+    fn the_hook_thread_has_com_until_its_callback_is_dropped() {
+        let (tx, rx) = mpsc::channel();
+        let captured = ComOnDrop(tx);
+        drop(started_hook(move |_| {
+            let _ = captured.0.send(own_com().is_some());
+        }));
+        let seen: Vec<_> = rx.try_iter().collect();
+        assert_eq!(seen.last(), Some(&true), "{seen:?}");
+        assert!(seen.iter().all(|&com| com), "{seen:?}");
     }
 
     /// Takes focus: a person runs it with `BEALS_LIVE_FOCUS=1`. Shows a window of its own, brings
