@@ -1069,7 +1069,7 @@ name = "Front unit"
 [[modes]]
 id = "gaming"
 name = "Gaming"
-activate_for_apps = ["editor.exe"]
+apps = ["editor.exe"]
 
 [modes.lighting]
 solid = "#8a5cff"
@@ -1078,7 +1078,7 @@ solid = "#8a5cff"
 press = [
   {
     action = "run",
-    command = '"C:\Program Files\PowerShell\7\pwsh.exe" -f "C:\scripts\tv_on.ps1"',
+    command = '"run.exe" -f "a\b.txt"',
   },
   { action = "switch_mode", mode = "desktop" },
 ]
@@ -1089,7 +1089,7 @@ limits = [0, 96]
 turn = [
   {
     action = "steps",
-    steps_per_turn = 10, # one per detent
+    per_turn = 10, # one per turn
     up = [{ action = "media", key = "next" }],
     down = [{ action = "media", key = "previous" }],
   },
@@ -1097,12 +1097,12 @@ turn = [
 "##;
 
     /// A multi-line inline table with comments on and above its keys.
-    const TABLE: &str = r#"# the dial
-dial = {
+    const TABLE: &str = r#"# the widget
+widget = {
   # which action
-  action = "steps", # a dial action
+  action = "steps", # a widget action
   # how far to turn
-  steps_per_turn = 10, # one per detent
+  per_turn = 10, # one per turn
   # reversed
   invert = true, # upside down
 }
@@ -1145,17 +1145,17 @@ after = 1 # untouched
     }
 
     /// Edits `DOC`'s `turn[0]` table.
-    fn edit_steps(edit: impl FnOnce(&mut InlineTable)) -> String {
+    fn edit_turn(edit: impl FnOnce(&mut InlineTable)) -> String {
         let mut doc = parse(DOC);
         let steps = &mut doc["modes"][0]["inputs"]["b"]["turn"][0];
         edit(steps.as_inline_table_mut().unwrap());
         doc.to_string()
     }
 
-    /// Edits the keys of the `dial` table in `text`.
-    fn edit_dial(text: &str, edit: impl FnOnce(&mut Entries<(Key, Value)>)) -> String {
+    /// Edits the keys of the `widget` table in `text`.
+    fn edit_widget(text: &str, edit: impl FnOnce(&mut Entries<(Key, Value)>)) -> String {
         let mut doc = parse(text);
-        edit_entries(doc["dial"].as_inline_table_mut().unwrap(), edit);
+        edit_entries(doc["widget"].as_inline_table_mut().unwrap(), edit);
         doc.to_string()
     }
 
@@ -1168,10 +1168,10 @@ after = 1 # untouched
 
     #[test]
     fn scalar_change_touches_one_value() {
-        let edited = edit_steps(|steps| set_value(&mut steps["steps_per_turn"], 12));
+        let edited = edit_turn(|steps| set_value(&mut steps["per_turn"], 12));
         assert_eq!(
             edited,
-            DOC.replace("steps_per_turn = 10, # one", "steps_per_turn = 12, # one")
+            DOC.replace("per_turn = 10, # one", "per_turn = 12, # one")
         );
     }
 
@@ -1185,7 +1185,7 @@ after = 1 # untouched
 
     #[test]
     fn deleting_up_keeps_the_previous_comment() {
-        let edited = edit_steps(|steps| {
+        let edited = edit_turn(|steps| {
             edit_entries(steps, |keys| keys.remove(keys.index_of("up").unwrap()));
         });
         assert_eq!(
@@ -1200,12 +1200,12 @@ after = 1 # untouched
         let line = "  move_start = 5,\n";
 
         for (index, line_before) in [
-            (0, "dial = {\n"),
-            (1, "# a dial action\n"),
-            (2, "# one per detent\n"),
+            (0, "widget = {\n"),
+            (1, "# a widget action\n"),
+            (2, "# one per turn\n"),
             (3, "# upside down\n"),
         ] {
-            let edited = edit_dial(TABLE, |keys| keys.insert(index, move_start()));
+            let edited = edit_widget(TABLE, |keys| keys.insert(index, move_start()));
             let expected = TABLE.replace(line_before, &format!("{line_before}{line}"));
             assert_eq!(edited, expected, "index {index}");
         }
@@ -1213,13 +1213,13 @@ after = 1 # untouched
 
     #[test]
     fn deleting_the_first_key_of_a_multi_line_table() {
-        let edited = edit_dial(TABLE, |keys| keys.remove(0));
+        let edited = edit_widget(TABLE, |keys| keys.remove(0));
         assert_eq!(
             edited,
-            r"# the dial
-dial = {
+            r"# the widget
+widget = {
   # how far to turn
-  steps_per_turn = 10, # one per detent
+  per_turn = 10, # one per turn
   # reversed
   invert = true, # upside down
 }
@@ -1230,21 +1230,21 @@ after = 1 # untouched
 
     #[test]
     fn deleting_the_last_key_of_a_multi_line_table() {
-        let expected = r#"# the dial
-dial = {
+        let expected = r#"# the widget
+widget = {
   # which action
-  action = "steps", # a dial action
+  action = "steps", # a widget action
   # how far to turn
-  steps_per_turn = 10, # one per detent
+  per_turn = 10, # one per turn
 }
 after = 1 # untouched
 "#;
-        let edited = edit_dial(TABLE, |keys| keys.remove(2));
+        let edited = edit_widget(TABLE, |keys| keys.remove(2));
         assert_eq!(edited, expected);
 
         // If there was no trailing comma, the comma on the line before becomes one.
         let no_trailing_comma = TABLE.replace("invert = true,", "invert = true");
-        let edited = edit_dial(&no_trailing_comma, |keys| keys.remove(2));
+        let edited = edit_widget(&no_trailing_comma, |keys| keys.remove(2));
         assert_eq!(edited, expected);
     }
 
