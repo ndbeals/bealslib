@@ -36,8 +36,7 @@ pub struct Plan {
 
 impl Plan {
     /// Fails, naming each one, if a file this plan read held something else when `shown` read it. The ids
-    /// of conflicts count the hunks of the text they were found in, so decisions made on `shown` could
-    /// then settle others.
+    /// of conflicts count the file's conflicts, so decisions made on `shown` could then settle others.
     ///
     /// # Errors
     ///
@@ -81,9 +80,9 @@ impl Engine<'_> {
     /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a variable has no value
     /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
-        let (t, lock) = self.start_apply(dir, template)?;
+        let (t, lock, lock_bytes) = self.start_apply(dir, template)?;
         let vars = propose(t, dir, set)?;
-        self.apply_planned(dir, t, lock, vars)
+        self.apply_planned(dir, t, lock, lock_bytes, vars)
     }
 
     /// The values an apply form starts from: the defaults, overlaid by `set`. Not validated, so a
@@ -94,7 +93,7 @@ impl Engine<'_> {
     /// Fails as [`Engine::plan_apply`] does before planning, or if a `set` pair is malformed or not
     /// of its variable's type.
     pub fn proposed_vars(&self, dir: &Path, template: &str, set: &[String]) -> Result<toml::Table> {
-        let (t, _) = self.start_apply(dir, template)?;
+        let (t, ..) = self.start_apply(dir, template)?;
         propose(t, dir, set)
     }
 
@@ -104,8 +103,8 @@ impl Engine<'_> {
     ///
     /// Fails as [`Engine::plan_apply`] does, with [`NeedsVars`] if `vars` has a problem.
     pub fn plan_apply_vars(&self, dir: &Path, template: &str, vars: toml::Table) -> Result<Plan> {
-        let (t, lock) = self.start_apply(dir, template)?;
-        self.apply_planned(dir, t, lock, vars)
+        let (t, lock, lock_bytes) = self.start_apply(dir, template)?;
+        self.apply_planned(dir, t, lock, lock_bytes, vars)
     }
 
     fn apply_planned(
@@ -113,6 +112,7 @@ impl Engine<'_> {
         dir: &Path,
         t: &Template,
         lock: Lock,
+        lock_bytes: Option<Vec<u8>>,
         vars: toml::Table,
     ) -> Result<Plan> {
         ensure_valid(t, &vars, dir)?;
@@ -121,26 +121,32 @@ impl Engine<'_> {
             notes: Vec::new(),
             conflicts: Vec::new(),
             lock,
-            seen: BTreeMap::from([(LOCK_PATH.to_owned(), on_disk(dir, LOCK_PATH)?)]),
+            seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
         };
         let none = Decisions::new();
         self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
         Ok(plan)
     }
 
-    /// The template and the project's lock, if `template` can be applied to `dir`.
-    fn start_apply(&self, dir: &Path, template: &str) -> Result<(&Template, Lock)> {
+    /// The template and the project's lock, if `template` can be applied to `dir`, with the lock's bytes
+    /// (read first, so a lock changed in between is refused, not missed).
+    fn start_apply(
+        &self,
+        dir: &Path,
+        template: &str,
+    ) -> Result<(&Template, Lock, Option<Vec<u8>>)> {
         ensure!(
             !dir.exists() || dir.is_dir(),
             "{} is not a directory",
             dir.display()
         );
         let t = self.find(template)?;
+        let lock_bytes = on_disk(dir, LOCK_PATH)?;
         let lock = self.load(dir)?.unwrap_or_default();
         if lock.templates.contains_key(template) {
             bail!("{template} is already applied; use update");
         }
-        Ok((t, lock))
+        Ok((t, lock, lock_bytes))
     }
 
     /// Plans bringing the applied templates (or just `only`) up to this beals's version.
@@ -155,7 +161,7 @@ impl Engine<'_> {
     /// Plans bringing the applied templates (or just `only`) up to this beals's version, with the
     /// values in `set` over the stored ones for every template that declares them, and each
     /// conflict settled as `decisions` (a template's name, then the conflict's id) says. A decision
-    /// whose conflict does not exist is ignored. Ids count hunks, so decisions only fit a plan made
+    /// whose conflict does not exist is ignored. Ids count the file's conflicts, so decisions only fit a plan made
     /// from the same files: check it with [`Plan::ensure_same_files`].
     ///
     /// # Errors

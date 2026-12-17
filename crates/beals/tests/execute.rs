@@ -64,7 +64,7 @@ fn stale(change: impl FnOnce(&Proj), named: &str) {
     let err = format!("{:#}", execute(p.path(), &plan).unwrap_err());
 
     assert!(err.contains("nothing written"), "{err}");
-    for f in &files[..3] {
+    for f in &files {
         assert_eq!(err.contains(f), *f == named, "{f}: {err}");
     }
     assert_eq!(read(), before);
@@ -78,6 +78,11 @@ fn a_file_changed_after_planning_is_refused_and_nothing_written() {
 #[test]
 fn a_file_that_appeared_after_planning_is_refused_and_nothing_written() {
     stale(|p| p.write("new.txt", "mine\n"), "new.txt");
+}
+
+#[test]
+fn a_lock_changed_after_planning_is_refused_and_nothing_written() {
+    stale(|p| p.write(LOCK_PATH, "edited\n"), LOCK_PATH);
 }
 
 #[test]

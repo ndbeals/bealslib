@@ -692,7 +692,7 @@ fn decisions_for_a_file_that_changed_meanwhile_are_refused() {
         let first = engine.plan_update(p.path(), None).unwrap();
         assert!(!first.conflicts.is_empty());
 
-        // An edit above the first hunk shifts the ids of the conflicts below it.
+        // Any edit counts, whether or not it shifts the ids.
         match change {
             0 => p.write("CLAUDE.md", &format!("zero\n{}", body("mine"))),
             1 => std::fs::remove_file(p.path().join("x.toml")).unwrap(),
