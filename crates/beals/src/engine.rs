@@ -7,6 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 
+use beals_files::{Fs, RealFs, Replaced};
+
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{
@@ -478,17 +480,23 @@ impl Kind {
 }
 
 /// Writes the plan, lock last. Refuses, before writing anything, if a target cannot be written
-/// or holds something git cannot restore.
+/// or holds something git cannot restore. Each file is written beside its target and moved into
+/// place, so a failure never leaves a torn file, and a file with a second hard link is replaced,
+/// not written through. Several files are not one step: one failing leaves those before it written.
 ///
 /// # Errors
 ///
 /// Fails if a path is planned as both a file and a directory, a target is not writable or git
-/// cannot restore it, or writing a file or creating a folder fails.
+/// cannot restore it, a target changed since it was checked, or writing a file or creating a
+/// folder fails.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
     let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
     let mut lost = Vec::new();
+    let mut respelled = Vec::new();
+    // What each target held when checked, so a change made before its turn is refused, not lost.
+    let mut seen = Vec::new();
     for &(path, _) in &writes {
         // A planned file where this path needs a directory would fail half way through.
         for (end, _) in path.match_indices('/') {
@@ -499,6 +507,7 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             );
         }
         if !exists(dir, path)? {
+            seen.push(None);
             continue;
         }
         // Read-only or locked files must fail now, not after other files are written.
@@ -507,21 +516,38 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             .open(dir.join(path))
             .with_context(|| format!("{path}: cannot be written"))?;
         if path != LOCK_PATH && !git::can_restore(dir, path)? {
-            lost.push(path);
+            match git::tracked_as(dir, path)? {
+                Some(tracked) => respelled.push(format!("{path} is tracked by git as {tracked}")),
+                None => lost.push(path),
+            }
         }
+        seen.push(Some(
+            std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?,
+        ));
     }
+    ensure!(
+        respelled.is_empty(),
+        "nothing written: {}; those are the same file on a case-insensitive disk, so rename one to match the other and commit",
+        respelled.join(", ")
+    );
     ensure!(
         lost.is_empty(),
         "nothing written: git cannot restore {} (commit first)",
         lost.join(", ")
     );
-    for (path, text) in writes {
+    for ((path, text), seen) in writes.into_iter().zip(seen) {
         let full = dir.join(path);
         if let Some(parent) = full.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        std::fs::write(&full, text).with_context(|| format!("writing {path}"))?;
+        let done = RealFs::new("beals")
+            .replace(&full, seen.as_deref(), Some(text.as_bytes()), false)
+            .with_context(|| format!("writing {path}"))?;
+        ensure!(
+            done == Replaced::Done,
+            "{path} changed while beals was writing; stopped there"
+        );
     }
     Ok(())
 }

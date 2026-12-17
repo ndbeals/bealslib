@@ -1,7 +1,8 @@
 mod common;
 
-use beals::git::{can_restore, diff, is_work_tree, user_name};
+use beals::git::{can_restore, diff, is_work_tree, tracked_as, user_name};
 use common::Proj;
+use std::process::Command;
 
 const OLD: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
 const NEW: &str = "one\n2\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
@@ -120,4 +121,104 @@ fn outside_a_repository_is_an_error() {
     let p = Proj::new();
     p.write("a.txt", "a\n");
     assert!(can_restore(p.path(), "a.txt").is_err());
+}
+
+/// Git's output for `args` in the project, trimmed.
+fn git_out(p: &Proj, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn a_tracked_symlink_cannot_be_restored() {
+    let p = committed();
+    // Tracked as a link (mode 120000); a checkout without symlinks leaves a plain file like this.
+    let id = git_out(&p, &["hash-object", "-w", "a.txt"]);
+    p.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("120000,{id},link"),
+    ]);
+    p.git(&["commit", "-q", "-m", "link"]);
+    p.write("link", "a.txt");
+    assert!(!can_restore(p.path(), "link").unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_in_place_of_a_tracked_file_cannot_be_restored() {
+    let p = committed();
+    std::fs::remove_file(p.path().join("a.txt")).unwrap();
+    std::os::unix::fs::symlink("sub/b.txt", p.path().join("a.txt")).unwrap();
+    assert!(!can_restore(p.path(), "a.txt").unwrap());
+}
+
+#[test]
+fn a_file_in_a_linked_worktree_is_judged_by_that_worktree() {
+    let p = committed();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let linked = elsewhere.path().join("linked");
+    p.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "side",
+        linked.to_str().unwrap(),
+    ]);
+    assert!(can_restore(&linked, "a.txt").unwrap());
+    std::fs::write(linked.join("a.txt"), "mine\n").unwrap();
+    assert!(!can_restore(&linked, "a.txt").unwrap());
+    assert!(
+        can_restore(p.path(), "a.txt").unwrap(),
+        "the main checkout is untouched"
+    );
+}
+
+#[test]
+fn a_clean_crlf_checkout_can_be_restored() {
+    let p = Proj::new();
+    p.git_init();
+    p.git(&["config", "core.autocrlf", "true"]);
+    p.write("a.txt", "a\nb\n");
+    p.commit();
+    std::fs::remove_file(p.path().join("a.txt")).unwrap();
+    p.git(&["checkout", "--", "a.txt"]);
+    assert_eq!(
+        std::fs::read(p.path().join("a.txt")).unwrap(),
+        b"a\r\nb\r\n"
+    );
+    assert!(can_restore(p.path(), "a.txt").unwrap());
+    p.write("a.txt", "a\r\nc\r\n");
+    assert!(!can_restore(p.path(), "a.txt").unwrap(), "edited");
+}
+
+#[test]
+fn another_spelling_of_a_tracked_name_cannot_be_restored() {
+    let p = committed();
+    // Git's index is case-sensitive, so this is not the tracked file even where the disk would
+    // open it.
+    assert!(!can_restore(p.path(), "A.TXT").unwrap());
+    assert_eq!(
+        tracked_as(p.path(), "A.TXT").unwrap().as_deref(),
+        Some("a.txt")
+    );
+    assert_eq!(
+        tracked_as(&p.path().join("sub"), "B.txt")
+            .unwrap()
+            .as_deref(),
+        Some("sub/b.txt")
+    );
+    assert_eq!(
+        tracked_as(p.path(), "a.txt").unwrap(),
+        None,
+        "same spelling"
+    );
+    assert_eq!(tracked_as(p.path(), "new.txt").unwrap(), None, "untracked");
 }

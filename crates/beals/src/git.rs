@@ -96,6 +96,28 @@ pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
     }
 }
 
+/// The spelling the index tracks `path` (relative to `dir`) under, if it differs from `path` only in
+/// case: on a case-insensitive disk that is the same file, which [`can_restore`] does not see.
+///
+/// # Errors
+///
+/// Fails if the repository cannot be opened or its index cannot be read.
+pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
+    let repo = gix::discover(dir).with_context(|| format!("{path}: opening the git repository"))?;
+    let Some(work) = repo.workdir() else {
+        return Ok(None);
+    };
+    let rel = relative_to(work, dir, path)?;
+    let index = repo
+        .index_or_empty()
+        .with_context(|| format!("{path}: reading the git index"))?;
+    Ok(index.entries().iter().find_map(|entry| {
+        let name = entry.path(&index);
+        (name.eq_ignore_ascii_case(rel.as_bytes()) && name != rel.as_str())
+            .then(|| name.to_string())
+    }))
+}
+
 /// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.
 fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<String> {
     // Both sides canonical, so a verbatim (\\?\) or short-name spelling of one cannot hide the other.

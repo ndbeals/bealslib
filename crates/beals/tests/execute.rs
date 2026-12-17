@@ -77,3 +77,109 @@ fn subdirectory_of_repo_still_checks_dirty() {
     refused(&sub, &["a.txt"], "a.txt");
     assert_eq!(p.read("sub/a.txt"), "mine\n");
 }
+
+#[test]
+fn new_files_are_written_in_a_folder_without_git() {
+    let p = Proj::new();
+    execute(p.path(), &plan(&["new.txt", "sub/deep/new.txt"])).unwrap();
+    assert_eq!(p.read("new.txt"), "template\n");
+    assert_eq!(p.read("sub/deep/new.txt"), "template\n");
+    assert!(Lock::load(p.path()).unwrap().is_some());
+}
+
+#[test]
+fn an_uncommitted_lock_file_does_not_block_an_execute() {
+    for committed in [true, false] {
+        let p = Proj::new();
+        p.write("a.txt", "a\n");
+        if committed {
+            p.write(LOCK_PATH, "committed lock\n");
+        }
+        p.git_init();
+        p.commit();
+        // Edited after the commit, or never committed at all.
+        p.write(LOCK_PATH, "edited lock\n");
+        execute(p.path(), &plan(&["a.txt"])).unwrap();
+        assert!(
+            p.read(LOCK_PATH).starts_with("# Written by beals"),
+            "{committed}"
+        );
+        assert_eq!(p.read("a.txt"), "template\n");
+    }
+}
+
+#[test]
+fn a_hard_linked_target_is_replaced_not_written_through() {
+    let p = Proj::new();
+    p.write("a.txt", "old\n");
+    p.git_init();
+    p.commit();
+    let outside = tempfile::tempdir().unwrap();
+    let other = outside.path().join("other.txt");
+    std::fs::hard_link(p.path().join("a.txt"), &other).unwrap();
+
+    execute(p.path(), &plan(&["a.txt"])).unwrap();
+
+    assert_eq!(p.read("a.txt"), "template\n");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "old\n");
+}
+
+#[test]
+fn text_is_written_byte_for_byte_and_no_temporary_file_is_left() {
+    let p = Proj::new();
+    p.write("a.txt", "old\r\n");
+    p.git_init();
+    p.commit();
+    let mut plan = plan(&[]);
+    plan.writes
+        .insert("a.txt".into(), "\u{feff}x\r\ny\n".into());
+    execute(p.path(), &plan).unwrap();
+    assert_eq!(
+        std::fs::read(p.path().join("a.txt")).unwrap(),
+        "\u{feff}x\r\ny\n".as_bytes()
+    );
+    let mut names: Vec<_> = std::fs::read_dir(p.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".config", ".git", "a.txt"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Proj::new();
+    p.write("run.sh", "old\n");
+    let run = p.path().join("run.sh");
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p.git_init();
+    p.commit();
+    execute(p.path(), &plan(&["run.sh"])).unwrap();
+    assert_eq!(p.read("run.sh"), "template\n");
+    let mode = std::fs::metadata(&run).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o755);
+}
+
+/// The disk opens `mise.toml` as `Mise.toml`, but git tracks the other spelling: committing first
+/// cannot help, so the refusal says what is wrong.
+#[cfg(windows)]
+#[test]
+fn a_target_tracked_under_another_case_is_refused_with_the_real_reason() {
+    let p = Proj::new();
+    p.write("Mise.toml", "a\n");
+    p.git_init();
+    p.commit();
+    let err = format!(
+        "{:#}",
+        execute(p.path(), &plan(&["mise.toml"])).unwrap_err()
+    );
+    assert!(
+        err.contains("mise.toml is tracked by git as Mise.toml"),
+        "{err}"
+    );
+    assert!(!err.contains("cannot restore"), "{err}");
+    assert_eq!(p.read("Mise.toml"), "a\n");
+}
