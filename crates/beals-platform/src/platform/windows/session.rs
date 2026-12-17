@@ -430,13 +430,20 @@ impl Window {
     /// state is read again rather than assumed to be unchanged.
     fn resumed(&mut self) {
         self.send(SessionEvent::Woke);
-        let locked = input_desktop_locked();
+        self.lock_read_after_wake(input_desktop_locked());
+    }
+
+    /// Reports the lock state `locked` read after a wake. A locked reading may be wrong, so it is
+    /// read again on the next ticks; an unlocked one is reported at once and not repeated.
+    fn lock_read_after_wake(&mut self, locked: bool) {
         if let Some(poll) = &mut self.lock_poll {
             poll.confirmed = locked;
             poll.streak = 0;
         }
         self.send(SessionEvent::Locked(locked));
-        self.recheck = Recheck(RESUME_RECHECKS);
+        if locked {
+            self.recheck = Recheck(RESUME_RECHECKS);
+        }
         // The time asleep isn't a clock jump for the next tick: this wake has been reported.
         self.last_tick = SystemTime::now();
     }
@@ -531,6 +538,8 @@ impl Recheck {
     }
 }
 
+const BACKEND: &str = "window";
+
 /// The session window on thread `beals-session`, with hold limits `limits` (sleep, ending);
 /// also returns the window's handle, for tests.
 pub(crate) fn start_session(
@@ -538,7 +547,7 @@ pub(crate) fn start_session(
     on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<(Watch, isize), Unsupported> {
     let failed = |e: io::Error| Unsupported {
-        tried: vec![("window", e.to_string())],
+        tried: vec![(BACKEND, e.to_string())],
     };
     let (opened_tx, opened) = mpsc::channel();
     let (_, thread) = spawn_loop("beals-session", move || {
@@ -549,19 +558,21 @@ pub(crate) fn start_session(
     .map_err(failed)?;
     // Sent before the thread reported ready.
     let (hwnd, missing) = opened.recv().map_err(|e| failed(io::Error::other(e)))?;
-    let watch = Watch::new("window", missing, Box::new(move || post_stop(hwnd)), thread);
+    let watch = Watch::new(BACKEND, missing, Box::new(move || post_stop(hwnd)), thread);
     Ok((watch, hwnd))
 }
 
 pub(crate) fn watch_session(
     on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
-    SESSION.get_or_probe(&[("window", &|| Ok("window"))])?;
+    SESSION.get_or_probe(&[(BACKEND, &|| Ok(()))])?;
     start_session((SLEEP_HOLD_LIMIT, ENDING_HOLD_LIMIT), on).map(|(watch, _)| watch)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::thread;
     use std::time::Instant;
@@ -818,6 +829,33 @@ mod tests {
             window.handle(HWND::default(), kind, None);
         }
         rx.try_iter().count()
+    }
+
+    /// A window that took the lock reading `locked` after a wake, and what it has sent.
+    fn after_a_wake_reading(locked: bool) -> (Window, Rc<RefCell<Vec<String>>>) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&events);
+        let on = move |e| seen.borrow_mut().push(format!("{e:?}"));
+        let mut window = Window::new(LIMITS, Box::new(on));
+        window.lock_read_after_wake(locked);
+        (window, events)
+    }
+
+    /// The tick would read the real input desktop if a recheck were pending, and send a second
+    /// `Locked(false)` if it were unlocked.
+    #[test]
+    fn an_unlocked_wake_reports_unlocked_once() {
+        let (mut window, events) = after_a_wake_reading(false);
+        assert_eq!(window.recheck.0, 0);
+        window.handle(HWND::default(), Message::Tick, None);
+        assert_eq!(*events.borrow(), ["Locked(false)"]);
+    }
+
+    #[test]
+    fn a_locked_wake_is_rechecked() {
+        let (window, events) = after_a_wake_reading(true);
+        assert_eq!(window.recheck.0, RESUME_RECHECKS);
+        assert_eq!(*events.borrow(), ["Locked(true)"]);
     }
 
     #[test]
