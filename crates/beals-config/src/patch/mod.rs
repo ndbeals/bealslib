@@ -1181,7 +1181,7 @@ mod tests {
             let touched = i % 2 == 1 && i < changed * 2;
             let new = if touched { "new" } else { "old" };
             let _ = write!(original, "key{i} = \"old\"{own}");
-            let _ = write!(patched, "key{i} = \"{new}\"\n");
+            let _ = writeln!(patched, "key{i} = \"{new}\"");
             let ending = if touched { "\n" } else { expect(i) };
             let _ = write!(expected, "key{i} = \"{new}\"{ending}");
         }

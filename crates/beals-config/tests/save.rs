@@ -189,8 +189,11 @@ fn a_save_that_changes_nothing_still_merges_a_hand_edit_made_meanwhile() {
     let (_tmp, path) = folder();
     std::fs::write(&path, "version = 1\nswitch_delay_ms = 300\n").unwrap();
     let edit = |path: &Path| {
-        std::fs::write(path, "version = 1\nswitch_delay_ms = 300\nbattery_warn_percent = 20\n")
-            .unwrap();
+        std::fs::write(
+            path,
+            "version = 1\nswitch_delay_ms = 300\nbattery_warn_percent = 20\n",
+        )
+        .unwrap();
     };
     let saved = set_delay(&TestFs::new(), &path, edit, 300).unwrap();
     assert!(text(&path).contains("battery_warn_percent = 20"));

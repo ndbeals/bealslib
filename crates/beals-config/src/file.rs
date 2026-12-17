@@ -2,8 +2,8 @@
 
 use crate::patch::{patch_around, restore_endings};
 use crate::{
-    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKind, Presence,
-    ReadCx, Seg, Severity, Shape, TableShape, Value, normalize,
+    Diagnostic, Field, FileType, KeyPath, Labels, Layout, Node, NodeKind, Presence, ReadCx, Seg,
+    Severity, Shape, TableShape, Value, normalize,
 };
 
 /// What [`ConfigFile::patch_with`] gives.
