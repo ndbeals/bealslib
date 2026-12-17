@@ -890,19 +890,27 @@ fn generics(opts: &TypeOpts) -> (Generics, bool) {
     (generics, opts.generics.params.is_empty())
 }
 
-/// The shape, as a `Shape::Named` if the type has no generics. Its function is one that isn't
-/// inlined, so it has one address, which the schema tells types apart by; so `body` can't use
-/// `Self`.
-fn named(opts: &TypeOpts, plain: bool, body: TokenStream) -> TokenStream {
+/// The shape, as a `Shape::Named` if the type has no generics, and the method it comes from. That is
+/// a method that isn't inlined, so it has one address, which the schema tells types apart by, and
+/// it has `Self` as the type's own code does.
+fn named(opts: &TypeOpts, plain: bool, body: TokenStream) -> (TokenStream, TokenStream) {
     let name = opts.ident.to_string();
+    let ident = &opts.ident;
     if plain {
-        quote!({
-            #[inline(never)]
-            fn __shape() -> ::beals_config::Shape { #body }
-            ::beals_config::Shape::Named(#name, __shape)
-        })
+        let method = quote! {
+            #[automatically_derived]
+            impl #ident {
+                #[doc(hidden)]
+                #[inline(never)]
+                fn __beals_shape() -> ::beals_config::Shape { #body }
+            }
+        };
+        (
+            quote!(::beals_config::Shape::Named(#name, Self::__beals_shape)),
+            method,
+        )
     } else {
-        body
+        (body, TokenStream::new())
     }
 }
 
@@ -960,8 +968,6 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
     let ident = &opts.ident;
     let (generics, plain) = generics(opts);
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
-    // The shape's function (see `named`) has no `Self`.
-    let self_ty = if plain { quote!(#ident) } else { quote!(Self) };
     let (title, doc) = docs(&opts.attrs);
     let table_labels =
         labels(&opts.labels, title).unwrap_or(quote!(::beals_config::Labels::default()));
@@ -998,7 +1004,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
     let (shape, short_to_value, short_from_node) = match short {
         None => (
             quote!({
-                let __fields = <#self_ty as ::beals_config::FileFields>::fields();
+                let __fields = <Self as ::beals_config::FileFields>::fields();
                 #table
             }),
             None,
@@ -1007,7 +1013,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         Some((short, (values, value_ty, is_option))) => {
             let key = &short.key;
             let shape = quote!({
-                let __fields = <#self_ty as ::beals_config::FileFields>::fields();
+                let __fields = <Self as ::beals_config::FileFields>::fields();
                 let __short = __fields.iter().find(|field| field.name == #key);
                 let __short = __short.map(|field| field.shape.clone()).expect("the short form's field");
                 ::beals_config::Shape::OneOf(::std::vec![__short, #table])
@@ -1056,9 +1062,11 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
             (shape, Some(to_value), Some(from_node))
         }
     };
-    let shape = named(opts, plain, shape);
+    let (shape, shape_fn) = named(opts, plain, shape);
 
     Ok(quote! {
+        #shape_fn
+
         #[automatically_derived]
         impl #impl_generics ::beals_config::FileFields for #ident #type_generics #where_clause {
             fn fields() -> ::std::vec::Vec<::beals_config::Field> {
@@ -1191,7 +1199,7 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
         errors.finish()?;
         let variant_idents: Vec<_> = variants.iter().map(|variant| &variant.ident).collect();
         let ignore_case = opts.ignore_case.is_present();
-        let shape = named(
+        let (shape, shape_fn) = named(
             opts,
             plain,
             quote!(::beals_config::Shape::Choice {
@@ -1206,6 +1214,8 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
         };
         let keys = keys(opts, None);
         return Ok(quote! {
+            #shape_fn
+
             #[automatically_derived]
             impl #impl_generics ::beals_config::FileType for #ident #type_generics #where_clause {
                 #keys
@@ -1312,7 +1322,7 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
     }
     errors.finish()?;
     let indexes = (0..names.len()).map(Literal::usize_unsuffixed);
-    let shape = named(
+    let (shape, shape_fn) = named(
         opts,
         plain,
         quote!(::beals_config::Shape::Tagged {
@@ -1322,6 +1332,8 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
     );
     let keys = keys(opts, Some(tag));
     Ok(quote! {
+        #shape_fn
+
         #[automatically_derived]
         impl #impl_generics ::beals_config::FileType for #ident #type_generics #where_clause {
             #keys

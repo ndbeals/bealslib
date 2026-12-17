@@ -295,19 +295,17 @@ struct HostNative {
     ours: first::Item,
 }
 
-/// The schema of `T` from a generator that's made here, so that two calls put it at one address.
-#[inline(never)]
-fn fresh<T: JsonSchema>() -> (usize, serde_json::Value) {
-    let mut generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
-    let at = std::ptr::from_ref(&generator) as usize;
-    (at, generator.root_schema_for::<T>().to_value())
+fn new_generator() -> schemars::SchemaGenerator {
+    schemars::generate::SchemaSettings::draft2020_12().into_generator()
 }
 
 #[test]
 fn a_new_generator_at_an_old_ones_address_doesnt_take_its_definitions() {
-    let (first_at, _) = fresh::<HostOurs>();
-    let (second_at, schema) = fresh::<HostNative>();
-    assert_eq!(first_at, second_at, "the generators must share an address");
+    // One variable, so the second generator is where the first was.
+    let mut generator = new_generator();
+    let _ = generator.root_schema_for::<HostOurs>();
+    generator = new_generator();
+    let schema = generator.root_schema_for::<HostNative>().to_value();
     let ours = &schema["properties"]["ours"]["$ref"];
     let theirs = &schema["properties"]["theirs"]["$ref"];
     assert_ne!(ours, theirs, "{schema}");

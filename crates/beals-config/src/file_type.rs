@@ -1109,8 +1109,9 @@ impl<C, T: FileType<C>> FileType<C> for Vec<T> {
 /// TOML integers are `i64`, so `u64` and `usize` read up to `i64::MAX` (their range without one of
 /// their own). A value above that is never wrapped: it has no file form, so `check` and `patch`
 /// (and so `save`) refuse it with an error at its path, and a file can't hold one to read. A
-/// field's default or a range end above it panics when the field is described (a schema, `patch`,
-/// `check`), with a message that says so, since there is nothing to fall back to.
+/// field's default or a range end above it panics when the field is described (by a schema or
+/// `patch`; `check` doesn't describe it and gives its usual error), with a message that says so,
+/// since there is nothing to fall back to.
 pub trait Number: FileType {
     type Limit: Clone;
 
