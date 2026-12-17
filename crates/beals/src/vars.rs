@@ -151,7 +151,18 @@ impl Var {
     ///
     /// Returns a message if `raw` is not of the type or fails the schema.
     pub fn parse(&self, raw: &str) -> Result<Value, String> {
-        let value = match self.kind {
+        let value = self.read(raw)?;
+        self.check(&value)?;
+        Ok(value)
+    }
+
+    /// Reads `raw` as this variable's type, without checking the schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if `raw` is not of the type.
+    pub fn read(&self, raw: &str) -> Result<Value, String> {
+        Ok(match self.kind {
             VarType::Boolean => Value::Boolean(
                 raw.parse()
                     .map_err(|_| "expected true or false".to_owned())?,
@@ -161,9 +172,7 @@ impl Var {
                     .map_err(|_| "expected a whole number".to_owned())?,
             ),
             VarType::String => Value::String(raw.to_owned()),
-        };
-        self.check(&value)?;
-        Ok(value)
+        })
     }
 }
 

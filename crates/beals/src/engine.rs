@@ -10,8 +10,8 @@ use semver::Version;
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
-use crate::template::{Template, parse_set};
-use crate::vars;
+use crate::template::{Template, parse_set, read_set};
+use crate::vars::{self, Problem};
 
 pub struct Engine<'a> {
     pub templates: &'a [Template],
@@ -33,20 +33,34 @@ impl Engine<'_> {
     ///
     /// Fails if `dir` exists but is not a directory, the template is unknown or already applied,
     /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a variable has no value
-    /// or an invalid one, or a file cannot be rendered, read or merged.
+    /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
-        ensure!(
-            !dir.exists() || dir.is_dir(),
-            "{} is not a directory",
-            dir.display()
-        );
-        let t = self.find(template)?;
-        let lock = self.load(dir)?.unwrap_or_default();
-        if lock.templates.contains_key(template) {
-            bail!("{template} is already applied; use update");
-        }
+        parse_set(&self.start_apply(dir, template)?.0.vars, set)?;
+        let vars = self.proposed_vars(dir, template, set)?;
+        self.plan_apply_vars(dir, template, vars)
+    }
+
+    /// The values an apply form starts from: the defaults, overlaid by `set`. Not validated, so a
+    /// form can show what is wrong.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::plan_apply`] does before planning, or if a `set` pair is malformed or not
+    /// of its variable's type.
+    pub fn proposed_vars(&self, dir: &Path, template: &str, set: &[String]) -> Result<toml::Table> {
+        let (t, _) = self.start_apply(dir, template)?;
         let mut vars = vars::defaults(&t.vars, dir)?;
-        vars.extend(parse_set(&t.vars, set)?);
+        vars.extend(read_set(&t.vars, set)?);
+        Ok(vars)
+    }
+
+    /// Plans applying `template` to `dir` with exactly these values.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::plan_apply`] does, with [`NeedsVars`] if `vars` has a problem.
+    pub fn plan_apply_vars(&self, dir: &Path, template: &str, vars: toml::Table) -> Result<Plan> {
+        let (t, lock) = self.start_apply(dir, template)?;
         ensure_valid(t, &vars, dir)?;
         let mut plan = Plan {
             writes: BTreeMap::new(),
@@ -57,17 +71,48 @@ impl Engine<'_> {
         Ok(plan)
     }
 
+    /// The template and the project's lock, if `template` can be applied to `dir`.
+    fn start_apply(&self, dir: &Path, template: &str) -> Result<(&Template, Lock)> {
+        ensure!(
+            !dir.exists() || dir.is_dir(),
+            "{} is not a directory",
+            dir.display()
+        );
+        let t = self.find(template)?;
+        let lock = self.load(dir)?.unwrap_or_default();
+        if lock.templates.contains_key(template) {
+            bail!("{template} is already applied; use update");
+        }
+        Ok((t, lock))
+    }
+
     /// Plans bringing the applied templates (or just `only`) up to this beals's version.
     ///
     /// # Errors
     ///
-    /// Fails if `dir` is not in a git work tree, has no lock, `only` is unknown or not applied,
-    /// or a file cannot be rendered, read or merged.
+    /// As [`Engine::plan_update_with`], with no values given.
+    pub fn plan_update(&self, dir: &Path, only: Option<&str>) -> Result<Plan> {
+        self.plan_update_with(dir, only, &toml::Table::new())
+    }
+
+    /// Plans bringing the applied templates (or just `only`) up to this beals's version, with the
+    /// values in `set` over the stored ones for every template that declares them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` is not in a git work tree, has no lock, `only` is unknown or not applied, a
+    /// file cannot be rendered, read or merged, or a variable has no value or an invalid one (a
+    /// [`NeedsVars`] in the error).
     ///
     /// # Panics
     ///
     /// Panics if a name `applied` listed is missing from the lock, which it rules out.
-    pub fn plan_update(&self, dir: &Path, only: Option<&str>) -> Result<Plan> {
+    pub fn plan_update_with(
+        &self,
+        dir: &Path,
+        only: Option<&str>,
+        set: &toml::Table,
+    ) -> Result<Plan> {
         ensure!(
             git::is_work_tree(dir),
             "{} is not in a git work tree; update needs one",
@@ -83,10 +128,49 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let old = plan.lock.templates.remove(&name).expect("listed above");
-            let vars = stored_vars(t, old.vars, dir)?;
+            let vars = stored_vars(t, old.vars, set, dir)?;
             self.plan_template(dir, t, vars, &old.files, &old.skipped, &mut plan)?;
         }
         Ok(plan)
+    }
+
+    /// Types and checks `name=value` pairs for `update`: each by the first selected applied template
+    /// that declares the name.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` has no lock or `only` is unknown or not applied, a pair has no `=`, no selected
+    /// template declares its name, or its value is not of the type or fails the schema.
+    pub fn parse_update_set(
+        &self,
+        only: Option<&str>,
+        dir: &Path,
+        pairs: &[String],
+    ) -> Result<toml::Table> {
+        let (_, names) = self.applied(dir, only)?;
+        let declared: Vec<&vars::Var> = names
+            .iter()
+            .map(|name| self.find(name))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .flat_map(|t| &t.vars)
+            .collect();
+        let mut set = toml::Table::new();
+        for pair in pairs {
+            let (key, raw) = pair
+                .split_once('=')
+                .with_context(|| format!("--set {pair}: expected name=value"))?;
+            let Some(var) = declared.iter().find(|v| v.name == key) else {
+                let mut known: Vec<&str> = declared.iter().map(|v| v.name.as_str()).collect();
+                known.dedup();
+                bail!("unknown variable {key} (known: {})", known.join(", "));
+            };
+            let value = var
+                .parse(raw)
+                .map_err(|message| anyhow::anyhow!("--set {pair}: variable {key}: {message}"))?;
+            set.insert(key.to_owned(), value);
+        }
+        Ok(set)
     }
 
     /// How the project differs from the applied templates, as `git diff` text; empty if it does not.
@@ -101,7 +185,7 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let applied = &lock.templates[&name];
-            for (path, new) in t.render(&stored_vars(t, applied.vars.clone(), dir)?)? {
+            for (path, new) in t.render(&stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir)?)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -392,34 +476,55 @@ fn exists(dir: &Path, path: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// The values to render `t` with for an applied template: those stored that it still declares, and
-/// the defaults for declared variables the lock lacks.
-fn stored_vars(t: &Template, stored: toml::Table, dir: &Path) -> Result<toml::Table> {
+/// The values to render `t` with for an applied template: those stored that it still declares, the
+/// defaults for declared variables the lock lacks, and `set` over both.
+fn stored_vars(
+    t: &Template,
+    stored: toml::Table,
+    set: &toml::Table,
+    dir: &Path,
+) -> Result<toml::Table> {
+    let declared = |name: &String| t.vars.iter().any(|v| &v.name == name);
     let mut vars = vars::defaults(&t.vars, dir)?;
-    vars.extend(
-        stored
-            .into_iter()
-            .filter(|(k, _)| t.vars.iter().any(|v| &v.name == k)),
-    );
+    vars.extend(stored.into_iter().filter(|(k, _)| declared(k)));
+    vars.extend(set.iter().filter(|(k, _)| declared(k)).map(|(k, v)| (k.clone(), v.clone())));
     ensure_valid(t, &vars, dir)?;
     Ok(vars)
 }
 
-/// Fails with every problem in `vars`, one `name: message` line each.
+/// Fails with [`NeedsVars`] if `vars` has any problem.
 fn ensure_valid(t: &Template, vars: &toml::Table, dir: &Path) -> Result<()> {
-    let found = vars::problems(&t.vars, vars, dir)?;
-    if found.is_empty() {
+    let problems = vars::problems(&t.vars, vars, dir)?;
+    if problems.is_empty() {
         return Ok(());
     }
-    let lines: String = found
-        .iter()
-        .map(|p| format!("\n  {}: {}", p.name, p.message))
-        .collect();
-    bail!(
-        "{}: variables need a value:{lines}\npass --set NAME=VALUE",
-        t.name
-    )
+    Err(NeedsVars {
+        template: t.name.clone(),
+        vars: vars.clone(),
+        problems,
+    }
+    .into())
 }
+
+/// A template whose variables are not all valid: what is there, and what is wrong with it.
+#[derive(Debug)]
+pub struct NeedsVars {
+    pub template: String,
+    pub vars: toml::Table,
+    pub problems: Vec<Problem>,
+}
+
+impl std::fmt::Display for NeedsVars {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: variables need a value:", self.template)?;
+        for p in &self.problems {
+            write!(f, "\n  {}: {}", p.name, p.message)?;
+        }
+        write!(f, "\npass --set NAME=VALUE")
+    }
+}
+
+impl std::error::Error for NeedsVars {}
 
 /// A relative '/'-separated path that stays inside the project and is not the lock file.
 fn check_path(path: &str) -> Result<()> {

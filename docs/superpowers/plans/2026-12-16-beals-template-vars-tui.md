@@ -103,11 +103,11 @@
   - `pub fn parse_update_set(&self, only: Option<&str>, dir: &Path, pairs: &[String]) -> Result<toml::Table>`: each pair typed by the first selected applied template declaring the name; an error naming the variable if none does
 - CLI: `ApplyArgs` and `ProjectArgs` gain `#[usage(long)] no_tui: bool`; `ProjectArgs` gains `set: Vec<String>`. No TUI yet: the flag is accepted and does nothing.
 
-- [ ] **Step 1: Write failing tests** in `tests/engine.rs`: `update_set_overrides_stored` (stored `gui=false`, `--set gui=true` renders the gui lines); `update_set_unknown_name_errors` (message names the variable); `update_new_var_without_default_returns_needs_vars` (`err.downcast_ref::<NeedsVars>()` is Some with the template and variable names); `update_new_var_is_fixed_by_set`. In `tests/cli.rs`: `update_accepts_set_and_no_tui` runs `beals update --set gui=true --no-tui` after an apply.
-- [ ] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test engine --test cli`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces; `main.rs` passes `--set` to `update`.
-- [ ] **Step 4: Run** `mise exec -- cargo nextest run -p beals`. Expected: pass.
-- [ ] **Step 5: Commit** `feat(beals): update --set, --no-tui, vars resolution API`
+- [x] **Step 1: Write failing tests** in `tests/engine.rs`: `update_set_overrides_stored` (stored `gui=false`, `--set gui=true` renders the gui lines); `update_set_unknown_name_errors` (message names the variable); `update_new_var_without_default_returns_needs_vars` (`err.downcast_ref::<NeedsVars>()` is Some with the template and variable names); `update_new_var_is_fixed_by_set`. In `tests/cli.rs`: `update_accepts_set_and_no_tui` runs `beals update --set gui=true --no-tui` after an apply.
+- [x] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test engine --test cli`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces; `main.rs` passes `--set` to `update`.
+- [x] **Step 4: Run** `mise exec -- cargo nextest run -p beals`. Expected: pass.
+- [x] **Step 5: Commit** `feat(beals): update --set, --no-tui, vars resolution API`
 
 ### Task 4: Template table in help, `apply` and `apply list`
 

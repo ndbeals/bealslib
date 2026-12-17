@@ -155,6 +155,20 @@ pub fn builtin() -> Result<Vec<Template>> {
 /// Fails if a pair has no `=`, names an unknown variable, or has a value that is not of the
 /// variable's type or fails its schema.
 pub fn parse_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
+    parse_pairs(vars, pairs, true)
+}
+
+/// Like [`parse_set`], but a value only has to be of the variable's type: the schema is not checked.
+///
+/// # Errors
+///
+/// Fails if a pair has no `=`, names an unknown variable, or has a value that is not of the
+/// variable's type.
+pub fn read_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
+    parse_pairs(vars, pairs, false)
+}
+
+fn parse_pairs(vars: &[Var], pairs: &[String], check: bool) -> Result<toml::Table> {
     let mut set = toml::Table::new();
     for pair in pairs {
         let (key, raw) = pair
@@ -164,8 +178,7 @@ pub fn parse_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
             let known: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
             bail!("unknown variable {key} (known: {})", known.join(", "));
         };
-        let value = var
-            .parse(raw)
+        let value = if check { var.parse(raw) } else { var.read(raw) }
             .map_err(|message| anyhow::anyhow!("--set {pair}: variable {key}: {message}"))?;
         set.insert(key.to_owned(), value);
     }

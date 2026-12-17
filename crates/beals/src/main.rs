@@ -25,7 +25,7 @@ enum Commands {
     /// Show how the project differs from its templates
     Diff(ProjectArgs),
     /// Merge template changes into the project
-    Update(ProjectArgs),
+    Update(UpdateArgs),
 }
 
 #[derive(Args)]
@@ -37,6 +37,24 @@ struct ApplyArgs {
     /// Set a template variable, as name=value; repeatable
     #[usage(long)]
     set: Vec<String>,
+    /// Never ask questions on a terminal; use the defaults and `--set`
+    #[usage(long)]
+    no_tui: bool,
+}
+
+#[derive(Args)]
+struct UpdateArgs {
+    /// Project directory (default: `.`)
+    dir: Option<PathBuf>,
+    /// Only this applied template
+    #[usage(long)]
+    template: Option<String>,
+    /// Set a template variable the update needs, as name=value; repeatable
+    #[usage(long)]
+    set: Vec<String>,
+    /// Never ask questions on a terminal; list conflicts as markers and notes
+    #[usage(long)]
+    no_tui: bool,
 }
 
 #[derive(Args)]
@@ -74,7 +92,8 @@ fn run(command: Commands) -> Result<ExitCode> {
         }
         Commands::Update(a) => {
             let dir = a.dir.unwrap_or_else(here);
-            let plan = engine.plan_update(&dir, a.template.as_deref())?;
+            let set = engine.parse_update_set(a.template.as_deref(), &dir, &a.set)?;
+            let plan = engine.plan_update_with(&dir, a.template.as_deref(), &set)?;
             carry_out(&dir, &plan)?;
             if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
                 return Ok(ExitCode::from(1));

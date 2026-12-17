@@ -1,6 +1,6 @@
 mod common;
 
-use beals::engine::Engine;
+use beals::engine::{Engine, NeedsVars};
 use beals::lock::{LOCK_PATH, Lock};
 use beals::merge::NoteKind;
 use beals::template::{Template, builtin};
@@ -267,4 +267,99 @@ when = \"license\"
     assert!(message.contains("holder") && message.contains("--set"), "{message}");
     // Passing it fixes the error.
     engine.plan_apply(p.path(), "a", &set()).unwrap();
+}
+
+const GUI_TEMPLATE: &str = "x.txt";
+
+/// A template with one boolean `gui` and the file `x.txt`, applied and committed in `p`.
+fn applied_gui(p: &Proj) -> [Template; 1] {
+    let t = [Template::new(
+        "a",
+        "[vars]\ngui = false\n",
+        &[("x.txt.jinja", "base\n{% if gui %}gui\n{% endif %}")],
+    )
+    .unwrap()];
+    let engine = Engine { templates: &t, version: "0.1.0" };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.git_init();
+    p.commit();
+    t
+}
+
+#[test]
+fn update_set_overrides_stored() {
+    let p = Proj::new();
+    let t = applied_gui(&p);
+    let engine = Engine { templates: &t, version: "0.1.0" };
+    let set = engine.parse_update_set(None, p.path(), &["gui=true".to_owned()]).unwrap();
+    let plan = engine.plan_update_with(p.path(), None, &set).unwrap();
+    assert_eq!(plan.writes[GUI_TEMPLATE], "base\ngui\n");
+    assert_eq!(plan.lock.templates["a"].vars["gui"].as_bool(), Some(true));
+}
+
+#[test]
+fn update_set_unknown_name_errors() {
+    let p = Proj::new();
+    let t = applied_gui(&p);
+    let engine = Engine { templates: &t, version: "0.1.0" };
+    let err = engine.parse_update_set(None, p.path(), &["nope=1".to_owned()]).unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("nope") && message.contains("gui"), "{message}");
+    let err = engine.parse_update_set(None, p.path(), &["gui=maybe".to_owned()]).unwrap_err();
+    assert!(format!("{err:#}").contains("gui"), "{err:#}");
+}
+
+fn with_new_var() -> [Template; 1] {
+    [Template::new(
+        "a",
+        "[vars]\ngui = false\n[vars.name]\ntype = \"string\"\nminLength = 1\n",
+        &[("x.txt.jinja", "base\n{{ name }}\n")],
+    )
+    .unwrap()]
+}
+
+#[test]
+fn update_new_var_without_default_returns_needs_vars() {
+    let p = Proj::new();
+    applied_gui(&p);
+    let v2 = with_new_var();
+    let engine = Engine { templates: &v2, version: "0.1.0" };
+    let err = engine.plan_update(p.path(), None).unwrap_err();
+    let needs = err.downcast_ref::<NeedsVars>().expect("NeedsVars");
+    assert_eq!(needs.template, "a");
+    let names: Vec<_> = needs.problems.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["name"]);
+    // What the form pre-fills: the stored value is there, the missing one is not.
+    assert_eq!(needs.vars["gui"].as_bool(), Some(false));
+    assert!(!needs.vars.contains_key("name"));
+    assert!(format!("{err:#}").contains("--set"), "{err:#}");
+}
+
+#[test]
+fn update_new_var_is_fixed_by_set() {
+    let p = Proj::new();
+    applied_gui(&p);
+    let v2 = with_new_var();
+    let engine = Engine { templates: &v2, version: "0.1.0" };
+    let set = engine.parse_update_set(None, p.path(), &["name=Bob".to_owned()]).unwrap();
+    let plan = engine.plan_update_with(p.path(), None, &set).unwrap();
+    assert_eq!(plan.writes[GUI_TEMPLATE], "base\nBob\n");
+    assert_eq!(plan.lock.templates["a"].vars["name"].as_str(), Some("Bob"));
+}
+
+#[test]
+fn proposed_vars_are_defaults_over_set_without_validation() {
+    let p = Proj::new();
+    let v2 = with_new_var();
+    let engine = Engine { templates: &v2, version: "0.1.0" };
+    // `name=` fails minLength: plan_apply refuses it, the form's starting values keep it.
+    let err = engine.plan_apply(p.path(), "a", &["name=".to_owned()]).unwrap_err();
+    assert!(format!("{err:#}").contains("name"), "{err:#}");
+    let vars = engine.proposed_vars(p.path(), "a", &["name=".to_owned()]).unwrap();
+    assert_eq!(vars["name"].as_str(), Some(""));
+    let vars = engine.proposed_vars(p.path(), "a", &["gui=true".to_owned()]).unwrap();
+    assert_eq!(vars["gui"].as_bool(), Some(true));
+    assert!(!vars.contains_key("name"));
+    let err = engine.plan_apply_vars(p.path(), "a", vars).unwrap_err();
+    assert!(err.downcast_ref::<NeedsVars>().is_some());
 }

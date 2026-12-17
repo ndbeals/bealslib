@@ -20,3 +20,32 @@ fn apply_then_diff_is_empty() {
     beals(&["apply", "rust", "--set", "holder=Test"]);
     assert_eq!(beals(&["diff"]), "");
 }
+
+#[test]
+fn update_accepts_set_and_no_tui() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |program: &str, args: &[&str]| {
+        let out = Command::new(program)
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let beals = |args: &[&str]| run(env!("CARGO_BIN_EXE_beals"), args);
+    run("git", &["init", "-q"]);
+    beals(&["apply", "rust", "--set", "holder=Test"]);
+    assert!(!std::fs::read_to_string(dir.path().join("mise.toml")).unwrap().contains("cmake"));
+    // update restores files through git, so what apply wrote is committed first.
+    run("git", &["add", "-A"]);
+    run(
+        "git",
+        &["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"],
+    );
+    beals(&["update", "--set", "gui=true", "--no-tui"]);
+    assert!(std::fs::read_to_string(dir.path().join("mise.toml")).unwrap().contains("cmake"));
+}
