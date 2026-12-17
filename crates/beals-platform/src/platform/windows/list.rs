@@ -65,18 +65,18 @@ pub fn facts(window: WindowId) -> Facts {
 /// costs a call to another process.
 fn facts_on(window: WindowId, desktops: &Desktops) -> Facts {
     let hwnd = raw(window);
-    // SAFETY: plain queries. A closed window reads as invisible, with no owner.
-    let (style, ex_style, visible, minimized, owner) = unsafe {
-        (
-            GetWindowLongW(hwnd, GWL_STYLE).cast_unsigned(),
-            GetWindowLongW(hwnd, GWL_EXSTYLE).cast_unsigned(),
-            IsWindowVisible(hwnd).as_bool(),
-            IsIconic(hwnd).as_bool(),
-            GetWindow(hwnd, GW_OWNER)
-                .ok()
-                .filter(|owner| !owner.is_invalid()),
-        )
-    };
+    // SAFETY: a plain query, checked by Windows: a closed window gives 0.
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) }.cast_unsigned();
+    // SAFETY: as above.
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }.cast_unsigned();
+    // SAFETY: a plain query; a closed window is not visible.
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    // SAFETY: a plain query; a closed window is not minimized.
+    let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+    // SAFETY: a plain query; a closed window has no owner.
+    let owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+        .ok()
+        .filter(|owner| !owner.is_invalid());
     Facts {
         class: class(hwnd),
         style,
@@ -170,13 +170,16 @@ fn com_ready() -> bool {
 /// Every top-level window, in z-order.
 fn top_level() -> windows::core::Result<Vec<WindowId>> {
     let mut windows: Vec<WindowId> = Vec::new();
-    // SAFETY: the callback only uses the pointer during this call.
+    // SAFETY: `add_window` gets the live list it needs, uses it only during this call, and runs on
+    // this thread, which doesn't touch the list meanwhile.
     unsafe { EnumWindows(Some(add_window), LPARAM(&raw mut windows as isize)) }?;
     Ok(windows)
 }
 
+/// # Safety
+/// `windows` points to a live `Vec<WindowId>` that nothing else uses during the call.
 unsafe extern "system" fn add_window(window: HWND, windows: LPARAM) -> BOOL {
-    // SAFETY: `top_level` passes its list, and doesn't touch it during this call.
+    // SAFETY: the caller promises it: `top_level` passes its list, and waits for EnumWindows.
     let windows = unsafe { &mut *(windows.0 as *mut Vec<WindowId>) };
     windows.push(window_id(window.0 as isize));
     true.into()
@@ -216,11 +219,10 @@ fn title(window: WindowId) -> String {
 
 /// The window's AUMID, if it has one.
 fn app_id(window: WindowId) -> Option<String> {
-    // SAFETY: COM is ready (the caller checks), and the key is valid; otherwise these fail.
-    let value = unsafe {
-        let store: IPropertyStore = SHGetPropertyStoreForWindow(raw(window)).ok()?;
-        store.GetValue(&PKEY_AppUserModel_ID).ok()?
-    };
+    // SAFETY: COM is ready (the caller checks); without it, or for a closed window, this fails.
+    let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(raw(window)) }.ok()?;
+    // SAFETY: `store` is a live interface, and the key is a static the call only reads.
+    let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
     Some(value.to_string()).filter(|id| !id.is_empty())
 }
 

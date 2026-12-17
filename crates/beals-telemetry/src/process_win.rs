@@ -5,7 +5,7 @@
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
-use windows::Win32::Foundation::{CloseHandle, FILETIME};
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -14,8 +14,9 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, GetGuiResources, GetProcessHandleCount, GetProcessTimes,
+    GetCurrentProcess, GetGuiResources, GetProcessHandleCount, GetProcessTimes,
 };
+use windows::core::Owned;
 
 /// What can't be read stays 0.
 #[derive(Default)]
@@ -123,27 +124,25 @@ fn millis(t: FILETIME) -> u64 {
 }
 
 fn thread_count() -> u64 {
-    // SAFETY: takes nothing and can't fail. Needed to pick our threads out of the snapshot.
-    let pid = unsafe { GetCurrentProcessId() };
-    // SAFETY: takes flags only; the handle it returns is closed below. Needed because Windows has
-    // no per-process thread count call.
+    let pid = std::process::id();
+    // SAFETY: takes flags only. Needed because Windows has no per-process thread count call.
     let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }) else {
         return 0;
     };
+    // SAFETY: the call just returned this open handle, and nothing else closes it.
+    let snapshot = unsafe { Owned::new(snapshot) };
     let mut entry = THREADENTRY32 {
         dwSize: u32::try_from(size_of::<THREADENTRY32>()).expect("a small struct"),
         ..Default::default()
     };
     let mut count = 0;
     // SAFETY: `snapshot` is open, and `entry` is a live struct with its size set.
-    let mut more = unsafe { Thread32First(snapshot, &raw mut entry) }.is_ok();
+    let mut more = unsafe { Thread32First(*snapshot, &raw mut entry) }.is_ok();
     while more {
         count += u64::from(entry.th32OwnerProcessID == pid);
         // SAFETY: as for `Thread32First`.
-        more = unsafe { Thread32Next(snapshot, &raw mut entry) }.is_ok();
+        more = unsafe { Thread32Next(*snapshot, &raw mut entry) }.is_ok();
     }
-    // SAFETY: closes the handle opened above, once, and nothing uses it afterwards.
-    let _ = unsafe { CloseHandle(snapshot) };
     count
 }
 

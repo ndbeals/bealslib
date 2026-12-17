@@ -42,10 +42,11 @@ pub(crate) fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
             buf.resize(buf.len() * 2, 0);
             continue;
         }
-        if rc != 0 || found.is_null() {
+        if rc != 0 || found.is_null() || pwd.pw_dir.is_null() {
             return Err(lookup_error(uid, rc));
         }
-        // SAFETY: `found` is non-null, so `pw_dir` is a valid NUL-terminated string in `buf`.
+        // SAFETY: the call found an entry, so `pw_dir`, checked above not to be null, is a
+        // NUL-terminated string in `buf`, which isn't touched while `home` borrows from it.
         let home = unsafe { CStr::from_ptr(pwd.pw_dir) };
         let home = PathBuf::from(OsStr::from_bytes(home.to_bytes()));
         if !home.is_absolute() {

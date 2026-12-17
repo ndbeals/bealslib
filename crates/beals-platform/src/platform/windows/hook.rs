@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::HWND;
@@ -101,6 +102,9 @@ fn key(hook: &Owned<HWINEVENTHOOK>) -> usize {
 }
 
 /// Out of context, so Windows calls it on the hooking thread, from its message loop.
+///
+/// # Safety
+/// Only Windows calls it, as a `WINEVENTPROC`.
 unsafe extern "system" fn on_event(
     hook: HWINEVENTHOOK,
     event: u32,
@@ -171,32 +175,35 @@ impl WindowEventHook {
 
 impl Drop for WindowEventHook {
     fn drop(&mut self) {
-        // As the thread ends its locals may be gone already, and the callbacks with them.
-        let _ = CALLBACKS.try_with(|callbacks| {
+        // As the thread ends its locals may be gone already, and the callbacks with them. The
+        // removed callbacks are dropped only after the borrow ends: they are the app's code, which
+        // may own another hook.
+        let _removed = CALLBACKS.try_with(|callbacks| {
             let mut callbacks = callbacks.borrow_mut();
-            for hook in &self.0 {
-                callbacks.remove(&key(hook));
-            }
+            let removed = self.0.iter().map(|hook| callbacks.remove(&key(hook)));
+            removed.collect::<Vec<_>>()
         });
     }
 }
 
-/// Uninitializes COM on drop.
-struct Com;
+/// Uninitializes COM on drop. The raw pointer marker makes it `!Send`: COM must be uninitialized on
+/// the thread that initialized it.
+struct Com(PhantomData<*const ()>);
 
 impl Com {
     fn init() -> io::Result<Com> {
-        // SAFETY: plain arguments; `Com` undoes it on this thread.
+        // SAFETY: plain arguments; `Com`, which can't leave this thread, undoes it.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
             .ok()
             .map_err(io_error)?;
-        Ok(Com)
+        Ok(Com(PhantomData))
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
-        // SAFETY: matches the successful `CoInitializeEx` in `Com::init`, on the same thread.
+        // SAFETY: matches the successful `CoInitializeEx` in `Com::init`, on the same thread, since
+        // `Com` is `!Send`.
         unsafe { CoUninitialize() };
     }
 }
@@ -227,6 +234,26 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_CAPTURESTART;
 
     use super::*;
+
+    /// An app's callback may own another hook, whose drop needs the callbacks too.
+    #[test]
+    fn a_callback_is_dropped_after_the_callbacks_are_released() {
+        struct OwnsAHook;
+        impl Drop for OwnsAHook {
+            fn drop(&mut self) {
+                CALLBACKS.with_borrow_mut(|_| {});
+            }
+        }
+        // SAFETY: a null hook, which is never unhooked.
+        let hook = WindowEventHook(vec![unsafe { Owned::new(HWINEVENTHOOK::default()) }]);
+        let owned = OwnsAHook;
+        let on: Box<dyn FnMut(u32, WindowId)> = Box::new(move |_, _| {
+            let _ = &owned;
+        });
+        CALLBACKS.with_borrow_mut(|c| c.insert(key(&hook.0[0]), Rc::new(RefCell::new(on))));
+        drop(hook);
+        assert!(CALLBACKS.with_borrow(HashMap::is_empty));
+    }
 
     #[test]
     fn each_window_event_translates() {

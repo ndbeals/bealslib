@@ -53,12 +53,16 @@ rust-version = "1.100"
 license = "MIT"
 
 # `unsafe` is denied everywhere; a module that genuinely needs it opts in with
-# `#![allow(unsafe_code)]` and a `// SAFETY:` comment on every block.
+# `#![allow(unsafe_code)]` and a `// SAFETY:` comment on every block. Clippy enforces the comment,
+# and one unsafe operation per block, so each comment covers exactly one call.
 [workspace.lints.rust]
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+multiple_unsafe_ops_per_block = "deny"
+undocumented_unsafe_blocks = "deny"
 
 # Fast iteration: lean debug info for our crates; optimize third-party deps (but not our
 # code) so debug builds stay usable.

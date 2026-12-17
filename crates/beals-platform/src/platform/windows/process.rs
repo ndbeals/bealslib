@@ -7,23 +7,22 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use windows::Win32::Foundation::FILETIME;
+use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
     TerminateProcess,
 };
-use windows::core::PWSTR;
+use windows::core::{Owned, PWSTR};
 
 use super::io_error;
-use super::user::OwnedHandle;
 
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
 
 /// A process opened by pid. Holding it pins the process object, so the pid cannot be reused for
 /// another process while this lives.
-pub(crate) struct Process(OwnedHandle);
+pub(crate) struct Process(Owned<HANDLE>);
 
 impl Process {
     /// Opens `pid` to query it and, when allowed, to end it.
@@ -40,10 +39,10 @@ impl Process {
     }
 
     fn open_with(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Process> {
-        // SAFETY: OpenProcess takes plain values and returns an owned handle on success, which
-        // `OwnedHandle` takes over.
+        // SAFETY: OpenProcess takes plain values and has no memory-safety preconditions.
         let handle = unsafe { OpenProcess(access, false, pid) }.map_err(io_error)?;
-        Ok(Process(OwnedHandle(handle)))
+        // SAFETY: OpenProcess just returned this open handle, and nothing else closes it.
+        Ok(Process(unsafe { Owned::new(handle) }))
     }
 
     pub(crate) fn exe(&self) -> io::Result<PathBuf> {
@@ -56,7 +55,7 @@ impl Process {
             // writable buffer of `len` u16s, and the call writes the used length back to `len`.
             let queried = unsafe {
                 QueryFullProcessImageNameW(
-                    self.0.0,
+                    *self.0,
                     PROCESS_NAME_WIN32,
                     PWSTR(buf.as_mut_ptr()),
                     &raw mut len,
@@ -79,7 +78,7 @@ impl Process {
         let [created, exited, kernel, user] = &mut times;
         // SAFETY: the handle is open with PROCESS_QUERY_LIMITED_INFORMATION; the four pointers are
         // distinct live locals the call writes one FILETIME each to.
-        unsafe { GetProcessTimes(self.0.0, created, exited, kernel, user) }.map_err(io_error)?;
+        unsafe { GetProcessTimes(*self.0, created, exited, kernel, user) }.map_err(io_error)?;
         Ok(filetime_to_system_time(times[0]))
     }
 
@@ -90,7 +89,7 @@ impl Process {
         }
         // SAFETY: the handle is open with PROCESS_TERMINATE (else this fails with access denied)
         // and owned by `self`.
-        unsafe { TerminateProcess(self.0.0, 1) }.map_err(io_error)?;
+        unsafe { TerminateProcess(*self.0, 1) }.map_err(io_error)?;
         Ok(true)
     }
 }
@@ -103,19 +102,6 @@ fn filetime_to_system_time(ft: FILETIME) -> SystemTime {
     SystemTime::UNIX_EPOCH + since_unix
 }
 
-/// A snapshot handle, closed on drop.
-#[cfg(feature = "processes")]
-struct Snapshot(windows::Win32::Foundation::HANDLE);
-
-#[cfg(feature = "processes")]
-impl Drop for Snapshot {
-    fn drop(&mut self) {
-        // SAFETY: `self.0` came from CreateToolhelp32Snapshot, is owned only by this struct and is
-        // closed only here.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
-    }
-}
-
 /// Each running process's id and file name, from a `ToolHelp` snapshot, which needs no access to
 /// the processes.
 #[cfg(feature = "processes")]
@@ -126,13 +112,14 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
         TH32CS_SNAPPROCESS,
     };
 
-    // SAFETY: plain call; the handle it returns is owned by `Snapshot`, which closes it.
+    // SAFETY: plain call that takes flags only.
     let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| {
         crate::Unsupported {
             tried: vec![("toolhelp", e.to_string())],
         }
     })?;
-    let snapshot = Snapshot(handle);
+    // SAFETY: the call just returned this open handle, and nothing else closes it.
+    let snapshot = unsafe { Owned::new(handle) };
     let mut entry = PROCESSENTRY32W {
         dwSize: size_u32::<PROCESSENTRY32W>(),
         ..Default::default()
@@ -140,7 +127,7 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
     let mut entries = Vec::new();
     // SAFETY: the snapshot is open, and `entry` is a live PROCESSENTRY32W with `dwSize` set,
     // which the call fills in.
-    let mut more = unsafe { Process32FirstW(snapshot.0, &raw mut entry) }.is_ok();
+    let mut more = unsafe { Process32FirstW(*snapshot, &raw mut entry) }.is_ok();
     while more {
         let exe = &entry.szExeFile;
         let len = exe.iter().position(|&c| c == 0).unwrap_or(exe.len());
@@ -149,7 +136,7 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
             name: String::from_utf16_lossy(&exe[..len]),
         });
         // SAFETY: as for Process32FirstW.
-        more = unsafe { Process32NextW(snapshot.0, &raw mut entry) }.is_ok();
+        more = unsafe { Process32NextW(*snapshot, &raw mut entry) }.is_ok();
     }
     Ok(entries)
 }

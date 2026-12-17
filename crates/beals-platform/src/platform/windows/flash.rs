@@ -47,7 +47,8 @@ impl Drop for ShellHook {
 }
 
 fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
-    let window = Hidden::create(w!("beals-platform-flash"), &CLASS, Some(window_proc))?;
+    // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
+    let window = unsafe { Hidden::create(w!("beals-platform-flash"), &CLASS, Some(window_proc)) }?;
     // SAFETY: the string is a static, NUL-terminated literal.
     let shell_message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
     if shell_message == 0 {
@@ -65,7 +66,14 @@ fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
     Ok(hook)
 }
 
-extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// # Safety
+/// Only Windows calls it, with a message for a window of this thread.
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if quit_on_close(msg) {
         return LRESULT(0);
     }

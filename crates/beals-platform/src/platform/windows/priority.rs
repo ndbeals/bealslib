@@ -53,9 +53,11 @@ pub(crate) fn raise_process(min_memory: usize) -> Report {
             .warnings
             .push(format!("couldn't opt out of power throttling: {e}"));
     }
+    // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
+    let thread = unsafe { GetCurrentThread() };
     // The calling thread, within HIGH, so 15.
     // SAFETY: changes only the current thread's priority.
-    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } {
+    if let Err(e) = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST) } {
         report
             .warnings
             .push(format!("couldn't raise the main thread's priority: {e}"));
@@ -91,10 +93,10 @@ pub(crate) fn make_thread_urgent() -> Report {
             report
                 .warnings
                 .push(format!("MMCSS refused, using TIME_CRITICAL: {e}"));
+            // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
+            let thread = unsafe { GetCurrentThread() };
             // SAFETY: changes only the current thread's priority.
-            if let Err(e) =
-                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
-            {
+            if let Err(e) = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) } {
                 report
                     .warnings
                     .push(format!("couldn't raise the thread's priority: {e}"));
@@ -108,8 +110,10 @@ pub(crate) fn make_thread_urgent() -> Report {
 #[cfg(test)]
 pub(crate) fn is_high_priority() -> bool {
     use windows::Win32::System::Threading::GetPriorityClass;
-    // SAFETY: a pseudo-handle for our own process, and a plain query.
-    unsafe { GetPriorityClass(GetCurrentProcess()) == HIGH_PRIORITY_CLASS.0 }
+    // SAFETY: a pseudo-handle for our own process, which needs no closing.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: a plain query.
+    unsafe { GetPriorityClass(process) == HIGH_PRIORITY_CLASS.0 }
 }
 
 /// Puts the process ahead of normal apps on the GPU too, such as a game or video. The class

@@ -22,42 +22,50 @@ impl Parent {
     }
 }
 
-/// Reads [`TRACEPARENT`] and removes it, so nothing this process starts inherits it. Only
-/// [`main!`](crate::main) calls it: on Unix the first call must run before any other thread exists.
-/// Later calls do nothing and give `None`, so no call after `main!`'s can touch the environment.
-#[doc(hidden)]
-pub fn take_traceparent() -> Option<String> {
+/// Reads [`TRACEPARENT`] and removes it, so nothing this process starts inherits it. Later calls do
+/// nothing and give `None`, so no call after `main!`'s can touch the environment.
+///
+/// # Safety
+/// On Unix, the first call must run while no other thread exists.
+#[allow(unsafe_code)]
+unsafe fn take_traceparent() -> Option<String> {
     static TAKEN: AtomicBool = AtomicBool::new(false);
     if TAKEN.swap(true, Ordering::Relaxed) {
         return None;
     }
     let value = std::env::var(TRACEPARENT).ok();
-    // SAFETY: this is the process's first call, which `main!` makes as the first thing in `main`,
-    // before any thread exists. Windows synchronises environment access anyway; on Unix that
-    // ordering is what makes it sound. It is needed so that no process started later inherits this
-    // process's parent trace.
-    #[allow(unsafe_code, clippy::disallowed_methods)]
+    // SAFETY: this is the process's first call, so the caller promises that no other thread exists
+    // on Unix; Windows synchronises environment access itself. It is needed so that no process
+    // started later inherits this process's parent trace.
+    #[allow(clippy::disallowed_methods)]
     unsafe {
         std::env::remove_var(TRACEPARENT);
     }
     value
 }
 
-/// For [`main!`](crate::main).
+/// For [`main!`](crate::main), the only caller.
+///
+/// # Safety
+/// On Unix, the first call must run while no other thread exists.
 #[doc(hidden)]
 #[must_use]
-pub fn __take_parent() -> Parent {
-    Parent(take_traceparent())
+#[allow(unsafe_code)]
+pub unsafe fn __take_parent() -> Parent {
+    // SAFETY: the caller makes the same promise.
+    Parent(unsafe { take_traceparent() })
 }
 
 /// Writes a binary's `main`: it takes [`TRACEPARENT`](crate::TRACEPARENT) out of the environment,
 /// then calls `run(parent)`, a `fn(Parent) -> ExitCode`. Nothing may run before that, so every
-/// binary uses this instead of writing its own `main`.
+/// binary uses this instead of writing its own `main`. Use it at the root of a binary only, where
+/// the `main` it writes is the one the process starts in.
 #[macro_export]
 macro_rules! main {
     ($run:path) => {
         fn main() -> ::std::process::ExitCode {
-            let parent = $crate::__take_parent();
+            // SAFETY: the first statement of the process's `main`, so no other thread exists yet.
+            let parent = unsafe { $crate::__take_parent() };
             $run(parent)
         }
     };

@@ -7,11 +7,12 @@
 
 use std::fs::File;
 use std::io;
+use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::FromRawHandle;
 use std::path::Path;
 
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
+use windows::Win32::Foundation::HLOCAL;
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -20,7 +21,7 @@ use windows::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, MOVE_FILE_FLAGS, MoveFileExW,
 };
-use windows::core::{BOOL, PCWSTR};
+use windows::core::{BOOL, Owned, PCWSTR};
 
 /// `D:P` blocks inherited permissions. Full access for the current user's SID and SYSTEM, nothing
 /// else. A folder's entries
@@ -56,15 +57,28 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
-/// A security descriptor allocated by Windows, freed on drop.
-struct Descriptor(PSECURITY_DESCRIPTOR);
+/// A security descriptor Windows allocated with `LocalAlloc`, freed on drop.
+struct Descriptor(Owned<HLOCAL>);
+
+/// Attributes that point into a `Descriptor`: the borrow stops it from being freed before them.
+struct Attributes<'a> {
+    raw: SECURITY_ATTRIBUTES,
+    _descriptor: PhantomData<&'a Descriptor>,
+}
 
 impl Descriptor {
+    /// # Safety
+    /// `raw` is a valid descriptor allocated with `LocalAlloc`, which nothing else frees.
+    unsafe fn new(raw: PSECURITY_DESCRIPTOR) -> Descriptor {
+        // SAFETY: the caller hands over an allocation that LocalFree, which `Owned` calls, frees.
+        Descriptor(unsafe { Owned::new(HLOCAL(raw.0)) })
+    }
+
     fn from_sddl(sddl: &str) -> io::Result<Descriptor> {
         let wide: Vec<u16> = sddl.encode_utf16().chain(Some(0)).collect();
         let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
         // SAFETY: `wide` is a live NUL-terminated string. `descriptor` is a live local the call
-        // writes a LocalAlloc'd descriptor to, which `Descriptor` then owns and frees.
+        // writes a LocalAlloc'd descriptor to.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 PCWSTR(wide.as_ptr()),
@@ -74,17 +88,20 @@ impl Descriptor {
             )
         }
         .map_err(io_error)?;
-        Ok(Descriptor(descriptor))
+        // SAFETY: the call succeeded, so this is its new descriptor, which only we have.
+        Ok(unsafe { Descriptor::new(descriptor) })
     }
 
-    /// Attributes that apply this descriptor to a new object. They point into `self`, so they
-    /// must not outlive it.
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
-                .expect("SECURITY_ATTRIBUTES is a few bytes"),
-            lpSecurityDescriptor: self.0.0,
-            bInheritHandle: BOOL::from(false),
+    /// Attributes that apply this descriptor to a new object.
+    fn attributes(&self) -> Attributes<'_> {
+        Attributes {
+            raw: SECURITY_ATTRIBUTES {
+                nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>())
+                    .expect("SECURITY_ATTRIBUTES is a few bytes"),
+                lpSecurityDescriptor: self.0.0,
+                bInheritHandle: BOOL::from(false),
+            },
+            _descriptor: PhantomData,
         }
     }
 
@@ -97,10 +114,10 @@ impl Descriptor {
 
         let mut text = PWSTR::null();
         // SAFETY: `self.0` is a valid descriptor; `text` is a live local the call writes a
-        // LocalAlloc'd string pointer to, freed below.
+        // LocalAlloc'd string pointer to.
         unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                self.0,
+                PSECURITY_DESCRIPTOR(self.0.0),
                 SDDL_REVISION_1,
                 DACL_SECURITY_INFORMATION,
                 &raw mut text,
@@ -108,19 +125,10 @@ impl Descriptor {
             )
         }
         .map_err(io_error)?;
-        // SAFETY: on success `text` is a valid NUL-terminated wide string.
-        let sddl = unsafe { text.to_string() };
-        // SAFETY: `text` was allocated with LocalAlloc by the call above and isn't used after this.
-        let _ = unsafe { LocalFree(Some(HLOCAL(text.0.cast()))) };
-        sddl.map_err(io::Error::other)
-    }
-}
-
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor was allocated with LocalAlloc by the call that made it, is owned
-        // only by this struct, and is freed here once.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+        // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
+        let _free_text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
+        // SAFETY: on success `text` is a valid NUL-terminated wide string, freed only on return.
+        unsafe { text.to_string() }.map_err(io::Error::other)
     }
 }
 
@@ -131,15 +139,15 @@ pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     let descriptor = Descriptor::from_sddl(&private_sddl(false)?)?;
     let attributes = descriptor.attributes();
     let path = wide(path)?;
-    // SAFETY: `path` is a live NUL-terminated string and `attributes` (pointing into
-    // `descriptor`, which is still alive) is only read during the call. The sharing mode matches
+    // SAFETY: `path` is a live NUL-terminated string and `attributes` (which borrows
+    // `descriptor`, so it is still alive) is only read during the call. The sharing mode matches
     // what `std` uses, so another program (an antivirus, an indexer) isn't locked out.
     let handle = unsafe {
         CreateFileW(
             PCWSTR(path.as_ptr()),
             FILE_GENERIC_WRITE.0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            Some(&raw const attributes),
+            Some(&raw const attributes.raw),
             CREATE_NEW,
             FILE_ATTRIBUTE_NORMAL,
             None,
@@ -156,9 +164,9 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     let descriptor = Descriptor::from_sddl(&private_sddl(true)?)?;
     let attributes = descriptor.attributes();
     let path = wide(path)?;
-    // SAFETY: `path` is a live NUL-terminated string and `attributes` (pointing into
-    // `descriptor`, which is still alive) is only read during the call.
-    unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&raw const attributes)) }
+    // SAFETY: `path` is a live NUL-terminated string and `attributes` (which borrows
+    // `descriptor`, so it is still alive) is only read during the call.
+    unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&raw const attributes.raw)) }
         .map_err(io_error)
 }
 
@@ -193,7 +201,7 @@ pub(crate) fn dacl_of(path: &Path) -> io::Result<String> {
     let path = wide(path)?;
     let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     // SAFETY: `path` is a live NUL-terminated string; `descriptor` is a live local the call
-    // writes a LocalAlloc'd descriptor to, which `Descriptor` then owns and frees.
+    // writes a LocalAlloc'd descriptor to.
     let status = unsafe {
         GetNamedSecurityInfoW(
             PCWSTR(path.as_ptr()),
@@ -209,5 +217,6 @@ pub(crate) fn dacl_of(path: &Path) -> io::Result<String> {
     if status.0 != 0 {
         return Err(io::Error::from_raw_os_error(status.0.cast_signed()));
     }
-    Descriptor(descriptor).dacl_string()
+    // SAFETY: the call succeeded, so this is its new descriptor, which only we have.
+    unsafe { Descriptor::new(descriptor) }.dacl_string()
 }

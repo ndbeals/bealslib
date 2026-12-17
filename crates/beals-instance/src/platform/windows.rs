@@ -5,8 +5,8 @@
 
 use std::io;
 
-use windows::Win32::Foundation::{HLOCAL, LocalFree};
-use windows::core::PWSTR;
+use windows::Win32::Foundation::HLOCAL;
+use windows::core::{Owned, PWSTR};
 
 /// The permissions a file or folder actually has, as SDDL text.
 #[cfg(test)]
@@ -22,7 +22,7 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
     let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut descriptor = PSECURITY_DESCRIPTOR(std::ptr::null_mut());
     // SAFETY: `path` is a live NUL-terminated string; `descriptor` is a live local the call
-    // writes a LocalAlloc'd descriptor to, freed below.
+    // writes a LocalAlloc'd descriptor to.
     let status = unsafe {
         GetNamedSecurityInfoW(
             PCWSTR(path.as_ptr()),
@@ -38,10 +38,12 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
     if status.0 != 0 {
         return Err(io::Error::from_raw_os_error(status.0.cast_signed()));
     }
+    // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
+    let _free_descriptor = unsafe { Owned::new(HLOCAL(descriptor.0)) };
     let mut text = PWSTR::null();
     // SAFETY: `descriptor` is the valid descriptor returned above; `text` is a live local the
-    // call writes a LocalAlloc'd string pointer to, freed below.
-    let converted = unsafe {
+    // call writes a LocalAlloc'd string pointer to.
+    unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SDDL_REVISION_1,
@@ -50,16 +52,11 @@ pub(crate) fn dacl_of(path: &std::path::Path) -> io::Result<String> {
             None,
         )
     }
-    .map_err(io_error);
-    // SAFETY: on success `text` is a valid NUL-terminated wide string.
-    let sddl = converted.map(|()| unsafe { text.to_string() });
-    // SAFETY: both pointers were allocated with LocalAlloc by the calls above (LocalFree accepts
-    // null) and are not used after this.
-    unsafe {
-        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
-        let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-    }
-    sddl?.map_err(io::Error::other)
+    .map_err(io_error)?;
+    // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
+    let _free_text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
+    // SAFETY: on success `text` is a valid NUL-terminated wide string, freed only on return.
+    unsafe { text.to_string() }.map_err(io::Error::other)
 }
 
 /// Turns what the `windows` crate reports into an `io::Error` with the Win32 code, so callers

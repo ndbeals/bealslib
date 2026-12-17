@@ -115,7 +115,11 @@ pub(super) struct Hidden(pub(super) HWND);
 
 impl Hidden {
     /// Creates a window of `class`, which is registered with `proc` the first time.
-    pub(super) fn create(
+    ///
+    /// # Safety
+    /// `class` is a NUL-terminated string that lives as long as the process, and `proc` is sound
+    /// to call with any message Windows sends to a window of this thread.
+    pub(super) unsafe fn create(
         class: PCWSTR,
         registered: &OnceLock<u16>,
         proc: WNDPROC,
@@ -129,15 +133,15 @@ impl Hidden {
                 lpszClassName: class,
                 ..Default::default()
             };
-            // SAFETY: `wc` is a live, initialised WNDCLASSW; its name is a static string and
-            // its procedure a function that lives as long as the process.
+            // SAFETY: `wc` is a live, initialised WNDCLASSW; the caller vouches for its name and
+            // its procedure.
             unsafe { RegisterClassW(&raw const wc) }
         });
         if atom == 0 {
             return Err(io::Error::other("RegisterClassW failed"));
         }
-        // SAFETY: the class is registered; the strings are static; no parent, menu or creation
-        // parameter. The window is never shown.
+        // SAFETY: the class is registered; the caller vouches for the string; no parent, menu or
+        // creation parameter. The window is never shown.
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
@@ -215,11 +219,10 @@ fn open(
     limits: (Duration, Duration),
     on: Box<dyn FnMut(SessionEvent)>,
 ) -> io::Result<(Opened, Vec<EventKind>)> {
-    let opened = Opened(Hidden::create(
-        w!("beals-platform-session"),
-        &CLASS,
-        Some(window_proc),
-    )?);
+    // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
+    let window =
+        unsafe { Hidden::create(w!("beals-platform-session"), &CLASS, Some(window_proc)) }?;
+    let opened = Opened(window);
     let hwnd = opened.0.0;
     // Set before registering: the display's first message may come at once.
     WINDOW.set(Some(Window {
@@ -268,16 +271,32 @@ fn with_window(change: impl FnOnce(&mut Window)) {
     });
 }
 
-extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// # Safety
+/// Only Windows calls it, with a message for a window of this thread: `lparam` is what `msg` says
+/// it is.
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if quit_on_close(msg) {
         return LRESULT(0);
     }
     // try_borrow: a message sent while the state is borrowed (from inside the app's callback)
     // gets the default handling rather than a panic, which would abort here.
     let handled = kind_of(msg, wparam.0).and_then(|kind| {
+        // Read here, so that nothing past this point handles a raw pointer.
+        let display_on = if kind == Message::PowerSetting {
+            // SAFETY: with PBT_POWERSETTINGCHANGE, lparam points to a setting that stays valid
+            // until we return.
+            unsafe { display_on(lparam.0 as *const POWERBROADCAST_SETTING) }
+        } else {
+            None
+        };
         WINDOW.with(|cell| {
             let mut window = cell.try_borrow_mut().ok()?;
-            Some(window.as_mut()?.handle(hwnd, kind, lparam))
+            Some(window.as_mut()?.handle(hwnd, kind, display_on))
         })
     });
     match handled {
@@ -287,15 +306,46 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     }
 }
 
+/// Whether the display is on, if `setting` is the display state; `None` for any other setting.
+///
+/// # Safety
+/// `setting` is null, or points to an aligned setting whose header and `DataLength` bytes of
+/// `Data` are readable during the call.
+unsafe fn display_on(setting: *const POWERBROADCAST_SETTING) -> Option<bool> {
+    if setting.is_null() {
+        return None;
+    }
+    // Field by field, with no reference to the whole struct: that would also claim its padding
+    // after `Data`, which a setting with little data doesn't have.
+    // SAFETY: not null, so the caller promises a readable header.
+    let guid = unsafe { (*setting).PowerSetting };
+    // SAFETY: as above.
+    let len = unsafe { (*setting).DataLength };
+    if guid != GUID_CONSOLE_DISPLAY_STATE || len == 0 {
+        return None;
+    }
+    // SAFETY: the setting has at least one byte of data.
+    let state = unsafe { (*setting).Data[0] };
+    // 0 off, 1 on, 2 dimmed.
+    Some(state != 0)
+}
+
 impl Window {
-    fn handle(&mut self, hwnd: HWND, kind: Message, lparam: LPARAM) -> LRESULT {
+    /// `display_on` is what a `PowerSetting` message says about the display, if anything.
+    fn handle(&mut self, hwnd: HWND, kind: Message, display_on: Option<bool>) -> LRESULT {
         use Message::{End, Lock, PowerSetting, QueryEnd, Resume, Suspend, Tick, Unlock};
         match kind {
             Lock => self.send(SessionEvent::Locked(true)),
             Unlock => self.send(SessionEvent::Locked(false)),
             Suspend => self.hold(SessionEvent::Sleeping, self.limits.0),
             Resume => self.resumed(),
-            PowerSetting => self.power_setting(lparam),
+            PowerSetting => {
+                if let Some(on) = display_on
+                    && std::mem::replace(&mut self.display_seen, true)
+                {
+                    self.send(SessionEvent::DisplayOn(on));
+                }
+            }
             QueryEnd | End(false) => {}
             End(true) => self.hold(SessionEvent::Ending, self.limits.1),
             Tick => self.tick(hwnd),
@@ -315,22 +365,6 @@ impl Window {
         let (hold, release) = Hold::new();
         self.send(make(hold));
         release.wait(limit.saturating_sub(started.elapsed()));
-    }
-
-    fn power_setting(&mut self, lparam: LPARAM) {
-        if lparam.0 == 0 {
-            return;
-        }
-        // SAFETY: for PBT_POWERSETTINGCHANGE, lparam points to a POWERBROADCAST_SETTING that
-        // stays valid until we return; it is only read.
-        let setting = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
-        if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE
-            && setting.DataLength >= 1
-            && std::mem::replace(&mut self.display_seen, true)
-        {
-            // 0 off, 1 on, 2 dimmed.
-            self.send(SessionEvent::DisplayOn(setting.Data[0] != 0));
-        }
     }
 
     /// Once a second: watches for a wall-clock jump, and polls the lock state while session
@@ -627,6 +661,26 @@ mod tests {
         assert_eq!(kind_of(WM_TIMER, TICK_ID), Some(Tick));
         assert_eq!(kind_of(WM_TIMER, TICK_ID + 1), None);
         assert_eq!(kind_of(WM_CLOSE, 0), None);
+    }
+
+    #[test]
+    fn only_a_display_state_with_data_is_read() {
+        let read = |guid, len, state| {
+            let setting = POWERBROADCAST_SETTING {
+                PowerSetting: guid,
+                DataLength: len,
+                Data: [state],
+            };
+            // SAFETY: a live setting with its one byte of data.
+            unsafe { display_on(&raw const setting) }
+        };
+        assert_eq!(read(GUID_CONSOLE_DISPLAY_STATE, 1, 0), Some(false));
+        assert_eq!(read(GUID_CONSOLE_DISPLAY_STATE, 1, 1), Some(true));
+        assert_eq!(read(GUID_CONSOLE_DISPLAY_STATE, 1, 2), Some(true), "dimmed");
+        assert_eq!(read(GUID_CONSOLE_DISPLAY_STATE, 0, 1), None);
+        assert_eq!(read(Default::default(), 1, 1), None);
+        // SAFETY: null is allowed.
+        assert_eq!(unsafe { display_on(std::ptr::null()) }, None);
     }
 
     #[test]

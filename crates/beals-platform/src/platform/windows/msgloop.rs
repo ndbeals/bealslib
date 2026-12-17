@@ -52,7 +52,8 @@ pub(crate) fn spawn_loop<T>(
     }
 }
 
-/// Asks the loop on thread `id` to end. Harmless if it already has.
+/// Asks the loop on thread `id` to end. Harmless if it already has, as long as the thread's
+/// `JoinHandle` is still held: until it is dropped, Windows can't give the id to another thread.
 #[cfg_attr(
     not(any(test, feature = "windows-list")),
     expect(

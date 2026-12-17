@@ -13,7 +13,9 @@ use rustix::process::{Pid, Signal};
 
 /// Makes the child a session leader, so a terminal hangup or the client's exit doesn't reach it.
 pub(crate) fn detach(cmd: &mut Command) {
-    // SAFETY: `setsid` is async-signal-safe and touches no memory, so it is fine between fork and exec.
+    // SAFETY: between fork and exec only async-signal-safe work is allowed. `setsid` is, and the
+    // closure captures nothing, takes no lock and doesn't allocate, not even for an error (an
+    // `io::Error` from an OS code is a plain number).
     unsafe {
         cmd.pre_exec(|| rustix::process::setsid().map(drop).map_err(io::Error::from));
     }
