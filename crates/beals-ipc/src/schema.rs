@@ -168,12 +168,12 @@ fn error_refs(names: &[&str]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-
     const GOLDEN: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/golden/test.openrpc.json"
     );
+    const GOLDEN_BUNDLE: &str =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/test.schema.json");
 
     #[derive(schemars::JsonSchema)]
     #[allow(dead_code)]
@@ -317,17 +317,12 @@ mod tests {
     fn document_is_golden() {
         // BEALS_UPDATE_GOLDEN=1 rewrites the file instead of comparing.
         let fresh = serde_json::to_string_pretty(&api().openrpc_document()).unwrap() + "\n";
-        if std::env::var_os("BEALS_UPDATE_GOLDEN").is_some() {
-            std::fs::create_dir_all(Path::new(GOLDEN).parent().unwrap()).unwrap();
-            std::fs::write(GOLDEN, &fresh).unwrap();
-        } else {
-            let committed = std::fs::read_to_string(GOLDEN)
-                .unwrap_or_default()
-                .replace("\r\n", "\n");
-            assert_eq!(
-                committed, fresh,
-                "golden file is stale: rerun with BEALS_UPDATE_GOLDEN=1"
-            );
-        }
+        beals_golden::check(GOLDEN, &fresh, "BEALS_UPDATE_GOLDEN");
+    }
+
+    #[test]
+    fn bundle_is_golden() {
+        let fresh = serde_json::to_string_pretty(&api().json_schema_bundle()).unwrap() + "\n";
+        beals_golden::check(GOLDEN_BUNDLE, &fresh, "BEALS_UPDATE_GOLDEN");
     }
 }
