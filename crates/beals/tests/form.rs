@@ -79,7 +79,11 @@ fn screen(form: &Form) -> String {
     terminal.draw(|frame| form.render(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     (0..buffer.area.height)
-        .map(|y| (0..buffer.area.width).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -98,8 +102,15 @@ fn text_edit_validates_live() {
     goto(&mut f, "count");
     clear(&mut f);
     type_text(&mut f, "abc");
-    assert!(screen(&f).contains("expected a whole number"), "{}", screen(&f));
-    assert!(press(&mut f, KeyCode::Enter).is_none(), "an invalid form must not finish");
+    assert!(
+        screen(&f).contains("expected a whole number"),
+        "{}",
+        screen(&f)
+    );
+    assert!(
+        press(&mut f, KeyCode::Enter).is_none(),
+        "an invalid form must not finish"
+    );
     clear(&mut f);
     type_text(&mut f, "0");
     assert!(screen(&f).contains("minimum"), "{}", screen(&f));
@@ -144,7 +155,10 @@ fn enum_picker_selects() {
     assert_eq!(f.selected(), Some("edition"));
     // Highlighting is not choosing: Enter selects, a second Enter finishes.
     assert!(press(&mut f, KeyCode::Enter).is_none());
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["edition"], "2021".into());
+    assert_eq!(
+        done(press(&mut f, KeyCode::Enter))["edition"],
+        "2021".into()
+    );
 }
 
 #[test]
@@ -167,7 +181,10 @@ fn hidden_invalid_variable_does_not_block() {
         "[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\nwhen = \"license\"\n",
     );
     let mut f = form(&t, "");
-    assert!(matches!(press(&mut f, KeyCode::Enter), Some(FormOutcome::Done(_))));
+    assert!(matches!(
+        press(&mut f, KeyCode::Enter),
+        Some(FormOutcome::Done(_))
+    ));
     let mut f = form(&t, "license = true");
     assert!(press(&mut f, KeyCode::Enter).is_none());
     assert_eq!(f.selected(), Some("holder"));
@@ -179,7 +196,10 @@ fn ctrl_r_resets_to_default() {
     let mut f = form(&t, "");
     goto(&mut f, "name");
     type_text(&mut f, "1");
-    assert!(press(&mut f, KeyCode::Enter).is_none(), "digits break the pattern");
+    assert!(
+        press(&mut f, KeyCode::Enter).is_none(),
+        "digits break the pattern"
+    );
     assert!(ctrl(&mut f, 'r').is_none());
     assert_eq!(done(press(&mut f, KeyCode::Enter))["name"], "abc".into());
 }
@@ -187,8 +207,14 @@ fn ctrl_r_resets_to_default() {
 #[test]
 fn esc_and_ctrl_c_cancel() {
     let t = template(MANIFEST);
-    assert!(matches!(press(&mut form(&t, ""), KeyCode::Esc), Some(FormOutcome::Cancelled)));
-    assert!(matches!(ctrl(&mut form(&t, ""), 'c'), Some(FormOutcome::Cancelled)));
+    assert!(matches!(
+        press(&mut form(&t, ""), KeyCode::Esc),
+        Some(FormOutcome::Cancelled)
+    ));
+    assert!(matches!(
+        ctrl(&mut form(&t, ""), 'c'),
+        Some(FormOutcome::Cancelled)
+    ));
 }
 
 #[test]
@@ -205,8 +231,16 @@ fn release_and_repeat_events_are_ignored() {
     }
     goto(&mut f, "name");
     for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
-        f.key(KeyEvent::new_with_kind(KeyCode::Char('z'), KeyModifiers::NONE, kind));
-        f.key(KeyEvent::new_with_kind(KeyCode::Backspace, KeyModifiers::NONE, kind));
+        f.key(KeyEvent::new_with_kind(
+            KeyCode::Char('z'),
+            KeyModifiers::NONE,
+            kind,
+        ));
+        f.key(KeyEvent::new_with_kind(
+            KeyCode::Backspace,
+            KeyModifiers::NONE,
+            kind,
+        ));
     }
     let values = done(press(&mut f, KeyCode::Enter));
     assert_eq!(values["name"], "abc".into());

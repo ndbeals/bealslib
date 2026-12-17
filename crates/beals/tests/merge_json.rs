@@ -205,9 +205,27 @@ fn another_tag_key_can_be_chosen() {
 #[test]
 fn duplicate_tags_are_an_error() {
     let dup = r#"{"h":[{"_tag":"a"},{"_tag":"a"}]}"#;
-    let err = merge_json("x.json", "_tag", "{}", dup, r#"{"h":[]}"#, &Decisions::new()).unwrap_err();
+    let err = merge_json(
+        "x.json",
+        "_tag",
+        "{}",
+        dup,
+        r#"{"h":[]}"#,
+        &Decisions::new(),
+    )
+    .unwrap_err();
     assert!(err.to_string().starts_with("x.json: h:"), "{err}");
-    assert!(merge_json("x.json", "_tag", "{}", r#"{"h":[]}"#, dup, &Decisions::new()).is_err());
+    assert!(
+        merge_json(
+            "x.json",
+            "_tag",
+            "{}",
+            r#"{"h":[]}"#,
+            dup,
+            &Decisions::new()
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -263,7 +281,11 @@ fn nested_key_conflict_has_id_and_values() {
     for choice in [Choice::Yours, Choice::Both, Choice::Leave] {
         let r = decided(b, c, n, "x.json#a.b", choice);
         assert_eq!(parsed(&r.content), parsed(c), "{choice:?}");
-        assert_eq!(r.notes.len(), usize::from(choice == Choice::Leave), "{choice:?}");
+        assert_eq!(
+            r.notes.len(),
+            usize::from(choice == Choice::Leave),
+            "{choice:?}"
+        );
     }
 }
 
@@ -272,7 +294,13 @@ fn conflict_inside_a_tagged_array_item_has_the_tag_in_its_id() {
     let item = |x: u8| format!(r#"{{"h":[{{"_tag":"t","x":{x}}}]}}"#);
     let r = m(&item(1), &item(2), &item(3));
     assert_eq!(r.conflicts[0].id, "x.json#h[t].x");
-    let r = decided(&item(1), &item(2), &item(3), "x.json#h[t].x", Choice::Template);
+    let r = decided(
+        &item(1),
+        &item(2),
+        &item(3),
+        "x.json#h[t].x",
+        Choice::Template,
+    );
     assert_eq!(parsed(&r.content), parsed(&item(3)));
     assert!(r.notes.is_empty());
 }

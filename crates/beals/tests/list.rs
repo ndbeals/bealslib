@@ -2,7 +2,12 @@ use beals::list::table;
 use beals::template::Template;
 
 fn t(name: &str, description: &str) -> Template {
-    Template::new(name, &format!("description = \"{description}\"\n[vars]\n"), &[]).unwrap()
+    Template::new(
+        name,
+        &format!("description = \"{description}\"\n[vars]\n"),
+        &[],
+    )
+    .unwrap()
 }
 
 #[test]

@@ -65,7 +65,10 @@ const THEIRS: &str = "1\nT2\n3\n4\n5\n6\n7\nT8\n9\n";
 const MARKED_8: &str = "<<<<<<< yours\nY8\n=======\nT8\n>>>>>>> template\n";
 
 fn two(decisions: &[(&str, Choice)]) -> Merged {
-    let decisions: Decisions = decisions.iter().map(|(id, c)| ((*id).to_owned(), *c)).collect();
+    let decisions: Decisions = decisions
+        .iter()
+        .map(|(id, c)| ((*id).to_owned(), *c))
+        .collect();
     merge_text("f", BASE, YOURS, THEIRS, &decisions).unwrap()
 }
 
@@ -85,7 +88,10 @@ fn no_decisions_is_todays_output() {
     assert_eq!(m.content, today);
     assert_eq!(conflict_notes(&m), ["2 conflict(s)"]);
     let m = merge_text("f", "a\n", "mine\n", "theirs\n", &Decisions::new()).unwrap();
-    assert_eq!(m.content, "<<<<<<< yours\nmine\n=======\ntheirs\n>>>>>>> template\n");
+    assert_eq!(
+        m.content,
+        "<<<<<<< yours\nmine\n=======\ntheirs\n>>>>>>> template\n"
+    );
 }
 
 #[test]
@@ -94,9 +100,19 @@ fn conflicts_are_structured() {
     let hunk = |id: &str, base: &str, yours: &str, template: &str| Conflict {
         id: id.into(),
         path: "f".into(),
-        what: What::Hunk { base: base.into(), yours: yours.into(), template: template.into() },
+        what: What::Hunk {
+            base: base.into(),
+            yours: yours.into(),
+            template: template.into(),
+        },
     };
-    assert_eq!(m.conflicts, [hunk("f#0", "2\n", "Y2\n", "T2\n"), hunk("f#1", "8\n", "Y8\n", "T8\n")]);
+    assert_eq!(
+        m.conflicts,
+        [
+            hunk("f#0", "2\n", "Y2\n", "T2\n"),
+            hunk("f#1", "8\n", "Y8\n", "T8\n")
+        ]
+    );
 }
 
 #[test]
@@ -124,14 +140,21 @@ fn each_choice() {
     assert_eq!(m.content, two(&[]).content);
     assert_eq!(conflict_notes(&m), ["2 conflict(s)"]);
     let m = two(&[("f#0", Choice::Leave), ("f#1", Choice::Template)]);
-    assert_eq!(m.content, "1\n<<<<<<< yours\nY2\n=======\nT2\n>>>>>>> template\n3\n4\n5\n6\n7\nT8\n9\n");
+    assert_eq!(
+        m.content,
+        "1\n<<<<<<< yours\nY2\n=======\nT2\n>>>>>>> template\n3\n4\n5\n6\n7\nT8\n9\n"
+    );
     assert_eq!(conflict_notes(&m), ["1 conflict(s)"]);
 }
 
 #[test]
 fn unknown_decision_ids_are_ignored() {
     let plain = two(&[]);
-    let m = two(&[("f#9", Choice::Template), ("g#0", Choice::Yours), ("f#x", Choice::Both)]);
+    let m = two(&[
+        ("f#9", Choice::Template),
+        ("g#0", Choice::Yours),
+        ("f#x", Choice::Both),
+    ]);
     assert_eq!(m.content, plain.content);
     assert_eq!(conflict_notes(&m), ["2 conflict(s)"]);
 }
@@ -156,9 +179,38 @@ fn marker_lines_in_the_text_are_just_text() {
     // A file that already holds marker-like lines is merged like any other.
     let long = format!("{} yours\n", "<".repeat(40));
     let base = format!("{long}x\n1\n2\n3\n4\n5\n6\n7\n8\n");
-    let m = merge_text("f", &base, &base.replace("x\n", "Y\n"), &base.replace("x\n", "T\n"), &Decisions::new()).unwrap();
-    let What::Hunk { base, yours, template } = &m.conflicts[0].what else { panic!() };
-    assert_eq!((m.conflicts.len(), base.as_str(), yours.as_str(), template.as_str()), (1, "x\n", "Y\n", "T\n"));
-    let m = merge_text("f", &base_of(&long), &base_of(&long), &base_of(&long), &Decisions::new()).unwrap();
+    let m = merge_text(
+        "f",
+        &base,
+        &base.replace("x\n", "Y\n"),
+        &base.replace("x\n", "T\n"),
+        &Decisions::new(),
+    )
+    .unwrap();
+    let What::Hunk {
+        base,
+        yours,
+        template,
+    } = &m.conflicts[0].what
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            m.conflicts.len(),
+            base.as_str(),
+            yours.as_str(),
+            template.as_str()
+        ),
+        (1, "x\n", "Y\n", "T\n")
+    );
+    let m = merge_text(
+        "f",
+        &base_of(&long),
+        &base_of(&long),
+        &base_of(&long),
+        &Decisions::new(),
+    )
+    .unwrap();
     assert!(m.conflicts.is_empty());
 }

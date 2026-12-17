@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, execute};
-use beals::merge::NoteKind;
 use beals::list::table;
+use beals::merge::NoteKind;
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
 use usage_rs::{Args, Cli, Subcommands};
@@ -84,22 +84,20 @@ fn run(command: Commands) -> Result<ExitCode> {
     };
     let here = || PathBuf::from(".");
     match command {
-        Commands::Apply(a) => {
-            match a.template.as_deref() {
-                None | Some("list") => print!("{}", table(&templates)),
-                Some(template) => {
-                    let dir = a.dir.unwrap_or_else(here);
-                    let plan = if is_interactive() && !a.no_tui {
-                        let values = engine.proposed_vars(&dir, template, &a.set)?;
-                        let t = find(&templates, template)?;
-                        engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
-                    } else {
-                        engine.plan_apply(&dir, template, &a.set)?
-                    };
-                    carry_out(&dir, &plan)?;
-                }
+        Commands::Apply(a) => match a.template.as_deref() {
+            None | Some("list") => print!("{}", table(&templates)),
+            Some(template) => {
+                let dir = a.dir.unwrap_or_else(here);
+                let plan = if is_interactive() && !a.no_tui {
+                    let values = engine.proposed_vars(&dir, template, &a.set)?;
+                    let t = find(&templates, template)?;
+                    engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
+                } else {
+                    engine.plan_apply(&dir, template, &a.set)?
+                };
+                carry_out(&dir, &plan)?;
             }
-        }
+        },
         Commands::Diff(a) => {
             let dir = a.dir.unwrap_or_else(here);
             let diff = engine.diff(&dir, a.template.as_deref())?;

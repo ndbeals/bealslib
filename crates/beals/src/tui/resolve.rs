@@ -101,8 +101,11 @@ impl Resolver {
         ])
         .areas(frame.area());
         frame.render_widget(
-            Paragraph::new(format!("beals update: {} conflict(s)", self.conflicts.len()))
-                .style(Style::new().add_modifier(Modifier::BOLD)),
+            Paragraph::new(format!(
+                "beals update: {} conflict(s)",
+                self.conflicts.len()
+            ))
+            .style(Style::new().add_modifier(Modifier::BOLD)),
             header,
         );
         frame.render_widget(Paragraph::new(self.summary()), summary);
@@ -112,7 +115,8 @@ impl Resolver {
             footer,
         );
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)]).areas(body);
+            Layout::horizontal([Constraint::Percentage(35), Constraint::Percentage(65)])
+                .areas(body);
         self.render_list(frame, left);
         self.render_conflict(frame, right);
     }
@@ -121,7 +125,9 @@ impl Resolver {
     fn summary(&self) -> String {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for note in self.notes.iter().filter(|n| n.kind != NoteKind::Conflict) {
-            *counts.entry(format!("{:?}", note.kind).to_lowercase()).or_default() += 1;
+            *counts
+                .entry(format!("{:?}", note.kind).to_lowercase())
+                .or_default() += 1;
         }
         let total: usize = counts.values().sum();
         if total == 0 {
@@ -149,7 +155,11 @@ impl Resolver {
             }
             let label = match &c.conflict.what {
                 What::Hunk { .. } => {
-                    let number = c.conflict.id.rsplit_once('#').and_then(|(_, i)| i.parse::<usize>().ok());
+                    let number = c
+                        .conflict
+                        .id
+                        .rsplit_once('#')
+                        .and_then(|(_, i)| i.parse::<usize>().ok());
                     number.map_or_else(|| "hunk".to_owned(), |i| format!("hunk {}", i + 1))
                 }
                 What::Key { key, .. } => key.clone(),
@@ -177,27 +187,50 @@ impl Resolver {
             return;
         };
         let (base, yours, template) = match &c.conflict.what {
-            What::Hunk { base, yours, template } => (base.clone(), yours.clone(), template.clone()),
-            What::Key { base, yours, template, .. } => {
-                (base.clone().unwrap_or_else(|| "(not in the last render)".to_owned()), yours.clone(), template.clone())
-            }
+            What::Hunk {
+                base,
+                yours,
+                template,
+            } => (base.clone(), yours.clone(), template.clone()),
+            What::Key {
+                base,
+                yours,
+                template,
+                ..
+            } => (
+                base.clone()
+                    .unwrap_or_else(|| "(not in the last render)".to_owned()),
+                yours.clone(),
+                template.clone(),
+            ),
         };
-        let base_height = if self.show_base { Constraint::Percentage(35) } else { Constraint::Length(0) };
+        let base_height = if self.show_base {
+            Constraint::Percentage(35)
+        } else {
+            Constraint::Length(0)
+        };
         let [sides, below] = Layout::vertical([Constraint::Min(3), base_height]).areas(area);
         let [mine, theirs] =
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(sides);
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .areas(sides);
         let title = |what: &str| format!("{what} - {} ({})", c.conflict.id, c.template);
         frame.render_widget(
-            Paragraph::new(changed(&yours, &base)).block(Block::bordered().title(title("yours"))).wrap(Wrap { trim: false }),
+            Paragraph::new(changed(&yours, &base))
+                .block(Block::bordered().title(title("yours")))
+                .wrap(Wrap { trim: false }),
             mine,
         );
         frame.render_widget(
-            Paragraph::new(changed(&template, &base)).block(Block::bordered().title(title("template"))).wrap(Wrap { trim: false }),
+            Paragraph::new(changed(&template, &base))
+                .block(Block::bordered().title(title("template")))
+                .wrap(Wrap { trim: false }),
             theirs,
         );
         if self.show_base {
             frame.render_widget(
-                Paragraph::new(base).block(Block::bordered().title("base: the last render")).wrap(Wrap { trim: false }),
+                Paragraph::new(base)
+                    .block(Block::bordered().title("base: the last render"))
+                    .wrap(Wrap { trim: false }),
                 below,
             );
         }
@@ -212,7 +245,10 @@ fn changed<'a>(text: &'a str, base: &str) -> Vec<Line<'a>> {
             if known.contains(&line) {
                 Line::raw(line)
             } else {
-                Line::styled(line, Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD))
+                Line::styled(
+                    line,
+                    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                )
             }
         })
         .collect()

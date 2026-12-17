@@ -204,7 +204,7 @@
 **Files:**
 - Modify: `docs/superpowers/specs/2026-12-12-beals-cli-template-design.md`, `docs/superpowers/specs/2026-12-16-beals-template-vars-tui-design.md`, `CLAUDE.md` (only if a convention changed)
 
-- [ ] **Step 1:** In the 2026-12-12 spec, replace the non-goal line `A TUI. diff prints plain text.` with `A TUI for diff. (apply and update have one: see 2026-12-16-beals-template-vars-tui-design.md.)`, and update its Commands table and the `year` mention in Templating to the new variables. Set the new spec's status line to `implemented`.
-- [ ] **Step 2:** Run once each, one at a time: `mise run fmt`, `mise run lint`, `mise run test`, then the path guard `mise run check-paths`. Expected: all clean. Fix anything they report.
-- [ ] **Step 3:** `graphify update .`.
-- [ ] **Step 4: Commit** `docs: template vars, forms and resolver`
+- [x] **Step 1:** In the 2026-12-12 spec, replace the non-goal line `A TUI. diff prints plain text.` with `A TUI for diff. (apply and update have one: see 2026-12-16-beals-template-vars-tui-design.md.)`, and update its Commands table and the `year` mention in Templating to the new variables. Set the new spec's status line to `implemented`.
+- [x] **Step 2:** Run once each, one at a time: `mise run fmt`, `mise run lint`, `mise run test`, then the path guard `mise run check-paths`. Expected: all clean. Fix anything they report.
+- [x] **Step 3:** `graphify update .`.
+- [x] **Step 4: Commit** `docs: template vars, forms and resolver`

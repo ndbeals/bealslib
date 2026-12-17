@@ -39,15 +39,34 @@ fn update_accepts_set_and_no_tui() {
     let beals = |args: &[&str]| run(env!("CARGO_BIN_EXE_beals"), args);
     run("git", &["init", "-q"]);
     beals(&["apply", "rust", "--set", "holder=Test"]);
-    assert!(!std::fs::read_to_string(dir.path().join("mise.toml")).unwrap().contains("cmake"));
+    assert!(
+        !std::fs::read_to_string(dir.path().join("mise.toml"))
+            .unwrap()
+            .contains("cmake")
+    );
     // update restores files through git, so what apply wrote is committed first.
     run("git", &["add", "-A"]);
     run(
         "git",
-        &["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"],
+        &[
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "x",
+        ],
     );
     beals(&["update", "--set", "gui=true", "--no-tui"]);
-    assert!(std::fs::read_to_string(dir.path().join("mise.toml")).unwrap().contains("cmake"));
+    assert!(
+        std::fs::read_to_string(dir.path().join("mise.toml"))
+            .unwrap()
+            .contains("cmake")
+    );
 }
 
 #[test]
@@ -59,7 +78,11 @@ fn apply_list_apply_and_help_print_the_same_table() {
             .current_dir(dir.path())
             .output()
             .unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         String::from_utf8(out.stdout).unwrap()
     };
     let list = beals(&["apply", "list"]);
@@ -75,7 +98,8 @@ fn apply_list_apply_and_help_print_the_same_table() {
     assert_eq!(list, beals::list::table(&templates));
     let rust = templates.iter().find(|t| t.name == "rust").unwrap();
     assert!(
-        list.lines().any(|l| l.starts_with("rust ") && l.ends_with(&rust.description)),
+        list.lines()
+            .any(|l| l.starts_with("rust ") && l.ends_with(&rust.description)),
         "{list}"
     );
     // Nothing was written.

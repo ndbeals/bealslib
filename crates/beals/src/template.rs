@@ -37,7 +37,10 @@ impl Template {
         let mut manifest: toml::Table = manifest
             .parse()
             .with_context(|| format!("{name}: template.toml"))?;
-        ensure!(name != "list", "{name}: this name is reserved by `apply list`");
+        ensure!(
+            name != "list",
+            "{name}: this name is reserved by `apply list`"
+        );
         let description = match manifest.remove("description") {
             None => String::new(),
             Some(Value::String(s)) => s,

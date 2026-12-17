@@ -130,7 +130,11 @@ impl Merge<'_> {
                             } else {
                                 format!("kept {cv} (template changed it to {nv})")
                             };
-                            let found = Found { base: bv, yours: cv, template: nv };
+                            let found = Found {
+                                base: bv,
+                                yours: cv,
+                                template: nv,
+                            };
                             self.conflict(&mut cur_key, cur_item, new_item, &found, &detail);
                         }
                     }

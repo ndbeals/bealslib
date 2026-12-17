@@ -50,7 +50,12 @@ impl<'a> Form<'a> {
     /// # Errors
     ///
     /// Fails if a default or `when` expression does not evaluate.
-    pub fn new(template: &str, vars: &'a [Var], values: toml::Table, dir: &Path) -> Result<Form<'a>> {
+    pub fn new(
+        template: &str,
+        vars: &'a [Var],
+        values: toml::Table,
+        dir: &Path,
+    ) -> Result<Form<'a>> {
         let defaults = vars::defaults(vars, dir)?;
         vars::problems(vars, &values, dir)?;
         let texts: Vec<String> = vars
@@ -150,9 +155,16 @@ impl<'a> Form<'a> {
     }
 
     fn highlight(&mut self, i: usize, down: bool) {
-        let last = self.vars[i].choices.as_ref().map_or(0, |c| c.len().saturating_sub(1));
+        let last = self.vars[i]
+            .choices
+            .as_ref()
+            .map_or(0, |c| c.len().saturating_sub(1));
         let at = &mut self.highlights[i];
-        *at = if down { (*at + 1).min(last) } else { at.saturating_sub(1) };
+        *at = if down {
+            (*at + 1).min(last)
+        } else {
+            at.saturating_sub(1)
+        };
     }
 
     fn edit(&mut self, i: usize, code: KeyCode, modified: bool) {
@@ -171,7 +183,11 @@ impl<'a> Form<'a> {
     fn edit_text(&mut self, i: usize, code: KeyCode, modified: bool) {
         let len = self.texts[i].chars().count();
         let cursor = self.cursors[i].min(len);
-        let byte = |text: &str, chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(b, _)| b);
+        let byte = |text: &str, chars: usize| {
+            text.char_indices()
+                .nth(chars)
+                .map_or(text.len(), |(b, _)| b)
+        };
         let mut text = self.texts[i].clone();
         let mut at = cursor;
         match code {
@@ -222,7 +238,9 @@ impl<'a> Form<'a> {
 
     /// Puts a picker's highlight on its current value.
     fn sync_highlight(&mut self, i: usize) {
-        if let (Some(choices), Some(value)) = (&self.vars[i].choices, self.values.get(&self.vars[i].name)) {
+        if let (Some(choices), Some(value)) =
+            (&self.vars[i].choices, self.values.get(&self.vars[i].name))
+        {
             self.highlights[i] = choices.iter().position(|c| c == value).unwrap_or(0);
         }
     }
@@ -261,7 +279,10 @@ impl<'a> Form<'a> {
     fn enter(&mut self) -> Option<FormOutcome> {
         if let Some(i) = self.current()
             && self.picker(i)
-            && let Some(choice) = self.vars[i].choices.as_ref().and_then(|c| c.get(self.highlights[i]))
+            && let Some(choice) = self.vars[i]
+                .choices
+                .as_ref()
+                .and_then(|c| c.get(self.highlights[i]))
             && self.values.get(&self.vars[i].name) != Some(choice)
         {
             let text = text_of(choice);
@@ -296,7 +317,8 @@ impl<'a> Form<'a> {
             footer,
         );
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)]).areas(body);
+            Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                .areas(body);
 
         let items: Vec<ListItem> = self
             .visible
@@ -308,7 +330,8 @@ impl<'a> Form<'a> {
                 } else {
                     Style::new()
                 };
-                ListItem::new(format!("{mark} {} = {}", self.vars[i].name, self.shown(i))).style(style)
+                ListItem::new(format!("{mark} {} = {}", self.vars[i].name, self.shown(i)))
+                    .style(style)
             })
             .collect();
         let mut state = ListState::default().with_selected(Some(self.at));
@@ -335,11 +358,15 @@ impl<'a> Form<'a> {
             Constraint::Length(1),
         ])
         .areas(inner);
-        frame.render_widget(Paragraph::new(self.details(i)).wrap(Wrap { trim: false }), details);
+        frame.render_widget(
+            Paragraph::new(self.details(i)).wrap(Wrap { trim: false }),
+            details,
+        );
         self.render_editor(frame, i, editor);
         if let Some(message) = &self.errors[i] {
             frame.render_widget(
-                Paragraph::new(format!("{} {message}", var.name)).style(Style::new().fg(Color::Red)),
+                Paragraph::new(format!("{} {message}", var.name))
+                    .style(Style::new().fg(Color::Red)),
                 error,
             );
         }
@@ -348,7 +375,10 @@ impl<'a> Form<'a> {
     /// The variable's value as the left list shows it.
     fn shown(&self, i: usize) -> String {
         match self.vars[i].kind {
-            VarType::Boolean => self.values.get(&self.vars[i].name).map_or_else(String::new, text_of),
+            VarType::Boolean => self
+                .values
+                .get(&self.vars[i].name)
+                .map_or_else(String::new, text_of),
             _ => self.texts[i].clone(),
         }
     }
@@ -370,12 +400,14 @@ impl<'a> Form<'a> {
             lines.push(Line::raw(format!("one of: {}", list.join(", "))));
         }
         lines.extend(var.constraints.iter().map(|c| Line::raw(c.clone())));
-        lines.push(Line::raw(match (&var.default, self.defaults.get(&var.name)) {
-            (Default::Value(v), _) => format!("default: {}", text_of(v)),
-            (Default::Expr(e), Some(v)) => format!("default: {} (from {e})", text_of(v)),
-            (Default::Expr(e), None) => format!("default: none worked out from {e}"),
-            (Default::None, _) => "required: no default".to_owned(),
-        }));
+        lines.push(Line::raw(
+            match (&var.default, self.defaults.get(&var.name)) {
+                (Default::Value(v), _) => format!("default: {}", text_of(v)),
+                (Default::Expr(e), Some(v)) => format!("default: {} (from {e})", text_of(v)),
+                (Default::Expr(e), None) => format!("default: none worked out from {e}"),
+                (Default::None, _) => "required: no default".to_owned(),
+            },
+        ));
         lines
     }
 
@@ -384,7 +416,13 @@ impl<'a> Form<'a> {
         match (var.kind, &var.choices) {
             (VarType::Boolean, _) => {
                 let on = self.values.get(&var.name) == Some(&Value::Boolean(true));
-                frame.render_widget(Paragraph::new(format!("[{}] {on}   (Space toggles)", if on { "x" } else { " " })), area);
+                frame.render_widget(
+                    Paragraph::new(format!(
+                        "[{}] {on}   (Space toggles)",
+                        if on { "x" } else { " " }
+                    )),
+                    area,
+                );
             }
             (VarType::String, Some(choices)) => {
                 let lines: Vec<Line> = choices
@@ -410,7 +448,9 @@ impl<'a> Form<'a> {
             _ => {
                 frame.render_widget(Paragraph::new(format!("> {}", self.texts[i])), area);
                 // shortcut: the cursor column counts characters, not display width.
-                let column = u16::try_from(self.cursors[i]).unwrap_or(u16::MAX).saturating_add(2);
+                let column = u16::try_from(self.cursors[i])
+                    .unwrap_or(u16::MAX)
+                    .saturating_add(2);
                 frame.set_cursor_position(Position::new(area.x.saturating_add(column), area.y));
             }
         }

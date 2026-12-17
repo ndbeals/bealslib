@@ -23,7 +23,11 @@ use resolve::{ResolveOutcome, Resolver};
 /// terminal fails.
 pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml::Table> {
     let mut form = Form::new(&template.name, &template.vars, values, dir)?;
-    let outcome = terminal::run(&mut form, |form, key| form.key(key), |form, frame| form.render(frame))?;
+    let outcome = terminal::run(
+        &mut form,
+        |form, key| form.key(key),
+        |form, frame| form.render(frame),
+    )?;
     match outcome {
         FormOutcome::Done(values) => Ok(values),
         FormOutcome::Cancelled => bail!("cancelled"),
@@ -37,7 +41,11 @@ pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml
 /// Fails with "cancelled" if the user cancels, or if the terminal fails.
 pub fn resolve(conflicts: Vec<TemplateConflict>, notes: Vec<Note>) -> Result<AllDecisions> {
     let mut resolver = Resolver::new(conflicts, notes);
-    let outcome = terminal::run(&mut resolver, |r, key| r.key(key), |r, frame| r.render(frame))?;
+    let outcome = terminal::run(
+        &mut resolver,
+        |r, key| r.key(key),
+        |r, frame| r.render(frame),
+    )?;
     match outcome {
         ResolveOutcome::Done(decisions) => Ok(decisions),
         ResolveOutcome::Cancelled => bail!("cancelled"),

@@ -236,7 +236,11 @@ fn yours_both_and_leave_keep_the_value() {
         let r = decided(A_B[0], A_B[1], A_B[2], "x.toml#a.b", choice);
         assert_eq!(r.content, A_B[1], "{choice:?}");
         // Only Leave still asks to be looked at.
-        assert_eq!(r.notes.len(), usize::from(choice == Choice::Leave), "{choice:?}");
+        assert_eq!(
+            r.notes.len(),
+            usize::from(choice == Choice::Leave),
+            "{choice:?}"
+        );
     }
 }
 

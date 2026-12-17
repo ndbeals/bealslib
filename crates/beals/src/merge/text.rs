@@ -134,7 +134,11 @@ pub fn merge_text(
     let conflicts: Vec<Conflict> = chunks
         .iter()
         .filter_map(|chunk| match chunk {
-            Chunk::Conflict { base, yours, template } => Some((base, yours, template)),
+            Chunk::Conflict {
+                base,
+                yours,
+                template,
+            } => Some((base, yours, template)),
             Chunk::Clean(_) => None,
         })
         .enumerate()
@@ -161,7 +165,11 @@ pub fn merge_text(
     };
     let mut notes = Vec::new();
     let count = if conflicts.is_empty() {
-        content.lines().filter(|l| l.starts_with("<<<<<<< yours")).count().max(1)
+        content
+            .lines()
+            .filter(|l| l.starts_with("<<<<<<< yours"))
+            .count()
+            .max(1)
     } else {
         left
     };
@@ -180,7 +188,13 @@ pub fn merge_text(
 }
 
 /// One run of the text driver, with the conflicts kept as `keep` says.
-fn run(path: &str, base: &str, current: &str, new: &str, keep: Keep) -> Result<(String, Resolution)> {
+fn run(
+    path: &str,
+    base: &str,
+    current: &str,
+    new: &str,
+    keep: Keep,
+) -> Result<(String, Resolution)> {
     let mut out = Vec::new();
     let mut input = gix::diff::blob::InternedInput::default();
     let labels = Labels {
@@ -275,8 +289,15 @@ fn chunks(path: &str, base: &str, current: &str, new: &str) -> Result<Vec<Chunk>
     chunks.push(Chunk::Clean(clean));
     // The driver ends a side's last line with a newline before the next marker even where the file
     // does not: take it off again for a conflict at the end of the file.
-    if let [.., Chunk::Conflict { base: b, yours: y, template: t }, Chunk::Clean(tail)] =
-        chunks.as_mut_slice()
+    if let [
+        ..,
+        Chunk::Conflict {
+            base: b,
+            yours: y,
+            template: t,
+        },
+        Chunk::Clean(tail),
+    ] = chunks.as_mut_slice()
         && tail.is_empty()
     {
         for (side, source) in [(b, base), (y, current), (t, new)] {
@@ -290,13 +311,21 @@ fn chunks(path: &str, base: &str, current: &str, new: &str) -> Result<Vec<Chunk>
 
 /// The file with each conflict as `choice` says; `Leave` is the plain `merge` marker style.
 fn render(path: &str, chunks: &[Chunk], choice: &dyn Fn(&str) -> Choice) -> String {
-    let line = |text: &str| if text.ends_with('\n') { text.to_owned() } else { format!("{text}\n") };
+    let line = |text: &str| {
+        if text.ends_with('\n') {
+            text.to_owned()
+        } else {
+            format!("{text}\n")
+        }
+    };
     let mut out = String::new();
     let mut hunk = 0;
     for chunk in chunks {
         match chunk {
             Chunk::Clean(text) => out.push_str(text),
-            Chunk::Conflict { yours, template, .. } => {
+            Chunk::Conflict {
+                yours, template, ..
+            } => {
                 match choice(&format!("{path}#{hunk}")) {
                     Choice::Yours => out.push_str(yours),
                     Choice::Template => out.push_str(template),

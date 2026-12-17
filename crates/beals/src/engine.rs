@@ -206,7 +206,12 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let applied = &lock.templates[&name];
-            for (path, new) in t.render(&stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir)?)? {
+            for (path, new) in t.render(&stored_vars(
+                t,
+                applied.vars.clone(),
+                &toml::Table::new(),
+                dir,
+            )?)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -272,6 +277,7 @@ impl Engine<'_> {
     /// Plans one template against `base`, its last render, and records it in `plan.lock`.
     #[allow(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "one pass over a template's files; splitting would only pass the same locals around"
     )]
     fn plan_template(
@@ -374,10 +380,15 @@ impl Engine<'_> {
                 Kind::Owned => merge_text(path, old, &text.body, new, decisions)?,
             };
             plan.notes.extend(merged.notes);
-            plan.conflicts.extend(merged.conflicts.into_iter().map(|conflict| TemplateConflict {
-                template: t.name.clone(),
-                conflict,
-            }));
+            plan.conflicts.extend(
+                merged
+                    .conflicts
+                    .into_iter()
+                    .map(|conflict| TemplateConflict {
+                        template: t.name.clone(),
+                        conflict,
+                    }),
+            );
             if merged.content != text.body {
                 let out = text.encode(&merged.content);
                 write(dir, &mut plan.writes, path, out)?;
@@ -513,7 +524,11 @@ fn stored_vars(
     let declared = |name: &String| t.vars.iter().any(|v| &v.name == name);
     let mut vars = vars::defaults(&t.vars, dir)?;
     vars.extend(stored.into_iter().filter(|(k, _)| declared(k)));
-    vars.extend(set.iter().filter(|(k, _)| declared(k)).map(|(k, v)| (k.clone(), v.clone())));
+    vars.extend(
+        set.iter()
+            .filter(|(k, _)| declared(k))
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
     ensure_valid(t, &vars, dir)?;
     Ok(vars)
 }

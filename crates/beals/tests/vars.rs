@@ -43,7 +43,9 @@ fn table_form_reads_every_key() {
 
 #[test]
 fn beals_keys_are_read_and_kept_out_of_the_schema() {
-    let t = tpl("[vars.holder]\ntype = \"string\"\ndefault_expr = \"git_user_name()\"\nwhen = \"license\"\nminLength = 1\n");
+    let t = tpl(
+        "[vars.holder]\ntype = \"string\"\ndefault_expr = \"git_user_name()\"\nwhen = \"license\"\nminLength = 1\n",
+    );
     let holder = &t.vars[0];
     assert_eq!(holder.default, Default::Expr("git_user_name()".into()));
     assert_eq!(holder.when.as_deref(), Some("license"));
@@ -60,7 +62,10 @@ fn variables_keep_manifest_order() {
 
 #[test]
 fn top_level_description_is_read() {
-    assert_eq!(tpl("description = \"Hello\"\n[vars]\n").description, "Hello");
+    assert_eq!(
+        tpl("description = \"Hello\"\n[vars]\n").description,
+        "Hello"
+    );
     assert_eq!(tpl("[vars]\n").description, "");
 }
 
@@ -104,8 +109,14 @@ fn manifest_errors() {
         ("[vars.x]\ntype = \"float\"\n", "x"),
         ("[vars.x]\ndefault = 1.5\n", "x"),
         ("[vars.x]\nminimum = 1\n", "x"),
-        ("[vars.x]\ntype = \"string\"\ndefault = \"a\"\ndefault_expr = \"'b'\"\n", "x"),
-        ("[vars.x]\ntype = \"string\"\nenum = [\"a\"]\ndefault = \"b\"\n", "x"),
+        (
+            "[vars.x]\ntype = \"string\"\ndefault = \"a\"\ndefault_expr = \"'b'\"\n",
+            "x",
+        ),
+        (
+            "[vars.x]\ntype = \"string\"\nenum = [\"a\"]\ndefault = \"b\"\n",
+            "x",
+        ),
         ("[vars.x]\ntype = \"string\"\npattern = \"(\"\n", "x"),
         ("[vars.x]\ntype = \"string\"\nwhen = 1\n", "x"),
     ] {
@@ -123,7 +134,10 @@ fn parse_set_validates() {
     assert!(format!("{err:#}").contains("edition"), "{err:#}");
     let err = parse_set(&t.vars, &["nope=1".into()]).unwrap_err();
     let message = format!("{err:#}");
-    assert!(message.contains("nope") && message.contains("gui, edition"), "{message}");
+    assert!(
+        message.contains("nope") && message.contains("gui, edition"),
+        "{message}"
+    );
     let err = parse_set(&t.vars, &["gui".into()]).unwrap_err();
     assert!(format!("{err:#}").contains("name=value"));
     let set = parse_set(&t.vars, &["gui=true".into(), "edition=2021".into()]).unwrap();
@@ -187,12 +201,20 @@ fn empty_computed_string_that_fails_the_schema_means_no_default() {
     let dir = tempfile::tempdir().unwrap();
     assert!(defaults(&t.vars, dir.path()).unwrap().is_empty());
     let found = problems(&t.vars, &empty(), dir.path()).unwrap();
-    assert_eq!(found, [Problem { name: "holder".into(), message: "is required".into() }]);
+    assert_eq!(
+        found,
+        [Problem {
+            name: "holder".into(),
+            message: "is required".into()
+        }]
+    );
 }
 
 #[test]
 fn when_hides_and_skips_validation() {
-    let t = tpl("[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\ndefault = \"x\"\nwhen = \"license\"\n");
+    let t = tpl(
+        "[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\ndefault = \"x\"\nwhen = \"license\"\n",
+    );
     let dir = tempfile::tempdir().unwrap();
     let off: toml::Table = "license = false\nholder = \"\"".parse().unwrap();
     let on: toml::Table = "license = true\nholder = \"\"".parse().unwrap();
@@ -210,6 +232,12 @@ fn required_var_without_default_is_a_problem() {
     let t = tpl("[vars.name]\ntype = \"string\"\n");
     let dir = tempfile::tempdir().unwrap();
     let found = problems(&t.vars, &empty(), dir.path()).unwrap();
-    assert_eq!(found, [Problem { name: "name".into(), message: "is required".into() }]);
+    assert_eq!(
+        found,
+        [Problem {
+            name: "name".into(),
+            message: "is required".into()
+        }]
+    );
     assert!(defaults(&t.vars, dir.path()).unwrap().is_empty());
 }

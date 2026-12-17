@@ -44,7 +44,11 @@ fn renders_both_ways() {
         assert_eq!(all.contains("gpui-kit"), gui);
         assert_eq!(files.contains_key("LICENSE"), license);
         assert!(files["Cargo.toml"].contains(r#"edition = "2021""#));
-        assert!(!files.get("LICENSE").is_some_and(|l| l.contains("Copyright (c) 2")));
+        assert!(
+            !files
+                .get("LICENSE")
+                .is_some_and(|l| l.contains("Copyright (c) 2"))
+        );
         assert_eq!(files["Cargo.toml"].contains(r#"license = "MIT""#), license);
         for path in ["mise.toml", ".cargo/config.toml"] {
             assert!(

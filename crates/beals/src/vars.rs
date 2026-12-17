@@ -86,12 +86,14 @@ fn parse_var(name: &str, entry: Value) -> Result<Var> {
     };
     table.insert(
         "type".to_owned(),
-        Value::String(match kind {
-            VarType::Boolean => "boolean",
-            VarType::Integer => "integer",
-            VarType::String => "string",
-        }
-        .to_owned()),
+        Value::String(
+            match kind {
+                VarType::Boolean => "boolean",
+                VarType::Integer => "integer",
+                VarType::String => "string",
+            }
+            .to_owned(),
+        ),
     );
     table.insert("description".to_owned(), Value::String(description.clone()));
     let choices = match table.get("enum") {
@@ -206,7 +208,10 @@ pub fn defaults(vars: &[Var], dir: &Path) -> Result<toml::Table> {
                         values.insert(var.name.clone(), value);
                     }
                     Err(_) if value.as_str() == Some("") => {}
-                    Err(e) => bail!("variable {}: default_expr {expr:?} gave {value}: {e}", var.name),
+                    Err(e) => bail!(
+                        "variable {}: default_expr {expr:?} gave {value}: {e}",
+                        var.name
+                    ),
                 }
             }
             Default::None => {}
@@ -275,7 +280,9 @@ fn evaluate_with<T>(
     read: impl FnOnce(minijinja::Value) -> T,
 ) -> Result<T> {
     let mut env = minijinja::Environment::new();
-    env.add_function("current_year", || i64::from(jiff::ZonedDateTime::now().year()));
+    env.add_function("current_year", || {
+        i64::from(jiff::ZonedDateTime::now().year())
+    });
     let git_dir = dir.to_owned();
     env.add_function("git_user_name", move || crate::git::user_name(&git_dir));
     let exists_dir = dir.to_owned();
@@ -303,6 +310,10 @@ fn exists(dir: &Path, name: &str) -> bool {
     entries.flatten().any(|entry| {
         let found = entry.file_name().to_string_lossy().to_lowercase();
         let want = leaf.to_lowercase();
-        if prefix { found.starts_with(&want) } else { found == want }
+        if prefix {
+            found.starts_with(&want)
+        } else {
+            found == want
+        }
     })
 }
