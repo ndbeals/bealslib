@@ -35,6 +35,8 @@ fn renders_valid_files() {
         ".claude/rules/worktrees-and-docs.md",
         ".claude/rules/agent-safety.md",
         ".claude/rules/graphify.md",
+        ".claude/rules/plugins.md",
+        "scripts/install-ai-plugins.sh",
     ] {
         assert!(files.contains_key(path), "{path}");
     }
@@ -42,6 +44,23 @@ fn renders_valid_files() {
     let settings: Value = serde_json::from_str(&files[".claude/settings.json"]).unwrap();
     assert_eq!(settings["env"]["MCP_TOOL_TIMEOUT"], "900000");
     assert_eq!(settings["worktree"]["baseRef"], "head");
+    let plugins = settings["enabledPlugins"].as_object().unwrap();
+    assert_eq!(plugins.len(), 5);
+    assert!(plugins.values().all(|v| v == true));
+    // Every plugin's marketplace is either declared here or is the built-in directory.
+    let markets = settings["extraKnownMarketplaces"].as_object().unwrap();
+    for name in plugins.keys() {
+        let market = name.split_once('@').unwrap().1;
+        assert!(
+            market == "anthropic-plugin-directory" || markets.contains_key(market),
+            "{name}"
+        );
+        assert!(files[".claude/rules/plugins.md"].contains(name.split('@').next().unwrap()));
+        assert!(
+            files["scripts/install-ai-plugins.sh"].contains(name.as_str()),
+            "{name}"
+        );
+    }
     // The rust template owns none of the AI files any more.
     let rust = templates.iter().find(|t| t.name == "rust").unwrap();
     let mut vars = rust.defaults.clone();
@@ -93,6 +112,7 @@ fn rust_and_ai_coding_share_settings_gitignore_and_mise_in_either_order() {
 
         let settings: Value = serde_json::from_str(&p.read(".claude/settings.json")).unwrap();
         assert_eq!(settings["env"]["MCP_TOOL_TIMEOUT"], "900000");
+        assert_eq!(settings["enabledPlugins"].as_object().unwrap().len(), 5);
         assert_eq!(
             tags(&settings, "PreToolUse"),
             [
