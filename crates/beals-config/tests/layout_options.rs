@@ -1,12 +1,12 @@
-//! PCPanel-rs's six layout and map options, with test types shaped like its files. The cases from
-//! its tests keep their inputs and expected texts.
+//! The six layout and map options, with test types shaped like a real app's files. The cases from
+//! that app's tests keep their inputs and expected texts.
 
 mod common;
 
 use beals_config::{
     ConfigFile, Diagnostic, KeyPath, Parsed, PatchError, Seg, Severity, normalize, rebase,
 };
-use common::pcpanel::*;
+use common::unit::*;
 
 // ---- Helpers ----
 

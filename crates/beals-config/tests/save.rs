@@ -246,15 +246,15 @@ fn lenient_save_reports_what_it_left_alone() {
 
 #[test]
 fn lenient_save_merges_a_hand_edit_around_a_raw_entry() {
-    use common::alt_tab;
+    use common::shortcuts;
     let (_tmp, path) = folder();
-    let original = include_str!("fixtures/alt-tab.toml");
+    let original = include_str!("fixtures/shortcuts.toml");
     let raw = "# For a later version.\r\n[[shortcut]]\r\nkeys = \"Alt+Q\"\r\naction = \"launch\"\r\napp = \"notes\"\r\n";
     assert!(original.contains(raw));
     std::fs::write(&path, original).unwrap();
     let fs = TestFs::new();
     let mode = Mode::Lenient { on_problem: None };
-    let loaded = load::<alt_tab::Settings>(&fs, &path, &mode).unwrap();
+    let loaded = load::<shortcuts::Settings>(&fs, &path, &mode).unwrap();
     let base = loaded.read.unwrap().value;
     let mut draft = base.clone();
     draft.switch.show_delay_ms = 200;
@@ -274,7 +274,7 @@ fn lenient_save_merges_a_hand_edit_around_a_raw_entry() {
         .replace("show-delay-ms = 100 #", "show-delay-ms = 200 #");
     assert_eq!(text(&path), expected);
     assert!(text(&path).contains(raw));
-    let read = alt_tab::Settings::read_with(&expected, &mode)
+    let read = shortcuts::Settings::read_with(&expected, &mode)
         .unwrap()
         .value;
     assert_eq!(saved.value, read);

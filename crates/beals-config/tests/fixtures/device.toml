@@ -11,7 +11,7 @@ from_the_future = { a.b = 1, c = [ 1,2 ] } # unknown, so it stays
 id = "gaming"
 name = "Gaming"
 # starts with the game
-activate_for_apps = ["deadlock.exe"] # more later
+activate_for_apps = ["game2.exe"] # more later
 
 [profiles.lighting]
 solid = "#8a5cff" # purple

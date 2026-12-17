@@ -12,7 +12,7 @@ use crate::platform;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessEntry {
     pub pid: u32,
-    /// The file name ("cs2.exe"), which the list gives even for a protected process.
+    /// The file name ("game2.exe"), which the list gives even for a protected process.
     pub name: String,
 }
 

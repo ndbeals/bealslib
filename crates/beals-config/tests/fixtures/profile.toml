@@ -1,27 +1,27 @@
-# Counter-Strike, with the old sensitivity
+# Game 2, with the old sensitivity
 
 # Don't rename this file
 version = 1
-name = "Counter-Strike 2" # as the app shows it
+name = "Game 2" # as the app shows it
 parent = "default" # inherits the rest
 from_the_future = { a.b = 1, c = [ 1,2 ] } # unknown, so it stays
 # the games
 apps = [
   # the folder
-  'C:\Games\CS2\', # trailing \
+  'C:\Games\Game2\', # trailing \
   # the file
-  'cs2.exe', # file name only
+  'game2.exe', # file name only
 ]
 onboard = 3 # on-board in slot 3
 macros = {
-  spray = { kind = "while_held", steps = [{ tap = "a" }, { wait = 50 }] }, # hold to spray
-  gg    = { kind = "once", steps = [{ tap = "enter" }, { text = "gg wp" }, { tap = "enter" }] },
+  burst = { kind = "while_held", steps = [{ tap = "a" }, { wait = 50 }] }, # hold to repeat
+  done  = { kind = "once", steps = [{ tap = "enter" }, { text = "ok" }, { tap = "enter" }] },
   run   = { kind = "toggle", steps = [{ down = "w" }, { wait = 2000 }, { up = "w" }] },
   combo = { kind = "sequence", press = [{ tap = "q" }], hold = [{ tap = "e" }, { wait = 100 }], release = [{ tap = "r" }] },
 }
 
 # My main mouse
-[mice.g502-lightspeed] # the wireless one
+[mice.m502-fastlink] # the wireless one
 dpi = { stages = { 1 = 400, 2 = 800 }, default_stage = 2 } # low
 report_rate = 1000 # fastest
 lighting = {
@@ -35,7 +35,7 @@ buttons = {
   g6 = { dpi = "shift" },              # shift | next | previous | cycle | default
   g7 = { media = "play_pause" },
   g8 = { profile = "cycle" },          # cycle | previous | "<profile id>"
-  g9 = { macro = "spray" },
+  g9 = { macro = "burst" },
   g10 = { tilt = "left" },             # left | right
   g5 = { stop = "run" },               # stops macro "run"
   g11 = { gshift = true },
@@ -44,5 +44,5 @@ buttons = {
 gshift = { g4 = { key = "ctrl+v" } }   # buttons left out act as normal
 
 # The spare
-[mice.g903]
+[mice.m903]
 report_rate = 500

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 pub struct App {
     pub pid: Option<u32>,
     pub exe: Option<PathBuf>,
-    /// The file name ("cs2.exe"); the app id where there is no file.
+    /// The file name ("game2.exe"); the app id where there is no file.
     pub name: String,
     /// Windows AUMID, macOS bundle id, Wayland `app_id`.
     pub id: Option<String>,

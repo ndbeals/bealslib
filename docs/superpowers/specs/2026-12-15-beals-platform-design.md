@@ -146,7 +146,7 @@ Names are a sketch; exact types and names are the builder's.
 pub struct App {
     pub pid: Option<u32>,
     pub exe: Option<PathBuf>,
-    pub name: String,        // file name ("cs2.exe"); the app id where there is no file
+    pub name: String,        // file name ("game2.exe"); the app id where there is no file
     pub id: Option<String>,  // Windows AUMID, macOS bundle id, Wayland app_id
 }
 

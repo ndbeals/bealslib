@@ -59,17 +59,17 @@ fn changes_to_different_values_are_both_kept() {
 
     // The same mouse: its different settings are merged too.
     check(
-        "[mice.g502]\ndpi = { default_stage = 1 }\n",
-        "[mice.g502]\ndpi = { default_stage = 2 }\n",
-        "[mice.g502]\ndpi = { default_stage = 1 }\nlighting = { logo = { effect = \"off\" } }\n",
-        "[mice.g502]\ndpi = { default_stage = 2 }\nlighting = { logo = { effect = \"off\" } }\n",
+        "[mice.m502]\ndpi = { default_stage = 1 }\n",
+        "[mice.m502]\ndpi = { default_stage = 2 }\n",
+        "[mice.m502]\ndpi = { default_stage = 1 }\nlighting = { logo = { effect = \"off\" } }\n",
+        "[mice.m502]\ndpi = { default_stage = 2 }\nlighting = { logo = { effect = \"off\" } }\n",
     );
     // A mouse added on each side: both stay.
     check(
         "",
-        "[mice.g502]\nreport_rate = 1000\n",
-        "[mice.g903]\nreport_rate = 500\n",
-        "[mice.g502]\nreport_rate = 1000\n[mice.g903]\nreport_rate = 500\n",
+        "[mice.m502]\nreport_rate = 1000\n",
+        "[mice.m903]\nreport_rate = 500\n",
+        "[mice.m502]\nreport_rate = 1000\n[mice.m903]\nreport_rate = 500\n",
     );
 
     // Settings.
@@ -101,7 +101,7 @@ fn when_both_changed_the_draft_wins() {
         "apps = [\"one.exe\", \"draft.exe\"]\n",
     );
     // A DPI stage.
-    let stage = |dpi: u16| format!("[mice.g502.dpi.stages]\n1 = {dpi}\n");
+    let stage = |dpi: u16| format!("[mice.m502.dpi.stages]\n1 = {dpi}\n");
     check(&stage(400), &stage(800), &stage(1600), &stage(800));
 
     // Removing an optional value is a change, and so is a hand edit that removes it.
@@ -131,14 +131,14 @@ fn an_invalid_result_is_none() {
     let mut draft = base.clone();
     let mut mouse = MouseSettings::default();
     mouse.dpi.stages.insert(0, 400);
-    draft.0.mice.insert("g502".to_owned(), mouse);
+    draft.0.mice.insert("m502".to_owned(), mouse);
     assert_eq!(rebase(&base, &draft, &profile("Hand", "")), None);
 }
 
 /// A button is a choice of one key, so two different changes never mix.
 #[test]
 fn a_button_changed_on_both_sides_takes_the_draft() {
-    let button = |action: &str| profile("A", &format!("[mice.g502.buttons]\ng4 = {action}\n"));
+    let button = |action: &str| profile("A", &format!("[mice.m502.buttons]\ng4 = {action}\n"));
     let merged = rebase(
         &button("{ mouse = \"left\" }"),
         &button("{ key = \"a\" }"),
@@ -157,11 +157,11 @@ fn an_unchanged_side_gives_the_other_whole() {
         ),
         profile(
             "A",
-            "[mice.g502]\ndpi = { stages = { 1 = 400, 2 = 800 }, default_stage = 2 }\n\
+            "[mice.m502]\ndpi = { stages = { 1 = 400, 2 = 800 }, default_stage = 2 }\n\
              lighting = { primary = { effect = \"fixed\", rgb = \"#ff4000\" } }\n\
              buttons = { g6 = { key = \"f16\" } }\n",
         ),
-        profile("A", "[mice.g903]\nreport_rate = 500\n"),
+        profile("A", "[mice.m903]\nreport_rate = 500\n"),
     ];
     for base in &files {
         for other in &files {

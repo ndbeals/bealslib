@@ -198,7 +198,7 @@ fn lenient_drops_a_bad_vec_item_and_keeps_the_others() {
 fn lenient_keeps_a_bad_entry_raw_with_its_exact_text() {
     let text = "\
 [[shortcut]]
-keys = \"Alt+Tab\"
+keys = \"Alt+Esc\"
 
 [[shortcut]]
 keys = 3 # not text
@@ -216,12 +216,12 @@ keys = \"Alt+Q\"
         text: "[[shortcut]]\nkeys = 3 # not text\nlabel = \"Two\"  # why".into(),
     });
     let shortcuts = lenient(text).shortcuts;
-    assert_eq!(shortcuts, [shortcut("Alt+Tab"), raw, shortcut("Alt+Q")]);
+    assert_eq!(shortcuts, [shortcut("Alt+Esc"), raw, shortcut("Alt+Q")]);
 }
 
 #[test]
 fn lenient_unknown_key_error_makes_an_entry_raw() {
-    let text = "[[shortcut]]\nkeys = \"Alt+Tab\"\ncolour = 1\n";
+    let text = "[[shortcut]]\nkeys = \"Alt+Esc\"\ncolour = 1\n";
 
     let errors = Settings::read(text).unwrap_err();
     let [error] = &errors[..] else {
@@ -233,7 +233,7 @@ fn lenient_unknown_key_error_makes_an_entry_raw() {
     let [Entry::Raw(raw)] = &lenient(text).shortcuts[..] else {
         panic!("not one raw shortcut")
     };
-    assert_eq!(raw.text, "[[shortcut]]\nkeys = \"Alt+Tab\"\ncolour = 1");
+    assert_eq!(raw.text, "[[shortcut]]\nkeys = \"Alt+Esc\"\ncolour = 1");
     let [warning] = &problems(text)[..] else {
         panic!("not one problem")
     };

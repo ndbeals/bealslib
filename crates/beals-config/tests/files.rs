@@ -81,7 +81,7 @@ fn check_refuses_what_wont_read_back() {
     let mut stage_zero = profile.clone();
     let mut mouse = MouseSettings::default();
     mouse.dpi.stages.insert(0, 400);
-    stage_zero.mice.insert("g502".to_owned(), mouse);
+    stage_zero.mice.insert("m502".to_owned(), mouse);
     let errors = ProfileFile(stage_zero).check().unwrap_err();
     assert!(errors.iter().any(|d| d.severity == Severity::Error));
     assert!(
@@ -93,21 +93,21 @@ fn check_refuses_what_wont_read_back() {
     let mut bad_button = profile;
     let mut mouse = MouseSettings::default();
     mouse.buttons.insert("g17".to_owned(), ButtonAction::Off);
-    bad_button.mice.insert("g502".to_owned(), mouse);
+    bad_button.mice.insert("m502".to_owned(), mouse);
     assert!(ProfileFile(bad_button.clone()).check().is_err());
     assert_eq!(ProfileFile(bad_button).patch(""), Err(PatchError::Mismatch));
 }
 
 #[test]
 fn locate_finds_the_value_or_its_nearest_parent() {
-    let text = "version = 1\nname = \"a\"\n[mice.g502.dpi]\nshift = 400\n";
+    let text = "version = 1\nname = \"a\"\n[mice.m502.dpi]\nshift = 400\n";
     assert_eq!(
-        locate(text, &path(&["mice", "g502", "dpi", "shift"])),
+        locate(text, &path(&["mice", "m502", "dpi", "shift"])),
         (4, 9)
     );
-    let dpi = locate(text, &path(&["mice", "g502", "dpi"]));
+    let dpi = locate(text, &path(&["mice", "m502", "dpi"]));
     assert_eq!(
-        locate(text, &path(&["mice", "g502", "dpi", "stages", "1"])),
+        locate(text, &path(&["mice", "m502", "dpi", "stages", "1"])),
         dpi
     );
     assert_eq!(locate(text, &KeyPath::default()), (1, 1));
@@ -173,7 +173,7 @@ fn a_mouse_round_trips_through_a_new_file() {
         ]),
         buttons: BTreeMap::from([
             ("g4".to_owned(), ButtonAction::named("dpi", "cycle")),
-            ("g5".to_owned(), ButtonAction::named("macro", "spray")),
+            ("g5".to_owned(), ButtonAction::named("macro", "burst")),
         ]),
         gshift: BTreeMap::from([("g4".to_owned(), ButtonAction::Off)]),
     };
@@ -185,11 +185,11 @@ fn a_mouse_round_trips_through_a_new_file() {
         onboard: Some(2),
         apps: vec!["game.exe".to_owned()],
         running_apps: vec!["chat.exe".to_owned()],
-        mice: BTreeMap::from([("g502-lightspeed".to_owned(), mouse)]),
+        mice: BTreeMap::from([("m502-fastlink".to_owned(), mouse)]),
         macros: BTreeMap::from([(
-            "spray".to_owned(),
+            "burst".to_owned(),
             MacroDef::WhileHeld {
-                steps: vec![Step::text("gg"), Step::wait(50)],
+                steps: vec![Step::text("ok"), Step::wait(50)],
             },
         )]),
     };
@@ -209,7 +209,7 @@ fn patching_changes_only_what_differs() {
 #[test]
 fn lighting_needs_a_colour_only_when_fixed() {
     let lit =
-        |body: &str| format!("version = 1\nname = \"a\"\n[mice.g502.lighting.primary]\n{body}");
+        |body: &str| format!("version = 1\nname = \"a\"\n[mice.m502.lighting.primary]\n{body}");
     assert!(!fails(&lit("effect = \"fixed\"\nrgb = \"#ff8800\"\n")));
     assert!(fails(&lit("effect = \"fixed\"\n")));
     assert!(fails(&lit("effect = \"off\"\nrgb = \"#ff8800\"\n")));
@@ -219,8 +219,8 @@ fn lighting_needs_a_colour_only_when_fixed() {
 #[test]
 fn fixed_brightness_is_optional_and_checked() {
     let lit =
-        |body: &str| format!("version = 1\nname = \"a\"\n[mice.g502.lighting.primary]\n{body}");
-    let read = |body: &str| profile_of(&lit(body)).mice["g502"].lighting["primary"].clone();
+        |body: &str| format!("version = 1\nname = \"a\"\n[mice.m502.lighting.primary]\n{body}");
+    let read = |body: &str| profile_of(&lit(body)).mice["m502"].lighting["primary"].clone();
     let fixed = |brightness| Lighting::Fixed {
         rgb: [255, 136, 0],
         brightness,
@@ -239,7 +239,7 @@ fn fixed_brightness_is_optional_and_checked() {
         let mut profile = profile_of(&lit("effect = \"off\"\n"));
         let zone = profile
             .mice
-            .get_mut("g502")
+            .get_mut("m502")
             .unwrap()
             .lighting
             .get_mut("primary");
@@ -255,10 +255,10 @@ fn fixed_brightness_is_optional_and_checked() {
 #[test]
 fn a_dpi_stage_is_a_number_from_one() {
     assert!(fails(
-        "version = 1\nname = \"a\"\n[mice.g502.dpi.stages]\n0 = 400\n"
+        "version = 1\nname = \"a\"\n[mice.m502.dpi.stages]\n0 = 400\n"
     ));
     assert!(fails(
-        "version = 1\nname = \"a\"\n[mice.g502.dpi.stages]\n256 = 400\n"
+        "version = 1\nname = \"a\"\n[mice.m502.dpi.stages]\n256 = 400\n"
     ));
 }
 

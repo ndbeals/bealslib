@@ -68,7 +68,7 @@ fn mouse<'a>(profile: &'a mut Profile, model: &str) -> &'a mut MouseSettings {
 }
 
 fn main_mouse(profile: &mut Profile) -> &mut MouseSettings {
-    mouse(profile, "g502-lightspeed")
+    mouse(profile, "m502-fastlink")
 }
 
 fn apps(names: &[&str]) -> Vec<String> {
@@ -78,8 +78,8 @@ fn apps(names: &[&str]) -> Vec<String> {
 #[test]
 fn a_changed_value_changes_nothing_else() {
     assert_profile_change(
-        |profile| profile.name = "Kim's \"cs\"".into(),
-        &[("\"Counter-Strike 2\"", r#""Kim's \"cs\"""#)],
+        |profile| profile.name = "Ann's \"g2\"".into(),
+        &[("\"Game 2\"", r#""Ann's \"g2\"""#)],
     );
     assert_profile_change(
         |profile| {
@@ -105,7 +105,7 @@ fn a_changed_value_changes_nothing_else() {
     // Each kind of string keeps its style if it can.
     for (old, name, new) in [
         ("'a'", "it's", "\"it's\""),
-        (r#""a""#, r"C:\", r#""C:\\""#),
+        (r#""a""#, r"C:\", r#""C:\\""#), // path-ok
         ("'''\na\n'''", "b\\\nc\n", "'''\nb\\\nc\n'''"),
         (
             "\"\"\"a\nb\"\"\"",
@@ -120,7 +120,7 @@ fn a_changed_value_changes_nothing_else() {
 
 #[test]
 fn defaults_keep_their_lines_but_dont_get_new_ones() {
-    let text = short("auto_switch = true # said anyway\napps = [] # none yet\n\n[mice.g502]\n");
+    let text = short("auto_switch = true # said anyway\napps = [] # none yet\n\n[mice.m502]\n");
     assert_change(
         &text,
         |profile| profile.name = "B".into(),
@@ -132,10 +132,10 @@ fn defaults_keep_their_lines_but_dont_get_new_ones() {
         &ProfileFile(new.clone()).patch("").unwrap(),
         "version = 1\nname = \"Default\"\n",
     );
-    mouse(&mut new, "g502").dpi.default_stage = Some(2);
+    mouse(&mut new, "m502").dpi.default_stage = Some(2);
     assert_text(
         &ProfileFile(new).patch("").unwrap(),
-        "version = 1\nname = \"Default\"\n\n[mice.g502]\ndpi = { default_stage = 2 }\n",
+        "version = 1\nname = \"Default\"\n\n[mice.m502]\ndpi = { default_stage = 2 }\n",
     );
 }
 
@@ -151,11 +151,11 @@ fn clearing_an_optional_value_deletes_its_line_and_comments() {
     );
     assert_change(
         &short(
-            "mice = {\n  g502 = {\n    dpi = { default_stage = 2 }, # low\n    \
+            "mice = {\n  m502 = {\n    dpi = { default_stage = 2 }, # low\n    \
                 # fastest\n    report_rate = 1000, # always\n  },\n}\n",
         ),
-        |profile| mouse(profile, "g502").report_rate = None,
-        &short("mice = {\n  g502 = {\n    dpi = { default_stage = 2 }, # low\n  },\n}\n"),
+        |profile| mouse(profile, "m502").report_rate = None,
+        &short("mice = {\n  m502 = {\n    dpi = { default_stage = 2 }, # low\n  },\n}\n"),
     );
     // A zone of a table on several lines goes with its comment.
     assert_profile_change(
@@ -167,36 +167,36 @@ fn clearing_an_optional_value_deletes_its_line_and_comments() {
     // So does a whole mouse.
     assert_profile_change(
         |profile| {
-            profile.mice.remove("g903");
+            profile.mice.remove("m903");
         },
-        &[("\n# The spare\n[mice.g903]\nreport_rate = 500\n", "")],
+        &[("\n# The spare\n[mice.m903]\nreport_rate = 500\n", "")],
     );
 }
 
 #[test]
 fn every_spelling_is_edited_in_place() {
     let change = |profile: &mut Profile| {
-        let mouse = mouse(profile, "g502");
+        let mouse = mouse(profile, "m502");
         mouse.report_rate = Some(500);
         mouse.dpi.shift = Some(400);
     };
     assert_change(
-        &short("mice.g502.report_rate = 1000 # fast\nauto_switch = true\n"),
+        &short("mice.m502.report_rate = 1000 # fast\nauto_switch = true\n"),
         change,
         &short(
-            "mice.g502.dpi = { shift = 400 }\nmice.g502.report_rate = 500 # fast\nauto_switch = true\n",
+            "mice.m502.dpi = { shift = 400 }\nmice.m502.report_rate = 500 # fast\nauto_switch = true\n",
         ),
     );
     assert_change(
-        &short("mice = { g502 = { report_rate = 1000 } } # fast\n"),
+        &short("mice = { m502 = { report_rate = 1000 } } # fast\n"),
         change,
-        &short("mice = { g502 = { dpi = { shift = 400 }, report_rate = 500 } } # fast\n"),
+        &short("mice = { m502 = { dpi = { shift = 400 }, report_rate = 500 } } # fast\n"),
     );
     // Quoted keys.
     assert_change(
-        &short("\n[\"mice\".g502] # mine\nreport_rate = 1000\n"),
+        &short("\n[\"mice\".m502] # mine\nreport_rate = 1000\n"),
         change,
-        &short("\n[\"mice\".g502] # mine\ndpi = { shift = 400 }\nreport_rate = 500\n"),
+        &short("\n[\"mice\".m502] # mine\ndpi = { shift = 400 }\nreport_rate = 500\n"),
     );
 }
 
@@ -212,7 +212,7 @@ fn new_things_go_after_the_nearest_earlier_one() {
                     brightness: 100,
                 },
             );
-            mouse(profile, "g905").report_rate = Some(250);
+            mouse(profile, "m905").report_rate = Some(250);
         },
         &[
             (
@@ -226,16 +226,16 @@ fn new_things_go_after_the_nearest_earlier_one() {
             ),
             (
                 "report_rate = 500\n",
-                "report_rate = 500\n\n[mice.g905]\nreport_rate = 250\n",
+                "report_rate = 500\n\n[mice.m905]\nreport_rate = 250\n",
             ),
         ],
     );
     // A new first key in a section.
     assert_change(
-        &short("\n[mice.g502]\n# not about the rate\n\n# fast\nreport_rate = 1000\n"),
-        |profile| mouse(profile, "g502").dpi.shift = Some(400),
+        &short("\n[mice.m502]\n# not about the rate\n\n# fast\nreport_rate = 1000\n"),
+        |profile| mouse(profile, "m502").dpi.shift = Some(400),
         &short(
-            "\n[mice.g502]\n# not about the rate\n\ndpi = { shift = 400 }\n# fast\nreport_rate = 1000\n",
+            "\n[mice.m502]\n# not about the rate\n\ndpi = { shift = 400 }\n# fast\nreport_rate = 1000\n",
         ),
     );
 }
@@ -251,8 +251,8 @@ fn everything_else_in_the_file_stays() {
         assert_text(&unchanged, text);
         assert_change(
             text,
-            |profile| profile.name = "CS".into(),
-            &replaced(text, &[("\"Counter-Strike 2\"", "\"CS\"")]),
+            |profile| profile.name = "G2".into(),
+            &replaced(text, &[("\"Game 2\"", "\"G2\"")]),
         );
     }
 }
@@ -295,17 +295,17 @@ fn mixed_line_endings_stay_where_nothing_changed() {
     }
 
     // New lines and tables take the common ending (a tie here); the blank line before the
-    // comment and the `[mice.g502]` line between the new tables keep LF.
+    // comment and the `[mice.m502]` line between the new tables keep LF.
     assert_change(
-        "version = 1\r\nname = \"A\"\nauto_switch = true\r\n\n[mice.g502]\nreport_rate = 1000\r\n\n# the end\r\n",
+        "version = 1\r\nname = \"A\"\nauto_switch = true\r\n\n[mice.m502]\nreport_rate = 1000\r\n\n# the end\r\n",
         |profile| {
             profile.parent = Some("p".into());
-            mouse(profile, "g100").report_rate = Some(500);
-            mouse(profile, "g903").report_rate = Some(250);
+            mouse(profile, "m100").report_rate = Some(500);
+            mouse(profile, "m903").report_rate = Some(250);
         },
         "version = 1\r\nname = \"A\"\nparent = \"p\"\r\nauto_switch = true\r\n\n\
-         [mice.g100]\r\nreport_rate = 500\r\n\r\n[mice.g502]\nreport_rate = 1000\r\n\r\n\
-         [mice.g903]\r\nreport_rate = 250\r\n\n# the end\r\n",
+         [mice.m100]\r\nreport_rate = 500\r\n\r\n[mice.m502]\nreport_rate = 1000\r\n\r\n\
+         [mice.m903]\r\nreport_rate = 250\r\n\n# the end\r\n",
     );
 }
 
@@ -404,7 +404,7 @@ fn list_items_move_and_disappear_with_their_comments() {
     // A changed app is edited in place.
     assert(
         |apps| apps[1] = "game.exe".into(),
-        format!("{folder}{}", file.replace("'cs2.exe'", "'game.exe'")),
+        format!("{folder}{}", file.replace("'game2.exe'", "'game.exe'")),
     );
     // Moving and adding at the same time.
     assert(

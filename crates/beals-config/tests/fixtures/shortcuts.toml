@@ -1,4 +1,4 @@
-# alt-tab settings.
+# Shortcut settings.
 # Comments and anything unknown stay when the app saves.
 
 [switch]
@@ -33,7 +33,7 @@ enabled = false
 
 # Switch between all windows.
 [[shortcut]]
-keys = "Alt+Tab"
+keys = "Alt+Esc"
 action = "switch"
 
 # For a later version.
