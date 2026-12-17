@@ -232,6 +232,12 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// `(uid, gid)` when acting for another user; else `None` (always on Windows).
+    #[must_use]
+    pub fn owner(&self) -> Option<(u32, u32)> {
+        self.owner.map(|o| (o.uid, o.gid))
+    }
+
     /// Paths rooted at an explicit directory (tests).
     #[must_use]
     pub fn for_dir(instance_dir: PathBuf) -> Paths {

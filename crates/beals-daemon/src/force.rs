@@ -2,10 +2,13 @@
 //! the lock holder.
 
 use std::convert::Infallible;
+use std::io;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use beals_instance::{LockState, Paths, pid_file, probe, read_pid};
+#[cfg(not(target_os = "linux"))]
+use beals_instance::pid_file;
+use beals_instance::{LockState, Paths, probe, read_pid};
 
 use crate::platform::Proof;
 use crate::{ExeSpec, StopError, StopOutcome};
@@ -16,44 +19,104 @@ const FORCE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// daemon writes it right after taking the lock).
 const FORCE_VERIFY_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// Whether a process is provably the daemon that wrote the PID file: its executable's file name
-/// is `exe_name` (ignoring case, and a ` (deleted)` Linux adds once the file was replaced), and
-/// it started no later than the PID file was written (one started afterwards got a reused PID).
-fn is_daemon_process(
-    image: &Path,
-    exe_name: &str,
-    started: SystemTime,
-    pid_written: SystemTime,
-) -> bool {
-    let is_daemon_exe = image.file_name().is_some_and(|name| {
+/// Whether an executable's file name is `exe_name` (ignoring case, and a ` (deleted)` Linux adds
+/// once the file was replaced).
+fn is_daemon_exe(image: &Path, exe_name: &str) -> bool {
+    image.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
         name.strip_suffix(" (deleted)")
             .unwrap_or(&name)
             .eq_ignore_ascii_case(exe_name)
-    });
-    is_daemon_exe && started <= pid_written
+    })
 }
 
-/// Opens `pid` if it is provably the lock holder's process (see [`is_daemon_process`]) and the
-/// PID file still names it.
-fn open_daemon_process(paths: &Paths, stem: &str, exe_name: &str, pid: u32) -> Option<Proof> {
-    let written = std::fs::metadata(pid_file(paths, stem))
-        .ok()?
-        .modified()
-        .ok()?;
+/// Whether the text of a Linux `/proc/<pid>/fdinfo/<fd>` says an exclusive flock is held through
+/// that descriptor: `lock:\t1: FLOCK  ADVISORY  WRITE 4242 00:2b:1234 0 EOF`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn has_exclusive_flock(fdinfo: &str) -> bool {
+    fdinfo
+        .lines()
+        .filter_map(|line| line.strip_prefix("lock:"))
+        .any(|lock| {
+            let mut words = lock.split_whitespace();
+            words.nth(1) == Some("FLOCK") && words.nth(1) == Some("WRITE")
+        })
+}
+
+/// Whether `proof` is the process that holds the lock: the kernel says so. When root acts for a
+/// user (`owner`), the lock file must also be that user's: they could otherwise make their
+/// lock file a link to another user's, whose daemon really holds it.
+#[cfg(target_os = "linux")]
+fn is_holder(
+    proof: &Proof,
+    paths: &Paths,
+    stem: &str,
+    owner: Option<(u32, u32)>,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let lock = beals_instance::open_lock_file(paths, stem)?;
+    if let Some((uid, _)) = owner
+        && lock.metadata()?.uid() != uid
+    {
+        return Ok(false);
+    }
+    proof.holds(&lock)
+}
+
+/// Whether `proof` is the process that holds the lock, as far as this OS can tell: it started no
+/// later than the PID file was written (one started afterwards got a reused PID). On macOS a user
+/// root acts for (`owner`) could have forged that file, so the process must be one they run and
+/// could end themselves.
+#[cfg(not(target_os = "linux"))]
+fn is_holder(
+    proof: &Proof,
+    paths: &Paths,
+    stem: &str,
+    owner: Option<(u32, u32)>,
+) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    if let Some((uid, _)) = owner
+        && proof.real_uid()? != uid
+    {
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = owner; // never set: nobody acts for another user here
+    let written = std::fs::metadata(pid_file(paths, stem))?.modified()?;
+    Ok(proof.started()? <= written)
+}
+
+/// Opens `pid` if it is provably the lock holder's process and the PID file still names it: its
+/// executable's file name is `exe_name` (see [`is_daemon_exe`]), and [`is_holder`] (any error
+/// counts as no). The process is opened first: on Linux a pidfd means the
+/// signal can only reach this process (if it died and `/proc/<pid>` is another one by now, the
+/// kill fails), and on Windows the handle pins it. `owner` is who root acts for (`Paths::owner`), if anyone.
+fn open_daemon_process(
+    paths: &Paths,
+    stem: &str,
+    exe_name: &str,
+    pid: u32,
+    owner: Option<(u32, u32)>,
+) -> Option<Proof> {
     let proof = Proof::open(pid).ok()?;
     let image = proof.image().ok()?;
-    let started = proof.started().ok()?;
-    let unchanged = read_pid(paths, stem) == Some(pid);
-    (unchanged && is_daemon_process(&image, exe_name, started, written)).then_some(proof)
+    if !is_daemon_exe(&image, exe_name) || !is_holder(&proof, paths, stem, owner).ok()? {
+        return None;
+    }
+    (read_pid(paths, stem) == Some(pid)).then_some(proof)
 }
 
 /// Kills the daemon process holding the lock `lock_stem`.
 ///
 /// Kills only a process that is provably the lock holder: the lock must be held, and the PID in
-/// the PID file must belong to the daemon executable `exe` names, started before the file was
-/// written. A stale PID (left by a killed daemon, or read while a new daemon has the lock but
-/// hasn't written its PID yet) is re-checked for a moment and then refused rather than killed.
+/// the PID file must belong to the daemon executable `exe` names, and to a process that holds the
+/// lock. On Linux the kernel says so (an exclusive flock through one of the process's open files,
+/// so a PID file someone forged can only name the holder or be refused). Windows and macOS can't
+/// ask that, so the process must have started no later than the PID file was written; on macOS,
+/// when root acts for a user, it must also be one that user runs, so a root-run daemon is refused
+/// (`StopError::UnverifiedPid`) there. A stale PID (left by a killed daemon, or read while a
+/// new daemon has the lock but hasn't written its PID yet) is re-checked for a moment and then
+/// refused rather than killed.
 ///
 /// # Errors
 ///
@@ -73,7 +136,7 @@ pub fn force_stop(
             LockState::Held { pid } => pid,
         };
         if let Some(proof) =
-            pid.and_then(|pid| open_daemon_process(paths, lock_stem, &exe_name, pid))
+            pid.and_then(|pid| open_daemon_process(paths, lock_stem, &exe_name, pid, paths.owner()))
         {
             break proof;
         }
@@ -104,66 +167,87 @@ pub fn force_stop(
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
 
-    const T0: SystemTime = SystemTime::UNIX_EPOCH;
-
-    fn later() -> SystemTime {
-        T0 + Duration::from_secs(1)
-    }
-
     #[test]
-    fn daemon_process_check() {
-        let daemon = Path::new("/x/appd");
-        assert!(is_daemon_process(daemon, "appd", T0, later()));
-        assert!(is_daemon_process(daemon, "appd", T0, T0));
-        assert!(is_daemon_process(
-            Path::new("/x/APPD.EXE"),
-            "appd.exe",
-            T0,
-            later()
-        ));
-        assert!(!is_daemon_process(
-            Path::new("/x/notepad.exe"),
-            "appd.exe",
-            T0,
-            later()
-        ));
-        assert!(!is_daemon_process(
-            Path::new("/x/appd-old"),
-            "appd",
-            T0,
-            later()
-        ));
+    fn daemon_exe_check() {
+        assert!(is_daemon_exe(Path::new("/x/appd"), "appd"));
+        assert!(is_daemon_exe(Path::new("/x/APPD.EXE"), "appd.exe"));
+        assert!(!is_daemon_exe(Path::new("/x/notepad.exe"), "appd.exe"));
+        assert!(!is_daemon_exe(Path::new("/x/appd-old"), "appd"));
     }
 
     #[test]
     fn a_replaced_exe_still_matches() {
-        assert!(is_daemon_process(
-            Path::new("/usr/bin/appd (deleted)"),
-            "appd",
-            T0,
-            later()
-        ));
+        assert!(is_daemon_exe(Path::new("/usr/bin/appd (deleted)"), "appd"));
     }
 
     #[test]
-    fn a_process_started_after_the_pid_file_is_refused() {
-        assert!(!is_daemon_process(
-            Path::new("/usr/bin/appd"),
-            "appd",
-            later(),
-            T0
-        ));
+    fn an_exclusive_flock_is_found_in_fdinfo() {
+        let fdinfo =
+            |lock: &str| format!("pos:\t0\nflags:\t02100002\nmnt_id:\t30\nino:\t1234\n{lock}");
+        assert!(has_exclusive_flock(&fdinfo(
+            "lock:\t1: FLOCK  ADVISORY  WRITE 4242 00:2b:1234 0 EOF\n"
+        )));
+        assert!(!has_exclusive_flock(&fdinfo(
+            "lock:\t1: FLOCK  ADVISORY  READ 4242 00:2b:1234 0 EOF\n"
+        )));
+        assert!(!has_exclusive_flock(&fdinfo(
+            "lock:\t1: POSIX  ADVISORY  WRITE 4242 00:2b:1234 0 EOF\n"
+        )));
+        assert!(!has_exclusive_flock(&fdinfo("")));
+    }
+
+    /// With this process as the daemon: only the lock holder is verified, and a PID file written by
+    /// hand (as a user could forge one) is not enough on Linux.
+    #[test]
+    fn only_the_lock_holder_is_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_dir(dir.path().to_path_buf());
+        let pid = std::process::id();
+        let exe = std::env::current_exe().unwrap();
+        let exe_name = exe.file_name().unwrap().to_string_lossy().into_owned();
+        let verified = |name: &str, owner| open_daemon_process(&paths, "appd", name, pid, owner);
+
+        let held = beals_instance::acquire(&paths, "appd").unwrap();
+        assert!(verified(&exe_name, None).is_some());
+        assert!(verified("another-name", None).is_none());
+        #[cfg(unix)]
+        {
+            let uid = rustix::process::getuid().as_raw();
+            assert!(verified(&exe_name, Some((uid, 0))).is_some());
+            assert!(verified(&exe_name, Some((uid + 1, 0))).is_none());
+        }
+
+        // The lock is gone, and a PID file names this process anyway.
+        drop(held);
+        let pid_path = beals_instance::pid_file(&paths, "appd");
+        std::fs::write(&pid_path, pid.to_string()).unwrap();
+        if cfg!(target_os = "linux") {
+            assert!(verified(&exe_name, None).is_none());
+        } else {
+            assert!(verified(&exe_name, None).is_some());
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pid_path)
+                .unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+            assert!(verified(&exe_name, None).is_none());
+        }
     }
 
     #[test]
     fn force_proof_inspects_our_own_process() {
         let me = Proof::open(std::process::id()).unwrap();
         assert_eq!(me.image().unwrap(), std::env::current_exe().unwrap());
-        let started = me.started().unwrap();
-        let now = SystemTime::now();
-        assert!(started <= now, "{started:?} is after {now:?}");
-        assert!(started > now - Duration::from_hours(24));
+        #[cfg(not(target_os = "linux"))]
+        {
+            let started = me.started().unwrap();
+            let now = SystemTime::now();
+            assert!(started <= now, "{started:?} is after {now:?}");
+            assert!(started > now - Duration::from_hours(24));
+        }
     }
 }
