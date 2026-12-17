@@ -43,6 +43,11 @@ fn renders_both_ways() {
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);
         assert_eq!(files.contains_key("LICENSE"), license);
+        let lints = |text: &str| text.parse::<toml::Table>().unwrap()["workspace"]["lints"].clone();
+        assert_eq!(
+            lints(&files["Cargo.toml"]),
+            lints(include_str!("../../../Cargo.toml"))
+        );
         assert!(files["Cargo.toml"].contains(r#"edition = "2021""#));
         assert!(
             !files
