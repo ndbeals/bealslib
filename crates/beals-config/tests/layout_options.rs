@@ -1,5 +1,5 @@
 //! The six layout and map options, with test types shaped like a real app's files. The cases from
-//! its tests keep their inputs and expected texts.
+//! that app's tests keep their inputs and expected texts.
 
 mod common;
 

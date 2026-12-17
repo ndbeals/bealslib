@@ -105,7 +105,7 @@ fn a_changed_value_changes_nothing_else() {
     // Each kind of string keeps its style if it can.
     for (old, name, new) in [
         ("'a'", "it's", "\"it's\""),
-        (r#""a""#, r"C:\", r#""C:\\""#),
+        (r#""a""#, r"C:\", r#""C:\\""#), // path-ok
         ("'''\na\n'''", "b\\\nc\n", "'''\nb\\\nc\n'''"),
         (
             "\"\"\"a\nb\"\"\"",
