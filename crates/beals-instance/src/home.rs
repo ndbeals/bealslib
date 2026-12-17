@@ -232,6 +232,12 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// `(uid, gid)` when acting for another user; else `None` (always on Windows).
+    #[must_use]
+    pub fn owner(&self) -> Option<(u32, u32)> {
+        self.owner.map(|o| (o.uid, o.gid))
+    }
+
     /// Paths rooted at an explicit directory (tests).
     #[must_use]
     pub fn for_dir(instance_dir: PathBuf) -> Paths {
@@ -243,14 +249,18 @@ impl Paths {
         }
     }
 
-    /// Gives `path` to the owner when acting for another user; otherwise does nothing. It is
-    /// reached without following a symlink the user could have planted, and must be a folder or a
-    /// plain file with one name (Unix; see `platform::nofollow`).
+    /// Gives the folder `path` to the owner when acting for another user; otherwise does nothing.
+    /// It is reached without following a symlink the user could have planted (Unix; see
+    /// `platform::nofollow`). Never a file: by path, a file root made can't be told from one of
+    /// root's that the user linked or moved there.
+    ///
+    /// Pass only a folder the app has just made itself: a user can move a folder of root's that
+    /// already lies in their own folder to that name, and would then be given it.
     ///
     /// # Errors
     ///
-    /// Returns the I/O error if `path` is a symlink, is not a folder or single-name file, or can't
-    /// be given to the owner (Unix only; elsewhere this never fails).
+    /// Returns the I/O error if `path` is a symlink, is not a folder, or can't be given to the
+    /// owner (Unix only; elsewhere this never fails).
     pub fn hand_over(&self, path: &Path) -> io::Result<()> {
         match self.owner {
             #[cfg(unix)]
@@ -298,14 +308,14 @@ mod tests {
         reason = "must match the lookup signature `account` takes"
     )]
     fn lookup(uid: u32) -> io::Result<(PathBuf, u32)> {
-        Ok((PathBuf::from(format!("/home/u{uid}")), uid + 5000))
+        Ok((PathBuf::from(format!("/home/u{uid}")), uid + 5000)) // path-ok
     }
 
     #[test]
     fn me_is_the_current_user() {
         let a = account(ActFor::Me, 1000, no_env, lookup).unwrap();
         assert_eq!((a.uid, a.gid, a.other), (1000, 6000, false));
-        assert_eq!(a.home, PathBuf::from("/home/u1000"));
+        assert_eq!(a.home, PathBuf::from("/home/u1000")); // path-ok
         let a = account(ActFor::Me, 0, |_| Some("1000".into()), lookup).unwrap();
         assert_eq!((a.uid, a.other), (0, false));
     }
@@ -315,7 +325,7 @@ mod tests {
         let sudo = |v: &str| (v == "SUDO_UID").then(|| OsString::from("1000"));
         let a = account(ActFor::Invoker, 0, sudo, lookup).unwrap();
         assert_eq!((a.uid, a.gid, a.other), (1000, 6000, true));
-        assert_eq!(a.home, PathBuf::from("/home/u1000"));
+        assert_eq!(a.home, PathBuf::from("/home/u1000")); // path-ok
         let pkexec = |v: &str| (v == "PKEXEC_UID").then(|| OsString::from("1001"));
         let a = account(ActFor::Invoker, 0, pkexec, lookup).unwrap();
         assert_eq!((a.uid, a.other), (1001, true));
@@ -362,12 +372,12 @@ mod tests {
             _ => None,
         };
         let a = account(ActFor::Invoker, 0, env, |_| {
-            Ok((PathBuf::from("/home/u"), 1000))
+            Ok((PathBuf::from("/home/u"), 1000)) // path-ok
         })
         .unwrap();
         let b = bases_for(&a, &Os::Linux, env, "app");
-        assert_eq!(b.config, PathBuf::from("/home/u/.config/app"));
-        assert_eq!(b.data, PathBuf::from("/home/u/.local/share/app"));
+        assert_eq!(b.config, PathBuf::from("/home/u/.config/app")); // path-ok
+        assert_eq!(b.data, PathBuf::from("/home/u/.local/share/app")); // path-ok
         // Not acting for another user: the variables count.
         let me = account(ActFor::Me, 0, env, |_| Ok((PathBuf::from("/root"), 0))).unwrap();
         assert_eq!(

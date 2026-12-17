@@ -29,7 +29,7 @@ enum Access {
     Read,
     /// Read and write, created if missing.
     Lock,
-    /// Write, created if missing, emptied.
+    /// Write, created if missing, emptied (acting for another user: always made new).
     Pid,
 }
 
@@ -58,30 +58,50 @@ impl Folder {
         })
     }
 
-    /// Opens `name`, never through a symlink. Acting for another user, it must also be a regular
-    /// file (a FIFO would block root), and one with no other name unless only read from one of
-    /// the user's own (see `platform::unix::regular`).
+    /// Opens `name`, never through a symlink. Acting for another user, root writes only a file of
+    /// theirs or one it makes now and gives them at once (see `platform::unix::regular` and
+    /// `create_for`): the PID file is always made new, and a lock file that is someone else's is
+    /// refused. Either way it must be a regular file (a FIFO would block root).
     fn open(&self, name: &str, access: Access) -> io::Result<File> {
         let path = self.paths.instance_dir.join(name);
+        // `fd` is `Some` exactly when `owner` is (see `Paths::open_dir`).
         #[cfg(unix)]
-        if let Some(dir) = &self.fd {
+        if let (Some(dir), Some(owner)) = (&self.fd, self.paths.owner) {
+            use crate::platform::nofollow::open_in;
+            use crate::platform::unix::{create_for, regular};
             use rustix::fs::{Mode, OFlags};
-            let flags = match access {
-                Access::Read => OFlags::RDONLY,
-                Access::Lock => OFlags::RDWR | OFlags::CREATE,
-                Access::Pid => OFlags::WRONLY | OFlags::CREATE, // emptied once checked
+
+            let existing = |flags: OFlags, write: bool| -> io::Result<File> {
+                // NONBLOCK: opening a FIFO must not wait for a writer (regular files ignore it).
+                let flags = flags | OFlags::NONBLOCK;
+                let file = open_in(dir, name.as_ref(), flags, Mode::empty(), &path)?;
+                regular(&file, &path, write, owner.uid)?;
+                Ok(file)
             };
-            // NONBLOCK: opening a FIFO must not wait for a writer (regular files ignore it).
-            let flags = flags | OFlags::NONBLOCK;
-            let mode = Mode::from_raw_mode(0o666);
-            let file = crate::platform::nofollow::open_in(dir, name.as_ref(), flags, mode, &path)?;
-            let write = !matches!(access, Access::Read);
-            let owner = self.paths.owner.map_or(0, |o| o.uid);
-            crate::platform::unix::regular(&file, &path, write, owner)?;
-            if matches!(access, Access::Pid) {
-                file.set_len(0)?;
-            }
-            return Ok(file);
+            return match access {
+                Access::Read => existing(OFlags::RDONLY, false),
+                // Only the lock's holder gets here, so what has the name is stale or planted.
+                Access::Pid => match self.remove(name) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                    _ => create_for(dir, name.as_ref(), OFlags::WRONLY, owner, &path),
+                },
+                Access::Lock => {
+                    let deadline = Instant::now() + ACQUIRE_RETRY;
+                    loop {
+                        match create_for(dir, name.as_ref(), OFlags::RDWR, owner, &path) {
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                            made => break made,
+                        }
+                        match existing(OFlags::RDWR, true) {
+                            // Another start may have made it and be about to hand it over.
+                            Err(_) if Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            found => break found,
+                        }
+                    }
+                }
+            };
         }
         let mut opts = OpenOptions::new();
         match access {
@@ -90,22 +110,6 @@ impl Folder {
             Access::Pid => opts.write(true).create(true).truncate(true),
         };
         no_follow(&mut opts).open(path)
-    }
-
-    /// Gives the open `file` to the owner when acting for another user.
-    #[cfg_attr(
-        not(unix),
-        allow(clippy::unnecessary_wraps, reason = "handing over can fail on Unix")
-    )]
-    fn hand_over(&self, file: &File) -> io::Result<()> {
-        match self.paths.owner {
-            #[cfg(unix)]
-            Some(owner) => crate::platform::unix::give(file, owner),
-            _ => {
-                let _ = file;
-                Ok(())
-            }
-        }
     }
 
     fn remove(&self, name: &str) -> io::Result<()> {
@@ -219,7 +223,9 @@ const ACQUIRE_RETRY: Duration = Duration::from_millis(250);
 /// # Errors
 ///
 /// [`LockError::AlreadyRunning`] if another process holds the lock; [`LockError::Io`] if the lock
-/// or PID file can't be opened, locked, written or handed over to the owner.
+/// or PID file can't be opened, locked or written, or when acting for another user the lock file
+/// is not theirs (if no daemon is running, delete it: an older version's interrupted start can
+/// leave one, but a daemon started as plain root may hold one right now).
 pub fn acquire(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
     acquire_as(paths, stem, "instance")
 }
@@ -236,12 +242,6 @@ pub fn acquire_as(
     what: &'static str,
 ) -> Result<InstanceLock, LockError> {
     acquire_within(paths, stem, what, ACQUIRE_RETRY)
-}
-
-/// [`acquire`] with a longer wait for probes (the 30 s variant of the PCPanel-rs daemon).
-#[cfg(test)]
-fn acquire_with_retry(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
-    acquire_within(paths, stem, "instance", Duration::from_secs(30))
 }
 
 fn acquire_within(
@@ -277,22 +277,26 @@ fn acquire_within(
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Handed over through the handles, never by path again.
+    // Both files are the user's before the PID is written.
     let mut pid = folder.open(&pid_name, Access::Pid)?;
     pid.write_all(std::process::id().to_string().as_bytes())?;
-    if let Err(e) = folder
-        .hand_over(&file)
-        .and_then(|()| folder.hand_over(&pid))
-    {
-        // No stale PID for a lock nobody holds.
-        let _ = folder.remove(&pid_name);
-        return Err(e.into());
-    }
     Ok(InstanceLock {
         _file: file,
         folder,
         pid_name,
     })
+}
+
+/// The lock file, opened to read as [`probe`] does: never through a symlink, and acting for another
+/// user, only a regular file, and one with a second name only if it is that user's. It may still be
+/// someone else's: the caller checks the owner. For beals-daemon, which asks the OS who holds it.
+///
+/// # Errors
+///
+/// As [`probe`]: the I/O error, a missing file included.
+#[doc(hidden)]
+pub fn open_lock_file(paths: &Paths, stem: &str) -> io::Result<File> {
+    Folder::new(paths)?.open(&lock_name(stem), Access::Read)
 }
 
 /// Checks whether the lock is held without keeping it.
@@ -307,8 +311,7 @@ fn acquire_within(
 /// Returns the I/O error if the lock file exists but can't be opened or locked (a missing file is
 /// not an error).
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
-    let folder = Folder::new(paths);
-    let file = match folder.and_then(|f| f.open(&lock_name(stem), Access::Read)) {
+    let file = match open_lock_file(paths, stem) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockState::Free),
         Err(e) => return Err(e),
@@ -363,7 +366,9 @@ mod tests {
         ));
     }
 
-    /// A failed hand-over must not leave a PID file behind for a lock nobody holds.
+    /// A lock file that can't be given to the user is removed, and a lock file that is someone
+    /// else's is refused, never written or given away (the owner rule itself is tested in
+    /// `platform::unix`).
     #[cfg(unix)]
     #[test]
     fn failed_hand_over_leaves_no_pid_file() {
@@ -377,6 +382,15 @@ mod tests {
             gid: rustix::process::getegid().as_raw(),
         });
         assert!(matches!(acquire(&paths, "appd"), Err(LockError::Io(_))));
+        assert!(!pid_file(&paths, "appd").exists());
+        assert!(!lock_file(&paths, "appd").exists());
+        // Ours, while the user is someone else: the stand-in for a root-owned file.
+        std::fs::write(lock_file(&paths, "appd"), "keep").unwrap();
+        refused_acquire(&paths);
+        assert_eq!(
+            std::fs::read_to_string(lock_file(&paths, "appd")).unwrap(),
+            "keep"
+        );
         assert!(!pid_file(&paths, "appd").exists());
         paths.owner = None;
         assert!(acquire(&paths, "appd").is_ok());
@@ -406,8 +420,9 @@ mod tests {
     }
 
     /// Acting for a user (really us, so no root is needed): no symlink of theirs is followed, on
-    /// the way to the instance folder, as the folder or as the lock or PID file, and a lock file
-    /// with a second name (a hard link) is refused. Nothing behind them changes.
+    /// the way to the instance folder, as the folder or as the lock file, and a lock file with a
+    /// second name (a hard link) is refused. A link as the PID file is replaced by a new file.
+    /// Nothing behind them changes.
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_their_symlinks_and_hard_links() {
@@ -455,12 +470,20 @@ mod tests {
         assert_eq!(read_pid(&for_me(inst_link), "appd"), None);
         untouched();
 
-        // The PID file, then the lock file, as a symlink; then the lock file as a hard link.
+        // The PID file as a symlink, then a hard link: replaced, the victim never written.
         let paths = for_me(t.path().join("own"));
         std::fs::create_dir(&paths.instance_dir).unwrap();
         symlink(&victim, pid_file(&paths, "appd")).unwrap();
-        refused_acquire(&paths);
-        std::fs::remove_file(pid_file(&paths, "appd")).unwrap();
+        let held = acquire(&paths, "appd").unwrap();
+        assert_eq!(read_pid(&paths, "appd"), Some(std::process::id()));
+        drop(held);
+        untouched();
+        std::fs::hard_link(&victim, pid_file(&paths, "appd")).unwrap();
+        let held = acquire(&paths, "appd").unwrap();
+        assert_eq!(read_pid(&paths, "appd"), Some(std::process::id()));
+        drop(held);
+        untouched();
+        // The lock file as a symlink, then a hard link.
         std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
         symlink(&victim, lock_file(&paths, "appd")).unwrap();
         refused(&paths);
@@ -486,13 +509,15 @@ mod tests {
         ));
         drop(held);
         assert!(!real.join("inst").join("appd.pid").exists());
+        // Only folders are handed over, never a file.
+        assert!(trusted.hand_over(&real.join("inst")).is_ok());
         assert!(
             trusted
                 .hand_over(&real.join("inst").join("appd.lock"))
-                .is_ok()
+                .is_err()
         );
         let e = for_me(link.join("inst"))
-            .hand_over(&link.join("inst").join("appd.lock"))
+            .hand_over(&link.join("inst"))
             .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
     }
@@ -514,8 +539,9 @@ mod tests {
         assert!(made.unwrap().success(), "mkfifo {}", path.display());
     }
 
-    /// Acting for a user: a FIFO as the lock or PID file is refused at once (it would block root
-    /// while it holds the lock), and so is reading a file of someone else's with a second name.
+    /// Acting for a user: a FIFO as the lock file is refused at once (it would block root while it
+    /// holds the lock), and so is reading a file of someone else's with a second name. A FIFO as
+    /// the PID file is replaced.
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
@@ -527,13 +553,11 @@ mod tests {
         });
         mkfifo(&pid_file(&paths, "appd"));
         let p = paths.clone();
-        assert!(matches!(
-            within(move || acquire(&p, "appd")),
-            Err(LockError::Io(_))
-        ));
-        let p = paths.clone();
         assert_eq!(within(move || read_pid(&p, "appd")), None);
-        std::fs::remove_file(pid_file(&paths, "appd")).unwrap();
+        let p = paths.clone();
+        let held = within(move || acquire(&p, "appd")).unwrap();
+        assert_eq!(read_pid(&paths, "appd"), Some(std::process::id()));
+        drop(held);
 
         std::fs::remove_file(lock_file(&paths, "appd")).unwrap();
         mkfifo(&lock_file(&paths, "appd"));
@@ -693,7 +717,7 @@ mod tests {
 
     /// The longer retry still waits out a probe and still refuses a holder at once.
     #[test]
-    fn acquire_with_retry_waits_out_a_probe_but_not_a_holder() {
+    fn a_longer_retry_waits_out_a_probe_but_not_a_holder() {
         let (_t, paths) = temp_dir();
         let probe_file = open_lock(&lock_file(&paths, "appd")).unwrap();
         probe_file.try_lock_shared().unwrap();
@@ -701,12 +725,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(300));
             probe_file.unlock().unwrap();
         });
-        let held = acquire_with_retry(&paths, "appd");
+        let held = acquire_within(&paths, "appd", "instance", Duration::from_secs(30));
         release.join().unwrap();
         assert!(held.is_ok(), "{held:?}");
         let started = Instant::now();
         assert!(matches!(
-            acquire_with_retry(&paths, "appd"),
+            acquire_within(&paths, "appd", "instance", Duration::from_secs(30)),
             Err(LockError::AlreadyRunning { .. })
         ));
         assert!(started.elapsed() < Duration::from_secs(1));

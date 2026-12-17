@@ -13,21 +13,19 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
 
 ## Not done
 
-- **Tavo still has every workaround.** It pins `v0.1.2` and drops `Ending` holds, so a log-off can
-  still end `tavod` before the mouse is back in onboard mode.
-- **Its fixed 500 ms sleep wait is tavo's to fix.** bealslib got no sleep API: a `Hold` can already go
-  into an async task, but tavo's `engine.session(Suspend)` doesn't say when its writes end.
+- Done in tavo (it pins `v0.1.9`): it holds `Ending` until its stop plan has run, and `Sleeping` until
+  the lights are written; the fixed 500 ms wait is gone.
 - **Two wishes in tavo's own notes were not in the list this session worked from:** a helper for
   machine-written serde files (atomic write, a bad file moved aside), and stable names on `KeyRule`
   and `StrCheck`, so tavo's round-trip test needn't match their message text.
 
 ## Not verified
 
-- **No real log-off, shutdown or sleep.** `request_holding` is tested with an `Arc` as the hold, and its
-  README example compiles against a stand-in `beals_platform`. The real `Watch`, `Hold` and `Shutdown`
-  have never run together.
-- **"Call `finished` before dropping the `Watch`"** comes from reading the code (the drop joins a thread
-  that is waiting for the hold). No test shows it.
+- **No real log-off, shutdown or sleep.** The README example of `request_holding` compiles against a
+  stand-in `beals_platform`. The real `Watch`, `Hold` and `Shutdown` now run together in a test
+  (`0ffdf40`), but the end of the session there is a message the test sends to its own window.
+- Done (`0ffdf40`): a test shows why to call `finished` before dropping the `Watch` (the drop waits for
+  the hold, or for its limit).
 - **That `on_os_signals` misses log-off** comes from Microsoft's `SetConsoleCtrlHandler` and
   `HandlerRoutine` pages, not a test. The `user32.dll` note there names Windows 7 to 10, not 11, and
   neither page covers a windowed process without a console.
@@ -45,8 +43,8 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
   `con`), `check_field` and the shape still allow the value; reading the file refuses it.
 - **`calls_per_connection` counts lines**, so a batch takes one slot. With 1, a slow call also holds up a
   `daemon.shutdown` sent after it on the same connection.
-- **The `windows` versions in the `beals-platform` README** are typed by hand; nothing checks them.
-- `mise run build` still warns that `beals-ipc` doesn't use `tracing`. It did before this work.
+- Done (`3f1f7e4`): a test checks the `windows` versions that the `beals-platform` README names.
+- Done (`dee324a`): `mise run build` warned that `beals-ipc` doesn't use `tracing`.
 
 ## Process
 

@@ -11,7 +11,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
   `connect_async`).
 - **JSON-RPC** (feature `rpc`): a server (`rpc::serve`) and a client (`rpc::connect`), one message
   per `\n`-terminated line.
-- **`rpc::RpcDaemon`**: [beals-daemon](../beals-daemon)'s `Daemon` over that client, so
+- **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
   `connect_or_start` works with no glue.
 - **An API table** (feature `schema`): one declaration that feeds the `OpenRPC` document and the JSON
   Schema bundle.
@@ -105,7 +105,10 @@ match connect(&endpoint, CONNECT_TIMEOUT, None).await {
 ```
 
 The third argument adds string members to each request and batch (a trace parent, say): pass a
-closure in an `Arc`. The client takes lines of any length.
+closure in an `Arc`. It runs in the caller's future, so the caller's span is current. A
+notification, and the line jsonrpsee sends by itself when a subscription is dropped, get the
+members too, but the closure runs when the line is written, where the caller's span is not
+current. The client takes lines of any length.
 
 ## Start the daemon when it isn't running: `RpcDaemon`
 
@@ -119,7 +122,7 @@ const EXE: ExeSpec = ExeSpec { name: "myappd", env_var: "MYAPP_DAEMON_PATH" };
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
 let daemon = RpcDaemon::new(&home);
-let opts = StartOptions::new(EXE, "myappd"); // the lock file stem the daemon takes
+let opts = StartOptions::new(EXE);
 let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &opts).await?;
 // `client` is an `rpc::Client`.
 # let _ = client;
@@ -222,18 +225,37 @@ shutdown.cancel();
 
 ## Limits and warnings
 
-- **jsonrpsee logs params at TRACE.** The client and the server both keep jsonrpsee's
-  `rpc_logger`, and at the TRACE level each prints requests and responses whole, secrets included.
-  Never enable TRACE for `jsonrpsee` in a build that handles tokens or passwords. `Hooks` never see
-  params or results.
+- **jsonrpsee logs params at TRACE.** At the TRACE level the client prints each request and
+  response (target `jsonrpsee`, from the `rpc_logger` it keeps, cut at 1,024 characters) and each
+  line it receives, whole (target `jsonrpsee-client`); the server's module prints requests and
+  responses whole (targets `jsonrpsee_core` and `jsonrpsee-server`; the server has no
+  `rpc_logger`), secrets included. Tests check all of these. A line `jsonrpsee-client` cannot
+  parse is printed at DEBUG already. Never enable TRACE for `jsonrpsee`, `jsonrpsee-client`,
+  `jsonrpsee_core` or `jsonrpsee-server` (nor DEBUG for `jsonrpsee-client`) in a build that
+  handles tokens or passwords; a filter on the prefix `jsonrpsee` covers all four targets.
+  `Hooks` never see params or results.
 - **No root daemon acting for a user on Unix, yet.** When `Home::owner()` is `Some` (root acting
-  for another user), `bind` and `bind_async` refuse with an error. Connecting is allowed. Run the
-  daemon as the user instead (a udev rule with `TAG+="uaccess"` gives the user the device).
+  for another user), `bind` and `bind_async` refuse with an error. Run the daemon as the user
+  instead (a udev rule with `TAG+="uaccess"` gives the user the device). Connecting is allowed, but
+  only safe when the instance folder exists: `Endpoint::for_instance` makes a missing one and gives
+  it to the user, which has a
+  [known gap](https://github.com/ndbeals/bealslib/blob/main/docs/superpowers/plans/2026-12-15-beals-instance-daemon-followups.md#security-root-acting-for-a-user).
 - **The socket lives in the home folder on Unix**, in the instance folder. A long home path can
   push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
   Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
   and the limit. A short `XDG_*` base or a shorter instance name fixes it.
-- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. The
-  instance folder carries the protection.
+- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. Another
+  user who connects then is still refused: every connection's user id is checked on accept.
+- **Unix: the instance folder should not be writable by other users.** It is created with the
+  process's umask, so a umask that lets a group or everyone write (002 or 000) lets them put a
+  socket of their own in its place. `connect` and `connect_async` now check who serves the
+  endpoint and refuse a server that is neither the endpoint's user nor root (`ConnectError::Io`
+  with `PermissionDenied`, never `NotRunning`, so nothing starts a second daemon). Others who can
+  write there can still delete the socket or the lock file.
+- **Unix: root that is not acting for a user is refused by a user's own daemon.** For example
+  `sudo` with `HOME` kept: the endpoint's user is then root's, and the daemon is not. Such an
+  app needs `ActFor::Invoker`, with the gap above in mind. On Linux a client that cannot see the
+  server's process (in another container, say) gets no user id, and that connection is refused too,
+  with another `Io` error.
 - A socket file left by a crashed daemon is removed only when you pass the instance lock to
   `bind`; a file that is not a socket is never touched.

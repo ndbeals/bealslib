@@ -26,12 +26,18 @@ fn renders_both_ways() {
         serde_json::from_str::<serde_json::Value>(&files[".claude/settings.json"]).unwrap();
         let settings: serde_json::Value =
             serde_json::from_str(&files[".claude/settings.json"]).unwrap();
+        let pwsh = settings["hooks"]["PreToolUse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["matcher"] == "PowerShell")
+            .unwrap();
+        // The file has no execute bit outside Windows, so the hook runs it through bash.
         assert!(
-            settings["hooks"]["PreToolUse"]
-                .as_array()
+            pwsh["hooks"][0]["command"]
+                .as_str()
                 .unwrap()
-                .iter()
-                .any(|e| e["matcher"] == "PowerShell")
+                .starts_with("bash ")
         );
         assert_eq!(
             files[".claude/hooks/mise-path-pwsh.sh"],
@@ -43,6 +49,8 @@ fn renders_both_ways() {
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);
         assert_eq!(files.contains_key("LICENSE"), license);
+        // `cargo new --lib crates/x` starts a nested repository when crates/ doesn't exist yet.
+        assert!(files.contains_key("crates/.gitkeep"));
         let lints = |text: &str| text.parse::<toml::Table>().unwrap()["workspace"]["lints"].clone();
         assert_eq!(
             lints(&files["Cargo.toml"]),

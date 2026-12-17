@@ -9,7 +9,8 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FileType, Gid, Mode, OFlags, Uid, fchown, fstat};
+use rustix::fd::OwnedFd;
+use rustix::fs::{AtFlags, FileType, Gid, Mode, OFlags, Uid, fchown, fstat, unlinkat};
 
 use crate::Owner;
 use crate::platform::nofollow::{open_in, open_parent};
@@ -71,50 +72,53 @@ fn lookup_error(uid: u32, rc: i32) -> io::Error {
     }
 }
 
-/// Gives `path` to `owner`, reached without following a symlink the user could have planted
-/// (see `nofollow`; `trust` as there) and changed through a handle, so nothing can be swapped in
-/// between. Only a folder or a plain file with one name: see [`plain`].
+/// Gives the folder `path` to `owner`, reached without following a symlink the user could have
+/// planted (see `nofollow`; `trust` as there) and changed through a handle. Never a file: by path,
+/// one root made can't be told from one of root's that the user linked or moved there.
 pub(crate) fn hand_over(path: &Path, owner: Owner, trust: u32) -> io::Result<()> {
     let (dir, name) = open_parent(path, trust)?;
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK; // a FIFO must not block the open
-    let file = open_in(&dir, name, flags, Mode::empty(), path)?;
-    plain(&file, path)?;
-    give(&file, owner)
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+    give(&open_in(&dir, name, flags, Mode::empty(), path)?, owner)
 }
 
-/// Refuses anything but a folder or a regular file with no other name. A hard link the user made
-/// to a file of root's would otherwise lead root's writes and `chown` to that file (Linux's
-/// `protected_hardlinks` stops such links; macOS has nothing like it).
-pub(crate) fn plain(file: &File, path: &Path) -> io::Result<()> {
-    let st = fstat(file)?;
-    match FileType::from_raw_mode(st.st_mode) {
-        FileType::Directory => Ok(()),
-        FileType::RegularFile if st.st_nlink == 1 => Ok(()),
-        _ => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{}: not a plain file with one name (a hard link?), refused while acting for \
-                 another user",
-                path.display()
-            ),
-        )),
+/// Creates `name` in `dir`, which must not exist, and gives it to `owner` at once, so an
+/// interrupted start can hardly leave a file of root's.
+pub(crate) fn create_for(
+    dir: &OwnedFd,
+    name: &OsStr,
+    access: OFlags,
+    owner: Owner,
+    path: &Path,
+) -> io::Result<File> {
+    let flags = access | OFlags::CREATE | OFlags::EXCL;
+    let file = open_in(dir, name, flags, Mode::from_raw_mode(0o666), path)?;
+    if let Err(e) = give(&file, owner) {
+        let _ = unlinkat(dir, name, AtFlags::empty());
+        return Err(e);
     }
+    Ok(file)
 }
 
-/// Refuses anything but a regular file (a FIFO or device would block or mislead root). A file
-/// with another name (a hard link) is refused too when root writes it (`write`), and when it
-/// belongs to anyone but `owner` (a uid): a link to a file of root's would otherwise leak it.
+/// Refuses anything but a regular file (a FIFO or device would block or mislead root). Root writes
+/// only a file of `owner`'s (a uid) with one name, and reads one of someone else's only with one
+/// name, so a link to a file of root's can't leak it.
 pub(crate) fn regular(file: &File, path: &Path, write: bool, owner: u32) -> io::Result<()> {
     let st = fstat(file)?;
-    let shared = st.st_nlink != 1 && (write || st.st_uid != owner);
-    if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile && !shared {
+    let (theirs, one_name) = (st.st_uid == owner, st.st_nlink == 1);
+    // The count alone can be raced: the user removes a name between our open and this look.
+    let fine = if write {
+        theirs && one_name
+    } else {
+        theirs || one_name
+    };
+    if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile && fine {
         return Ok(());
     }
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
-            "{}: not a regular file, or one with another name (a hard link?), refused while \
-             acting for another user",
+            "{}: not a regular file of that user's with one name, refused while acting for \
+             another user (if no daemon is running, delete it)",
             path.display()
         ),
     ))
@@ -129,6 +133,24 @@ pub(crate) fn give(file: &File, owner: Owner) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The regression test for the owner rule: root writes only a file of the user's with one
+    /// name, and reads one of someone else's only with one name.
+    #[test]
+    fn regular_writes_only_the_owners_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("appd.lock");
+        let file = File::create(&path).unwrap();
+        let uid = fstat(&file).unwrap().st_uid;
+        assert!(regular(&file, &path, true, uid).is_ok());
+        let e = regular(&file, &path, true, uid + 1).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        assert!(regular(&file, &path, false, uid + 1).is_ok());
+        std::fs::hard_link(&path, tmp.path().join("other")).unwrap();
+        assert!(regular(&file, &path, true, uid).is_err());
+        assert!(regular(&file, &path, false, uid).is_ok());
+        assert!(regular(&file, &path, false, uid + 1).is_err());
+    }
 
     #[test]
     fn every_no_such_user_code_is_not_found() {

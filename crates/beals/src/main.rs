@@ -49,6 +49,8 @@ enum SemverCommands {
     Check(CheckArgs),
     /// Print the workspace version
     Get(GetArgs),
+    /// Fail unless the newest vX.Y.Z tag reachable from HEAD is the workspace version
+    CheckTag(GetArgs),
     /// Write the workspace version
     Set(SetArgs),
     /// Bump the workspace version, commit and tag it locally (push only with --push)
@@ -125,7 +127,8 @@ struct UpdateArgs {
     /// Only this applied template
     #[usage(long)]
     template: Option<String>,
-    /// Set a template variable the update needs, as name=value; repeatable
+    /// Set a template variable the update needs, as name=value; repeatable. It overrides a stored
+    /// value in every selected template that declares the name
     #[usage(long)]
     set: Vec<String>,
     /// Never ask questions on a terminal; list conflicts as markers and notes
@@ -236,6 +239,16 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
                 semver::read_version(&a.dir.unwrap_or_else(|| ".".into()))?
             );
         }
+        SemverCommands::CheckTag(a) => {
+            match semver::check_tag(&a.dir.unwrap_or_else(|| ".".into())) {
+                Ok(version) => println!("v{version}"),
+                Err(e) if e.is::<semver::TagDrift>() => {
+                    eprintln!("error: {e}");
+                    return Ok(ExitCode::from(1));
+                }
+                Err(e) => return Err(e),
+            }
+        }
         SemverCommands::Set(a) => {
             semver::write_version(
                 &a.dir.unwrap_or_else(|| ".".into()),
@@ -274,9 +287,9 @@ fn find<'a>(templates: &'a [Template], name: &str) -> Result<&'a Template> {
 }
 
 /// Plans the update. On a terminal, a template whose variables need values gets the form, and the
-/// plan is tried again with the answers.
-// shortcut: two templates that declare one variable with clashing schemas would ask in turn until
-// the user cancels.
+/// plan is tried again with the answers. If two templates keep undoing each other's value for a
+/// variable (one asks again after the other answered it) it stops with an error instead of asking
+/// in turn until the user cancels.
 fn plan_update(
     engine: &Engine,
     templates: &[Template],
@@ -285,13 +298,22 @@ fn plan_update(
     set: &mut toml::Table,
     ask: bool,
 ) -> Result<Plan> {
+    // Each variable a form gave a value, with the template whose form it was, in order.
+    let mut answered = Vec::new();
     loop {
         match engine.plan_update_with(dir, only, set, &AllDecisions::new()) {
             Err(e) if ask => {
                 let needs = e.downcast::<NeedsVars>()?;
+                tui::check_clash(&answered, &needs.template, &needs.problems)?;
                 let t = find(templates, &needs.template)?;
                 let filled = tui::fill(t, needs.vars.clone(), dir)?;
-                set.extend(tui::answers(&needs.vars, &needs.problems, filled));
+                let given = tui::answers(&needs.vars, &needs.problems, filled);
+                answered.extend(
+                    given
+                        .keys()
+                        .map(|name| (name.clone(), needs.template.clone())),
+                );
+                set.extend(given);
             }
             plan => return plan,
         }

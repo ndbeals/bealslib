@@ -12,11 +12,14 @@ add_marketplace anthropics/claude-plugins-official claude-plugins-official
 add_marketplace DietrichGebert/ponytail ponytail
 add_marketplace ayghri/i-have-adhd i-have-adhd
 
+failed=0
 for plugin in \
   superpowers@claude-plugins-official \
   context7@anthropic-plugin-directory \
   claude-md-management@anthropic-plugin-directory \
   ponytail@ponytail \
   i-have-adhd@i-have-adhd; do
-  claude plugin install "$plugin" --scope local || echo "could not install $plugin (already installed?)"
+  # claude prints why it failed; keep going so the other plugins still install, then say it failed.
+  claude plugin install "$plugin" --scope local || { echo "could not install $plugin: see the error above" >&2; failed=1; }
 done
+exit "$failed"

@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,7 +12,7 @@ use super::create_new;
 
 /// A half-written file older than this was left by a run that died.
 const STALE_TMP: Duration = Duration::from_mins(10);
-/// A file in `rejected/` older than this is deleted.
+/// A file of the spool's in `rejected/` older than this is deleted.
 const KEEP_REJECTED: Duration = Duration::from_hours(336);
 /// How long the counted size is trusted: other processes add and remove files too.
 const RECOUNT: Duration = Duration::from_secs(60);
@@ -75,16 +75,18 @@ pub(crate) struct Spool {
 }
 
 impl Spool {
-    /// Creates `dir` and `dir/rejected`, and deletes `.tmp` files a dead run left behind.
+    /// Creates `dir` and `dir/rejected`, and deletes the spool's own `.tmp` files a dead run left behind.
     pub(crate) fn open(dir: PathBuf, max_bytes: u64) -> io::Result<Spool> {
         fs::create_dir_all(dir.join("rejected"))?;
         for e in fs::read_dir(&dir)?.flatten() {
-            let stale = e.path().extension().is_some_and(|x| x == "tmp")
+            let path = e.path();
+            let stale = is_ours(&path)
+                && path.extension().is_some_and(|x| x == "tmp")
                 && e.metadata()
                     .and_then(|m| m.modified())
                     .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE_TMP));
             if stale {
-                let _ = fs::remove_file(e.path());
+                let _ = fs::remove_file(path);
             }
         }
         let spool = Spool {
@@ -229,13 +231,16 @@ impl Spool {
         Ok(())
     }
 
-    /// Deletes what `rejected/` has kept for more than 14 days as of `now`.
+    /// Deletes the spool's files that `rejected/` has kept for more than 14 days as of `now`.
     pub(crate) fn prune_rejected(&self, now: SystemTime) {
         let Ok(files) = fs::read_dir(self.dir.join("rejected")) else {
             return;
         };
         for e in files.flatten() {
             let Ok(meta) = e.metadata() else { continue };
+            if !is_ours(&e.path()) {
+                continue;
+            }
             let old = meta
                 .modified()
                 .ok()
@@ -277,7 +282,8 @@ impl Spool {
             .into_iter()
             .flatten()
             .flatten()
-            .map(|e| e.path());
+            .map(|e| e.path())
+            .filter(|p| is_ours(p));
         pending
             .chain(rejected)
             .filter_map(|p| fs::metadata(p).ok())
@@ -286,9 +292,23 @@ impl Spool {
     }
 }
 
+/// Whether the spool wrote this file: `<ms>-<pid>-<n>.<signal>` and `.json` or `.tmp`. Nothing else
+/// in the folder is the spool's to delete or count.
+pub(crate) fn is_ours(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.strip_suffix(".json")
+            .or_else(|| n.strip_suffix(".tmp"))
+            .is_some_and(|stem| parse_stem(stem).is_some())
+    })
+}
+
 /// Reads `<ms>-<pid>-<n>.<signal>.json` into (ms, pid, n, signal); other names are not ours.
 fn parse_name(name: &str) -> Option<(u128, u32, u32, Signal)> {
-    let (base, signal) = name.strip_suffix(".json")?.rsplit_once('.')?;
+    parse_stem(name.strip_suffix(".json")?)
+}
+
+fn parse_stem(stem: &str) -> Option<(u128, u32, u32, Signal)> {
+    let (base, signal) = stem.rsplit_once('.')?;
     let signal = Signal::ALL.into_iter().find(|s| s.name() == signal)?;
     let mut parts = base.split('-');
     let ms = parts.next()?.parse().ok()?;
@@ -434,15 +454,18 @@ mod tests {
     #[test]
     fn open_sweeps_stale_tmp() {
         let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("old.tmp");
-        let fresh = dir.path().join("fresh.tmp");
+        let old = dir.path().join("0000000000001-1-000001.logs.tmp");
+        let foreign = dir.path().join("other.tmp");
+        let fresh = dir.path().join("0000000000002-1-000002.logs.tmp");
         fs::write(&fresh, b"x").unwrap();
-        let f = fs::File::create(&old).unwrap();
-        f.set_modified(SystemTime::now() - Duration::from_mins(11))
-            .unwrap();
-        drop(f);
+        for p in [&old, &foreign] {
+            let f = fs::File::create(p).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_mins(11))
+                .unwrap();
+        }
         open(&dir);
         assert!(!old.exists());
+        assert!(foreign.exists(), "not named by the spool");
         assert!(fresh.exists());
     }
 
@@ -518,6 +541,55 @@ mod tests {
         spool.prune_rejected(SystemTime::now() + 15 * day);
         assert!(!moved.exists());
         assert_eq!(spool.bytes(), 0);
+    }
+
+    #[test]
+    fn prune_rejected_keeps_foreign_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        let rejected = dir.path().join("rejected");
+        let ours = rejected.join("0000000000001-1-000001.logs.json");
+        let foreign = [
+            rejected.join("notes.json"),
+            rejected.join("other.tmp"),
+            rejected.join("old.txt"),
+        ];
+        for p in foreign.iter().chain([&ours]) {
+            fs::write(p, b"x").unwrap();
+        }
+        spool.prune_rejected(SystemTime::now() + Duration::from_hours(24 * 15));
+        assert!(!ours.exists());
+        assert!(foreign.iter().all(|p| p.exists()));
+    }
+
+    #[test]
+    fn rejected_foreign_files_do_not_count() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("rejected")).unwrap();
+        fs::write(dir.path().join("rejected").join("notes.json"), b"xxxx").unwrap();
+        assert_eq!(open(&dir).bytes(), 0);
+    }
+
+    #[test]
+    fn is_ours_takes_what_the_spool_writes() {
+        for ok in [
+            "0000000000001-1-000001.logs.json",
+            "0000000000001-1-000001.logs.tmp",
+            "1-2-3.traces.json",
+        ] {
+            assert!(is_ours(Path::new(ok)), "{ok}");
+        }
+        for no in [
+            "notes.json",
+            "other.tmp",
+            "1-2-3.logs",
+            "1-2-3.other.json",
+            "1-2.logs.json",
+            "1-2-3-4.logs.tmp",
+            "x.logs.tmp",
+        ] {
+            assert!(!is_ours(Path::new(no)), "{no}");
+        }
     }
 
     #[cfg(unix)]

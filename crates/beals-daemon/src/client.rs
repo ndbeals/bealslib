@@ -65,8 +65,6 @@ pub struct StartOptions<'a> {
     pub exe: ExeSpec,
     /// Used instead of the lookup in [`daemon_exe`] when set.
     pub explicit_exe: Option<PathBuf>,
-    /// The stem of the lock the daemon takes (recorded for the app; not read by the start).
-    pub lock_stem: &'static str,
     pub timeout: Duration,
     /// Starts the daemon in the app's own way (e.g. [`crate::start_via_task`]). It gets the
     /// ready command line; without a hook the daemon is spawned detached.
@@ -75,11 +73,10 @@ pub struct StartOptions<'a> {
 
 impl StartOptions<'_> {
     #[must_use]
-    pub fn new(exe: ExeSpec, lock_stem: &'static str) -> Self {
+    pub fn new(exe: ExeSpec) -> Self {
         StartOptions {
             exe,
             explicit_exe: None,
-            lock_stem,
             timeout: DEFAULT_START_TIMEOUT,
             hook: None,
         }
@@ -344,8 +341,8 @@ pub enum StopError<E> {
     Timeout,
     /// The lock is held but the PID file names no process.
     UnknownPid,
-    /// The PID file's process is not provably the daemon (another program, or started after the
-    /// file was written), so it was not killed.
+    /// The PID file's process is not provably the daemon (another program, started after the
+    /// file was written, or on Linux not holding the lock), so it was not killed.
     UnverifiedPid {
         pid: u32,
         /// The executable file name the process had to have (`ExeSpec::name`, with `.exe` on

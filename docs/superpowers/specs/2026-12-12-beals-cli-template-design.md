@@ -94,7 +94,7 @@ Each template merges its own changes, against its own base. apply is the same op
 | You deleted a key | Stays deleted, reported if the template changed it |
 | Template removed a key | Left alone, reported |
 
-Arrays and arrays of tables count as one value.
+Arrays and arrays of tables count as one value (TOML; JSON arrays merge item by item, see `2026-12-16-beals-json-merge-design.md`).
 
 **`.gitignore` and `.gitattributes`, shared, merged line by line:** new template lines are appended, except that a new `*` line in `.gitattributes` and, when the project has `!` lines, new non-`!` lines in `.gitignore` go above the project's, and a `.gitattributes` pattern the project sets differently is only reported, because git uses the last match; lines you deleted stay deleted; removed ones are reported.
 
@@ -130,6 +130,8 @@ Text with its own braces (mise's `{{config_root}}`, GitHub's `${{ }}`) goes in `
 A license is added only to a brand-new project: DIR has no Cargo.toml and no LICENSE* file when apply runs. Then LICENSE is written and Cargo.toml gets `license = "MIT"`. Otherwise neither is rendered, the lock file records `license = false`, and update never adds them.
 
 ## Contents of the `rust` template
+
+As first designed. The agent files (the graphify hooks, `CLAUDE.md`'s general sections) have since moved to the `ai-coding` template, see `2026-12-16-ai-coding-template-split-design.md`; `templates/` is what ships.
 
 | File | Content | Source |
 |---|---|---|
@@ -169,5 +171,5 @@ Module layout, error type, output wording, exact usage-rs and MiniJinja APIs (ch
 - The downgrade check only works if the crate version is bumped whenever templates/ changes.
 - The lock file diff is large and hard to read when a template changes.
 - A change to only a comment in a TOML template does not reach existing projects.
-- Two templates cannot both add entries to the same array, or share a file type other than those above.
+- Two templates cannot both add entries to the same TOML array. In JSON files they can (2026-12-16 JSON merge design). Only the file types with a merge (TOML, JSON, `.gitignore` and `.gitattributes`) can be shared.
 - The graphify hooks call bare `graphify`, so they need a mise-activated shell, as in the apps today.

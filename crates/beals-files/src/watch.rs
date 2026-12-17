@@ -290,7 +290,7 @@ fn link_target(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// `\\?\C:\x` as `C:\x`, which is how the watcher reports paths.
+/// `\\?\C:\x` as `C:\x`, which is how the watcher reports paths. // path-ok
 fn plain(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {

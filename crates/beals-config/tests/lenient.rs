@@ -117,6 +117,31 @@ impl Default for Gui {
 
 file_struct!(Gui, default = Gui::default(), { note: optional, size in 0..=10 });
 
+/// A file with an optional table that has a bad value in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+struct Optional {
+    /// Whether to wrap around.
+    wrap: bool,
+    /// The window, if there is one.
+    gui: Option<Panel>,
+}
+
+file_struct!(Optional, default = Optional::default(), { wrap, gui: optional });
+
+impl ConfigFile for Optional {}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+struct Panel {
+    /// The size.
+    size: u8,
+    /// The name.
+    name: String,
+}
+
+file_struct!(Panel, default = Panel::default(), { size in 0..=10, name });
+
 fn lenient(text: &str) -> Settings {
     match Settings::read_with(text, &Mode::Lenient { on_problem: None }) {
         Ok(parsed) => parsed.value,
@@ -271,6 +296,39 @@ fn lenient_save_never_edits_a_table_that_fell_back() {
     assert!(saved.text.contains("wrap = true"), "{saved:?}");
     let untouched: Vec<String> = saved.untouched.iter().map(ToString::to_string).collect();
     assert_eq!(untouched, ["gui"]);
+}
+
+#[test]
+fn lenient_save_removes_a_fallen_back_field_with_its_table() {
+    let text = "wrap = false\n\n# mine\n[gui]\nsize = 99 # why\nname = \"x\"\n";
+    let mode = Mode::Lenient { on_problem: None };
+    let read = Optional::read_with(text, &mode).unwrap();
+    assert_eq!(read.problems[0].path.to_string(), "gui.size");
+
+    // Removing the whole table is allowed: its bad field and comments go with it.
+    let mut off = read.value.clone();
+    off.gui = None;
+    let saved = off.patch_with(text, &mode).unwrap();
+    assert_eq!(saved.text, "wrap = false\n");
+    assert!(saved.untouched.is_empty(), "{saved:?}");
+
+    // Editing inside it would rewrite the bad field, so it's refused.
+    let mut edited = read.value;
+    edited.gui.as_mut().unwrap().size = 5;
+    assert_eq!(edited.patch_with(text, &mode), Err(PatchError::Mismatch));
+}
+
+#[test]
+fn lenient_save_refuses_a_second_copy_of_a_raw_item() {
+    let text = "[[shortcut]]\nkeys = \"a\"\ncolour = 1\n\n[[shortcut]]\nkeys = \"b\"\ncolour = 2\n";
+    let mode = Mode::Lenient { on_problem: None };
+    let mut settings = lenient(text);
+    let [Entry::Raw(_), Entry::Raw(_)] = &settings.shortcuts[..] else {
+        panic!("not two raw shortcuts")
+    };
+    // The copy would add a problem the file didn't have.
+    settings.shortcuts.push(settings.shortcuts[1].clone());
+    assert_eq!(settings.patch_with(text, &mode), Err(PatchError::Mismatch));
 }
 
 #[test]

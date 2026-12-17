@@ -1,13 +1,14 @@
 //! The update resolver: the conflicts of a planned update, one decision each. A state machine over
 //! key events; drawing reads it and changes nothing.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
 use crate::engine::{AllDecisions, TemplateConflict};
@@ -33,6 +34,9 @@ pub struct Resolver {
     scroll: u16,
     /// Files the update writes with no conflict, for the summary line.
     clean_merges: usize,
+    /// Width of the narrower text pane when last drawn, to count the rows its lines wrap to. A
+    /// `Cell`: drawing records it and changes nothing else.
+    pane_width: Cell<u16>,
 }
 
 impl Resolver {
@@ -46,6 +50,8 @@ impl Resolver {
             show_base: false,
             scroll: 0,
             clean_merges: 0,
+            // Before the first draw nothing wraps.
+            pane_width: Cell::new(u16::MAX),
         }
     }
 
@@ -92,10 +98,11 @@ impl Resolver {
         None
     }
 
-    /// The last line number of the longest pane of the selected conflict: where scrolling stops.
-    // shortcut: counts lines, not wrapped rows, so a very long line can still be cut off.
+    /// The last row of the longest pane of the selected conflict, wrapped to the width it was last
+    /// drawn at: where scrolling stops.
     fn last_line(&self) -> u16 {
-        let lines = |text: &str| text.lines().count();
+        let width = usize::from(self.pane_width.get());
+        let lines = |text: &str| text.lines().map(|line| rows(line, width)).sum::<usize>();
         let longest = match self.conflicts.get(self.at).map(|c| &c.conflict.what) {
             Some(What::Hunk {
                 base,
@@ -265,6 +272,9 @@ impl Resolver {
         let [mine, theirs] =
             Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .areas(sides);
+        // The base pane, when shown, is wider than these: counting at their width only over-counts.
+        self.pane_width
+            .set(mine.width.min(theirs.width).saturating_sub(2));
         let title = |what: &str| format!("{what} - {} ({})", c.conflict.id, c.template);
         frame.render_widget(
             Paragraph::new(changed(&yours, &base))
@@ -307,4 +317,33 @@ fn changed<'a>(text: &'a str, base: &str) -> Vec<Line<'a>> {
             }
         })
         .collect()
+}
+
+/// The rows `line` takes in a pane `width` wide, wrapping at spaces as `Wrap` does and breaking a
+/// word longer than a row anywhere. May count a row too many (a trailing space), but can count
+/// too few for characters whose width the terminal and `Span::width` disagree on, such as an emoji
+/// with U+FE0F or zero-width characters.
+fn rows(line: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let (mut rows, mut used) = (1, 0);
+    for word in line.split_inclusive(' ') {
+        let size = Span::raw(word).width();
+        if used > 0 && used + size > width {
+            rows += 1;
+            used = 0;
+        }
+        if size <= width {
+            used += size;
+            continue;
+        }
+        for c in word.chars() {
+            let size = Span::raw(c.to_string()).width();
+            if used + size > width {
+                rows += 1;
+                used = 0;
+            }
+            used += size;
+        }
+    }
+    rows
 }

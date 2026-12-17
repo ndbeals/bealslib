@@ -1,7 +1,7 @@
 # beals-daemon
 
 Finding, starting, stopping and shutting down a per-instance background daemon. It builds on
-[beals-instance](../beals-instance) (instances, folders, the lock). The IPC itself stays in your
+[beals-instance](https://github.com/ndbeals/bealslib/tree/main/crates/beals-instance) (instances, folders, the lock). The IPC itself stays in your
 app: you tell this crate how to connect, ask the daemon for its info and request a shutdown.
 
 ## Describe your IPC: `Daemon`
@@ -65,7 +65,7 @@ use beals_daemon::{ExeSpec, StartOptions, Started, connect_or_start, spawn_detac
 const EXE: ExeSpec = ExeSpec { name: "mydaemon", env_var: "MYAPP_DAEMON_PATH" };
 
 # let hook = |mut cmd: std::process::Command| spawn_detached(&mut cmd).map(Started::Child);
-let mut opts = StartOptions::new(EXE, "mydaemon"); // the lock file stem
+let mut opts = StartOptions::new(EXE);
 opts.hook = Some(&hook);
 let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
 # let _: () = client;
@@ -139,9 +139,11 @@ match stop_daemon(&my_daemon, &home, &instance, &stop).await? {
 
 It asks the daemon to shut down, then waits (default 10 s) for the lock to be free
 (`wait_stopped` does that wait alone). `force_stop(&paths, "mydaemon", &spec)` ends the process
-named in the PID file, but only after checking that it is the daemon's executable; any other
-process gives `StopError::UnverifiedPid`, which names the file it expected ("not mydaemon.exe, or
-started after the file was written").
+named in the PID file, but only after checking that it is the daemon's executable and holds the
+lock (Linux: the kernel says so) or started before the PID file was written (Windows, macOS). Any
+other process gives `StopError::UnverifiedPid`, which names the file it expected ("not
+mydaemon.exe, or started after the file was written"). When root acts for a user, macOS ends only
+a daemon that runs as that user.
 
 ## Shut down in order: `stop_plan!`
 
@@ -202,10 +204,12 @@ The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Wind
 
 ## Log-off and shutdown on Windows: `request_holding`
 
-`on_os_signals` can't be relied on for these. Windows doesn't send their console events to a process
-that loads `user32.dll` (any program with a window, and any that uses beals-platform's watches), and
-it ends other interactive programs before it sends them. Use
-[beals-platform](../beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
+`on_os_signals` can't be relied on for these. Per Microsoft's `SetConsoleCtrlHandler` page (which
+covers Windows 7 to 10), Windows doesn't send their console events to a process that loads
+`user32.dll` (any program with a window, and any that uses beals-platform's watches). By the
+`HandlerRoutine` page it also ends other interactive programs before it sends them. Neither is
+tested here: both claims come from those pages. Use
+[beals-platform](https://github.com/ndbeals/bealslib/tree/main/crates/beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
 
 ```rust,no_run
 # mod beals_platform {

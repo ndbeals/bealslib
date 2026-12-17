@@ -332,3 +332,63 @@ fn pasted_text_is_typed_and_its_newlines_never_confirm() {
     }
     assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "abcd".into());
 }
+
+/// Where the terminal cursor is after drawing the form.
+fn cursor_x(form: &Form) -> u16 {
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| form.render(frame)).unwrap();
+    terminal.get_cursor_position().unwrap().x
+}
+
+#[test]
+fn the_cursor_column_is_the_display_width_of_the_text_before_it() {
+    let t = template("[vars.title]\ntype = \"string\"\ndefault = \"ab\"\n");
+    let narrow = form(&t, "");
+    let wide = form(&t, "title = \"\u{65e5}\u{672c}\"");
+    // Two wide characters take four columns, two narrow ones two.
+    assert_eq!(cursor_x(&wide), cursor_x(&narrow) + 2);
+    // Moving left over one of them gives back two columns.
+    let mut wide = wide;
+    let end = cursor_x(&wide);
+    press(&mut wide, KeyCode::Left);
+    assert_eq!(cursor_x(&wide), end - 2);
+}
+
+#[test]
+fn a_template_asking_again_after_another_undid_its_value_is_a_clash() {
+    use beals::tui::check_clash;
+    use beals::vars::Problem;
+    let problem = |name: &str| Problem {
+        name: name.to_owned(),
+        message: "must be at most 3 characters".to_owned(),
+    };
+    let gave = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(v, t)| ((*v).to_owned(), (*t).to_owned()))
+            .collect()
+    };
+    // a answered x; b has a problem with it. That is b's question to ask: "abc" may fit both.
+    check_clash(&gave(&[("x", "a")]), "b", &[problem("x")]).unwrap();
+    // a asking again with nobody in between is no clash (as before).
+    check_clash(&gave(&[("x", "a")]), "a", &[problem("x")]).unwrap();
+    // Another variable is no clash.
+    check_clash(&gave(&[("x", "a"), ("x", "b")]), "a", &[problem("y")]).unwrap();
+    // a, b, then a again: they keep undoing each other.
+    let e = check_clash(
+        &gave(&[("x", "a"), ("x", "b")]),
+        "a",
+        &[problem("y"), problem("x")],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("variable x") && e.contains('a') && e.contains(" b "),
+        "{e}"
+    );
+    assert!(
+        e.contains("keep undoing") && e.contains("must be at most 3 characters"),
+        "{e}"
+    );
+    assert!(!e.contains("no one value"), "{e}");
+}

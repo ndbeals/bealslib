@@ -20,8 +20,8 @@ command.
 
 ## Non-goals
 
-- Pushing. CLAUDE.md says never push unless asked; `release` commits and tags locally, and the
-  task prints the `git push` line for the owner to run.
+- Pushing by default. `release` commits and tags locally and prints the `git push` line; it pushes
+  `main` and the tag only with `--push` (added later, `9801df5`), which the mise release tasks pass.
 - Pre-release or build-metadata bumps (`1.2.3-rc.1`). `check` and `compare` accept them (the
   `semver` crate does); `bump` only does major, minor, patch.
 - Changelog generation, crates.io publishing, per-crate versions.
@@ -56,8 +56,8 @@ command.
 - **Where it lives:** new `crates/beals/src/semver.rs` (pure functions: bump, compare; and the
   Cargo.toml read/write with `toml_edit`), wired in `main.rs` as `Commands::Semver(SemverCommands)`.
 - **`release` steps, in order:** (1) refuse if the work tree is dirty, the branch isn't `main`,
-  or tag `vX.Y.Z` exists; (2) write the new version; (3) refresh `Cargo.lock` (`cargo metadata`);
-  (4) `git commit -am "release vX.Y.Z"`; (5) `git tag vX.Y.Z`. `--dry-run` does only (1) and prints
+  or tag `vX.Y.Z` exists; (2) write the new version; (3) refresh `Cargo.lock`
+  (`cargo update --workspace --offline`); (4) commit those two files as `release vX.Y.Z`; (5) `git tag vX.Y.Z`. `--dry-run` does only (1) and prints
   what it would do. Git runs by shelling out to `git` (builder's call: the existing `git.rs` is
   read-only gix, and commit/tag through gix isn't worth it).
 - **Errors:** same style as the rest of `beals`: `error: ...`, exit 2; `check` fails with exit 1.

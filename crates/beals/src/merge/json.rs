@@ -13,9 +13,12 @@ use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 type Object = Map<String, Value>;
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's file as
-/// it is unless something changes. `tag` is the key that identifies array items. A key both changed
-/// keeps the project's value unless `decisions` has the conflict's id (`path#key`, like `a.b` or
-/// `hooks[tag].x`) as `Template`.
+/// it is unless something changes. Numbers keep their digits (serde_json's
+/// `arbitrary_precision`) but are compared by spelling: `1.0` and `1.00` differ, while `1E5` and
+/// `1e5` are one number (an exponent is written `e+5`). A number the project spells differently
+/// from the template counts as the project's own change. `tag` is the key that identifies array
+/// items. A key both changed keeps the project's value unless `decisions` has the conflict's id
+/// (`path#key`, like `a.b` or `hooks[tag].x`) as `Template`.
 ///
 /// # Errors
 ///
@@ -169,6 +172,8 @@ impl Merge<'_> {
             }
             self.keys.pop();
         }
+        // shortcut: an untagged item another applied template still lists is removed too, check the
+        // other templates in the lock if one ever needs it.
         for bi in base {
             let t = tag_of(tag, bi);
             let in_new = new.iter().any(|n| match t {

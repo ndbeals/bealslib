@@ -5,11 +5,8 @@ bealslib in the apps, and added the `migrate-to-bealslib` template.
 
 ## Blocking first use
 
-- **The only tag is behind main.** `v0.1.0` is on GitHub at `b7750de`. It predates the
-  ai-coding split, the ai-coding plugins and the `migrate-to-bealslib` template, and `main` is
-  6 commits ahead of `origin/main`. Push and tag a new release before an app needs any of these.
-- **The full gate hasn't run since the merges.** `mise run test` and `mise run lint` weren't
-  run this session, and CI status on `origin/main` wasn't checked.
+- Done: newer tags exist (up to `v0.1.10`), and `mise run lint` and `mise run test` passed on
+  `02d8fac` (Windows).
 
 ## Unchecked
 

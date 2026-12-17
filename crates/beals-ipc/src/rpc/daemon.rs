@@ -1,6 +1,6 @@
 //! [`RpcDaemon`]: beals-daemon's [Daemon] over this crate's client.
 
-use super::{Client, MembersFn, connect};
+use super::{Client, LineError, MembersFn, connect};
 use crate::{CONNECT_TIMEOUT, ConnectError, Endpoint};
 use beals_daemon::{Connect, Daemon};
 use beals_instance::{Home, Instance};
@@ -66,6 +66,11 @@ impl<'a> RpcDaemon<'a> {
     }
 }
 
+/// Whether `error` is the server ending the connection (end of stream), not a failed write or read.
+fn closed_by_server(error: &ClientError) -> bool {
+    matches!(error, ClientError::Transport(e) if matches!(e.downcast_ref(), Some(LineError::Closed)))
+}
+
 /// What [`RpcDaemon`] reads of the [`INFO_METHOD`] reply.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DaemonInfo {
@@ -122,12 +127,18 @@ impl Daemon for RpcDaemon<'_> {
         &info.protocol_version
     }
 
+    /// A daemon that closes the connection before it answers is going down as asked, so that is
+    /// success; `stop_daemon` waits for its lock either way. A refusal or any other error is not.
     async fn shutdown(&self, client: &Client) -> Result<(), RpcDaemonError> {
-        client
+        match client
             .request::<serde_json::Value, _>(SHUTDOWN_METHOD, rpc_params![])
             .await
-            .map(drop)
-            .map_err(RpcDaemonError::Call)
+        {
+            Ok(_) => Ok(()),
+            // The client reports a closed connection as RestartNeeded around the transport error.
+            Err(ClientError::RestartNeeded(error)) if closed_by_server(&error) => Ok(()),
+            Err(error) => Err(RpcDaemonError::Call(error)),
+        }
     }
 
     fn name(&self) -> &str {
@@ -233,6 +244,51 @@ mod tests {
             .unwrap_or_else(|_| panic!("connect"));
         daemon.shutdown(&client).await.unwrap();
         assert!(called.load(Ordering::SeqCst));
+    }
+
+    /// A daemon that hangs up on the request (after reading it) has done what was asked; one that
+    /// answers with an error has not.
+    #[tokio::test]
+    async fn shutdown_succeeds_when_the_daemon_hangs_up_but_not_when_it_refuses() {
+        use tokio::io::AsyncBufReadExt;
+        let endpoint = unique_endpoint();
+        let listener = crate::bind_async(&endpoint.endpoint, None).unwrap();
+        tokio::spawn(async move {
+            let stream = listener.accept().await.unwrap();
+            let mut line = String::new();
+            tokio::io::BufReader::new(stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            // The stream drops here: the request is read, no answer is written.
+        });
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        daemon.shutdown(&client).await.unwrap();
+
+        let mut module = RpcModule::new(());
+        module
+            .register_method(SHUTDOWN_METHOD, |_, (), _| {
+                Err::<(), _>(jsonrpsee::types::ErrorObjectOwned::owned(
+                    -32000, "no", None::<()>,
+                ))
+            })
+            .unwrap();
+        let (endpoint, _shutdown) = serve_for_test(module);
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        let err = daemon.shutdown(&client).await.unwrap_err();
+        assert!(
+            matches!(err, RpcDaemonError::Call(ClientError::Call(_))),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

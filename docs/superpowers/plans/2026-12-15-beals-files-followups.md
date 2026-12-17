@@ -55,10 +55,13 @@ run `cargo publish --dry-run`. The README's git-tag dependency line then changes
 
 - It reads only added lines. A path that appears only in a merge-conflict resolution is not seen
   (`git log -p` shows no diff for merges).
-- An escaped UNC path inside a string literal (four backslashes) is not matched.
+- Done (`5145059`): an escaped UNC path inside a string literal (four backslashes) is matched.
+- Done (`537185d`): the guard fails when git fails. Before, `mise run check-paths` passed without
+  checking anything in a clone that has no `origin/main`.
 - The user-name check runs only on the machine, never in CI.
-- Files in `allow-paths` are never checked for new lines: `CLAUDE.md`, `watch.rs`, `home.rs`,
-  `crates/beals/tests/lock.rs` and the guard's own test. Fake home-folder fixtures live there.
+- Files in `allow-paths` are never checked for new lines. `watch.rs`, `home.rs` and
+  `crates/beals/tests/lock.rs` are off the list since `47b5a18` (single lines carry `path-ok`).
+  `CLAUDE.md`, the guard's own test and beals-config test data are still on it.
 - A scan of all old history still flags one old line in the instance-daemon plan (a fake home
   folder in a test description). Harmless, and not rescanned because the hooks look at new commits
   only.

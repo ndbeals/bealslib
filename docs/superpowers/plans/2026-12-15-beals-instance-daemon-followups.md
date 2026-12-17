@@ -18,36 +18,40 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 ### Security, root acting for a user
 
-- **`force_stop` trusts a PID file the user owns.** In "act for user" mode the user owns the lock and PID files, so they can write any PID and set its modified time. A root `force_stop` then kills any process with the same exe name (for example another user's instance). Fix: decide from the lock holder, not from the user-controlled file. Existed before the symlink fix.
+- Done (`ecbec67`; Linux and macOS never ran outside CI): `force_stop` no longer trusts a PID file the user owns. Linux asks the kernel who holds the lock, and the lock file must be the user's. macOS also wants the process to run as that user, so it refuses a root-run daemon there.
+- Done (`dfe0331`; Unix only, never ran outside CI): root writes or gives away only the user's own files or ones it just made. Counting a file's names could be raced, and a root-only file in the user's folder could be renamed to the lock file's name and was then given to them. Not tested anywhere: the race itself, a real root-owned file under those names, and the short retry between two starting root daemons.
 - **Root still reads some user paths by path** in `beals-daemon/src/force.rs`, `beals-files/src/watch.rs` and `beals-instance/src/config_dir.rs`. None of them can lead to a write. Check again if one starts to.
+- **Two open limits: fix both before an app first uses `ActFor::Invoker`.** What was checked (2026-12-17, by reading): tavo sets `ActFor::Me`, and the tracked files of alt-tab, PCPanel-rs and lghub-rs don't mention these crates. That doesn't rule out root: an `ActFor::Me` app started with `sudo` while `HOME` is kept also works in the user's folders as root, and then beals-instance and beals-files have no owner to protect either.
+    - A folder of root's can be given to the user. Root makes a missing folder, opens it by name and hands it over. In between, the user can move a root-owned folder that already lies in their own folder to that name, and is given that one: its listing and names, not the contents of root's files in it. `Paths::hand_over` on a folder has the same gap without a race. A fix could make two first starts at once fail (`nofollow.rs`, here and in beals-files).
+    - beals-telemetry opens its log and data folders by plain path and has no owner setting, so a root process logging into a user's folder follows symlinks they planted there. A fix needs that setting (`Options::log_dir` warns).
 - **A user's own symlinked config folder is refused** while a root daemon acts for them (dotfile managers do this). It is documented in the beals-instance README. Decide whether to accept it or add an explicit allow-list.
 
 ### API
 
-- **`StartOptions::lock_stem` is public but unused.** Kept on purpose, because it is in the plan's Interfaces block. Use it in `connect_or_start` or remove it before the apps adopt a tag; removing it later is a breaking change.
+- Done (`7d63017`, breaking): `StartOptions::lock_stem` is gone; nothing read it. `StartOptions::new` takes only the `ExeSpec`.
 
 ### Message parity for an adopting app (2026-12-17)
 
 Breaking changes so an app can keep its own messages; each has a test that pins the text.
 
-- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance"). `acquire_with_retry` is still test-only and says "instance".
+- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance").
 - `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
 - `StartError::Timeout` gained `after`. A missing exe is now `StartError::Spawn` (kind `NotFound`); `Exe` only holds `IgnoredWhileElevated`.
 - `CompatError::Incompatible` gained `name` and `restart`; `Daemon` gained `name` and `restart_hint` (defaults, not breaking).
 - `StopError::UnverifiedPid` gained `exe`; its text changed from "another program" to "not `<exe>`".
 - `beals_ipc::rpc::RpcDaemon` has `name` and `restart_hint` fields and forwards them to `Daemon`.
 - A missing exe keeps its `ExeError` inside the `io::Error` (`get_ref` + `downcast_ref`), so the tried paths stay data.
-- `CompatError::Protocol` now reads "asking the daemon for its info failed" (an adopting app's wording); `ensure_compatible` still returns only the version string, so an app that wants the whole info asks again itself (decided: leave).
+- `CompatError::Protocol` now reads "asking the daemon for its info failed" (an adopting app's wording); `ensure_compatible` gives back the daemon's whole info since `8ac3165`.
 - `beals_platform::exe_of_pid` (query-only path, no terminate right) was added for an app's own `image_path`. Windows tests only; the non-Windows `Unsupported` test was never run locally.
 - Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix, so an app's literal "tavod.exe" text differs there.
-- Open: no lifecycle test makes a real `StartError::Timeout`; the text is pinned by a unit test only.
+- Done (`5c1c308`, `f13c0ee`): a lifecycle test makes a real `StartError::Timeout`.
 - Not verified: only the affected crates' tests, clippy and doc tests ran, on Windows. No full `mise run test`/`lint`, and nothing on Linux or macOS.
 - The `beals-daemon` and `beals-instance` README snippets are now compiled as doc tests (`no_run`, with hidden `# ` setup lines). That found two defects: `acquire_as` was not exported, and the `stop_plan!` example's chain (4.5 s) exceeded its own limit (4 s).
 - The plan's Interfaces block (`2026-12-15-beals-instance-daemon.md`) was left as the original; the spec and READMEs are current.
 
 ### Platform limits (documented in the code)
 
-- **Linux:** the start time comes from whole-second `btime`, so it can be up to 1 s early. Kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`.
+- **Linux:** kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`. It also refuses where a lock doesn't show in `/proc/<pid>/fdinfo`; network file systems weren't checked.
 - **macOS:** the PID can be reused between the check and the kill in `force_stop`.
 - **Other Unix:** `Proof` is re-exported for every Unix but is only defined for Linux and macOS, so FreeBSD would not compile.
 - **Windows lock-file test** accepts Authenticated Users, Users, Everyone or the `LA` alias for the built-in Administrator. It proves the user is not locked out, not that the user has an explicit access entry.
@@ -55,10 +59,10 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 ### Test gaps and clean-up
 
 - The `MAX_LINKS` guard in the config-folder walk is untested: `canonicalize` reports a link loop first on Linux.
-- `a_lost_start_race_still_connects` does not assert that the loser exited with code 3.
+- Done (`5c1c308`): a test runs a second daemon beside the first and checks that it exits with code 3.
 - The Windows `ctrl_close`, `ctrl_logoff` and `ctrl_shutdown` handlers are only compile-checked. A signal handler that fails to register is silently ignored.
 - The lifecycle tests use `Home::new`, so they create (and remove) instance folders in the real data folder; an empty `beals-test-daemon/instances` folder stays. The live root test leaves an empty config folder.
-- `spawn_detached` adds its `setsid` hook on every call: rebuild the `Command` with `daemon_command` rather than spawning one twice.
+- `spawn_detached` adds its `setsid` hook on every call (its docs say so since `439b9a3`): rebuild the `Command` with `daemon_command` rather than spawning one twice.
 - `rust-toolchain.toml` has `components = ["rust-src"]` so the `trybuild` snapshots match on every OS. Their `.stderr` files quote lines of `beals-daemon/src/plan/check.rs`; if its panic calls move, regenerate them with `TRYBUILD=overwrite`.
 - The first macOS CI run of PR 3 was cancelled after exactly 15 minutes for an unknown reason; the re-run passed in about 3.5 minutes. If it recurs, look at that job.
 
@@ -70,14 +74,14 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 ### Shortcuts, deviations and what was not checked
 
-Code shortcuts (also marked `shortcut:` in the source): `beals-daemon/src/platform/unix.rs` (Linux start time from whole-second `btime`), `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
+Code shortcuts (also marked `shortcut:` in the source): `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
 
 Not tested or never run:
 - **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): the three-line match has no test, because setting environment variables in a test is unsafe in edition 2024. Test it through a pure helper.
 - **The root path ran only in CI.** `live_root_daemon_acts_for_the_user` needs `BEALS_SUDO_TESTS=1` and passwordless sudo; it was never run on a developer machine. It panics, not skips, when the variable is set and sudo is missing.
-- **macOS was never compiled locally**, only in CI. CI has no `-D warnings`, so a macOS-only warning would not fail it.
+- **macOS was never compiled locally**, only in CI. CI now runs clippy with `-D warnings` on every OS (`b506f0a`; no CI run yet).
 - **The golden Windows names** (config and data folders) are checked against the `directories` crate on Windows only. They were not compared against a real PCPanel-rs or lghub-rs install.
-- **`copy_owner` runs after `copy_mode`** in `beals-files`, and a root chown can clear setuid and setgid bits. Irrelevant for config files; re-check if it is ever used for executables.
+- Done (`0a42d7f`; needs root, so no test shows it): `beals-files` copies the owner before the mode, because a root chown can clear setuid and setgid bits.
 
 Deviations from the plan (all ruled on during the build):
 - Windows crate is `windows` 0.101 (the root pin), not the plan's 0.62.

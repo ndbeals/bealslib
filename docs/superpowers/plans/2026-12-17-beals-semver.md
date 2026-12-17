@@ -1,5 +1,7 @@
 # beals semver Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do. Its test filter matches nothing: use `cargo nextest run -p beals --test semver`. What else shipped differently is in `2026-12-17-beals-semver-followups.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** `beals semver` (bump, compare, check, get, set, release) and mise tasks that cut release tags with it.

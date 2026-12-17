@@ -13,20 +13,20 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 - [x] Engine per-file table rows: deleted stays deleted, new file, removed reported, skipped stays untouched on a second update.
 - [x] Engine refusals: template already applied, unknown template, unknown variable, older binary, apply without a lock.
 - [x] Two templates sharing `mise.toml` and `.gitignore`; a second template never merging into another's owned file.
-- [ ] Built-in template list matches `templates/` on disk, dotfiles included.
-- [ ] Template rendering: undefined variable names the file, empty render omitted, CRLF source renders LF, `parse_set` typing and rejection.
+- [x] Built-in template list matches `templates/` on disk, dotfiles included (`d0de7b7`).
+- [x] Template rendering: undefined variable names the file, empty render omitted, CRLF source renders LF (`d0de7b7`). `parse_set` is now `read_set`, with a test for its types and the schema check.
 - [x] Lock file: missing file is None, unknown format version refused.
 - [x] Execute: new files written without git, an uncommitted lock does not block.
 - [x] CLI: `repeated_set_flags_apply`, `diff_shows_project_edit`, `update_conflict_exits_1`, `unknown_template_exits_2`.
-- [ ] The merge-lines rules for `.gitattributes` and `.gitignore` beyond the one regression test.
+- [x] The merge-lines rules for `.gitattributes` and `.gitignore` beyond the one regression test (`811cb91`).
 - [x] Review pass over the commits after the round-2 review: line-ending line diff (`faddeac`), `mise trust` in the hooks (`91dc726`), `worktree.baseRef` (`1bc1d3f`); the hashes are the ones after the history rewrite. Done 2026-12-17: the hooks trusted folders they shouldn't, fixed in `8b6de4a` and `7562188`.
 
 ## Minor
 
 - [x] bealslib prints "unused field `version`" on every cargo command (`crates/beals` sets its own version). Gone since `crates/beals-files` inherits the workspace version.
-- [ ] The `.gitignore` line merge drops the template's blank lines between groups.
-- [ ] The hook script is written without an execute bit; harmless on Windows, a harmless error elsewhere (run it as `bash <path>` to avoid it).
-- [ ] `cargo new --lib crates/x` creates a nested `.git` when `crates/` does not exist yet.
+- [x] The `.gitignore` line merge drops the template's blank lines between groups. Fixed (`811cb91`, `674a668`).
+- [x] The hook script is written without an execute bit; harmless on Windows, an error elsewhere. The template runs it with `bash` now (`b0cfadd`; not run on Linux or macOS). This repo's own `.claude/settings.json` is left to the owner.
+- [x] `cargo new --lib crates/x` creates a nested `.git` when `crates/` does not exist yet. Fixed (`b275664`): the rust template writes `crates/.gitkeep`.
 - [x] `beals --version` is not implemented. Added (`--version` and `-V`).
 - [ ] Builds run out of memory (sccache crash, "paging file too small") unless `-j 2` or `CARGO_BUILD_JOBS=2` is set; the mise tasks do not set it.
 - [x] A target tracked under a different case (`Mise.toml` vs `mise.toml`) is refused with a misleading "commit first".

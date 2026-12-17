@@ -229,6 +229,15 @@ Not adopted: taplo (no release in 19 months, immutable tree), tombi (not publish
 - The any-TOML shape with "keep current and report", "deletions only reported" and the draft's text passes every row of the beals CLI's TOML merge rules table (`2026-12-12-beals-cli-template-design.md`), as tests in beals-config: new key added with its comment, yours kept and reported on a conflict, your deletion stays deleted, a template removal left in place and reported. The CLI itself is not changed.
 - A README shows declaring a settings type with the derive, strict and lenient reading, patching, and the two features.
 
+## What was built differently
+
+- `schema_for::<T>()` covers one type; `schema_for_file::<T>()` does a whole file and adds the required `version`.
+- `Value` has a `Datetime`. It compares by spelling (`Z` and `+00:00` differ).
+- A lenient save refuses any change inside a field that fell back, and `untouched` names that field, not the bad key in it. The user fixes it by hand.
+- A lenient read is still an error when a top-level table can't be read.
+- A `Secret` that isn't its default can't be patched or checked: the app splits secrets out before saving.
+- `files::load` reads a missing file from `version = N` (or empty text), with no `Default` bound.
+
 ## Known limits
 
 - A file that is not valid TOML cannot be patched in either mode.

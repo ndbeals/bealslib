@@ -42,6 +42,9 @@ expect_staged 1 "an escaped drive root fails" a.rs 'let p = "H:\\";'
 expect_staged 0 "a drive letter with no separator passes" a.md "the drive C: is full"
 expect_staged 0 "a printf %q before a colon and a quote passes" a.json '"command": "printf %q:\"$PATH\""'
 expect_staged 1 "a UNC path fails" a.md 'copy \\fileserver\share\x'
+expect_staged 1 "a UNC path in a Rust string, backslashes doubled, fails" a.rs 'let p = "\\\\fileserver\\share\\x";'
+expect_staged 0 "backslashes before a character class pass" a.rs 'let re = "\\\\[A-Za-z0-9_.-]+\\share";'
+expect_staged 0 "escaped newlines around a word pass" a.rs 'let s = "x\\\\nb\\\\ny";'
 expect_staged 0 "an escaped newline pair passes" a.rs 'let s = "a\\nb";'
 expect_staged 1 "a home folder fails" a.md "/home/someone/code"
 expect_staged 1 "a Users folder fails" a.md "/Users/someone/code"
@@ -76,6 +79,7 @@ git commit -q --no-verify -m clean
 expect 1 "a range holding a leaked commit fails" bash "$guard" commits "$base..HEAD"
 expect 1 "the leaked commit alone fails" bash "$guard" commits "$base..HEAD~1"
 expect 0 "the clean commit alone passes" bash "$guard" commits "HEAD~1..HEAD"
+expect 1 "a range that does not exist fails" bash "$guard" commits "no-such-ref..HEAD"
 git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
 expect 1 "a commit with another author email fails" bash "$guard" commits "HEAD~1..HEAD"
 

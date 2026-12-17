@@ -7,7 +7,7 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 - **Windows only for nextest.** Lint, `mise run test` and the read-only live tests ran on Windows. Linux got `cargo check --target x86_64-unknown-linux-musl` per feature, plus `cargo test -p beals-platform --all-features` in WSL (no nextest there). **macOS was never compiled.** CI is the first real check there.
 - **`live_focus_follows_a_window_the_test_shows` never ran.** It needs `BEALS_LIVE_FOCUS=1`; agents never set it. The focus watch has been exercised only through the hook start/stop test and the pure filter tests, not against a real focus change.
 - **Nothing was run against a real logoff, sleep or lock.** Session behavior is tested through messages sent to the test's own window.
-- **The spec was not updated** for the deviations below, and `docs/candidates.md` was not touched. `CLAUDE.md` is unchanged.
+- The spec has the deviations below in "What was built differently".
 
 ## Review coverage (what had no second pair of eyes)
 
@@ -31,14 +31,14 @@ What the code-level notes (`2026-12-15-beals-platform-followups.md`) don't cover
 
 ## Known weak spots
 
-- **`ENDING_HOLD_LIMIT` and `beals-daemon`'s `LOGOFF_LIMIT` (both 4.5 s) match by a comment only.** `beals-daemon` does not depend on this crate, so no test ties them. If one changes, change the other.
+- Done (`408445e`): a Windows test in `beals-daemon` checks that `ENDING_HOLD_LIMIT` and `LOGOFF_LIMIT` (both 4.5 s) are equal.
 - **Timing tests** use wall-clock bounds. Hold tests were stable over 5 runs (176 to 203 ms against 150 to 300; 343 to 356 ms against 300 to 800). `the_callbacks_time_counts_toward_the_limit` expects about 300 ms with an upper bound of 500 ms and could be flaky on a loaded CI machine.
 - **The query-only handle test** proves the handle can't end a process (access denied) and not the access mask. That `app_of_pid` uses `Process::query` is shown by the code only.
 - **The fix wave's slow-callback hold test** sleeps the full 300 ms limit, not the 150 ms I suggested, to keep the fixed (about 300 ms) and broken (about 600 ms) results far apart.
 
 ## Plan text to correct
 
-- Task 9 Step 4's live-test filter `test(/^live_/)` matches zero tests (nextest names include the module path). Use `test(/live_/) and not test(live_focus_follows)`. The plan file still has the old text.
+- Task 9 Step 4's live-test filter `test(/^live_/)` matches zero tests (nextest names include the module path). Use `test(/live_/) and not test(live_focus_follows)`. The plan has the right filter now.
 - The plan's read-only source paths (`../alt-tab` and so on) are relative to the main checkout. From a worktree under `.claude/worktrees/` they point at the wrong place.
 
 ## Rulings I made (the working ledger is deleted)

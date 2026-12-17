@@ -158,7 +158,7 @@ Exact types are the builder's to design.
   - The user is: an explicit uid the app passes (for example from a systemd unit's `--user-id`), else `SUDO_UID`, else `PKEXEC_UID`. Root with no identifiable user is refused, so it never falls back to root's own folders.
   - That user's home folder, uid and primary group then drive the folders, the endpoint name, and ownership: every file and folder this crate creates is handed over to the user.
   - It works the same for clients, so `sudo app status` finds the user's daemon.
-  - `hand_over(path)` is public, for files the app creates itself (log files from #7, for example). It does nothing when not acting for a user.
+  - `hand_over(path)` is public, for folders the app has just made itself. It does nothing when not acting for a user, and refuses a file: by path, root's own file can't be told from one of root's that the user linked or moved there. Root writes or gives away only a file that is already the user's or one it just made (`O_EXCL`) and gave them through the same handle: the PID file is always made new, and a lock file that isn't the user's is refused.
 - **`endpoint_name`**:
   - `<prefix>-<user id>-<instance>` on every OS.
   - Turning it into a pipe or socket path is #6's job. Unix socket paths have a 104-byte limit (macOS), which #6 must respect.
@@ -203,13 +203,13 @@ Exact types are the builder's to design.
     - the lock is held
     - the PID file names the process
     - the process's exe file name matches
-    - the process started no later than the PID file's write time
+    - the process holds the lock (Linux: one of its open files is the lock file and holds an exclusive flock, read from `/proc/<pid>/fdinfo/<fd>`, so a PID file a user forged can only name the holder or be refused; when root acts for a user, the lock file must also be that user's, or they could link it to another user's), or started no later than the PID file's write time (Windows, macOS)
   - A refusal (`StopError::UnverifiedPid { pid, exe }`) names the file it expected: "(not `<exe>`, or started after the file was written)".
   - A stale PID is re-checked for 1 s, then refused.
   - Per OS:
     - **Windows:** as today. An open handle pins the process.
-    - **Linux:** `pidfd_open` first, then verify through `/proc/<pid>/exe` (strip a trailing ` (deleted)` left by an upgrade) and the start time in `/proc/<pid>/stat`, then send `SIGKILL` through the pidfd.
-    - **macOS:** verify with `libproc`, then `kill(SIGKILL)`. A small reuse race remains (no pidfd).
+    - **Linux:** `pidfd_open` first, then verify through `/proc/<pid>/exe` (strip a trailing ` (deleted)` left by an upgrade) and the lock held through one of the process's descriptors (for every caller, root or not; and the lock file's owner when root acts for a user), then send `SIGKILL` through the pidfd.
+    - **macOS:** verify with `libproc` (exe and start time), then `kill(SIGKILL)`. No lock question can be asked. When root acts for a user, the process's real uid must be that user's, so a root-run daemon is refused (`UnverifiedPid`). A small reuse race remains (no pidfd).
 
 ### Shutdown (daemon side)
 
@@ -325,13 +325,13 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
 ## Known limits
 
 - macOS `force_stop` keeps a small PID-reuse race, and macOS is tested only by CI.
-- Start-time precision: about 1 s on Linux (the boot time in `/proc/stat` is in whole seconds; the builder may compare in boot-relative terms to do better), microseconds on macOS (unverified). A PID reused within that window would also need the same exe name to pass.
+- macOS `force_stop` can't end a root-run daemon while acting for a user (the proof there is the start time and the real uid, not the lock).
 - Folder comparison ignores case on every OS. On Linux it refuses a folder that differs from a real one only by case, which errs on the safe side.
 - `LOGOFF_LIMIT` bounds plans on Linux and macOS too.
 - Plan durations can't come from a config file (constants only).
 - On Unix, endpoint names are only strings until #6. #6 must also let the acting user connect to a root daemon's socket.
 - "Act for the invoking user" trusts `SUDO_UID` and `PKEXEC_UID`. This is safe only because the mode applies at effective uid 0, where whoever set the environment was already root.
-- Files the app creates outside this crate and beals-files stay root-owned, unless the app calls `hand_over`.
+- Files the app creates outside this crate and beals-files stay root-owned, unless it writes them through `RealFs::with_owner`.
 
 ## Left to the builder
 

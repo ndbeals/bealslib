@@ -1,5 +1,7 @@
 # beals-golden Implementation Plan
 
+**Status: built and merged.** The boxes below were never ticked; this plan is history, not work to do.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A dev-dependency crate, `crates/beals-golden`, with `check` (a whole generated file is current) and `check_region` (the text between two markers is current). Setting an env var rewrites the file instead of failing.

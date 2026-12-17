@@ -99,12 +99,13 @@ Exact types are the builder's to design.
 - **Bind** (blocking; async with `tokio`):
   - **Windows:** as today. DACL `D:P(A;;GA;;;<user SID>)(A;;GA;;;SY)` with the SID from `beals_instance::user_sid` (not `OW`: an elevated owner is Administrators). The first pipe instance is created exclusively, so a second daemon or a squatter fails to bind. Remote clients are rejected.
   - **Unix:**
-    - The socket file gets mode 0600, set before `bind`/`listen` where the OS allows (interprocess's `mode` works on Linux, not macOS; on macOS the folder protects it, so the builder makes sure the instance folder is not reachable by other users or sets the mode after bind).
+    - The socket file gets mode 0600, set before `bind`/`listen` where the OS allows (interprocess's `mode` works on Linux, not macOS; on macOS it is set right after bind, and until then the uid check on accept keeps other users out).
     - **A root daemon acting for a user is refused** (chosen by the user): binding fails with an error saying that IPC does not support acting for a user yet. Root would be working on paths inside a folder the user controls, and beals-instance's rule is that root never follows a symlink the user could plant there. On Linux that can be met by working relative to the open folder and binding through `/proc/self/fd/<fd>/`; macOS has no way to bind relative to an open folder. No app runs on Linux or macOS today, so nothing loses a feature. Recorded as a follow-up. Clients acting for a user (`sudo app status`) are not affected: they only connect.
     - Every accepted connection's peer uid is checked: the endpoint's user (`Home`'s acting user, else the effective uid) and root are let in; anyone else is closed at once and logged at debug level without the uid.
     - **Leftover file:** binding takes proof that the caller holds the instance's lock (`&InstanceLock`). With it, an existing socket file is removed before binding, since no live daemon can own it. Without it (the raw form), an existing file is an error, never removed.
     - The file is removed when the listener is dropped.
 - **Connect** (blocking; async with `tokio`), with a timeout:
+  - Unix: after the connect, before anything is sent, the peer uid of the connection is read and checked as `accept` does (the endpoint's user, or root). Another user's server gives `Io` with `PermissionDenied`, an unreadable uid gives that error; never `NotRunning` (it would start a second daemon) or `AccessDenied` (that is about us).
   - Errors: `NotRunning` (Windows: no pipe; Unix: no file, or connection refused, which is a leftover file), `AccessDenied`, `Busy` (the pipe exists but no instance came free within the timeout), and other I/O errors.
   - **Windows:** the named-pipe type directly, because interprocess's local-socket connect ignores the wait mode on Windows and can wait forever. The builder checks whether 2.4.11 fixed this.
   - Error texts are generic ("no daemon is running for this instance"). App hints such as "`pcpanel daemon stop --force` ends it" are the app's.
@@ -184,8 +185,8 @@ Ported from PCPanel-rs `schema.rs`. The generic part is identical in both apps a
 ## Known limits
 
 - On Unix the socket is in the home folder. A home folder on NFS or similar may not support sockets.
-- On macOS the socket mode cannot be set before bind; the folder carries the protection.
-- A client does not check who serves the endpoint. On Windows the first-instance rule and on Unix the private folder make a squatter impossible for other users; root or SYSTEM can always impersonate.
+- On macOS the socket mode cannot be set before bind. Until it is set, the uid check on accept keeps other users out.
+- On Windows a client does not check who serves the endpoint: the first-instance rule makes a squatter impossible for other users. On Unix it does (above), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
 - The connect timeout is only a "busy" timeout on Windows. A Unix connect to a live socket does not wait.
 - The hooks see member strings the client sent; the app must treat them as untrusted (PCPanel-rs keeps only known client kinds).
 - A root daemon acting for a user cannot bind on Unix (above).

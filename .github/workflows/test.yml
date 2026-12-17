@@ -63,6 +63,11 @@ jobs:
         env:
           BEALS_SUDO_TESTS: "1"
         run: mise exec -- cargo nextest run -p beals-daemon --features test-daemon --run-ignored only -E 'test(live_root)'
+      # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
+      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
+      # Windows can't change how the `--` arguments reach mise.
+      - shell: bash
+        run: mise run lint -- -- -D warnings
 
   # The commits a push or pull request adds must hold no machine paths or personal emails. The
   # same script runs as a pre-commit and pre-push hook (`mise run hooks`); this catches a clone

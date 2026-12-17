@@ -11,6 +11,11 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 - **Shared pacing across apps on one PC.** Each daemon paces its own requests; a shared limit needs a lock or a service between processes, which one app on a PC doesn't justify yet.
 - **PCPanel-rs trims its stop plan to fit the flush stage.** Its chain is over the budget once a 1 s telemetry stage is added; that is a change in its repo, made when it adopts the tag.
 - **alt-tab cleans up its old run folders and drops its `local-telemetry` feature.** Both only make sense once alt-tab runs on this crate.
+- **Root in a folder another user can change.** beals-instance and beals-files can act for a user; this crate opens its log and data folders by plain path, so root follows symlinks the user planted. Fix it before an app first uses `ActFor::Invoker`; until then `Options::log_dir` warns about it. The same holds for an app started with `sudo` while `HOME` is kept; which systems keep it wasn't checked. Nor was an elevated Windows daemon with junctions in the user's folder. Found by reading, not tried:
+    - A planted file name: both log writers append to any file, `mark_notice_seen` empties one, and the drain sends one to the collector.
+    - A planted folder: since `bd751b6`, `prune_rejected` and `purge` (also when telemetry is off) delete only files with the spool's own names there, such as another user's unsent batches.
+    - `O_NOFOLLOW` on each file isn't enough: the folder can be the link, and tracing-appender opens the readable log itself.
+    - Draft plan, waiting for the owner's answer: [2026-12-17-telemetry-root.md](2026-12-17-telemetry-root.md). It is the smallest fix that covers all of it, with no new option: when the process is root, refuse `log_dir` and `data_dir` unless every folder on the way is root's and nobody else can write to it. Check before `purge_spool` and `prune`, and in `init_logging`, `install_id` and `mark_notice_seen`. The cost: root then has no logs in a user's folder.
 
 ## Found while building it (2026-12-15)
 

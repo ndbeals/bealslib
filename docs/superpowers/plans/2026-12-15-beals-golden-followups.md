@@ -8,7 +8,7 @@ Fixed in the branch merged after `a5031ee`, each with a test: empty markers pani
 
 ## Test gaps left by the minors pass
 
-- **`#[track_caller]` on `read_lf` and `write` has no test.** Only the marker panic is checked for pointing at the caller. A read or write error would have to be forced (an unreadable path), which isn't portable.
+- Done (`2e8a706`): a test checks that read, write and create panics point at the caller. `write`'s didn't: its closures named this crate's own line.
 - **`marker_panic_points_at_the_caller` swaps the process-wide panic hook** for a moment, keyed to its own thread. Under nextest (one process per test) that is safe. Under plain `cargo test` a panic message from another test thread could be swallowed in that window. Test results are unaffected.
 - **`region_with_crlf_file_passes_and_rewrite_normalises_the_whole_file` was not mutation-checked.** It passed before any code change, as it pins existing behaviour.
 - **The file-exists check in `check_region` uses `Path::exists`**, so a path that exists but can't be read still reaches `read_lf`'s "cannot read" panic. That is the intended message; a broken symlink reads as "file not found".
@@ -23,7 +23,7 @@ Fixed in the branch merged after `a5031ee`, each with a test: empty markers pani
 
 ## Not done (out of scope per the spec)
 
-- **No app uses the crate yet.** Switching the six hand-copied tests is a separate request:
+- **Of the apps, only tavo uses the crate (tag `v0.1.9`).** Switching the six hand-copied tests is a separate request:
   - lghub-rs: `schema_files_are_current`
   - PCPanel-rs: the schema file and the name lists
   - alt-tab: `docs_list_every_setting` (the `check_region` shape)

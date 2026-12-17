@@ -31,13 +31,22 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// blocking one can wait on Linux while the listener's backlog is full; [`connect_async`] gives
 /// [`ConnectError::Busy`] then.
 ///
+/// Unix: the connection is closed again, with an `Io` error, when the process serving the
+/// endpoint is neither the endpoint's user nor root: whoever can write to the socket's folder can
+/// put a socket of their own there. Other users' daemons are never taken for "not running" or
+/// "access denied".
+///
 /// # Errors
 ///
 /// Fails with [`ConnectError::NotRunning`] when nothing listens at `endpoint`,
 /// [`ConnectError::AccessDenied`] when the listener refuses this user, [`ConnectError::Busy`]
-/// on a timeout, and [`ConnectError::Io`] for any other I/O error.
+/// on a timeout, and [`ConnectError::Io`] for any other I/O error. Unix: that includes a server
+/// of another user (`PermissionDenied`), and a server whose user id cannot be read.
 pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, ConnectError> {
-    open(endpoint, timeout).map_err(map_error)
+    let stream = open(endpoint, timeout).map_err(map_error)?;
+    #[cfg(unix)]
+    check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+    Ok(stream)
 }
 
 /// [`connect`] for tokio.
@@ -50,7 +59,26 @@ pub async fn connect_async(
     endpoint: &Endpoint,
     timeout: Duration,
 ) -> Result<AsyncStream, ConnectError> {
-    open_async(endpoint, timeout).await.map_err(map_error)
+    let stream = open_async(endpoint, timeout).await.map_err(map_error)?;
+    #[cfg(unix)]
+    check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+    Ok(stream)
+}
+
+/// Refuses a server that is neither the endpoint's user nor root. Not `AccessDenied`, which
+/// says this user may not use the endpoint, and never `NotRunning`, which would start a second
+/// daemon.
+#[cfg(unix)]
+fn check_server(server: io::Result<u32>, user: u32) -> Result<(), ConnectError> {
+    let error = match server {
+        Ok(uid) if crate::endpoint::peer_allowed(uid, user) => return Ok(()),
+        Ok(_) => io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the process serving the endpoint belongs to another user",
+        ),
+        Err(e) => e,
+    };
+    Err(ConnectError::Io(error))
 }
 
 #[cfg(windows)]
@@ -229,6 +257,59 @@ mod tests {
         let second = connect(&ep, Duration::from_millis(200));
         assert!(matches!(second, Err(ConnectError::Busy)), "{second:?}");
         assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
+    }
+
+    /// The server is this process, so to a client of another user it is a stranger.
+    #[cfg(unix)]
+    fn stranger(ep: &Endpoint) -> Option<Endpoint> {
+        (rustix::process::geteuid().as_raw() != 0).then(|| Endpoint {
+            user: ep.user.wrapping_add(1),
+            ..ep.clone()
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_of_another_user_is_refused() {
+        let place = Place::new();
+        let ep = place.endpoint("ipc");
+        let _listener = bind(&ep, None).unwrap();
+        let Some(other) = stranger(&ep) else { return }; // root is allowed by every client
+        match connect(&other, WITHIN) {
+            Err(ConnectError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("connected to a server of another user"),
+        }
+    }
+
+    #[cfg(all(unix, feature = "tokio"))]
+    #[tokio::test]
+    async fn a_server_of_another_user_is_refused_async() {
+        let place = Place::new();
+        let ep = place.endpoint("ipc");
+        let _listener = crate::bind_async(&ep, None).unwrap();
+        let Some(other) = stranger(&ep) else { return };
+        match connect_async(&other, WITHIN).await {
+            Err(ConnectError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("connected to a server of another user"),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_server_allows_the_user_and_root() {
+        assert!(check_server(Ok(1000), 1000).is_ok());
+        assert!(check_server(Ok(0), 1000).is_ok());
+        assert!(matches!(
+            check_server(Ok(1001), 1000),
+            Err(ConnectError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied
+        ));
+        let unknown = io::Error::other("the peer's user id is unknown");
+        assert!(matches!(
+            check_server(Err(unknown), 1000),
+            Err(ConnectError::Io(_))
+        ));
     }
 
     #[test]

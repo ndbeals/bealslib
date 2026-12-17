@@ -244,7 +244,7 @@ pub fn focused() -> Result<Option<Focused>, Unsupported>;
 pub struct Window {
     pub id: WindowId,
     pub app: App,
-    pub title: String,           // private: never log it
+    pub title: String,           // private: never log it (its `Debug` prints `<private>`)
     pub minimized: bool,
     pub on_current_desktop: Option<bool>,
     pub started: Option<SystemTime>, // the process's start time, so a reused id is told apart
@@ -309,6 +309,15 @@ pub struct Report { pub warnings: Vec<String>, pub notes: Vec<String> }
 
 `beals_platform::windows::attach_parent_console()`, unchanged from lghub-rs: attach when stderr is missing
 or is a console, never when it is redirected.
+
+## What was built differently
+
+- `Watch` is `Sync`, so an app can keep it in `Arc` state.
+- The session and flash watches stop with a private message to their own window, because a thread message
+  is lost in a modal loop. `msgloop::quit` (a thread `WM_QUIT`) is for the other loops.
+- `Process::query` opens without the right to end the process; only `Process::open` asks for it.
+- The hold limit counts from when the message arrives, so the callback's own time is part of it.
+- A foreground change to no window reaches the focus callback as `None`.
 
 ## Features
 
