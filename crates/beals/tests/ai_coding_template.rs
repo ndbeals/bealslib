@@ -131,7 +131,9 @@ fn rust_and_ai_coding_share_settings_gitignore_and_mise_in_either_order() {
                 .map(String::from)
                 .into()
         );
-        assert!(settings["hooks"]["CwdChanged"].is_array());
+        // Moving into a folder must not trust it: its mise.toml can run code.
+        let moved = &settings["hooks"]["CwdChanged"][0]["hooks"][0]["command"];
+        assert!(!moved.as_str().unwrap().contains("mise trust"), "{moved}");
 
         let mise: toml::Table = p.read("mise.toml").parse().unwrap();
         assert!(
