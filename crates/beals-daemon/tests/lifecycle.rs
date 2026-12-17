@@ -70,6 +70,7 @@ impl TestDaemon {
 impl Daemon for TestDaemon {
     type Client = SocketAddr;
     type Error = io::Error;
+    type Info = String;
 
     fn connect(
         &self,
@@ -78,8 +79,12 @@ impl Daemon for TestDaemon {
         std::future::ready(self.try_connect(instance))
     }
 
-    fn protocol(&self, client: &SocketAddr) -> impl Future<Output = io::Result<String>> {
+    fn info(&self, client: &SocketAddr) -> impl Future<Output = io::Result<String>> {
         std::future::ready(request(*client, "protocol"))
+    }
+
+    fn protocol_of(info: &String) -> &str {
+        info
     }
 
     fn shutdown(&self, client: &SocketAddr) -> impl Future<Output = io::Result<()>> {
