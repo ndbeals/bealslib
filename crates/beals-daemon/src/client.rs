@@ -344,8 +344,8 @@ pub enum StopError<E> {
     Timeout,
     /// The lock is held but the PID file names no process.
     UnknownPid,
-    /// The PID file's process is not provably the daemon (another program, or started after the
-    /// file was written), so it was not killed.
+    /// The PID file's process is not provably the daemon (another program, started after the
+    /// file was written, or on Linux not holding the lock), so it was not killed.
     UnverifiedPid {
         pid: u32,
         /// The executable file name the process had to have (`ExeSpec::name`, with `.exe` on

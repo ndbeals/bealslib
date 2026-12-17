@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(target_os = "macos")]
 use std::time::{Duration, SystemTime};
 
 use rustix::process::{Pid, Signal};
@@ -49,39 +50,29 @@ impl Proof {
         std::fs::read_link(format!("/proc/{}/exe", self.pid))
     }
 
-    /// When the process started: boot time plus its start in clock ticks after boot.
-    pub(crate) fn started(&self) -> io::Result<SystemTime> {
-        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.pid))?;
-        let system = std::fs::read_to_string("/proc/stat")?;
-        start_time(&stat, &system, rustix::param::clock_ticks_per_second()).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "unreadable process start time")
-        })
+    /// Whether the process holds an exclusive lock on the open file `lock`.
+    pub(crate) fn holds(&self, lock: &std::fs::File) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let lock = lock.metadata()?;
+        let process = PathBuf::from(format!("/proc/{}", self.pid));
+        for entry in std::fs::read_dir(process.join("fdinfo"))? {
+            let entry = entry?;
+            // One closed since it was listed isn't the lock.
+            if std::fs::read_to_string(entry.path())
+                .is_ok_and(|text| crate::force::has_exclusive_flock(&text))
+                && std::fs::metadata(process.join("fd").join(entry.file_name()))
+                    .is_ok_and(|open| (open.dev(), open.ino()) == (lock.dev(), lock.ino()))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(crate) fn kill(self) -> io::Result<()> {
         rustix::process::pidfd_send_signal(&self.fd, Signal::KILL)?;
         Ok(())
     }
-}
-
-/// The start time from `/proc/<pid>/stat` (field 22, ticks after boot) and `/proc/stat`'s
-/// `btime` (boot time, whole seconds since the epoch).
-// shortcut: btime is whole seconds, so the result may be up to 1 s early; a reused PID started
-// within that second of the PID file write still needs the exe name to match to pass.
-#[cfg(target_os = "linux")]
-fn start_time(stat: &str, system: &str, hz: u64) -> Option<SystemTime> {
-    // The command name (field 2) is in parentheses and may itself hold spaces or parentheses.
-    let after_comm = &stat[stat.rfind(')')? + 1..];
-    let ticks: u64 = after_comm.split_whitespace().nth(22 - 3)?.parse().ok()?;
-    let btime: u64 = system
-        .lines()
-        .find_map(|l| l.strip_prefix("btime "))?
-        .trim()
-        .parse()
-        .ok()?;
-    let after_boot =
-        Duration::from_secs(ticks / hz) + Duration::from_nanos((ticks % hz) * 1_000_000_000 / hz);
-    Some(SystemTime::UNIX_EPOCH + Duration::from_secs(btime) + after_boot)
 }
 
 /// A process found by PID. macOS has no pidfd, so a small PID-reuse race remains between the
@@ -101,30 +92,23 @@ impl Proof {
             .map_err(io::Error::other)
     }
 
+    fn info(&self) -> io::Result<libproc::bsd_info::BSDInfo> {
+        libproc::proc_pid::pidinfo(self.0.as_raw_pid(), 0).map_err(io::Error::other)
+    }
+
     pub(crate) fn started(&self) -> io::Result<SystemTime> {
-        let info: libproc::bsd_info::BSDInfo =
-            libproc::proc_pid::pidinfo(self.0.as_raw_pid(), 0).map_err(io::Error::other)?;
+        let info = self.info()?;
         let micros = Duration::from_micros(info.pbi_start_tvusec);
         Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) + micros)
+    }
+
+    /// The real uid, not the effective one: a setuid program's effective uid isn't its starter's.
+    pub(crate) fn real_uid(&self) -> io::Result<u32> {
+        Ok(self.info()?.pbi_ruid)
     }
 
     pub(crate) fn kill(self) -> io::Result<()> {
         rustix::process::kill_process(self.0, Signal::KILL)?;
         Ok(())
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn force_start_time_parses_a_command_name_with_spaces_and_parentheses() {
-        let mut fields = vec!["0"; 52 - 2];
-        fields[22 - 3] = "250";
-        let stat = format!("42 (a) b (c) {}", fields.join(" "));
-        let system = "cpu  1 2 3\nbtime 1000\nprocesses 5\n";
-        let want = SystemTime::UNIX_EPOCH + Duration::from_millis(1_002_500);
-        assert_eq!(start_time(&stat, system, 100), Some(want));
     }
 }

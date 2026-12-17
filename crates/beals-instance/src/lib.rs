@@ -14,7 +14,8 @@ pub use config_dir::{ConfigDir, ConfigDirError};
 pub use home::{Home, Owner, Paths};
 pub use instance::{Instance, InvalidInstance};
 pub use lock::{
-    InstanceLock, LockError, LockState, acquire, acquire_as, lock_file, pid_file, probe, read_pid,
+    InstanceLock, LockError, LockState, acquire, acquire_as, lock_file, open_lock_file, pid_file,
+    probe, read_pid,
 };
 
 /// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names from

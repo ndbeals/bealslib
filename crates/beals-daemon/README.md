@@ -139,9 +139,11 @@ match stop_daemon(&my_daemon, &home, &instance, &stop).await? {
 
 It asks the daemon to shut down, then waits (default 10 s) for the lock to be free
 (`wait_stopped` does that wait alone). `force_stop(&paths, "mydaemon", &spec)` ends the process
-named in the PID file, but only after checking that it is the daemon's executable; any other
-process gives `StopError::UnverifiedPid`, which names the file it expected ("not mydaemon.exe, or
-started after the file was written").
+named in the PID file, but only after checking that it is the daemon's executable and holds the
+lock (Linux: the kernel says so) or started before the PID file was written (Windows, macOS). Any
+other process gives `StopError::UnverifiedPid`, which names the file it expected ("not
+mydaemon.exe, or started after the file was written"). When root acts for a user, macOS ends only
+a daemon that runs as that user.
 
 ## Shut down in order: `stop_plan!`
 

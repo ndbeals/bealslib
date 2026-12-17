@@ -289,6 +289,18 @@ fn acquire_within(
     })
 }
 
+/// The lock file, opened to read as [`probe`] does: never through a symlink, and acting for another
+/// user, only a regular file, and one with a second name only if it is that user's. It may still be
+/// someone else's: the caller checks the owner. For beals-daemon, which asks the OS who holds it.
+///
+/// # Errors
+///
+/// As [`probe`]: the I/O error, a missing file included.
+#[doc(hidden)]
+pub fn open_lock_file(paths: &Paths, stem: &str) -> io::Result<File> {
+    Folder::new(paths)?.open(&lock_name(stem), Access::Read)
+}
+
 /// Checks whether the lock is held without keeping it.
 ///
 /// Takes a *shared* lock for an instant: concurrent probes never see each other as a holder,
@@ -301,8 +313,7 @@ fn acquire_within(
 /// Returns the I/O error if the lock file exists but can't be opened or locked (a missing file is
 /// not an error).
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
-    let folder = Folder::new(paths);
-    let file = match folder.and_then(|f| f.open(&lock_name(stem), Access::Read)) {
+    let file = match open_lock_file(paths, stem) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(LockState::Free),
         Err(e) => return Err(e),

@@ -203,13 +203,13 @@ Exact types are the builder's to design.
     - the lock is held
     - the PID file names the process
     - the process's exe file name matches
-    - the process started no later than the PID file's write time
+    - the process holds the lock (Linux: one of its open files is the lock file and holds an exclusive flock, read from `/proc/<pid>/fdinfo/<fd>`, so a PID file a user forged can only name the holder or be refused; when root acts for a user, the lock file must also be that user's, or they could link it to another user's), or started no later than the PID file's write time (Windows, macOS)
   - A refusal (`StopError::UnverifiedPid { pid, exe }`) names the file it expected: "(not `<exe>`, or started after the file was written)".
   - A stale PID is re-checked for 1 s, then refused.
   - Per OS:
     - **Windows:** as today. An open handle pins the process.
-    - **Linux:** `pidfd_open` first, then verify through `/proc/<pid>/exe` (strip a trailing ` (deleted)` left by an upgrade) and the start time in `/proc/<pid>/stat`, then send `SIGKILL` through the pidfd.
-    - **macOS:** verify with `libproc`, then `kill(SIGKILL)`. A small reuse race remains (no pidfd).
+    - **Linux:** `pidfd_open` first, then verify through `/proc/<pid>/exe` (strip a trailing ` (deleted)` left by an upgrade) and the lock held through one of the process's descriptors (for every caller, root or not; and the lock file's owner when root acts for a user), then send `SIGKILL` through the pidfd.
+    - **macOS:** verify with `libproc` (exe and start time), then `kill(SIGKILL)`. No lock question can be asked. When root acts for a user, the process's real uid must be that user's, so a root-run daemon is refused (`UnverifiedPid`). A small reuse race remains (no pidfd).
 
 ### Shutdown (daemon side)
 
@@ -325,7 +325,7 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
 ## Known limits
 
 - macOS `force_stop` keeps a small PID-reuse race, and macOS is tested only by CI.
-- Start-time precision: about 1 s on Linux (the boot time in `/proc/stat` is in whole seconds; the builder may compare in boot-relative terms to do better), microseconds on macOS (unverified). A PID reused within that window would also need the same exe name to pass.
+- macOS `force_stop` can't end a root-run daemon while acting for a user (the proof there is the start time and the real uid, not the lock).
 - Folder comparison ignores case on every OS. On Linux it refuses a folder that differs from a real one only by case, which errs on the safe side.
 - `LOGOFF_LIMIT` bounds plans on Linux and macOS too.
 - Plan durations can't come from a config file (constants only).
