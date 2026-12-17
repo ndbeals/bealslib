@@ -105,7 +105,10 @@ match connect(&endpoint, CONNECT_TIMEOUT, None).await {
 ```
 
 The third argument adds string members to each request and batch (a trace parent, say): pass a
-closure in an `Arc`. The client takes lines of any length.
+closure in an `Arc`. It runs in the caller's future, so the caller's span is current. A
+notification, and the line jsonrpsee sends by itself when a subscription is dropped, get the
+members too, but the closure runs when the line is written, where the caller's span is not
+current. The client takes lines of any length.
 
 ## Start the daemon when it isn't running: `RpcDaemon`
 
