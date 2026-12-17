@@ -1,4 +1,4 @@
-use beals::template::{Template, parse_set};
+use beals::template::{Template, read_set};
 use beals::vars::{Default, Problem, VarType, defaults, is_visible, problems};
 use toml::Value;
 
@@ -128,22 +128,30 @@ fn manifest_errors() {
 }
 
 #[test]
-fn parse_set_validates() {
+fn read_set_types_and_problems_checks_the_schema() {
     let t = tpl(&format!("[vars]\ngui = false\n{EDITION}"));
-    let err = parse_set(&t.vars, &["edition=2023".into()]).unwrap_err();
-    assert!(format!("{err:#}").contains("edition"), "{err:#}");
-    let err = parse_set(&t.vars, &["nope=1".into()]).unwrap_err();
+    let dir = tempfile::tempdir().unwrap();
+    let err = read_set(&t.vars, &["nope=1".into()]).unwrap_err();
     let message = format!("{err:#}");
     assert!(
         message.contains("nope") && message.contains("gui, edition"),
         "{message}"
     );
-    let err = parse_set(&t.vars, &["gui".into()]).unwrap_err();
+    let err = read_set(&t.vars, &["gui".into()]).unwrap_err();
     assert!(format!("{err:#}").contains("name=value"));
-    let set = parse_set(&t.vars, &["gui=true".into(), "edition=2021".into()]).unwrap();
+    let err = read_set(&t.vars, &["gui=maybe".into()]).unwrap_err();
+    assert!(format!("{err:#}").contains("gui"), "{err:#}");
+    let set = read_set(&t.vars, &["gui=true".into(), "edition=2021".into()]).unwrap();
     assert_eq!(set["gui"], Value::Boolean(true));
     assert_eq!(set["edition"], Value::String("2021".into()));
     assert_eq!(set.len(), 2);
+    assert!(problems(&t.vars, &set, dir.path()).unwrap().is_empty());
+
+    // Reading takes any string; the schema's refusal comes from `problems`.
+    let set = read_set(&t.vars, &["gui=true".into(), "edition=2023".into()]).unwrap();
+    let found = problems(&t.vars, &set, dir.path()).unwrap();
+    let names: Vec<_> = found.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["edition"]);
 }
 
 fn empty() -> toml::Table {
