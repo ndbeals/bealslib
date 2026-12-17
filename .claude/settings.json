@@ -16,6 +16,28 @@
             "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/mise-path-pwsh.sh"
           }
         ]
+      },
+      {
+        "_tag": "ai-coding/graphify-search",
+        "matcher": "Bash|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard search",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "_tag": "ai-coding/graphify-read",
+        "matcher": "Read|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard read",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -25,6 +47,17 @@
           {
             "type": "command",
             "command": "mise trust --quiet; printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$(command -v mise)\")\" > \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      },
+      {
+        "_tag": "ai-coding/graphify-compact",
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard compact",
+            "timeout": 10
           }
         ]
       }
@@ -52,5 +85,32 @@
         ]
       }
     ]
+  },
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": true,
+    "context7@anthropic-plugin-directory": true,
+    "claude-md-management@anthropic-plugin-directory": true,
+    "ponytail@ponytail": true,
+    "i-have-adhd@i-have-adhd": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
+    },
+    "i-have-adhd": {
+      "source": {
+        "source": "github",
+        "repo": "ayghri/i-have-adhd"
+      }
+    }
   }
 }

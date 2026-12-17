@@ -1,8 +1,222 @@
 # Written by beals. Do not edit by hand.
 version = 1
 
+[template.ai-coding]
+beals = "0.1.7"
+skipped = []
+
+[template.ai-coding.vars]
+
+[template.ai-coding.files]
+".claude/rules/agent-safety.md" = """
+# Running it safely
+
+What agents may do on the user's machine. Project-specific limits go in `CLAUDE.md`.
+
+- **Agents ask before running anything that acts on the user's real system:** input hooks or
+  injected input, focus changes, hardware, the user's real config or data, or sending data over the
+  network.
+- **Agents never elevate, install software system-wide or change certificate stores.** Put those
+  steps in a script for the user to read and run.
+- **Keep secrets and personal details out of commits:** names, usernames, PC names, local user
+  paths and tokens.
+"""
+".claude/rules/git.md" = """
+# Git
+
+Never push to a remote unless explicitly asked. Commit locally only.
+
+Commit subjects read `type(scope): summary` (`feat`, `fix`, `docs`, `style`, `refactor`, `test`,
+`chore`); the body says why, not what. Never skip hooks.
+"""
+".claude/rules/graphify.md" = """
+# graphify
+
+This project can have a knowledge graph at graphify-out/ (ignored by git) with god nodes, community
+structure, and cross-file relationships. The hooks in `.claude/settings.json` call bare
+`graphify`, so start Claude Code from a mise-activated shell.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. When the answer is under a Markdown heading, `graphify section "<heading>"` prints that section's text, so the .md need not be opened. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+"""
+".claude/rules/plugins.md" = """
+# Plugins
+
+`.claude/settings.json` enables the plugins this project uses (superpowers, context7,
+claude-md-management, ponytail, i-have-adhd). Enabling does not install: each clone runs
+`bash scripts/install-ai-plugins.sh` once. Agents don't run it, because it installs software;
+tell the user when a plugin shows as "enabled but not installed".
+"""
+".claude/rules/testing.md" = """
+# Testing
+
+Full builds and test runs slow down the user's machine. While working, run only the tests you
+need, one heavy command at a time, and rerun only the failures. Save the full lint, test and build
+for one check at the end.
+
+Tests that use the real desktop, devices or services are named `live_*` and ignored by default.
+By default they only read, or act on things the test created. A test that changes anything else
+needs an opt-in environment variable; agents never set it.
+"""
+".claude/rules/worktrees-and-docs.md" = """
+# Docs and worktrees
+
+Design docs and plans go in `docs/superpowers/{specs,plans}/` (create the folders when you need
+them). Before changing an area, check for a `plans/*-followups.md` file with its known issues. When
+brainstorming in the foreground, write them in the main checkout so they're visible in the editor; a
+worktree starts when implementation starts. Background jobs work in a worktree and commit locally,
+unless the user says otherwise; share local file paths to the docs.
+
+To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` with
+`action: "keep"`, or `cd` to the root checkout), then run the merge from the root checkout.
+`main` is checked out there, so it can't be checked out or merged into from inside a worktree.
+"""
+".claude/settings.json" = """
+{
+  "env": {
+    "MCP_TOOL_TIMEOUT": "900000"
+  },
+  "worktree": {
+    "baseRef": "head"
+  },
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": true,
+    "context7@anthropic-plugin-directory": true,
+    "claude-md-management@anthropic-plugin-directory": true,
+    "ponytail@ponytail": true,
+    "i-have-adhd@i-have-adhd": true
+  },
+  "extraKnownMarketplaces": {
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
+    },
+    "ponytail": {
+      "source": {
+        "source": "github",
+        "repo": "DietrichGebert/ponytail"
+      }
+    },
+    "i-have-adhd": {
+      "source": {
+        "source": "github",
+        "repo": "ayghri/i-have-adhd"
+      }
+    }
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "_tag": "ai-coding/graphify-search",
+        "matcher": "Bash|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard search",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "_tag": "ai-coding/graphify-read",
+        "matcher": "Read|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard read",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "_tag": "ai-coding/graphify-compact",
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "graphify hook-guard compact",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+"""
+".gitignore" = """
+# Personal agent settings, agent worktrees and tool output
+/.claude/settings.local.json
+/.claude/worktrees/
+/CLAUDE.local.md
+/graphify-out/
+.superpowers/
+"""
+"CLAUDE.md" = """
+# CLAUDE.md
+
+Guidance for Claude Code (and humans) working in this repo. This file is the shared source of
+truth: update it when conventions change or emerge, and prefer it over private memory. General
+rules for agents (git, worktrees and docs, safety, graphify) are in `.claude/rules/`; this file
+holds what is specific to this project.
+
+## What this is
+
+(Fill in: one line on what this project does and who it is for.)
+
+## Running it safely
+
+(Add what this project can do to the PC it runs on, and which commands agents may run.)
+"""
+"mise.toml" = """
+min_version = "2026.11.12"
+
+[tools]
+# Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
+# Python.
+uv = "0.9.25"
+"pipx:graphifyy" = "0.9.127"
+
+# The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
+# Claude Code.
+
+[tasks.graph]
+description = "Update the graph from changed code files"
+run = "graphify update ."
+"""
+"scripts/install-ai-plugins.sh" = '''
+#!/usr/bin/env bash
+# Installs, for you in this project (local scope), the plugins that .claude/settings.json
+# enables. Settings only turn a plugin on; each clone has to install it once. Read it, then run:
+# bash scripts/install-ai-plugins.sh
+set -euo pipefail
+
+known=$(claude plugin marketplace list 2>/dev/null || true)
+add_marketplace() { # <github repo> <marketplace name>
+  grep -qw -- "$2" <<<"$known" || claude plugin marketplace add "$1"
+}
+add_marketplace anthropics/claude-plugins-official claude-plugins-official
+add_marketplace DietrichGebert/ponytail ponytail
+add_marketplace ayghri/i-have-adhd i-have-adhd
+
+for plugin in \
+  superpowers@claude-plugins-official \
+  context7@anthropic-plugin-directory \
+  claude-md-management@anthropic-plugin-directory \
+  ponytail@ponytail \
+  i-have-adhd@i-have-adhd; do
+  claude plugin install "$plugin" --scope local || echo "could not install $plugin (already installed?)"
+done
+'''
+
 [template.rust]
-beals = "0.1.6"
+beals = "0.1.7"
 skipped = []
 
 [template.rust.vars]
