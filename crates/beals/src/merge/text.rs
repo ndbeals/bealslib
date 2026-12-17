@@ -70,7 +70,10 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
             continue;
         }
         after_rule = true;
+        // A rule the project has already takes the group's blank line with it: what is added under
+        // it belongs to that group.
         if !seen.insert(line) {
+            gap = false;
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();

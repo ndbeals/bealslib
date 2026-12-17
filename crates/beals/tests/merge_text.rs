@@ -175,6 +175,14 @@ fn lines_add_no_blank_line_where_nothing_is_added() {
 }
 
 #[test]
+fn lines_add_a_rule_right_under_its_group_when_the_project_has_the_rules_above_it() {
+    let base = "# Build\ntarget/\n\n# Editor\n/.vscode/\n";
+    let new = "# Build\ntarget/\n\n# Editor\n/.vscode/\n/.idea/\n";
+    let m = merge_lines(".gitignore", base, base, new);
+    assert_eq!(m.content, new);
+}
+
+#[test]
 fn text_merges_separate_edits() {
     let m = merge_text(
         "f",
