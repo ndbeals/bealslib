@@ -2,6 +2,7 @@
 //! `list/model.rs`, `list/thread.rs` `facts`, `windows.rs`).
 #![allow(unsafe_code)]
 
+use std::cell::OnceCell;
 use std::ffi::c_void;
 use std::time::SystemTime;
 
@@ -20,9 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use super::process::{Process, app_of_pid};
+use super::process::{Process, app_of};
 use super::{size_u32, window_id};
-use crate::{App, Unsupported, Window, WindowId};
+use crate::{App, ProcessEntry, Unsupported, Window, WindowId};
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
 const WS_EX_APPWINDOW: u32 = 0x40000;
@@ -126,12 +127,18 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
     let windows = top_level().map_err(|e| Unsupported {
         tried: vec![("EnumWindows", e.to_string())],
     })?;
+    // Read after the windows were listed, so it has the process of each one that is still open.
+    let processes = OnceCell::new();
     let read = |window: WindowId| {
+        // Most top-level windows are invisible, and the rule never lists those.
+        if !visible(raw(window)) {
+            return None;
+        }
         let facts = facts_on(window, &desktops);
         if !listed(&facts) {
             return None;
         }
-        let (app, started) = read_app(window)?;
+        let (app, started) = read_app(window, &processes)?;
         Some(Window {
             id: window,
             app,
@@ -162,15 +169,20 @@ pub(crate) fn root_owner(window: WindowId) -> WindowId {
     expect(dead_code, reason = "the focus watch uses it")
 )]
 pub(crate) fn app_of_window(window: WindowId) -> Option<App> {
-    read_app(window).map(|(app, _)| app)
+    read_app(window, &OnceCell::new()).map(|(app, _)| app)
 }
 
 /// `app_of_window`, and the process's start time. Both are read before the pid is checked again:
 /// a window that outlives them means its process did too, so the pid wasn't reused in between.
-fn read_app(window: WindowId) -> Option<(App, Option<SystemTime>)> {
+/// `processes` is as for `app_of`.
+fn read_app(
+    window: WindowId,
+    processes: &OnceCell<Vec<ProcessEntry>>,
+) -> Option<(App, Option<SystemTime>)> {
     let pid = pid_of(window)?;
-    let mut app = app_of_pid(pid);
-    let started = Process::query(pid).and_then(|p| p.started()).ok();
+    let process = Process::query(pid).ok();
+    let mut app = app_of(pid, process.as_ref(), processes);
+    let started = process.and_then(|p| p.started().ok());
     if pid_of(window) != Some(pid) {
         return None;
     }
@@ -428,7 +440,8 @@ mod tests {
         let id = window_id(window.0 as isize);
         let facts = facts(id);
         let listed_now = listed_now(id);
-        let read = read_app(id);
+        let processes = OnceCell::new();
+        let read = read_app(id, &processes);
         let found = top_level().unwrap().contains(&id);
         // SAFETY: this thread made the window.
         unsafe { DestroyWindow(window) }.unwrap();
@@ -439,7 +452,7 @@ mod tests {
         assert!(!listed(&facts) && !listed_now);
         let (app, started) = read.unwrap();
         assert_eq!(app.exe, std::env::current_exe().ok());
-        assert!(started.is_some());
+        assert!(started.is_some() && processes.get().is_none());
     }
 
     #[test]

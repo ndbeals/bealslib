@@ -1,6 +1,8 @@
 //! Processes on Windows (lghub-ipc `win32.rs` `Process`, lghub-daemon `procs_win.rs` `entries`).
 #![allow(unsafe_code)]
 
+#[cfg(feature = "processes")]
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
@@ -145,21 +147,30 @@ pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> 
 /// then comes from the process list, else is the pid.
 #[cfg(feature = "processes")]
 #[cfg_attr(
-    not(any(test, feature = "session", feature = "windows-list")),
-    expect(
-        dead_code,
-        reason = "used by the window list, focus and the flash watch"
-    )
+    not(any(test, feature = "session")),
+    expect(dead_code, reason = "the flash watch uses it")
 )]
 pub(crate) fn app_of_pid(pid: u32) -> crate::App {
-    let exe = Process::query(pid).and_then(|p| p.exe()).ok();
+    app_of(pid, Process::query(pid).ok().as_ref(), &OnceCell::new())
+}
+
+/// `app_of_pid`, for `process` already opened (None: it can't be). `list` is read when a name first
+/// needs it, so that naming several processes reads it once; each must have been running since
+/// before then.
+#[cfg(feature = "processes")]
+pub(crate) fn app_of(
+    pid: u32,
+    process: Option<&Process>,
+    list: &OnceCell<Vec<crate::ProcessEntry>>,
+) -> crate::App {
+    let exe = process.and_then(|p| p.exe().ok());
     let name = exe
         .as_deref()
         .and_then(Path::file_name)
         .map(|n| n.to_string_lossy().into_owned())
         .or_else(|| {
-            let list = entries().ok()?;
-            list.into_iter().find(|e| e.pid == pid).map(|e| e.name)
+            let list = list.get_or_init(|| entries().unwrap_or_default());
+            list.iter().find(|e| e.pid == pid).map(|e| e.name.clone())
         })
         .unwrap_or_else(|| pid.to_string());
     crate::App {
@@ -246,6 +257,24 @@ mod tests {
                 .any(|e| e.pid == std::process::id() && e.name.eq_ignore_ascii_case(&name)),
             "{name}"
         );
+    }
+
+    #[cfg(feature = "processes")]
+    #[test]
+    fn the_process_list_is_read_once_and_only_when_needed() {
+        let list = OnceCell::new();
+        let pid = std::process::id();
+        app_of(pid, Process::query(pid).ok().as_ref(), &list);
+        assert!(list.get().is_none(), "this process's path names it");
+        assert_eq!(app_of(4, None, &list).name, "System");
+        // Only the list read above can give this name.
+        let mut read = list.into_inner().unwrap();
+        read.push(crate::ProcessEntry {
+            pid: u32::MAX - 3,
+            name: "kept.exe".into(),
+        });
+        let list = OnceCell::from(read);
+        assert_eq!(app_of(u32::MAX - 3, None, &list).name, "kept.exe");
     }
 
     #[cfg(feature = "processes")]
