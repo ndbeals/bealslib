@@ -51,7 +51,7 @@ enum SemverCommands {
     Get(GetArgs),
     /// Write the workspace version
     Set(SetArgs),
-    /// Bump the workspace version, commit and tag it locally (never pushes)
+    /// Bump the workspace version, commit and tag it locally (push only with --push)
     Release(ReleaseArgs),
 }
 
@@ -91,6 +91,9 @@ struct ReleaseArgs {
     /// Check and say what would be released, but change nothing
     #[usage(long)]
     dry_run: bool,
+    /// Then push main and the new tag to origin
+    #[usage(long)]
+    push: bool,
 }
 
 #[derive(Args)]
@@ -240,9 +243,14 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
             )?;
         }
         SemverCommands::Release(a) => {
-            let version = semver::release(&a.dir.unwrap_or_else(|| ".".into()), a.part, a.dry_run)?;
+            let dir = a.dir.unwrap_or_else(|| ".".into());
+            let version = semver::release(&dir, a.part, a.dry_run)?;
             if a.dry_run {
                 println!("would release v{version} (dry run, nothing changed)");
+            } else if a.push {
+                println!("v{version}");
+                semver::push(&dir, &version)?;
+                println!("pushed main and v{version} to origin");
             } else {
                 println!("v{version}");
                 println!("push with: git push origin main v{version}");

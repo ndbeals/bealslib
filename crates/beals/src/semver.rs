@@ -168,6 +168,19 @@ fn restored(dir: &Path, start: &str, error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// Pushes `main` and the tag `v{version}` to `origin`.
+///
+/// # Errors
+/// If git cannot push (no `origin`, no network, a rejected push). The local commit and tag stay.
+pub fn push(dir: &Path, version: &Version) -> Result<()> {
+    run(
+        dir,
+        "git",
+        &["push", "origin", "main", &format!("v{version}")],
+    )
+    .map(drop)
+}
+
 /// Bumps the workspace version, commits it with the refreshed `Cargo.lock` and tags `vX.Y.Z`,
 /// all locally. Refuses, writing nothing, on a dirty tree (untracked files too), any branch but
 /// `main`, or an existing tag. With `dry_run` it stops after those checks.
