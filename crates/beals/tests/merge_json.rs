@@ -1,4 +1,9 @@
+mod common;
+
+use std::collections::BTreeMap;
+
 use beals::merge::{Choice, Conflict, Decisions, Merged, NoteKind, What, merge_json};
+use serde_json::Value;
 
 fn m(base: &str, current: &str, new: &str) -> Merged {
     merge_json("x.json", "_tag", base, current, new, &Decisions::new()).unwrap()
@@ -316,4 +321,89 @@ fn numbers_in_your_file_keep_their_digits() {
         r#"{"id":12345678901234567890123,"g":0.1234567890123456789,"e":1e+5,"z":-0.0,"k":1}"#
     );
     assert!(r.notes.is_empty(), "{:?}", r.notes);
+}
+
+/// Items of every array in `v` that the merge reaches, by key path like the merge's conflict ids
+/// (`hooks.A[tag]`): it only goes into the tagged items, so an untagged one ends the path.
+fn array_items<'a>(
+    tag: &str,
+    v: &'a Value,
+    path: &str,
+    out: &mut BTreeMap<String, Vec<&'a Value>>,
+) {
+    match v {
+        Value::Object(o) => o
+            .iter()
+            .for_each(|(k, v)| array_items(tag, v, &format!("{path}.{k}"), out)),
+        Value::Array(a) => {
+            out.entry(path.to_owned()).or_default().extend(a);
+            for i in a {
+                if let Some(t) = i.get(tag).and_then(Value::as_str) {
+                    array_items(tag, i, &format!("{path}[{t}]"), out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The key paths of arrays that both documents have, where an item has no string under `tag`.
+fn untagged(tag: &str, a: &Value, b: &Value) -> Vec<String> {
+    let (mut ia, mut ib) = (BTreeMap::new(), BTreeMap::new());
+    array_items(tag, a, "", &mut ia);
+    array_items(tag, b, "", &mut ib);
+    ia.iter()
+        .filter(|(path, _)| ib.contains_key(*path))
+        .flat_map(|(path, items)| items.iter().chain(&ib[path]).map(move |i| (path, i)))
+        .filter(|(_, i)| i.get(tag).and_then(Value::as_str).is_none())
+        .map(|(path, i)| format!("{path}: {i}"))
+        .collect()
+}
+
+// The merge removes an untagged item that two templates both list when one of them drops it
+// (the array() shortcut), so every shared array must be tagged.
+#[test]
+fn arrays_that_builtin_templates_share_are_tagged() {
+    let rendered: Vec<_> = beals::template::builtin()
+        .unwrap()
+        .into_iter()
+        .map(|t| {
+            let mut vars = common::value_defaults(&t);
+            vars.entry("license").or_insert(false.into());
+            vars.entry("holder").or_insert("Test Holder".into());
+            (t.render(&vars).unwrap(), t)
+        })
+        .collect();
+    let mut shared = 0;
+    for (i, (files, t)) in rendered.iter().enumerate() {
+        for (path, text) in files.iter().filter(|(p, _)| p.ends_with(".json")) {
+            for (other, u) in &rendered[i + 1..] {
+                let Some(other_text) = other.get(path) else {
+                    continue;
+                };
+                shared += 1;
+                let (a, b) = (parsed(text), parsed(other_text));
+                for template in [t, u] {
+                    let bad = untagged(template.tag_key(path), &a, &b);
+                    assert!(bad.is_empty(), "{path} ({}): {bad:?}", template.name);
+                }
+            }
+        }
+    }
+    assert!(
+        shared > 0,
+        "no JSON file is shared any more: drop this test"
+    );
+}
+
+#[test]
+fn an_untagged_item_in_a_shared_array_is_found() {
+    let a = parsed(r#"{"h":[{"_tag":"x"},{"_tag":"y"}],"only_a":[{}]}"#);
+    let b = parsed(r#"{"h":[{"_tag":"z"},{"n":1}]}"#);
+    assert_eq!(untagged("_tag", &a, &b), [r#".h: {"n":1}"#]);
+    // an array inside a tagged item is shared only when the item is
+    let c = parsed(r#"{"h":[{"_tag":"x","i":[{}]}]}"#);
+    let d = parsed(r#"{"h":[{"_tag":"x","i":[{}]},{"_tag":"w","i":[{}]}]}"#);
+    assert_eq!(untagged("_tag", &c, &d).len(), 2);
+    assert!(untagged("_tag", &c, &parsed(r#"{"h":[{"_tag":"w","i":[{}]}]}"#)).is_empty());
 }
