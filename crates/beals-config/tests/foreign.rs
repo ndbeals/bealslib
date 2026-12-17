@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use app_core::{Daemon, Dpi, Icon, Id, Settings};
+use app_core::{Daemon, Dpi, Icon, Id, Preset, Settings};
 use beals_config::{
     ConfigFile, Diagnostic, Entry, Field, FieldKind, FileType, KeyRule, Labels, Layout, MapOptions,
     Mode, Node, Presence, ReadCx, Severity, Shape, StrCheck, TableReader, TableShape, Value,
@@ -56,6 +56,11 @@ file_struct!(Daemon in MyApp, default = Daemon::default(), {
     stages,
     maybe: optional,
     lights: custom in Map,
+});
+
+file_struct!(Preset in MyApp, default = Preset::default(), id_key = "id", {
+    id: required,
+    shift,
 });
 
 file_struct!(Settings in MyApp, default = Settings::default(), { daemon: flatten, gui });
@@ -195,6 +200,62 @@ fn an_unknown_key_is_reported() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].path.to_string(), "nope");
     assert_eq!(problems[0].severity, Severity::Warning);
+}
+
+/// A list of a foreign type that has an `id_key`.
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+struct Presets {
+    presets: Vec<Preset>,
+}
+
+impl ConfigFile for Presets {
+    const VERSION: Option<i64> = Some(1);
+}
+
+fn preset(id: &str, shift: u16) -> Preset {
+    Preset {
+        id: id.to_owned(),
+        shift,
+    }
+}
+
+#[test]
+fn an_id_key_on_a_foreign_type_reads_checks_and_patches_by_id() {
+    // The key reaches the type's constant and the shape of a list of it.
+    assert_eq!(<Preset as FileType<MyApp>>::ID_KEY, Some("id"));
+    let Shape::Named(_, make) = Presets::shape() else {
+        panic!("a struct is named");
+    };
+    let Shape::Table(table) = make() else {
+        panic!("a struct is a table");
+    };
+    let Shape::List { id_key, .. } = &table.fields[0].shape else {
+        panic!("a Vec is a list");
+    };
+    assert_eq!(*id_key, Some("id"));
+
+    // It reads, and the id is required.
+    let text = "version = 1\n\n[[presets]]\nid = \"a\"\nshift = 1\n\n# the b one\n[[presets]]\nid = \"b\"\nshift = 2\n";
+    let mut file = Presets::read(text).unwrap().value;
+    assert_eq!(file.presets, [preset("a", 1), preset("b", 2)]);
+    assert!(Presets::read("version = 1\n[[presets]]\nshift = 1\n").is_err());
+
+    // Deleting the first item leaves the second as it was, comment included.
+    file.presets.remove(0);
+    let expected = "version = 1\n\n# the b one\n[[presets]]\nid = \"b\"\nshift = 2\n";
+    assert_eq!(file.patch(text).unwrap(), expected);
+
+    // Swapping the two moves them with their comments, and a change goes to the one with that id
+    // (matched by position, the first block would be rewritten into the other item).
+    let mut file = Presets::read(text).unwrap().value;
+    file.presets.reverse();
+    file.presets[0].shift = 5;
+    let patched = file.patch(text).unwrap();
+    assert_eq!(Presets::read(&patched).unwrap().value, file);
+    assert!(
+        patched.contains("# the b one\n[[presets]]\nid = \"b\"\nshift = 5"),
+        "{patched}"
+    );
 }
 
 /// Foreign types used the ways a local derive can use a type.
