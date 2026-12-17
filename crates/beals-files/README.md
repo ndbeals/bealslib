@@ -18,7 +18,7 @@ Works on Windows, Linux and macOS. Not on crates.io: use a git dependency with a
 
 ```toml
 [dependencies]
-beals-files = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["backup", "watch"] }
+beals-files = { git = "https://github.com/ndbeals/bealslib", tag = "vX.Y.Z", features = ["backup", "watch"] } # the newest tag
 ```
 
 ## Safe saves: `RealFs::new`

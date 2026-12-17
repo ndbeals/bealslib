@@ -2,7 +2,7 @@
 
 Finding, starting, stopping and shutting down a per-instance background daemon. It builds on
 [beals-instance](../beals-instance) (instances, folders, the lock). The IPC itself stays in your
-app: you tell this crate how to connect, ask the protocol version and request a shutdown.
+app: you tell this crate how to connect, ask the daemon for its info and request a shutdown.
 
 ## Describe your IPC: `Daemon`
 
@@ -11,18 +11,21 @@ use beals_daemon::{Connect, Daemon};
 use beals_instance::Instance;
 
 # struct MyClient;
+# struct MyInfo { protocol_version: String }
 # type MyError = std::io::Error;
 struct MyDaemon { /* e.g. a Home, to find the endpoint */ }
 
 impl Daemon for MyDaemon {
     type Client = MyClient;
     type Error = MyError; // std::error::Error + Send + Sync + 'static
+    type Info = MyInfo;   // your daemon's info reply, with the protocol version in it
 
     async fn connect(&self, instance: &Instance) -> Result<MyClient, Connect<MyError>> {
         // Connect::NotRunning when nothing is listening, Connect::Failed(e) for anything else.
         todo!()
     }
-    async fn protocol(&self, client: &MyClient) -> Result<String, MyError> { todo!() }
+    async fn info(&self, client: &MyClient) -> Result<MyInfo, MyError> { todo!() }
+    fn protocol_of(info: &MyInfo) -> &str { &info.protocol_version }
     async fn shutdown(&self, client: &MyClient) -> Result<(), MyError> { todo!() }
 
     // Optional: how a protocol mismatch reads, "mydaemon speaks protocol 2.0.0, this client
@@ -50,7 +53,9 @@ daemon executable not found; tried …").
 #     type Client = ();
 #     type Error = std::io::Error;
 #     async fn connect(&self, _: &Instance) -> Result<(), Connect<std::io::Error>> { todo!() }
-#     async fn protocol(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     type Info = String;
+#     async fn info(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     fn protocol_of(info: &String) -> &str { info }
 #     async fn shutdown(&self, _: &()) -> std::io::Result<()> { todo!() }
 # }
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -100,7 +105,7 @@ to the current executable, then `PATH`. When elevated, the variable and `PATH` a
 since a user can write both, so the daemon must sit next to an elevated client, or the app must
 pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` is the same lookup without the error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
-change breaks), and `protocol_compatible` is the bare check.
+change breaks) and gives back the daemon's whole `Info`; `protocol_compatible` is the bare check.
 
 ## Stop it: `stop_daemon`
 
@@ -112,7 +117,9 @@ change breaks), and `protocol_compatible` is the bare check.
 #     type Client = ();
 #     type Error = std::io::Error;
 #     async fn connect(&self, _: &Instance) -> Result<(), Connect<std::io::Error>> { todo!() }
-#     async fn protocol(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     type Info = String;
+#     async fn info(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     fn protocol_of(info: &String) -> &str { info }
 #     async fn shutdown(&self, _: &()) -> std::io::Result<()> { todo!() }
 # }
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -139,8 +146,8 @@ started after the file was written").
 ## Shut down in order: `stop_plan!`
 
 The stages, their time limits and their order are checked when the app compiles: it fails if two
-stages share a name, they form a cycle, or the longest chain is over `limit` or over
-`LOGOFF_LIMIT` (4.5 s, where Windows ends a process after logoff). PCPanel-rs:
+stages share a name, they form a cycle, a stage comes after a `rest_of_limit` one, or the longest chain is
+over `limit` or over `LOGOFF_LIMIT` (4.5 s, where Windows ends a process after logoff). PCPanel-rs:
 
 ```rust,no_run
 use beals_daemon::plan::{ms, secs};
@@ -164,6 +171,11 @@ let report = stop.run().await; // report.stages: (name, Outcome) in the order th
 
 - `after [a]`: start once `a` has ended, however it ended.
 - `needs [a]`: start only if `a` ended `Ok`, else the stage is `Skipped`.
+- Stages that don't wait for each other run side by side.
+- `rest_of_limit`, right after the time: the stage may run until `limit` has passed since the plan
+  started, so it also gets what earlier stages left. Its own time is what it's sure to get. Any number
+  of final stages can have it: `devices (ms(2500), rest_of_limit, after [ipc])` beside
+  `store (ms(500), rest_of_limit, after [ipc])`. Nothing can come after one.
 - A stage past its time limit is dropped (`TimedOut`); a failure or panic is logged and does not
   stop the other stages.
 - A stage returns `()` or `Result<(), E: Display>`. The limits are constant expressions.
@@ -186,8 +198,51 @@ let why = shutdown.reason();
 # }
 ```
 
-The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C, console close, logoff and system
-shutdown on Windows.
+The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Windows.
+
+## Log-off and shutdown on Windows: `request_holding`
+
+`on_os_signals` can't be relied on for these. Windows doesn't send their console events to a process
+that loads `user32.dll` (any program with a window, and any that uses beals-platform's watches), and
+it ends other interactive programs before it sends them. Use
+[beals-platform](../beals-platform)'s `SessionEvent::Ending`, whose hold makes Windows wait:
+
+```rust,no_run
+# mod beals_platform {
+#     pub struct Hold;
+#     pub enum SessionEvent { Ending(Hold), Woke }
+#     pub fn watch_session(_: impl FnMut(SessionEvent) + Send + 'static) -> Result<(), String> { Ok(()) }
+# }
+use beals_daemon::{Shutdown, plan::secs, stop_plan};
+use beals_platform::{SessionEvent, watch_session};
+
+#[derive(Clone)]
+enum Why { SessionEnding }
+
+# async fn run() -> Result<(), String> {
+let shutdown = Shutdown::<Why>::default();
+let ending = shutdown.clone();
+let session = watch_session(move |event| {
+    if let SessionEvent::Ending(hold) = event {
+        ending.request_holding(Why::SessionEnding, hold);
+    }
+})?;
+
+shutdown.token().cancelled().await;
+stop_plan! {
+    limit: secs(4);
+    devices (secs(4)) => async { /* ... */ },
+}
+.run()
+.await;
+shutdown.finished(); // drops the hold: Windows goes on
+drop(session);       // after `finished`: dropping the watch waits for a hold that's still kept
+# Ok(())
+# }
+```
+
+Windows waits at most `ENDING_HOLD_LIMIT` (4.5 s, the same as `LOGOFF_LIMIT`). A hold that comes while
+the daemon is already stopping is kept too, and one that comes after `finished` is dropped at once.
 
 ## Tests
 

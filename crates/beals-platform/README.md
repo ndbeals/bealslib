@@ -22,13 +22,18 @@ software watches for (`Process::open` does ask).
 
 ```toml
 [dependencies]
-beals-platform = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["focus", "session"] }
+beals-platform = { git = "https://github.com/ndbeals/bealslib", tag = "vX.Y.Z", features = ["focus", "session"] } # the newest tag
 ```
+
+The crates use `windows` 0.101 and `windows-registry` 0.101. An app that uses the same versions builds
+one copy of each; another version also works, but is built beside it.
 
 A watch runs on its own thread and stops when its `Watch` is dropped (also from inside its own
 callback). `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
-sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that.
+sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that. A `Hold` can
+go to another thread or into an async task, so drop it when the work ends rather than after a fixed
+wait: `tokio::spawn(async move { lights_off().await; drop(hold) })`.
 
 **Rule:** keep `ENDING_HOLD_LIMIT` equal to `beals-daemon`'s `LOGOFF_LIMIT` (4.5 s), so a stop plan
 that fits the daemon's limit also fits the hold.
@@ -94,7 +99,8 @@ let session = watch_session(move |event| {
 });
 std::thread::spawn(move || {
     for hold in held {
-        // Ask the daemon to stop (`beals_daemon::Shutdown`), run the stop plan, then:
+        // Stop the daemon, then let Windows go on. With beals-daemon, call
+        // `Shutdown::request_holding` in the callback instead; it keeps the hold for you.
         drop(hold);
     }
 });

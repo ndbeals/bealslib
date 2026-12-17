@@ -36,12 +36,12 @@ Each: write the tests, see them fail, implement, see them pass, commit.
 **Produces:** `Shape.rest: bool`; `Plan::new(shapes, limit, futures)`; macro syntax
 `name (max, rest_of_limit, after [..], needs [..])`.
 
-- [ ] Tests (paused clock): a final stage of `ms(500)` guaranteed runs 3 s after a fast first stage
+- [x] Tests (paused clock): a final stage of `ms(500)` guaranteed runs 3 s after a fast first stage
   and ends `Ok`; two parallel ones that never end both time out at exactly `limit`, counted from the
   start; `limit: secs(4)` is kept when the first stage uses all its max.
-- [ ] Compile-fail test: a stage after a `rest_of_limit` one gives
+- [x] Compile-fail test: a stage after a `rest_of_limit` one gives
   "shutdown stage store comes after rest, which takes the rest of the limit".
-- [ ] A stage's time is `max`, or for `rest` stages `max(max, start + min(limit, LOGOFF_LIMIT) - now)`.
+- [x] A stage's time is `max`, or for `rest` stages `max(max, start + min(limit, LOGOFF_LIMIT) - now)`.
 
 ### Task 2: `request_holding` and `finished`
 
@@ -50,7 +50,7 @@ Each: write the tests, see them fail, implement, see them pass, commit.
 **Produces:** `Shutdown::request_holding(&self, reason: R, hold: impl Send + 'static)`,
 `Shutdown::finished(&self)`.
 
-- [ ] Tests: the hold outlives a 200 ms stop plan and drops at `finished`; a hold added while already
+- [x] Tests: the hold outlives a 200 ms stop plan and drops at `finished`; a hold added while already
   stopping is kept too, with the first reason; one added after `finished` drops at once.
 
 ### Task 3: `ensure_compatible` returns the reply
@@ -61,20 +61,20 @@ Each: write the tests, see them fail, implement, see them pass, commit.
 `fn protocol_of(info: &Info) -> &str`; `ensure_compatible(..) -> Result<D::Info, CompatError<D::Error>>`;
 `beals_ipc::rpc::DaemonInfo { protocol_version: String }`.
 
-- [ ] Test: `ensure_compatible` hands back a struct with a field beside the version.
+- [x] Test: `ensure_compatible` hands back a struct with a field beside the version.
 
 ### Task 4: the final newline
 
 **Files:** `crates/beals-config/src/patch/mod.rs` (`restore_endings`), `tests/{patching,cli_rules}.rs`
 
-- [ ] Tests: LF, CRLF, mixed and byte order mark texts without a final newline, changed, still have
+- [x] Tests: LF, CRLF, mixed and byte order mark texts without a final newline, changed, still have
   none; a new file ends with one.
 
 ### Task 5: `ConfigFile::PROGRAM`
 
 **Files:** `crates/beals-config/src/file.rs`
 
-- [ ] Test: `const PROGRAM: &str = "MyApp"` gives "this file is from a newer version of MyApp: …";
+- [x] Test: `const PROGRAM: &str = "MyApp"` gives "this file is from a newer version of MyApp: …";
   without it, "the program".
 
 ### Task 6: `string_type!`
@@ -84,7 +84,7 @@ Each: write the tests, see them fail, implement, see them pass, commit.
 **Produces:** `string_type!(Type in Marker, check: StrCheck, parse: impl FnOnce(&str) -> Option<Type>)`;
 `in Marker` is optional.
 
-- [ ] Test: a foreign id type reads, writes, and reports the check's rule for a string its parser refuses.
+- [x] Test: a foreign id type reads, writes, and reports the check's rule for a string its parser refuses.
 
 ### Task 7: `Hooks::calls_per_connection`
 
@@ -92,10 +92,15 @@ Each: write the tests, see them fail, implement, see them pass, commit.
 
 **Produces:** `fn calls_per_connection(&self) -> usize` (default 16; 0 counts as 1).
 
-- [ ] Tests: with 1, and with 0, a quick call sent after a slow one is answered after it.
+- [x] Tests: with 1, and with 0, a quick call sent after a slow one is answered after it.
 
 ### Task 8: docs and the full check
 
-- [ ] READMEs of `beals-daemon`, `beals-config`, `beals-ipc`, `beals-platform`: the new API, log-off
+- [x] READMEs of `beals-daemon`, `beals-config`, `beals-ipc`, `beals-platform`: the new API, log-off
   needs `Ending`, `windows` 0.101, current tag in the examples.
-- [ ] `mise run lint`, `mise run test`, `mise run build`; `graphify update .`.
+- [x] `mise run lint`, `mise run test`, `mise run build`. (`graphify update .` runs on `main` after the merge.)
+
+## Not verified
+
+- No real log-off, shutdown or sleep was run: the holds are tested with stand-ins.
+- Tavo was not built against this branch.
