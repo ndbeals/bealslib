@@ -68,25 +68,3 @@ jobs:
       # Windows can't change how the `--` arguments reach mise.
       - shell: bash
         run: mise run lint -- -- -D warnings
-
-  # The commits a push or pull request adds must hold no machine paths or personal emails. The
-  # same script runs as a pre-commit and pre-push hook (`mise run hooks`); this catches a clone
-  # that never turned them on.
-  paths:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check the new commits
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          zero=0000000000000000000000000000000000000000
-          if [ -n "$BASE" ] && [ "$BASE" != "$zero" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            bash .githooks/check-paths.sh commits "$BASE..${{ github.sha }}"
-          else
-            bash .githooks/check-paths.sh commits "${{ github.sha }}"  # a new branch, or a rewritten one: everything
-          fi

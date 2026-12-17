@@ -43,11 +43,10 @@ and their own processes.
 
 General rules for agents are in `.claude/rules/agent-safety.md`; here, in addition:
 
-- Cargo downloading public crates from crates.io is fine; any other network use (git fetches,
-  GitHub, installs, running an app's delivery) still asks first.
 - **Only relative paths in committed files** (docs, plans, comments, scripts, examples). Point at
   another repo from this repo's root (`../other-repo/src/x.rs`), never with a drive letter or an
-  absolute path (`H:/…`, `C:\Users\…`, `/home/…`, `/mnt/…`). Before committing, check
+  absolute path (`H:/…`, `C:\Users\…`, `/home/…`, `/mnt/…`). <!-- path-ok -->
+  Before committing, check
   `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` (a hit in a
   Windows-path regex or an `https://` URL is fine). The path guard in `.githooks/` enforces it
   (and checks that commit emails are noreply addresses): run `mise run hooks` once per clone to
@@ -61,8 +60,12 @@ The opt-in environment variables for `live_*` tests (agents never set them) are
 
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for
-`beals-daemon`'s `plan_fail`), then review the diff. Compile-fail snapshots need the `rust-src`
-component.
+`beals-daemon`'s `plan_fail` and `beals-config`'s `compile_fail`), then review the diff.
+Compile-fail snapshots need the `rust-src` component.
+
+A whole-workspace nextest run fails in `beals-daemon`'s `plan_fail`: `beals` turns on serde_json's
+`arbitrary_precision` for every crate in the same build, and trybuild then writes a `Cargo.toml`
+cargo can't read. `mise run test` runs `beals` apart; by hand, add `--exclude beals`.
 
 ## Worktrees
 

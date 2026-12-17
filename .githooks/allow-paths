@@ -1,8 +1,8 @@
 # Files the path guard skips, one per line (repo-relative, forward slashes). They hold paths on
 # purpose: the rule text itself, and fake home folders used as test fixtures. A single line can
 # carry `path-ok` instead.
-CLAUDE.md
 .githooks/test.sh
+.config/beals.lock # beals keeps a copy of every template file in it, test.sh among them
 templates/path-guard/files/.githooks/test.sh.jinja
 crates/beals-config/tests/fixtures/device.toml
 crates/beals-config/tests/fixtures/profile.toml
