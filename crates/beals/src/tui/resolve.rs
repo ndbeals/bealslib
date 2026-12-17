@@ -13,8 +13,12 @@ use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use crate::engine::{AllDecisions, TemplateConflict};
 use crate::merge::{Choice, Note, NoteKind, What};
 
+/// Lines a PageUp or PageDown scrolls.
+const PAGE: u16 = 10;
+
 pub enum ResolveOutcome {
-    /// A choice for every conflict: what was chosen, else `Yours` for a key and `Leave` for a hunk.
+    /// What was chosen. A conflict left undecided has no entry, so the merge treats it as it does
+    /// without a terminal: `Yours` for a key and markers for a hunk, each still reported as a conflict.
     Done(AllDecisions),
     Cancelled,
 }
@@ -25,6 +29,8 @@ pub struct Resolver {
     chosen: Vec<Option<Choice>>,
     at: usize,
     show_base: bool,
+    /// Lines the three panes are scrolled down.
+    scroll: u16,
 }
 
 impl Resolver {
@@ -36,6 +42,7 @@ impl Resolver {
             notes,
             at: 0,
             show_base: false,
+            scroll: 0,
         }
     }
 
@@ -52,10 +59,14 @@ impl Resolver {
             KeyCode::Enter => return Some(self.finish()),
             KeyCode::Char('n') | KeyCode::Down | KeyCode::Right if !ctrl => {
                 self.at = (self.at + 1).min(self.conflicts.len().saturating_sub(1));
+                self.scroll = 0;
             }
             KeyCode::Char('p') | KeyCode::Up | KeyCode::Left if !ctrl => {
                 self.at = self.at.saturating_sub(1);
+                self.scroll = 0;
             }
+            KeyCode::PageDown => self.scroll = (self.scroll + PAGE).min(self.last_line()),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(PAGE),
             KeyCode::Char('b') if !ctrl => self.show_base = !self.show_base,
             KeyCode::Char('y') if !ctrl => self.choose(Choice::Yours),
             KeyCode::Char('t') if !ctrl => self.choose(Choice::Template),
@@ -64,6 +75,29 @@ impl Resolver {
             _ => {}
         }
         None
+    }
+
+    /// The last line number of the longest pane of the selected conflict: where scrolling stops.
+    // shortcut: counts lines, not wrapped rows, so a very long line can still be cut off.
+    fn last_line(&self) -> u16 {
+        let lines = |text: &str| text.lines().count();
+        let longest = match self.conflicts.get(self.at).map(|c| &c.conflict.what) {
+            Some(What::Hunk {
+                base,
+                yours,
+                template,
+            }) => lines(base).max(lines(yours)).max(lines(template)),
+            Some(What::Key {
+                base,
+                yours,
+                template,
+                ..
+            }) => lines(yours)
+                .max(lines(template))
+                .max(base.as_deref().map_or(0, lines)),
+            None => 0,
+        };
+        u16::try_from(longest.saturating_sub(1)).unwrap_or(u16::MAX)
     }
 
     /// Records `choice` for the selected conflict. `Both` and `Leave` are for text hunks only.
@@ -80,13 +114,11 @@ impl Resolver {
     fn finish(&self) -> ResolveOutcome {
         let mut all = AllDecisions::new();
         for (conflict, chosen) in self.conflicts.iter().zip(&self.chosen) {
-            let choice = chosen.unwrap_or(match conflict.conflict.what {
-                What::Hunk { .. } => Choice::Leave,
-                What::Key { .. } => Choice::Yours,
-            });
-            all.entry(conflict.template.clone())
-                .or_default()
-                .insert(conflict.conflict.id.clone(), choice);
+            if let Some(choice) = chosen {
+                all.entry(conflict.template.clone())
+                    .or_default()
+                    .insert(conflict.conflict.id.clone(), *choice);
+            }
         }
         ResolveOutcome::Done(all)
     }
@@ -110,7 +142,7 @@ impl Resolver {
         );
         frame.render_widget(Paragraph::new(self.summary()), summary);
         frame.render_widget(
-            Paragraph::new("y: yours   t: template   o: both   l: leave markers   b: base   n/p: next/previous   Enter: finish   Esc: cancel")
+            Paragraph::new("y: yours   t: template   o: both   l: leave markers   b: base   PgUp/PgDn: scroll   n/p: next/previous   Enter: finish   Esc: cancel")
                 .style(Style::new().fg(Color::DarkGray)),
             footer,
         );
@@ -217,20 +249,23 @@ impl Resolver {
         frame.render_widget(
             Paragraph::new(changed(&yours, &base))
                 .block(Block::bordered().title(title("yours")))
-                .wrap(Wrap { trim: false }),
+                .wrap(Wrap { trim: false })
+                .scroll((self.scroll, 0)),
             mine,
         );
         frame.render_widget(
             Paragraph::new(changed(&template, &base))
                 .block(Block::bordered().title(title("template")))
-                .wrap(Wrap { trim: false }),
+                .wrap(Wrap { trim: false })
+                .scroll((self.scroll, 0)),
             theirs,
         );
         if self.show_base {
             frame.render_widget(
                 Paragraph::new(base)
                     .block(Block::bordered().title("base: the last render"))
-                    .wrap(Wrap { trim: false }),
+                    .wrap(Wrap { trim: false })
+                    .scroll((self.scroll, 0)),
                 below,
             );
         }

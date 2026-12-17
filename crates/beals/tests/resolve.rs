@@ -109,17 +109,20 @@ fn arrows_and_p_move_too() {
 }
 
 #[test]
-fn undecided_defaults() {
-    let mut r = Resolver::new(
-        vec![key("a", "x.toml#a.b"), hunk("a", "CLAUDE.md#0")],
-        vec![],
-    );
+fn undecided_conflicts_are_left_out_so_the_merge_defaults_and_notes_them() {
+    let both = || {
+        Resolver::new(
+            vec![key("a", "x.toml#a.b"), hunk("a", "CLAUDE.md#0")],
+            vec![],
+        )
+    };
+    let mut r = both();
+    assert_eq!(decided(enter(&mut r)), []);
+    let mut r = both();
+    press(&mut r, 'y');
     assert_eq!(
         decided(enter(&mut r)),
-        [
-            ("a".to_owned(), "CLAUDE.md#0".to_owned(), Choice::Leave),
-            ("a".to_owned(), "x.toml#a.b".to_owned(), Choice::Yours),
-        ]
+        [("a".to_owned(), "x.toml#a.b".to_owned(), Choice::Yours)]
     );
 }
 
@@ -133,7 +136,10 @@ fn both_only_for_hunks() {
         "{}",
         screen(&r)
     );
-    assert_eq!(decided(enter(&mut r))[0].2, Choice::Yours);
+    assert!(
+        decided(enter(&mut r)).is_empty(),
+        "o and l record nothing for a key"
+    );
     for (c, want) in [
         ('o', Choice::Both),
         ('l', Choice::Leave),
@@ -159,6 +165,43 @@ fn base_toggle_shows_base_text() {
     assert!(screen(&r).contains("BASELINE"), "{}", screen(&r));
     press(&mut r, 'b');
     assert!(!screen(&r).contains("BASELINE"));
+}
+
+#[test]
+fn a_tall_hunk_scrolls() {
+    let lines = |tag: &str| (1..=60).map(|n| format!("{tag}{n}\n")).collect::<String>();
+    let mut conflict = hunk("a", "f#0");
+    conflict.conflict.what = What::Hunk {
+        base: "b\n".into(),
+        yours: lines("Y"),
+        template: lines("T"),
+    };
+    let mut r = Resolver::new(vec![conflict, hunk("a", "f#1")], vec![]);
+    let page = |r: &mut Resolver, code| r.key(KeyEvent::new(code, KeyModifiers::NONE));
+    assert!(!screen(&r).contains("Y60"), "{}", screen(&r));
+    for _ in 0..8 {
+        page(&mut r, KeyCode::PageDown);
+    }
+    assert!(
+        screen(&r).contains("Y60") && screen(&r).contains("T60"),
+        "{}",
+        screen(&r)
+    );
+    assert!(!screen(&r).contains("Y1 "), "scrolled past the top");
+    // Past the end stops at the last line, and PageUp comes back.
+    for _ in 0..50 {
+        page(&mut r, KeyCode::PageDown);
+    }
+    assert!(screen(&r).contains("Y60"), "{}", screen(&r));
+    for _ in 0..50 {
+        page(&mut r, KeyCode::PageUp);
+    }
+    assert!(screen(&r).contains("Y1 "), "{}", screen(&r));
+    // Moving to another conflict starts at the top again.
+    page(&mut r, KeyCode::PageDown);
+    press(&mut r, 'n');
+    press(&mut r, 'p');
+    assert!(screen(&r).contains("Y1 "), "{}", screen(&r));
 }
 
 #[test]
@@ -251,5 +294,8 @@ fn release_events_ignored() {
     }
     // Nothing was chosen or moved: the press of y lands on the first conflict.
     press(&mut r, 'y');
-    assert_eq!(decided(enter(&mut r)).len(), 2);
+    assert_eq!(
+        decided(enter(&mut r)),
+        [("a".to_owned(), "x#1".to_owned(), Choice::Yours)]
+    );
 }

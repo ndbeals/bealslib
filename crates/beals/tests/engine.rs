@@ -659,3 +659,69 @@ fn replan_with_resolver_decisions_exits_clean() {
     assert_eq!(plan.writes["CLAUDE.md"], body("theirs"));
     assert_eq!(plan.writes["x.toml"], "k = 3\n");
 }
+
+#[test]
+fn undecided_conflicts_keep_their_notes_after_the_resolver() {
+    let p = Proj::new();
+    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
+    let v1 = [plain(
+        "a",
+        &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")],
+    )];
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.write("CLAUDE.md", &body("mine"));
+    p.write("x.toml", "k = 9\n");
+    p.git_init();
+    p.commit();
+    let v2 = [plain(
+        "a",
+        &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")],
+    )];
+    let engine = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    };
+    let first = engine.plan_update(p.path(), None).unwrap();
+    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let none = toml::Table::new();
+    let conflicts = |plan: &beals::engine::Plan| {
+        let mut paths: Vec<_> = plan
+            .notes
+            .iter()
+            .filter(|n| n.kind == NoteKind::Conflict)
+            .map(|n| n.path.clone())
+            .collect();
+        paths.sort();
+        paths
+    };
+
+    // Enter at once: nothing was decided, so both conflicts still report, as with --no-tui.
+    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
+    let Some(ResolveOutcome::Done(all)) = resolver.key(enter) else {
+        panic!("expected Done")
+    };
+    let plan = engine
+        .plan_update_with(p.path(), None, &none, &all)
+        .unwrap();
+    assert_eq!(conflicts(&plan), ["CLAUDE.md", "x.toml"]);
+    assert_eq!(plan.writes.get("CLAUDE.md"), first.writes.get("CLAUDE.md"));
+    assert!(!plan.writes.contains_key("x.toml"));
+
+    // Deciding only the key leaves the hunk's conflict.
+    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
+    resolver.key(key('n'));
+    resolver.key(key('t'));
+    let Some(ResolveOutcome::Done(all)) = resolver.key(enter) else {
+        panic!("expected Done")
+    };
+    let plan = engine
+        .plan_update_with(p.path(), None, &none, &all)
+        .unwrap();
+    assert_eq!(conflicts(&plan), ["CLAUDE.md"]);
+    assert_eq!(plan.writes["x.toml"], "k = 3\n");
+}

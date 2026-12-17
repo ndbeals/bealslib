@@ -15,13 +15,18 @@ use crate::template::Template;
 use form::{Form, FormOutcome};
 use resolve::{ResolveOutcome, Resolver};
 
-/// Shows the form for `template`'s variables, starting from `values`.
+/// Shows the form for `template`'s variables, starting from `values`; a template with none gets no
+/// form.
 ///
 /// # Errors
 ///
 /// Fails with "cancelled" if the user cancels, or if a `when` expression does not evaluate or the
 /// terminal fails.
 pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml::Table> {
+    if template.vars.is_empty() {
+        // Nothing to ask: no screen.
+        return Ok(values);
+    }
     let mut form = Form::new(&template.name, &template.vars, values, dir)?;
     let outcome = terminal::run(
         &mut form,
