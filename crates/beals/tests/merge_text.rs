@@ -214,3 +214,26 @@ fn marker_lines_in_the_text_are_just_text() {
     .unwrap();
     assert!(m.conflicts.is_empty());
 }
+
+#[test]
+fn a_line_of_hundreds_of_marker_characters_still_merges() {
+    let long = "<".repeat(300);
+    let body = |two: &str| format!("{long}\n1\n{two}\n3\n");
+    let m = merge_text(
+        "f",
+        &body("2"),
+        &body("mine"),
+        &body("theirs"),
+        &Decisions::new(),
+    )
+    .unwrap();
+    assert!(
+        m.content
+            .contains("<<<<<<< yours\nmine\n=======\ntheirs\n>>>>>>> template\n"),
+        "{}",
+        m.content
+    );
+    assert_eq!(conflict_notes(&m), ["1 conflict(s)"]);
+    // No structure to offer, but the plain merge is there.
+    assert!(m.conflicts.is_empty());
+}

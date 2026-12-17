@@ -44,9 +44,9 @@ fn table_form_reads_every_key() {
 #[test]
 fn beals_keys_are_read_and_kept_out_of_the_schema() {
     let t = tpl(
-        "[vars.holder]\ntype = \"string\"\ndefault_expr = \"git_user_name()\"\nwhen = \"license\"\nminLength = 1\n",
+        "[vars]\nlicense = true\n[vars.holder]\ntype = \"string\"\ndefault_expr = \"git_user_name()\"\nwhen = \"license\"\nminLength = 1\n",
     );
-    let holder = &t.vars[0];
+    let holder = &t.vars[1];
     assert_eq!(holder.default, Default::Expr("git_user_name()".into()));
     assert_eq!(holder.when.as_deref(), Some("license"));
     assert!(holder.check(&"x".into()).is_ok());
@@ -190,7 +190,7 @@ fn default_expr_result_must_fit_schema() {
     let t = tpl("[vars.pick]\ntype = \"string\"\nenum = [\"a\"]\ndefault_expr = \"'x'\"\n");
     let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
     assert!(format!("{err:#}").contains("pick"), "{err:#}");
-    let t = tpl("[vars.bad]\ntype = \"string\"\ndefault_expr = \"1 +\"\n");
+    let t = tpl("[vars.bad]\ntype = \"string\"\ndefault_expr = \"no_such_function()\"\n");
     let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
     assert!(format!("{err:#}").contains("bad"), "{err:#}");
 }
@@ -240,4 +240,27 @@ fn required_var_without_default_is_a_problem() {
         }]
     );
     assert!(defaults(&t.vars, dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn expressions_are_checked_when_the_manifest_loads() {
+    for (manifest, names) in [
+        ("[vars.x]\ntype = \"string\"\ndefault_expr = \"1 +\"\n", "x"),
+        (
+            "[vars]\na = true\n[vars.x]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"a and\"\n",
+            "x",
+        ),
+        // A name no variable declares would silently hide the variable for ever.
+        (
+            "[vars]\na = true\n[vars.x]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"licence\"\n",
+            "licence",
+        ),
+    ] {
+        let message = error("t", manifest);
+        assert!(message.contains(names), "{manifest:?}: {message}");
+    }
+    let ok = tpl(
+        "[vars]\na = true\n[vars.x]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"a and not exists('f')\"\n",
+    );
+    assert_eq!(ok.vars.len(), 2);
 }

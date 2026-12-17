@@ -110,7 +110,12 @@ fn run(command: Commands) -> Result<ExitCode> {
             let only = a.template.as_deref();
             let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
             if ask && !plan.conflicts.is_empty() {
-                let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone())?;
+                let clean = plan
+                    .writes
+                    .keys()
+                    .filter(|path| !plan.conflicts.iter().any(|c| &c.conflict.path == *path))
+                    .count();
+                let decisions = tui::resolve(plan.conflicts.clone(), plan.notes.clone(), clean)?;
                 plan = engine.plan_update_with(&dir, only, &set, &decisions)?;
             }
             carry_out(&dir, &plan)?;
@@ -146,7 +151,8 @@ fn plan_update(
             Err(e) if ask => {
                 let needs = e.downcast::<NeedsVars>()?;
                 let t = find(templates, &needs.template)?;
-                set.extend(tui::fill(t, needs.vars, dir)?);
+                let filled = tui::fill(t, needs.vars.clone(), dir)?;
+                set.extend(tui::answers(&needs.vars, &needs.problems, filled));
             }
             plan => return plan,
         }

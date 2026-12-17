@@ -725,3 +725,76 @@ fn undecided_conflicts_keep_their_notes_after_the_resolver() {
     assert_eq!(conflicts(&plan), ["CLAUDE.md"]);
     assert_eq!(plan.writes["x.toml"], "k = 3\n");
 }
+
+fn gui_template_with_required(extra: &str) -> Template {
+    Template::new(
+        "a",
+        &format!("[vars]\ngui = false\n{extra}"),
+        &[("x.txt.jinja", "{{ gui }}\n")],
+    )
+    .unwrap()
+}
+
+#[test]
+fn diff_does_not_suggest_a_flag_it_does_not_have() {
+    let p = Proj::new();
+    applied_gui(&p);
+    let v2 = [gui_template_with_required(
+        "[vars.name]\ntype = \"string\"\nminLength = 1\n",
+    )];
+    let engine = Engine {
+        templates: &v2,
+        version: "0.1.0",
+    };
+    let err = format!("{:#}", engine.diff(p.path(), None).unwrap_err());
+    assert!(
+        err.contains("name") && err.contains("beals update --set"),
+        "{err}"
+    );
+    assert!(!err.contains("pass --set"), "{err}");
+}
+
+#[test]
+fn apply_lists_every_invalid_set_value() {
+    let p = Proj::new();
+    let t = [gui_template_with_required(
+        "[vars.a]\ntype = \"string\"\npattern = \"^x$\"\ndefault = \"x\"\n[vars.b]\ntype = \"integer\"\nminimum = 5\ndefault = 5\n",
+    )];
+    let engine = Engine {
+        templates: &t,
+        version: "0.1.0",
+    };
+    let err = engine
+        .plan_apply(p.path(), "a", &["a=y".to_owned(), "b=1".to_owned()])
+        .unwrap_err();
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("a:") && message.contains("b:") && message.contains("--set"),
+        "{message}"
+    );
+}
+
+#[test]
+fn lock_variables_are_written_sorted() {
+    let p = Proj::new();
+    let t = [Template::new(
+        "a",
+        "[vars]\nz = 1\na = 2\nm = 3\n",
+        &[("x.txt.jinja", "x\n")],
+    )
+    .unwrap()];
+    let engine = Engine {
+        templates: &t,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    let lock = p.read(LOCK_PATH);
+    let at = |needle: &str| {
+        lock.find(needle)
+            .unwrap_or_else(|| panic!("{needle} in {lock}"))
+    };
+    assert!(
+        at("a = 2") < at("m = 3") && at("m = 3") < at("z = 1"),
+        "{lock}"
+    );
+}

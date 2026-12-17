@@ -2,6 +2,7 @@ use std::path::Path;
 
 use beals::template::Template;
 use beals::tui::form::{Form, FormOutcome};
+use beals::tui::terminal::paste_keys;
 use beals::vars::defaults;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -287,4 +288,47 @@ fn a_required_variable_without_a_value_blocks_and_shows_why() {
     assert!(press(&mut f, KeyCode::Enter).is_none());
     type_text(&mut f, "me");
     assert_eq!(done(press(&mut f, KeyCode::Enter))["who"], "me".into());
+}
+
+#[test]
+fn altgr_characters_are_typed() {
+    // Windows reports AltGr as Ctrl+Alt with the character it makes.
+    let t = template("[vars.t]\ntype = \"string\"\ndefault = \"x\"\n");
+    let mut f = form(&t, "");
+    f.key(KeyEvent::new(
+        KeyCode::Char('@'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "x@".into());
+    // Ctrl or Alt alone are shortcuts, not text.
+    let mut f = form(&t, "");
+    f.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
+    f.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT));
+    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "x".into());
+}
+
+#[test]
+fn leaving_a_picker_chooses_the_highlight_and_the_screen_says_how() {
+    let t = template(MANIFEST);
+    let mut f = form(&t, "");
+    goto(&mut f, "edition");
+    assert!(screen(&f).contains("Enter: choose"), "{}", screen(&f));
+    press(&mut f, KeyCode::Up);
+    press(&mut f, KeyCode::Tab);
+    assert_eq!(
+        done(press(&mut f, KeyCode::Enter))["edition"],
+        "2021".into()
+    );
+}
+
+#[test]
+fn pasted_text_is_typed_and_its_newlines_never_confirm() {
+    let t = template("[vars.t]\ntype = \"string\"\ndefault = \"\"\n");
+    let mut f = form(&t, "");
+    let keys = paste_keys("ab\r\ncd\n");
+    assert_eq!(keys.len(), 4);
+    for key in keys {
+        assert!(f.key(key).is_none());
+    }
+    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "abcd".into());
 }

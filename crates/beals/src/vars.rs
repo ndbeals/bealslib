@@ -50,20 +50,26 @@ pub struct Var {
 /// `default_expr`, a default that fails its own schema, or a schema that does not compile (a bad
 /// `pattern`, say).
 pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
+    let names: Vec<String> = vars.keys().cloned().collect();
     vars.into_iter()
         .map(|(name, entry)| {
-            parse_var(&name, entry).with_context(|| format!("{template}: variable {name}"))
+            parse_var(&name, entry, &names).with_context(|| format!("{template}: variable {name}"))
         })
         .collect()
 }
 
-fn parse_var(name: &str, entry: Value) -> Result<Var> {
+/// The functions expressions can call.
+const FUNCTIONS: [&str; 3] = ["current_year", "git_user_name", "exists"];
+
+fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
     let mut table = match entry {
         Value::Table(table) => table,
         bare => toml::Table::from_iter([("default".to_owned(), bare)]),
     };
     let default_expr = take_string(&mut table, "default_expr")?;
     let when = take_string(&mut table, "when")?;
+    check_expression("default_expr", default_expr.as_deref(), None)?;
+    check_expression("when", when.as_deref(), Some(names))?;
     let description = take_string(&mut table, "description")?.unwrap_or_default();
     let default = match (table.get("default"), default_expr) {
         (Some(_), Some(_)) => bail!("default and default_expr are both set"),
@@ -126,6 +132,25 @@ fn parse_var(name: &str, entry: Value) -> Result<Var> {
             .map_err(|e| anyhow::anyhow!("default {value}: {e}"))?;
     }
     Ok(var)
+}
+
+/// Compiles `expr` so a syntax error shows when the manifest loads. With `names`, every name it reads
+/// must be one of them (or a function): a typo would otherwise hide the variable for ever.
+fn check_expression(what: &str, expr: Option<&str>, names: Option<&[String]>) -> Result<()> {
+    let Some(expr) = expr else { return Ok(()) };
+    let env = minijinja::Environment::new();
+    let compiled = env
+        .compile_expression(expr)
+        .with_context(|| format!("{what} {expr:?}"))?;
+    for read in compiled.undeclared_variables(true) {
+        if let Some(names) = names
+            && !names.contains(&read)
+            && !FUNCTIONS.contains(&read.as_str())
+        {
+            bail!("{what} {expr:?} reads {read}, which is not a variable of this template");
+        }
+    }
+    Ok(())
 }
 
 fn take_string(table: &mut toml::Table, key: &str) -> Result<Option<String>> {

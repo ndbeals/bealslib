@@ -130,7 +130,9 @@ pub fn merge_text(
             conflicts: Vec::new(),
         });
     }
-    let chunks = chunks(path, base, current, new)?;
+    // Without the structure (a line of 255 or more marker characters leaves no marker size that
+    // cannot be mistaken for a line of the file) the plain merge stands, markers and all.
+    let chunks = chunks(path, base, current, new).unwrap_or_default();
     let conflicts: Vec<Conflict> = chunks
         .iter()
         .filter_map(|chunk| match chunk {

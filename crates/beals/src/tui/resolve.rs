@@ -31,6 +31,8 @@ pub struct Resolver {
     show_base: bool,
     /// Lines the three panes are scrolled down.
     scroll: u16,
+    /// Files the update writes with no conflict, for the summary line.
+    clean_merges: usize,
 }
 
 impl Resolver {
@@ -43,7 +45,15 @@ impl Resolver {
             at: 0,
             show_base: false,
             scroll: 0,
+            clean_merges: 0,
         }
+    }
+
+    /// Sets the number of clean merges the summary line reports.
+    #[must_use]
+    pub fn with_clean_merges(mut self, clean_merges: usize) -> Resolver {
+        self.clean_merges = clean_merges;
+        self
     }
 
     /// Handles one key. Returns an outcome when the resolver is finished. Anything but a press is
@@ -53,7 +63,12 @@ impl Resolver {
             return None;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
+        // Caps Lock gives capitals: the keys are the same.
+        let code = match key.code {
+            KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
+            other => other,
+        };
+        match code {
             KeyCode::Esc => return Some(ResolveOutcome::Cancelled),
             KeyCode::Char('c') if ctrl => return Some(ResolveOutcome::Cancelled),
             KeyCode::Enter => return Some(self.finish()),
@@ -162,11 +177,16 @@ impl Resolver {
                 .or_default() += 1;
         }
         let total: usize = counts.values().sum();
+        let clean = format!(
+            "{} clean merge{}",
+            self.clean_merges,
+            if self.clean_merges == 1 { "" } else { "s" }
+        );
         if total == 0 {
-            return "no other notes".to_owned();
+            return format!("{clean}; no other notes");
         }
         let kinds: Vec<String> = counts.iter().map(|(k, n)| format!("{k} {n}")).collect();
-        format!("{total} other notes: {}", kinds.join(", "))
+        format!("{clean}; {total} other notes: {}", kinds.join(", "))
     }
 
     fn render_list(&self, frame: &mut Frame, area: ratatui::layout::Rect) {

@@ -12,6 +12,7 @@ use anyhow::{Result, bail};
 use crate::engine::{AllDecisions, TemplateConflict};
 use crate::merge::Note;
 use crate::template::Template;
+use crate::vars::Problem;
 use form::{Form, FormOutcome};
 use resolve::{ResolveOutcome, Resolver};
 
@@ -39,13 +40,17 @@ pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml
     }
 }
 
-/// Shows the resolver for `conflicts`; `notes` fill its summary line.
+/// Shows the resolver for `conflicts`; `notes` and `clean_merges` fill its summary line.
 ///
 /// # Errors
 ///
 /// Fails with "cancelled" if the user cancels, or if the terminal fails.
-pub fn resolve(conflicts: Vec<TemplateConflict>, notes: Vec<Note>) -> Result<AllDecisions> {
-    let mut resolver = Resolver::new(conflicts, notes);
+pub fn resolve(
+    conflicts: Vec<TemplateConflict>,
+    notes: Vec<Note>,
+    clean_merges: usize,
+) -> Result<AllDecisions> {
+    let mut resolver = Resolver::new(conflicts, notes).with_clean_merges(clean_merges);
     let outcome = terminal::run(
         &mut resolver,
         |r, key| r.key(key),
@@ -55,4 +60,16 @@ pub fn resolve(conflicts: Vec<TemplateConflict>, notes: Vec<Note>) -> Result<All
         ResolveOutcome::Done(decisions) => Ok(decisions),
         ResolveOutcome::Cancelled => bail!("cancelled"),
     }
+}
+
+/// What a filled form adds to `--set`: the variables that were asked for (`problems`) and any other
+/// the person changed from what `asked` showed, not every value in the form.
+#[must_use]
+pub fn answers(asked: &toml::Table, problems: &[Problem], filled: toml::Table) -> toml::Table {
+    filled
+        .into_iter()
+        .filter(|(name, value)| {
+            problems.iter().any(|p| &p.name == name) || asked.get(name) != Some(value)
+        })
+        .collect()
 }

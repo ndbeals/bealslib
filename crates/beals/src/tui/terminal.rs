@@ -2,10 +2,11 @@
 
 use std::io::{IsTerminal, stdout};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{
-    self, Event, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
     PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::execute;
@@ -20,6 +21,7 @@ pub fn is_interactive() -> bool {
 /// Puts the terminal back as it was, on every way out of `run`: a return, an error or a panic.
 struct Restore {
     keyboard: bool,
+    paste: bool,
 }
 
 impl Drop for Restore {
@@ -27,8 +29,21 @@ impl Drop for Restore {
         if self.keyboard {
             let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
         }
+        if self.paste {
+            let _ = execute!(stdout(), DisableBracketedPaste);
+        }
         ratatui::restore();
     }
+}
+
+/// The key presses a pasted text stands for: its printable characters, with no line breaks, so a
+/// paste can type into a field but never confirm a screen.
+#[must_use]
+pub fn paste_keys(text: &str) -> Vec<KeyEvent> {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+        .collect()
 }
 
 /// Shows `state` with `draw` and feeds it the key presses until `key` returns an outcome.
@@ -36,18 +51,28 @@ impl Drop for Restore {
 /// The alternate screen and raw mode are always undone, panics included (ratatui's panic hook
 /// restores them before the message prints). Where the terminal supports it, the kitty keyboard
 /// protocol's "disambiguate escape codes" is on, so Esc is immediate. Key releases and repeats
-/// (Windows reports releases without the protocol) never reach `key`.
+/// (Windows reports releases without the protocol) never reach `key`; pasted text arrives as key
+/// presses without line breaks (see [`paste_keys`]).
 ///
 /// # Errors
 ///
-/// Fails if the terminal cannot be set up, drawn on or read from.
+/// Fails if stdin or stdout is not a terminal, or if the terminal cannot be set up, drawn on or
+/// read from.
 pub fn run<S, O>(
     state: &mut S,
     mut key: impl FnMut(&mut S, KeyEvent) -> Option<O>,
     draw: impl Fn(&S, &mut Frame),
 ) -> Result<O> {
-    let mut terminal = ratatui::init();
-    let mut guard = Restore { keyboard: false };
+    if !is_interactive() {
+        bail!("this needs a terminal; pass --no-tui to go without");
+    }
+    let mut terminal = ratatui::try_init()?;
+    let mut guard = Restore {
+        keyboard: false,
+        paste: false,
+    };
+    execute!(stdout(), EnableBracketedPaste)?;
+    guard.paste = true;
     if supports_keyboard_enhancement().unwrap_or(false) {
         execute!(
             stdout(),
@@ -57,11 +82,15 @@ pub fn run<S, O>(
     }
     loop {
         terminal.draw(|frame| draw(state, frame))?;
-        if let Event::Key(event) = event::read()?
-            && event.kind == KeyEventKind::Press
-            && let Some(outcome) = key(state, event)
-        {
-            return Ok(outcome);
+        let keys = match event::read()? {
+            Event::Key(event) if event.kind == KeyEventKind::Press => vec![event],
+            Event::Paste(text) => paste_keys(&text),
+            _ => continue,
+        };
+        for event in keys {
+            if let Some(outcome) = key(state, event) {
+                return Ok(outcome);
+            }
         }
     }
 }

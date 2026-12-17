@@ -299,3 +299,26 @@ fn release_events_ignored() {
         [("a".to_owned(), "x#1".to_owned(), Choice::Yours)]
     );
 }
+
+#[test]
+fn uppercase_keys_work_with_caps_lock() {
+    let mut r = Resolver::new(vec![key("a", "x#1"), key("a", "x#2")], vec![]);
+    press(&mut r, 'T');
+    press(&mut r, 'N');
+    press(&mut r, 'Y');
+    assert_eq!(
+        decided(enter(&mut r)),
+        [
+            ("a".to_owned(), "x#1".to_owned(), Choice::Template),
+            ("a".to_owned(), "x#2".to_owned(), Choice::Yours),
+        ]
+    );
+}
+
+#[test]
+fn the_summary_counts_clean_merges() {
+    let r = Resolver::new(vec![key("a", "x#1")], vec![]).with_clean_merges(2);
+    assert!(screen(&r).contains("2 clean merges"), "{}", screen(&r));
+    let r = Resolver::new(vec![key("a", "x#1")], vec![]);
+    assert!(screen(&r).contains("0 clean merges"), "{}", screen(&r));
+}

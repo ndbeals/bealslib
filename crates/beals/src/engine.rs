@@ -12,7 +12,7 @@ use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{
     Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
 };
-use crate::template::{Template, parse_set, read_set};
+use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
 
 pub struct Engine<'a> {
@@ -49,9 +49,9 @@ impl Engine<'_> {
     /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a variable has no value
     /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
-        parse_set(&self.start_apply(dir, template)?.0.vars, set)?;
-        let vars = self.proposed_vars(dir, template, set)?;
-        self.plan_apply_vars(dir, template, vars)
+        let (t, lock) = self.start_apply(dir, template)?;
+        let vars = propose(t, dir, set)?;
+        self.apply_planned(dir, t, lock, vars)
     }
 
     /// The values an apply form starts from: the defaults, overlaid by `set`. Not validated, so a
@@ -63,9 +63,7 @@ impl Engine<'_> {
     /// of its variable's type.
     pub fn proposed_vars(&self, dir: &Path, template: &str, set: &[String]) -> Result<toml::Table> {
         let (t, _) = self.start_apply(dir, template)?;
-        let mut vars = vars::defaults(&t.vars, dir)?;
-        vars.extend(read_set(&t.vars, set)?);
-        Ok(vars)
+        propose(t, dir, set)
     }
 
     /// Plans applying `template` to `dir` with exactly these values.
@@ -75,6 +73,16 @@ impl Engine<'_> {
     /// Fails as [`Engine::plan_apply`] does, with [`NeedsVars`] if `vars` has a problem.
     pub fn plan_apply_vars(&self, dir: &Path, template: &str, vars: toml::Table) -> Result<Plan> {
         let (t, lock) = self.start_apply(dir, template)?;
+        self.apply_planned(dir, t, lock, vars)
+    }
+
+    fn apply_planned(
+        &self,
+        dir: &Path,
+        t: &Template,
+        lock: Lock,
+        vars: toml::Table,
+    ) -> Result<Plan> {
         ensure_valid(t, &vars, dir)?;
         let mut plan = Plan {
             writes: BTreeMap::new(),
@@ -206,12 +214,9 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let applied = &lock.templates[&name];
-            for (path, new) in t.render(&stored_vars(
-                t,
-                applied.vars.clone(),
-                &toml::Table::new(),
-                dir,
-            )?)? {
+            let vars =
+                stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir).map_err(for_diff)?;
+            for (path, new) in t.render(&vars)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -400,7 +405,12 @@ impl Engine<'_> {
             Applied {
                 beals: self.version.to_owned(),
                 skipped,
-                vars,
+                // Sorted, so the lock does not depend on the order the manifest lists variables in.
+                vars: vars
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect(),
                 files,
             },
         );
@@ -533,6 +543,21 @@ fn stored_vars(
     Ok(vars)
 }
 
+/// `diff` has no `--set`: a variable it cannot value is fixed by an update.
+fn for_diff(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast::<NeedsVars>() {
+        Ok(needs) => anyhow::anyhow!("{}\nrun beals update --set NAME=VALUE first", needs.lines()),
+        Err(e) => e,
+    }
+}
+
+/// The defaults of `t`'s variables, overlaid by `set` read as each variable's type.
+fn propose(t: &Template, dir: &Path, set: &[String]) -> Result<toml::Table> {
+    let mut vars = vars::defaults(&t.vars, dir)?;
+    vars.extend(read_set(&t.vars, set)?);
+    Ok(vars)
+}
+
 /// Fails with [`NeedsVars`] if `vars` has any problem.
 fn ensure_valid(t: &Template, vars: &toml::Table, dir: &Path) -> Result<()> {
     let problems = vars::problems(&t.vars, vars, dir)?;
@@ -555,13 +580,21 @@ pub struct NeedsVars {
     pub problems: Vec<Problem>,
 }
 
+impl NeedsVars {
+    /// The template and each problem, one per line, with no advice on what to do.
+    #[must_use]
+    pub fn lines(&self) -> String {
+        let mut text = format!("{}: variables need a value:", self.template);
+        for p in &self.problems {
+            text += &format!("\n  {}: {}", p.name, p.message);
+        }
+        text
+    }
+}
+
 impl std::fmt::Display for NeedsVars {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: variables need a value:", self.template)?;
-        for p in &self.problems {
-            write!(f, "\n  {}: {}", p.name, p.message)?;
-        }
-        write!(f, "\npass --set NAME=VALUE")
+        write!(f, "{}\npass --set NAME=VALUE", self.lines())
     }
 }
 

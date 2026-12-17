@@ -107,6 +107,9 @@ impl<'a> Form<'a> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        // Windows reports AltGr as Ctrl+Alt: that is a character, not a shortcut.
+        let shortcut = ctrl != alt;
+        let ctrl = ctrl && !alt;
         match key.code {
             KeyCode::Esc => return Some(FormOutcome::Cancelled),
             KeyCode::Char('c') if ctrl => return Some(FormOutcome::Cancelled),
@@ -124,7 +127,7 @@ impl<'a> Form<'a> {
             }
             code => {
                 if let Some(i) = self.current() {
-                    self.edit(i, code, ctrl || alt);
+                    self.edit(i, code, shortcut);
                 }
             }
         }
@@ -144,8 +147,10 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// Moves the selection one variable, going round at the ends.
+    /// Moves the selection one variable, going round at the ends. A picker being left takes its
+    /// highlighted choice, so what the screen showed as picked is what is kept.
     fn wrap(&mut self, by: isize) {
+        self.choose_highlight();
         if let Ok(n) = isize::try_from(self.visible.len())
             && n > 0
         {
@@ -274,9 +279,8 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// Enter: in a picker, first chooses the highlighted value; otherwise finishes if every shown
-    /// variable is valid, and if not goes to the first one that is not.
-    fn enter(&mut self) -> Option<FormOutcome> {
+    /// Makes the selected picker's highlighted choice its value.
+    fn choose_highlight(&mut self) {
         if let Some(i) = self.current()
             && self.picker(i)
             && let Some(choice) = self.vars[i]
@@ -287,6 +291,15 @@ impl<'a> Form<'a> {
         {
             let text = text_of(choice);
             self.set_text(i, &text);
+        }
+    }
+
+    /// Enter: in a picker, first chooses the highlighted value; otherwise finishes if every shown
+    /// variable is valid, and if not goes to the first one that is not.
+    fn enter(&mut self) -> Option<FormOutcome> {
+        let before = self.values.clone();
+        self.choose_highlight();
+        if self.values != before {
             return None;
         }
         match self.visible.iter().position(|&i| self.errors[i].is_some()) {
@@ -312,8 +325,12 @@ impl<'a> Form<'a> {
             header,
         );
         frame.render_widget(
-            Paragraph::new("Tab/Shift-Tab: move   Space: toggle   Enter: confirm   Ctrl-R: reset   Esc: cancel")
-                .style(Style::new().fg(Color::DarkGray)),
+            Paragraph::new(if self.current().is_some_and(|i| self.picker(i)) {
+                "Up/Down: highlight   Enter: choose, then Enter again to confirm   Tab: next (keeps the highlight)   Ctrl-R: reset   Esc: cancel"
+            } else {
+                "Tab/Shift-Tab: move   Space: toggle   Enter: confirm   Ctrl-R: reset   Esc: cancel"
+            })
+            .style(Style::new().fg(Color::DarkGray)),
             footer,
         );
         let [left, right] =
