@@ -765,6 +765,95 @@ mod tests {
         });
     }
 
+    /// Longer than these tests wait, so only dropping the hold can end a wait.
+    const PATIENT: (Duration, Duration) = (Duration::from_secs(10), Duration::from_secs(10));
+    /// How long a test watches that nothing happens.
+    const STILL: Duration = Duration::from_millis(200);
+
+    /// Sends the end of the session to `hwnd` from another thread; the receiver hears once the window
+    /// has answered, as Windows would.
+    fn end_session(hwnd: isize) -> mpsc::Receiver<()> {
+        let (answer, answered) = mpsc::channel();
+        thread::spawn(move || {
+            send(hwnd, WM_ENDSESSION, 1);
+            let _ = answer.send(());
+        });
+        answered
+    }
+
+    /// beals-daemon's `Shutdown` takes the real hold: Windows waits while the daemon stops, and goes
+    /// on once it has finished.
+    #[test]
+    fn a_shutdown_holds_the_end_of_the_session_until_it_has_finished() {
+        let shutdown = beals_daemon::Shutdown::<&str>::default();
+        let ending = shutdown.clone();
+        let (asked, was_asked) = mpsc::channel();
+        let (watch, hwnd) = start_session(PATIENT, move |event| {
+            if let SessionEvent::Ending(hold) = event {
+                ending.request_holding("session ending", hold);
+                let _ = asked.send(());
+            }
+        })
+        .unwrap();
+        let answered = end_session(hwnd);
+        was_asked
+            .recv_timeout(Duration::from_secs(2))
+            .expect("no shutdown was requested");
+        assert!(shutdown.token().is_cancelled());
+        assert_eq!(shutdown.reason(), Some("session ending"));
+        assert!(
+            answered.recv_timeout(STILL).is_err(),
+            "Windows went on before the daemon had stopped"
+        );
+        shutdown.finished();
+        answered
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Windows still waits after the daemon has stopped");
+        drops_within_2s(watch);
+    }
+
+    /// Why an app drops its hold before its `Watch`: the drop waits for the thread, which waits for
+    /// the hold, or for the limit.
+    #[test]
+    fn dropping_a_watch_waits_for_a_hold_that_is_kept() {
+        for (limits, release) in [(PATIENT, true), (LIMITS, false)] {
+            let (tx, events) = mpsc::channel();
+            let (watch, hwnd) = start_session(limits, move |e| {
+                let _ = tx.send(e);
+            })
+            .unwrap();
+            let started = Instant::now();
+            let _answered = end_session(hwnd);
+            let hold = loop {
+                let event = events.recv_timeout(Duration::from_secs(2));
+                if let SessionEvent::Ending(hold) = event.expect("no hold") {
+                    break hold;
+                }
+            };
+            let (done, dropped) = mpsc::channel();
+            thread::spawn(move || {
+                drop(watch);
+                let _ = done.send(());
+            });
+            if release {
+                assert!(dropped.recv_timeout(STILL).is_err(), "it didn't wait");
+                drop(hold);
+                dropped
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("it still waits without the hold");
+            } else {
+                dropped
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("it waits past the limit");
+                assert!(
+                    started.elapsed() >= limits.1,
+                    "it didn't wait for the limit"
+                );
+                drop(hold);
+            }
+        }
+    }
+
     #[test]
     fn sleep_waits_for_the_hold() {
         waits_for_the_hold(WM_POWERBROADCAST, PBT_APMSUSPEND as usize, |e| match e {
