@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde_json::json;
 
 use common::ProfileFile;
-use common::alt_tab::Settings;
+use common::shortcuts::Settings;
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/schema.json");
 
@@ -209,9 +209,9 @@ fn wide_integers_have_the_bounds_a_file_can_hold() {
 struct Single {
     /// Exactly one.
     #[file(exactly_one)]
-    one: common::pcpanel::NamedMap<String>,
+    one: common::unit::NamedMap<String>,
     /// Any number.
-    many: common::pcpanel::NamedMap<String>,
+    many: common::unit::NamedMap<String>,
 }
 
 #[test]

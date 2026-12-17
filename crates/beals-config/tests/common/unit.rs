@@ -1,4 +1,4 @@
-//! Small test types shaped like PCPanel-rs's device and settings files, which use the six layout
+//! Small test types shaped like a real app's device and settings files, which use the six layout
 //! and map options: a missing control or light is a default one, controls and lights go in panel
 //! order, `trim` is a fixed pair, actions have a short form, looks get sections of their own
 //! while a rule's `set` stays on one line, and secrets belong in another file.

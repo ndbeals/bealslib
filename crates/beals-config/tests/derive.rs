@@ -138,7 +138,7 @@ fn debug_and_value<T: Debug + FileType>(value: &T) -> String {
 mod off_by_one {
     use beals_config::FileType;
 
-    // alt-tab's `Sizes`, but up to 19 columns.
+    // A real app's `Sizes`, but up to 19 columns.
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     pub struct Sizes {
         /// Cards in a row.
@@ -150,7 +150,7 @@ mod off_by_one {
 #[test]
 #[should_panic(expected = "---- derived ----")]
 fn shapes_that_differ_by_a_range_dont_match() {
-    same_shape::<common::alt_tab::Sizes, off_by_one::Sizes>();
+    same_shape::<common::shortcuts::Sizes, off_by_one::Sizes>();
 }
 
 // ---- The settings file of tests/common ----
@@ -474,8 +474,8 @@ mod profile {
 }
 
 const PROFILE_PROBLEMS: [&str; 2] = [
-    "version = 1\nparent = \"Not An Id\"\nonboard = 9\n\n[mice.g502]\nreport_rate = \"x\"\n\n[mice.\"Bad Key\"]\n\n[macros.m]\nkind = \"nope\"\n",
-    "version = 1\nname = \"p\"\nonbaord = 2\n\n[mice.g502.dpi]\nshift = 99999\n",
+    "version = 1\nparent = \"Not An Id\"\nonboard = 9\n\n[mice.m502]\nreport_rate = \"x\"\n\n[mice.\"Bad Key\"]\n\n[macros.m]\nkind = \"nope\"\n",
+    "version = 1\nname = \"p\"\nonbaord = 2\n\n[mice.m502.dpi]\nshift = 99999\n",
 ];
 
 #[test]
@@ -495,12 +495,12 @@ fn profile_files_read_the_same() {
     assert_eq!(read, [false, false]);
 }
 
-// ---- PCPanel-rs's files, from tests/common/pcpanel.rs ----
+// ---- a real app's device and settings files, from tests/common/unit.rs ----
 
-mod pcpanel {
+mod unit {
     use beals_config::{ConfigFile, FileType, KeyRule, ValidIds};
 
-    use crate::common::pcpanel::{Button, Named, NamedMap, PanelMap, Trim};
+    use crate::common::unit::{Button, Named, NamedMap, PanelMap, Trim};
 
     /// A panel's file.
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -850,7 +850,7 @@ mod pcpanel {
     }
 }
 
-const PCPANEL_SETTINGS: [&str; 3] = [
+const UNIT_SETTINGS: [&str; 3] = [
     "version = 1\n",
     "version = 1\n\n[overlay]\nenabled = true\n\n[overlay.looks.main]\nname = \"Main\"\nextends = \"base\"\n\n[[overlay.looks.main.element]]\nid = \"bar\"\nin = \"root\"\ntype = \"bar\"\nsize = 4\n\n[[overlay.looks.main.rule]]\nid = \"muted\"\nwhen = \"muted\"\nset = { \"bar.fill\" = \"$muted\" }\n\n[obs]\nhost = \"box\"\n\n[[home_assistant.servers]]\nid = \"home\"\nname = \"Home\"\n",
     "version = 1\n\n[overlay]\nenabled = 1\n\n[overlay.looks.Main]\nname = \"Main\"\n\n[[overlay.looks.ok.element]]\nid = \"bar\"\ntype = \"line\"\n\n[[overlay.looks.ok.rule]]\nid = \"r\"\nset = { \"bar\" = \"x\" }\n\n[obs]\npassword = \"hunter2\"\n\n[[home_assistant.servers]]\nid = \"home\"\ntoken = \"t\"\n",
@@ -862,56 +862,56 @@ const DEVICE_PROBLEMS: [&str; 2] = [
 ];
 
 #[test]
-fn pcpanel_shapes_match() {
-    use common::pcpanel as a;
-    same_shape::<a::DeviceFile, pcpanel::DeviceFile>();
-    same_shape::<a::Profile, pcpanel::Profile>();
-    same_shape::<a::Lighting, pcpanel::Lighting>();
-    same_shape::<a::Light, pcpanel::Light>();
-    same_shape::<a::LevelSource, pcpanel::LevelSource>();
-    same_shape::<a::Control, pcpanel::Control>();
-    same_shape::<a::RunMode, pcpanel::RunMode>();
-    same_shape::<a::ActionList<a::Button>, pcpanel::ActionList<a::Button>>();
-    same_shape::<a::MediaKey, pcpanel::MediaKey>();
-    same_shape::<a::Steps, pcpanel::Steps>();
-    same_shape::<a::Dial, pcpanel::Dial>();
-    same_shape::<a::SettingsFile, pcpanel::SettingsFile>();
-    same_shape::<a::Overlay, pcpanel::Overlay>();
-    same_shape::<a::Look, pcpanel::Look>();
-    same_shape::<a::ElementKind, pcpanel::ElementKind>();
-    same_shape::<a::Element, pcpanel::Element>();
-    same_shape::<a::Rule, pcpanel::Rule>();
-    same_shape::<a::Obs, pcpanel::Obs>();
-    same_shape::<a::Discord, pcpanel::Discord>();
-    same_shape::<a::Mqtt, pcpanel::Mqtt>();
-    same_shape::<a::HomeAssistant, pcpanel::HomeAssistant>();
-    same_shape::<a::HaServer, pcpanel::HaServer>();
+fn unit_shapes_match() {
+    use common::unit as a;
+    same_shape::<a::DeviceFile, unit::DeviceFile>();
+    same_shape::<a::Profile, unit::Profile>();
+    same_shape::<a::Lighting, unit::Lighting>();
+    same_shape::<a::Light, unit::Light>();
+    same_shape::<a::LevelSource, unit::LevelSource>();
+    same_shape::<a::Control, unit::Control>();
+    same_shape::<a::RunMode, unit::RunMode>();
+    same_shape::<a::ActionList<a::Button>, unit::ActionList<a::Button>>();
+    same_shape::<a::MediaKey, unit::MediaKey>();
+    same_shape::<a::Steps, unit::Steps>();
+    same_shape::<a::Dial, unit::Dial>();
+    same_shape::<a::SettingsFile, unit::SettingsFile>();
+    same_shape::<a::Overlay, unit::Overlay>();
+    same_shape::<a::Look, unit::Look>();
+    same_shape::<a::ElementKind, unit::ElementKind>();
+    same_shape::<a::Element, unit::Element>();
+    same_shape::<a::Rule, unit::Rule>();
+    same_shape::<a::Obs, unit::Obs>();
+    same_shape::<a::Discord, unit::Discord>();
+    same_shape::<a::Mqtt, unit::Mqtt>();
+    same_shape::<a::HomeAssistant, unit::HomeAssistant>();
+    same_shape::<a::HaServer, unit::HaServer>();
 }
 
 #[test]
-fn pcpanel_files_read_the_same() {
-    use common::pcpanel as a;
+fn unit_files_read_the_same() {
+    use common::unit as a;
     let device = include_str!("fixtures/device.toml");
-    assert!(same_reads::<a::DeviceFile, pcpanel::DeviceFile>(
+    assert!(same_reads::<a::DeviceFile, unit::DeviceFile>(
         device,
         debug_and_value,
         debug_and_value,
     ));
     for text in DEVICE_PROBLEMS {
-        same_reads::<a::DeviceFile, pcpanel::DeviceFile>(text, debug_and_value, debug_and_value);
+        same_reads::<a::DeviceFile, unit::DeviceFile>(text, debug_and_value, debug_and_value);
     }
-    let read = PCPANEL_SETTINGS.map(|text| {
-        same_reads::<a::SettingsFile, pcpanel::SettingsFile>(text, debug_and_value, debug_and_value)
+    let read = UNIT_SETTINGS.map(|text| {
+        same_reads::<a::SettingsFile, unit::SettingsFile>(text, debug_and_value, debug_and_value)
     });
     assert_eq!(read, [true, true, true]);
 }
 
-// ---- alt-tab's settings, from tests/common/alt_tab.rs ----
+// ---- a real app's shortcut settings, from tests/common/shortcuts.rs ----
 
-mod alt_tab {
+mod shortcuts {
     use beals_config::{ConfigFile, Entry, FileType, Sides, StrCheck};
 
-    use crate::common::alt_tab::{Rule, SIDES};
+    use crate::common::shortcuts::{Rule, SIDES};
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     pub struct Settings {
@@ -1095,39 +1095,40 @@ mod alt_tab {
     }
 }
 
-const ALT_TAB: [&str; 3] = [
+const SHORTCUTS: [&str; 3] = [
     "[[shortcut]]\nkeys = \"Alt+Q\"\naction = \"switch\"\nrule.cel = \"a\"\noutside-click = \"focus\"\n\n[[shortcut]]\naction = \"toggle-label\"\nkeys = \"Alt+L\"\nlabel = \"work\"\n",
     "[[shortcut]]\nkeys = \"Alt+Q\"\naction = \"switch\"\nrule = {}\n\n[[shortcut]]\naction = \"toggle-label\"\n\n[[overlay.element]]\nkind = \"title\"\nsize = 100\n\n[[label]]\nname = \"a\"\nid = 1\ncolour = 2\n",
     "[switch]\nshow-delay-ms = 9000\non-rule-error = \"shw\"\n\n[overlay]\ntitle-size = 5\ncard-padding = { left = 1, middle = 2 }\ntext-color = \"red\"\n",
 ];
 
 #[test]
-fn alt_tab_shapes_match() {
-    use common::alt_tab as a;
-    same_shape::<a::Settings, alt_tab::Settings>();
-    same_shape::<a::Switch, alt_tab::Switch>();
-    same_shape::<a::OnRuleError, alt_tab::OnRuleError>();
-    same_shape::<a::Sizes, alt_tab::Sizes>();
-    same_shape::<a::Look, alt_tab::Look>();
-    same_shape::<a::Backdrop, alt_tab::Backdrop>();
-    same_shape::<a::Appearance, alt_tab::Appearance>();
-    same_shape::<a::Telemetry, alt_tab::Telemetry>();
-    same_shape::<a::Label, alt_tab::Label>();
-    same_shape::<a::Shortcut, alt_tab::Shortcut>();
-    same_shape::<a::OutsideClick, alt_tab::OutsideClick>();
-    same_shape::<a::Element, alt_tab::Element>();
+fn shortcuts_shapes_match() {
+    use common::shortcuts as a;
+    same_shape::<a::Settings, shortcuts::Settings>();
+    same_shape::<a::Switch, shortcuts::Switch>();
+    same_shape::<a::OnRuleError, shortcuts::OnRuleError>();
+    same_shape::<a::Sizes, shortcuts::Sizes>();
+    same_shape::<a::Look, shortcuts::Look>();
+    same_shape::<a::Backdrop, shortcuts::Backdrop>();
+    same_shape::<a::Appearance, shortcuts::Appearance>();
+    same_shape::<a::Telemetry, shortcuts::Telemetry>();
+    same_shape::<a::Label, shortcuts::Label>();
+    same_shape::<a::Shortcut, shortcuts::Shortcut>();
+    same_shape::<a::OutsideClick, shortcuts::OutsideClick>();
+    same_shape::<a::Element, shortcuts::Element>();
 }
 
 #[test]
-fn alt_tab_files_read_the_same() {
-    use common::alt_tab as a;
+fn shortcuts_files_read_the_same() {
+    use common::shortcuts as a;
     // The hand-written `Shortcut` writes `keys` before `action`, and the derived one writes the
     // tag first, as `Element` does, so only the values' `Debug` forms are compared.
-    let fixture = include_str!("fixtures/alt-tab.toml");
-    assert!(same_reads::<a::Settings, alt_tab::Settings>(
+    let fixture = include_str!("fixtures/shortcuts.toml");
+    assert!(same_reads::<a::Settings, shortcuts::Settings>(
         fixture, debug, debug
     ));
-    let read = ALT_TAB.map(|text| same_reads::<a::Settings, alt_tab::Settings>(text, debug, debug));
+    let read =
+        SHORTCUTS.map(|text| same_reads::<a::Settings, shortcuts::Settings>(text, debug, debug));
     assert_eq!(read, [true, true, true]);
 }
 
@@ -1136,7 +1137,7 @@ fn alt_tab_files_read_the_same() {
 mod every {
     use beals_config::{AnyValue, ConfigFile, Defaulted, FileType, StrCheck, ValidIds};
 
-    use crate::common::pcpanel::{NamedMap, RunMode, panel_order};
+    use crate::common::unit::{NamedMap, RunMode, panel_order};
 
     /// # Every attribute
     ///
@@ -1385,7 +1386,7 @@ fn every_attribute_is_in_the_shape() {
 #[test]
 fn every_attribute_reads_and_writes() {
     use beals_config::{FileType, Severity, Value};
-    use common::pcpanel::RunMode;
+    use common::unit::RunMode;
     use every::Everything;
 
     let text = "name = \"Ab\"\ncolour = \"#a0b0c0\"\nword = \"xyz\"\ndigits = \"42\"\nlevel = 9\nid = \"ok\"\nnote = \"n\"\ncustom-kind = true\npair = [1, 2]\none = { \"a.b\" = \"c\" }\nmode = \"SEQUENTIAL\"\n";
@@ -1497,7 +1498,7 @@ mod newtype {
 mod misfit {
     use beals_config::{FileType, Shape};
 
-    use crate::common::pcpanel::{NamedMap, RunMode};
+    use crate::common::unit::{NamedMap, RunMode};
 
     #[derive(Default, FileType)]
     pub struct OnAMap {

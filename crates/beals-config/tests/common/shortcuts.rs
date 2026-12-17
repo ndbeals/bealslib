@@ -1,4 +1,4 @@
-//! A settings file shaped like alt-tab's: five sections, `[[shortcut]]` with raw entries and a
+//! A settings file shaped like a real app's: five sections, `[[shortcut]]` with raw entries and a
 //! dotted `rule.cel`, `[[label]]`, `[[overlay.element]]` and a `Sides` value.
 
 use std::collections::BTreeMap;

@@ -3,8 +3,8 @@
 
 #![allow(dead_code)]
 
-pub mod alt_tab;
-pub mod pcpanel;
+pub mod shortcuts;
+pub mod unit;
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;

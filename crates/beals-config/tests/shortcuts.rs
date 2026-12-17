@@ -1,4 +1,4 @@
-//! A settings file shaped like alt-tab's: five sections, `[[shortcut]]` with raw entries and a
+//! A settings file shaped like a real app's: five sections, `[[shortcut]]` with raw entries and a
 //! dotted `rule.cel`, `[[label]]`, `[[overlay.element]]` and a `Sides` value, with CRLF line endings.
 //! Saved leniently, around the parts that can't be read.
 
@@ -7,9 +7,9 @@ mod common;
 use std::collections::BTreeMap;
 
 use beals_config::{ConfigFile, Entry, Mode, PatchError, Saved, Sides};
-use common::alt_tab::*;
+use common::shortcuts::*;
 
-const FIXTURE: &str = include_str!("fixtures/alt-tab.toml");
+const FIXTURE: &str = include_str!("fixtures/shortcuts.toml");
 
 // ---- Helpers ----
 
@@ -72,7 +72,7 @@ fn switch(keys: &str, rule: Option<&str>) -> Entry<Shortcut> {
 
 const UNTOUCHED: [&str; 2] = ["overlay.element[1]", "shortcut[1]"];
 
-const FIRST_SHORTCUT: &str = "# Switch between all windows.\r\n[[shortcut]]\r\nkeys = \"Alt+Tab\"\r\naction = \"switch\"\r\n\r\n";
+const FIRST_SHORTCUT: &str = "# Switch between all windows.\r\n[[shortcut]]\r\nkeys = \"Alt+Esc\"\r\naction = \"switch\"\r\n\r\n";
 
 // ---- Tests ----
 
@@ -89,7 +89,7 @@ fn the_fixture_reads_leniently_with_its_problems() {
     let [first, Entry::Raw(raw), last] = &settings.shortcuts[..] else {
         panic!("{:#?}", settings.shortcuts)
     };
-    assert_eq!(*first, switch("Alt+Tab", None));
+    assert_eq!(*first, switch("Alt+Esc", None));
     assert!(
         raw.text.starts_with("[[shortcut]]\nkeys = \"Alt+Q\""),
         "{raw:?}"
@@ -218,7 +218,7 @@ fn a_rule_has_exactly_one_entry() {
 fn a_new_rule_is_a_dotted_key() {
     let text = fixture();
     let saved = save(text, |settings| {
-        settings.shortcuts[0] = switch("Alt+Tab", Some("true"));
+        settings.shortcuts[0] = switch("Alt+Esc", Some("true"));
         settings
             .shortcuts
             .push(switch("Alt+W", Some("window.app.key == \"notes\"")));
@@ -227,7 +227,7 @@ fn a_new_rule_is_a_dotted_key() {
         text,
         &[
             // After `keys`, the nearest earlier field: a variant's fields start with its tag.
-            ("\"Alt+Tab\"\r\n", "\"Alt+Tab\"\r\nrule.cel = \"true\"\r\n"),
+            ("\"Alt+Esc\"\r\n", "\"Alt+Esc\"\r\nrule.cel = \"true\"\r\n"),
             (
                 "# same app\r\n",
                 "# same app\r\n\r\n[[shortcut]]\r\nkeys = \"Alt+W\"\r\naction = \"switch\"\r\nrule.cel = 'window.app.key == \"notes\"'\r\n",

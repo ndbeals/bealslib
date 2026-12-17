@@ -6,7 +6,6 @@ CLAUDE.md
 templates/path-guard/files/.githooks/test.sh.jinja
 crates/beals-config/tests/fixtures/device.toml
 crates/beals-config/tests/fixtures/profile.toml
-crates/beals-config/tests/pcpanel.rs
-crates/beals-config/tests/patching.rs
+crates/beals-config/tests/layout_options.rs
 crates/beals-config/tests/toml_edit_behaviour.rs
 docs/superpowers/plans/2026-12-15-beals-config-followups.md

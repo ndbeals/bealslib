@@ -5,15 +5,15 @@ use toml_edit::DocumentMut;
 
 /// The profile from the design's *A profile* section.
 const DOC: &str = r##"version = 1
-name = "Counter-Strike 2"
+name = "Game 2"
 parent = "default"          # absent only in default.toml; default.toml may not have one
 auto_switch = true          # false: trigger #5, never activated by an app link
 apps = [
-  'C:\Games\Steam\steamapps\common\Counter-Strike Global Offensive\',   # folder: trailing \
-  'cs2.exe',                                                           # file name only
+  'C:\Games\Steam\steamapps\common\Game 2 Global Edition\',   # folder: trailing \
+  'game2.exe',                                                # file name only
 ]
 mice = {
-  g502-lightspeed = {
+  m502-fastlink = {
     dpi = { stages = { 1 = 400, 2 = 800, 3 = 1600 }, default_stage = 2, shift = 400 },
     report_rate = 1000,
     lighting = {

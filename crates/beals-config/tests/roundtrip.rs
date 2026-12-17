@@ -205,7 +205,7 @@ impl Make {
     fn map(self, shape: &Shape, keys: &KeyRule) -> BoxedStrategy<Value> {
         let keys = match keys.rule {
             rule if rule == KeyRule::ID.rule => names('a', 3),
-            rule if rule == MACRO_NAME.rule => vec!["spray".into(), "Reload burst".into()],
+            rule if rule == MACRO_NAME.rule => vec!["burst".into(), "Reload burst".into()],
             rule if rule == BUTTON.rule => vec!["g1".into(), "g4".into(), "g16".into()],
             rule if rule == STAGE.rule => vec!["1".into(), "2".into(), "255".into()],
             rule => panic!("no keys for {rule:?}"),
