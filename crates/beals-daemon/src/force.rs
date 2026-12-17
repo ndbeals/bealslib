@@ -80,7 +80,7 @@ pub fn force_stop(
         if Instant::now() >= verify_deadline {
             return Err(match pid {
                 None => StopError::UnknownPid,
-                Some(pid) => StopError::UnverifiedPid { pid },
+                Some(pid) => StopError::UnverifiedPid { pid, exe: exe_name },
             });
         }
         std::thread::sleep(Duration::from_millis(50));

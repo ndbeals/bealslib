@@ -4,7 +4,7 @@ Per-app instances, config and data folders, and who owns them. One `App` value d
 everything else follows from it.
 
 ```rust
-use beals_instance::{ActFor, App, Home, Instance, MacLayout, acquire, probe};
+use beals_instance::{ActFor, App, Home, Instance, MacLayout, acquire, acquire_as, probe};
 
 // PCPanel-rs
 const PCPANEL: App = App { name: "pcpanel-rs", endpoint_prefix: "pcpanel", env_prefix: "PCPANEL",
@@ -19,11 +19,17 @@ let paths = home.paths(&instance)?;                 // creates the instance fold
 let config = home.config_dir(&instance, &paths, None)?; // flag, LGHUB_CONFIG_DIR, or the default
 let endpoint = home.endpoint_name(&instance);       // lghub-<user id>-<instance>
 let lock = acquire(&paths, "lghubd")?;              // one daemon per instance; drop to release
+let tray = acquire_as(&paths, "lghub-tray", "tray")?; // same, and the error says "another tray is already running"
 let running = probe(&paths, "lghubd")?;             // is anyone holding it? (never takes it)
 ```
 
 - `acquire` takes an exclusive lock and records the PID in a separate `.pid` file; `probe` takes
   a shared lock for an instant, so probes never block each other or a daemon.
+- The lock error reads "another instance is already running (pid …)"; `acquire_as` takes a short
+  noun for it (`daemon`, `tray`, `window`).
+- `ConfigDirError` messages come from the app's parameters: `NoHome` names `<PREFIX>_CONFIG_DIR`
+  (`LGHUB_CONFIG_DIR`), and `ProtectedDir` lists the app's `protected` names ("its profiles
+  folder", "its a and b folders").
 - A non-default instance keeps its config inside its own folder and refuses a `--config-dir` that
   is, or contains a protected folder of, the real config.
 

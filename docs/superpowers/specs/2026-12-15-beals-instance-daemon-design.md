@@ -146,8 +146,9 @@ Exact types are the builder's to design.
   - Choice as today: the flag, then `<PREFIX>_CONFIG_DIR` (empty counts as unset), then `ProjectDirs::config_dir` for the default instance.
   - A non-default instance uses `instance_dir/config` and ignores the variable.
   - It refuses an explicit folder that is a real config folder, or a protected sub-folder of one. Comparison is after resolving symlinks and `..` and ignores letter case, even when the last parts don't exist yet.
+  - Messages an app can reproduce from its parameters: `NoHome { var }` reads "no home directory found; use --config-dir or `<PREFIX>_CONFIG_DIR`"; `ProtectedDir { path, protected }` reads "`<path>` is, or would use, the real config folder or its `<a>` folder, which a non-default instance must not touch", with "its a and b folders" / "its a, b and c folders" for more names and no folder part for none.
 - **Lock**:
-  - `acquire(paths, stem)` and `probe(paths, stem)` on `<stem>.lock` and `<stem>.pid`. Semantics as today:
+  - `acquire(paths, stem)`, `acquire_as(paths, stem, what)` and `probe(paths, stem)` on `<stem>.lock` and `<stem>.pid`. `what` (`daemon`, `tray`, `window`; `instance` for `acquire`) is carried in `LockError::AlreadyRunning` and reads "another `<what>` is already running (pid …)". Semantics as today:
     - An exclusive lock fails at once against another holder, and is retried for 250 ms only against probes.
     - A probe opens the file **read-only** and takes a shared lock for an instant. (Today it opens for writing, which fails on a lock file owned by another user.)
     - The PID is written after the lock is taken and removed on drop.
@@ -170,12 +171,14 @@ Exact types are the builder's to design.
   - connect to an instance, with "not running" told apart from other errors
   - the protocol version of a connected daemon
   - ask it to shut down
+  - optionally its name and restart instruction, which only the protocol-mismatch message uses: `name()` (default "the daemon") and `restart_hint()` (default none: "restart the daemon")
 - **`find_exe`** (for siblings such as the tray and GUI):
   - The override variable if set and not empty, else the name next to the current exe.
   - An elevated process ignores the variable. On Unix, elevated means effective uid 0.
 - **Finding the daemon exe** (`daemon_exe`):
   - Order as today: an explicit path in the start options, then the override variable, then next to the client, then the bare name on `PATH`.
   - New: an elevated process also skips the variable and `PATH`, which closes the gap lghub-rs's fix left at the most sensitive start. An elevated client then needs the daemon next to it, or an explicit path.
+  - The elevated rule has no opt-out. An app that wants a different daemon passes an explicit path.
   - When an elevated process skips a set variable, the error says so: "`LGHUBD_PATH` ignored because this process is elevated; put the daemon next to the client or pass an explicit path".
   - The explicit path stays. Tests use it, since `std::env::set_var` is `unsafe` in edition 2024.
 - **Ready-made start through a scheduled task** (Windows): a start option that runs `schtasks /run /tn <name>` without a console and returns `Elsewhere`. The app turns it on when the task exists (lghub-rs: the default instance with its autostart task). Registering the task stays in #10. On Unix, starting a root daemon (`systemctl start`, `pkexec`) goes through the start hook.
@@ -188,8 +191,10 @@ Exact types are the builder's to design.
   - With `Elsewhere` there is no early-exit detection; the start timeout still applies.
 - **`connect_or_start`**:
   - Backoff with early-exit detection.
+  - A missing executable (`ExeError::NotFound`) fails as `StartError::Spawn` with kind `NotFound`, so it reads "could not start the daemon: daemon executable not found; tried …", at the same stage as a failed spawn. `IgnoredWhileElevated` stays `StartError::Exe`.
+  - `StartError::Timeout` carries the wait: "the daemon did not come up within 5 seconds; see the logs in …" (a whole number of seconds, else milliseconds).
   - `EXIT_ALREADY_RUNNING` = 3 (a `pub const` both sides read) means another start won, so keep connecting.
-- **`ensure_compatible` and `protocol_compatible`**: semver, where a 0.x minor version change is breaking.
+- **`ensure_compatible` and `protocol_compatible`**: semver, where a 0.x minor version change is breaking. A mismatch reads "`<name>` speaks protocol X, this client expects Y; `<restart hint>`" (`CompatError::Incompatible` carries both).
 - **Stopping**:
   - `stop_daemon` returns `Stopped`, `StoppedTrayOpen` or `NotRunning`.
   - `wait_stopped(limit)` waits for the lock to come free.
@@ -199,6 +204,7 @@ Exact types are the builder's to design.
     - the PID file names the process
     - the process's exe file name matches
     - the process started no later than the PID file's write time
+  - A refusal (`StopError::UnverifiedPid { pid, exe }`) names the file it expected: "(not `<exe>`, or started after the file was written)".
   - A stale PID is re-checked for 1 s, then refused.
   - Per OS:
     - **Windows:** as today. An open handle pins the process.

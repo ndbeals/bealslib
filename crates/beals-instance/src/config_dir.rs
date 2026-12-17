@@ -19,27 +19,45 @@ pub struct ConfigDir {
 /// Why no config folder could be chosen.
 #[derive(Debug)]
 pub enum ConfigDirError {
-    NoHome,
-    /// The folder is, or would use, a real config folder or one of its protected sub-folders.
-    ProtectedDir(PathBuf),
+    /// `var` is the variable that sets the folder (`<PREFIX>_CONFIG_DIR`).
+    NoHome {
+        var: String,
+    },
+    /// The folder is, or would use, a real config folder or one of its protected sub-folders
+    /// (`protected`: the app's names for them).
+    ProtectedDir {
+        path: PathBuf,
+        protected: Vec<String>,
+    },
     Io(io::Error),
 }
 
 impl fmt::Display for ConfigDirError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ConfigDirError::NoHome => write!(
-                f,
-                "no home directory found; use --config-dir or the config-dir variable"
-            ),
-            ConfigDirError::ProtectedDir(path) => write!(
-                f,
-                "{} is, or would use, the real config folder or one of its protected folders, \
-                 which a non-default instance must not touch",
-                path.display()
-            ),
+            ConfigDirError::NoHome { var } => {
+                write!(f, "no home directory found; use --config-dir or {var}")
+            }
+            ConfigDirError::ProtectedDir { path, protected } => {
+                write!(
+                    f,
+                    "{} is, or would use, the real config folder{}, which a non-default \
+                     instance must not touch",
+                    path.display(),
+                    its_folders(protected)
+                )
+            }
             ConfigDirError::Io(e) => write!(f, "could not check the config folder: {e}"),
         }
+    }
+}
+
+/// " or its a folder", " or its a and b folders", " or its a, b and c folders"; nothing for none.
+fn its_folders(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => format!(" or its {one} folder"),
+        [init @ .., last] => format!(" or its {} and {last} folders", init.join(", ")),
     }
 }
 
@@ -80,15 +98,17 @@ impl Home {
         flag: Option<&Path>,
     ) -> Result<ConfigDir, ConfigDirError> {
         let app = self.app();
+        let var = format!("{}_CONFIG_DIR", app.env_prefix);
         let env = match self.owner() {
             Some(_) => None,
-            None => std::env::var_os(format!("{}_CONFIG_DIR", app.env_prefix)),
+            None => std::env::var_os(&var),
         };
         choose_config_dir(
             instance,
             &paths.instance_dir,
             Some(self.config_base()),
             env.as_deref(),
+            &var,
             flag,
             app.protected,
         )
@@ -96,7 +116,8 @@ impl Home {
 }
 
 /// [`Home::config_dir`] with its inputs passed in: the instance folder, the default config
-/// folder (`None` if there's no home), the variable's value and the app's protected sub-folders.
+/// folder (`None` if there's no home), the variable's value and name (for the error) and the app's
+/// protected sub-folders.
 ///
 /// A non-default instance refuses an explicit folder if it, or one of its `protected` sub-folders,
 /// is the default folder or the variable's, or either one's protected sub-folder: the instance
@@ -108,6 +129,7 @@ fn choose_config_dir(
     instance_dir: &Path,
     default_dir: Option<&Path>,
     env: Option<&OsStr>,
+    env_var: &str,
     flag: Option<&Path>,
     protected: &[&str],
 ) -> Result<ConfigDir, ConfigDirError> {
@@ -126,7 +148,9 @@ fn choose_config_dir(
                 path: path.to_path_buf(),
                 custom: false,
             }),
-            (None, None, None) => Err(ConfigDirError::NoHome),
+            (None, None, None) => Err(ConfigDirError::NoHome {
+                var: env_var.to_owned(),
+            }),
         };
     }
     let Some(flag) = flag else {
@@ -149,7 +173,10 @@ fn choose_config_dir(
             .iter()
             .any(|wanted| real.iter().any(|real| same_folder(wanted, real)));
         if clash {
-            return Err(ConfigDirError::ProtectedDir(flag.to_path_buf()));
+            return Err(ConfigDirError::ProtectedDir {
+                path: flag.to_path_buf(),
+                protected: protected.iter().map(|&name| name.to_owned()).collect(),
+            });
         }
     }
     Ok(custom(&std::path::absolute(flag)?))
@@ -242,13 +269,14 @@ mod tests {
             &root.join("instance"),
             default_dir,
             env.map(Path::as_os_str),
+            "APPD_CONFIG_DIR",
             flag,
             protected,
         )
     }
 
     fn is_protected(result: &Result<ConfigDir, ConfigDirError>) -> bool {
-        matches!(result, Err(ConfigDirError::ProtectedDir(_)))
+        matches!(result, Err(ConfigDirError::ProtectedDir { .. }))
     }
 
     #[test]
@@ -297,7 +325,7 @@ mod tests {
         assert!(choose(&me, root, Some(&flag), None, Some(&flag), p).is_ok());
         assert!(matches!(
             choose(&me, root, None, Some(Path::new("")), None, p),
-            Err(ConfigDirError::NoHome)
+            Err(ConfigDirError::NoHome { .. })
         ));
         assert!(choose(&me, root, None, None, Some(&flag), p).is_ok());
         let empty = choose(&me, root, Some(&flag), None, Some(Path::new("")), p);
@@ -537,6 +565,50 @@ mod tests {
         symlink(&a, &b).unwrap();
         let result = try_flag(&a);
         assert!(matches!(result, Err(ConfigDirError::Io(_))), "{result:?}");
+    }
+
+    #[test]
+    fn no_home_names_the_variable() {
+        let me = Instance::default_instance();
+        let err = choose_config_dir(
+            &me,
+            Path::new("i"),
+            None,
+            None,
+            "MYAPP_CONFIG_DIR",
+            None,
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "no home directory found; use --config-dir or MYAPP_CONFIG_DIR"
+        );
+    }
+
+    #[test]
+    fn protected_message_lists_the_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let default = root.join("config");
+        let other = Instance::new("test-1").unwrap();
+        let shown = default.display();
+        for (names, folders) in [
+            (&[][..], ""),
+            (&["devices"][..], " or its devices folder"),
+            (&["a", "b"][..], " or its a and b folders"),
+            (&["a", "b", "c"][..], " or its a, b and c folders"),
+        ] {
+            let err =
+                choose(&other, root, Some(&default), None, Some(&default), names).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "{shown} is, or would use, the real config folder{folders}, which a \
+                     non-default instance must not touch"
+                )
+            );
+        }
     }
 
     #[test]

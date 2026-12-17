@@ -22,6 +22,12 @@ impl Daemon for MyDaemon {
     }
     async fn protocol(&self, client: &MyClient) -> Result<String, MyError> { todo!() }
     async fn shutdown(&self, client: &MyClient) -> Result<(), MyError> { todo!() }
+
+    // Optional: how a protocol mismatch reads, "mydaemon speaks protocol 2.0.0, this client
+    // expects 1.0.0; run `myapp daemon restart`". The defaults are "the daemon" and
+    // "restart the daemon".
+    fn name(&self) -> &str { "mydaemon" }
+    fn restart_hint(&self) -> Option<String> { Some("run `myapp daemon restart`".into()) }
 }
 ```
 
@@ -29,7 +35,10 @@ impl Daemon for MyDaemon {
 
 It connects, or starts the daemon and waits until it answers (default 5 s). A daemon that exits
 early is reported with its exit code (`StartError::Exited`); `EXIT_ALREADY_RUNNING` (3) means it
-lost the lock race, and the start keeps connecting to the winner.
+lost the lock race, and the start keeps connecting to the winner. A start that outlasts the wait
+is `StartError::Timeout` ("the daemon did not come up within 5 seconds; see the logs in …"). A
+missing executable is `StartError::Spawn` with kind `NotFound` ("could not start the daemon:
+daemon executable not found; tried …").
 
 ```rust
 use beals_daemon::{ExeSpec, StartOptions, Started, connect_or_start, spawn_detached};
@@ -67,7 +76,8 @@ let hook = |mut cmd: std::process::Command| {
 
 The executable is found by `daemon_exe(&spec, explicit)`: the explicit path, the `env_var`, next
 to the current executable, then `PATH`. When elevated, the variable and `PATH` are ignored,
-since a user can write both. `find_exe` is the same lookup without the error. After connecting,
+since a user can write both, so the daemon must sit next to an elevated client, or the app must
+pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` is the same lookup without the error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
 change breaks), and `protocol_compatible` is the bare check.
 
@@ -88,7 +98,8 @@ match stop_daemon(&MyDaemon { .. }, &home, &instance, &stop).await? {
 It asks the daemon to shut down, then waits (default 10 s) for the lock to be free
 (`wait_stopped` does that wait alone). `force_stop(&paths, "mydaemon", &spec)` ends the process
 named in the PID file, but only after checking that it is the daemon's executable; any other
-process gives `StopError::UnverifiedPid`.
+process gives `StopError::UnverifiedPid`, which names the file it expected ("not mydaemon.exe, or
+started after the file was written").
 
 ## Shut down in order: `stop_plan!`
 

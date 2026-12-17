@@ -178,6 +178,31 @@ async fn a_lost_start_race_still_connects() {
 }
 
 #[tokio::test]
+async fn a_missing_exe_is_a_spawn_error() {
+    let t = TestInstance::new();
+    let mut o = StartOptions::new(
+        ExeSpec {
+            name: "beals-no-such-daemon",
+            env_var: "BEALS_NO_SUCH_DAEMON_PATH",
+        },
+        STEM,
+    );
+    o.timeout = Duration::from_secs(1);
+    let err = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap_err();
+    let StartError::Spawn(e) = &err else {
+        panic!("expected Spawn, got {err}");
+    };
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    assert!(
+        err.to_string()
+            .starts_with("could not start the daemon: daemon executable not found; tried "),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn early_exit_is_reported_with_its_code() {
     let t = TestInstance::new();
     let hook = |mut cmd: std::process::Command| {
@@ -313,9 +338,11 @@ fn force_stop_refuses_a_pid_that_is_not_the_daemon() {
     let _ = child.wait();
     drop(lock);
     assert!(
-        matches!(result, Err(StopError::UnverifiedPid { pid }) if pid == child.id()),
+        matches!(&result, Err(StopError::UnverifiedPid { pid, .. }) if *pid == child.id()),
         "{result:?}"
     );
+    let text = result.unwrap_err().to_string();
+    assert!(text.contains("(not beals-test-daemon"), "{text}");
     assert!(alive, "force_stop killed a process that is not the daemon");
 }
 
