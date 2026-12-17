@@ -304,3 +304,16 @@ fn conflict_inside_a_tagged_array_item_has_the_tag_in_its_id() {
     assert_eq!(parsed(&r.content), parsed(&item(3)));
     assert!(r.notes.is_empty());
 }
+
+#[test]
+fn numbers_in_your_file_keep_their_digits() {
+    let cur = r#"{"id":12345678901234567890123,"g":0.1234567890123456789,"e":1e5,"z":-0.0}"#;
+    // serde_json writes an exponent as `e+N`, so 1E5 and 1e5 are one number.
+    let new = r#"{"id":12345678901234567890123,"g":0.1234567890123456789,"e":1E5,"z":-0.0,"k":1}"#;
+    let r = m(cur, cur, new);
+    assert_eq!(
+        r.content.replace([' ', '\n'], ""),
+        r#"{"id":12345678901234567890123,"g":0.1234567890123456789,"e":1e+5,"z":-0.0,"k":1}"#
+    );
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+}
