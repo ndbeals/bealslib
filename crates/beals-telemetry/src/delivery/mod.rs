@@ -71,12 +71,9 @@ pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
     let rejected = dir.join("rejected");
     // Each step runs even after a failure, so one stuck file doesn't keep the rest.
     let result = remove_ours(&dir).and(remove_ours(&rejected));
-    match fs::remove_dir(&rejected) {
-        Err(e) if !missing(&e) && e.kind() != io::ErrorKind::DirectoryNotEmpty => {
-            result.and(Err(e))
-        }
-        _ => result,
-    }
+    // Nothing of ours is left in it, or `result` says so: a folder that stays is no failure.
+    let _ = fs::remove_dir(&rejected);
+    result
 }
 
 fn missing(e: &io::Error) -> bool {
