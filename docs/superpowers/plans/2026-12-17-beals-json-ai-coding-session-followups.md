@@ -27,6 +27,6 @@ What the session that added JSON merging, replaced every `git` subprocess with `
 ## Deferred work
 
 - [ ] **Adopt `rust` + `ai-coding` in alt-tab, PCPanel-rs and lghub-rs** (`beals update`, commit, `beals apply ai-coding`, trim `CLAUDE.md`). Not started; those repos were not touched.
-- [ ] **A `path-guard` template:** the `.githooks/` check, its tests and the relative-paths rule, as its own small template (not part of `ai-coding`).
+- [x] **A `path-guard` template:** done, see [2026-12-17-path-guard-template-design.md](../specs/2026-12-17-path-guard-template-design.md). Unbuilt and never applied: run `beals apply path-guard` in a scratch repo to check it. Adopting it in this repo (to drop the duplicate `.githooks/`) is open.
 - [ ] **Plugin choices:** `skillOverrides` and per-repo opt-outs are not templated. `ponytail` has 2 user options unset (`/plugin configure ponytail@ponytail`). The two updated plugins' changes and permission warnings (a hook that reads every prompt and may rewrite tool calls) were not reviewed.
 - [ ] **Confirm `worktree.baseRef: head` takes effect here.** The tool description says it does; the stale `CLAUDE.md` note that said otherwise was removed, not explained.

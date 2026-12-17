@@ -1,0 +1,34 @@
+{% raw %}name: Path guard
+
+# The commits a push or pull request adds must hold no machine paths or personal emails. The same
+# script runs as a pre-commit and pre-push hook (`mise run hooks`); this catches a clone that never
+# turned them on.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the new commits
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          zero=0000000000000000000000000000000000000000
+          if [ -n "$BASE" ] && [ "$BASE" != "$zero" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            bash .githooks/check-paths.sh commits "$BASE..$SHA"
+          else
+            bash .githooks/check-paths.sh commits "$SHA"  # a new branch, or a rewritten one: everything
+          fi
+{% endraw %}

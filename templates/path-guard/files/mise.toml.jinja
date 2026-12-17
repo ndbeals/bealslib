@@ -1,0 +1,16 @@
+# Git hooks that keep machine paths and personal emails out of commits (.githooks/).
+[tasks.hooks]
+description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
+# The hooks need the executable bit on Linux and macOS; a file written by beals may lack it.
+run = [
+    "git config core.hooksPath .githooks",
+    'bash -c "chmod +x .githooks/pre-commit .githooks/pre-push"',
+]
+
+[tasks.check-paths]
+description = "Check the commits not yet on origin/main for machine paths and personal emails"
+run = "bash .githooks/check-paths.sh commits origin/main..HEAD"
+
+[tasks.hooks-test]
+description = "Test the path guard"
+run = "bash .githooks/test.sh"
