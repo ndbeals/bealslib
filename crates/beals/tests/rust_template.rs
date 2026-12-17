@@ -53,7 +53,10 @@ fn renders_both_ways() {
         assert!(files.contains_key("crates/.gitkeep"));
         // The unsafe-review skill ships with the language it reviews.
         let skill = &files[".claude/skills/rust-unsafe-review/SKILL.md"];
-        assert!(skill.starts_with("---\nname: rust-unsafe-review\n"), "{skill}");
+        assert!(
+            skill.starts_with("---\nname: rust-unsafe-review\n"),
+            "{skill}"
+        );
         let lints = |text: &str| text.parse::<toml::Table>().unwrap()["workspace"]["lints"].clone();
         assert_eq!(
             lints(&files["Cargo.toml"]),
