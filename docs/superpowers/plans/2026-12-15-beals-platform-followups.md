@@ -51,5 +51,8 @@ The plan was written against windows 0.62. Names that differ, or needed a new Ca
 - `IsWindowVisible` and `IsIconic` return `windows::core::BOOL`; `CoInitializeEx` returns `HRESULT` (`.ok()`); `PostThreadMessageW` returns `Result<()>`; `GetPriorityClass` returns `u32`.
 - `IPropertyStore::GetValue` needs `Win32_System_Com_StructuredStorage` and `Win32_System_Variant`.
 - `Owned<HWINEVENTHOOK>` works (its `Free` unhooks).
+- `app_id` in `list.rs` relies on `windows`' `Drop` for `PROPVARIANT` calling `PropVariantClear`, or
+  each AUMID string leaks. The 0.101 release notes say that `Drop` was removed, but the published
+  0.101.0 source still has it (checked 2026-12-17). Check it again on every `windows` bump.
 - Features added to the crate: `Win32_System_Diagnostics_ToolHelp`, `Win32_System_Memory`, `Wdk_Graphics_Direct3D`, `Win32_Graphics_Dwm`, `Win32_UI_Accessibility`, `Win32_System_Com`, `Win32_UI_Shell`, `Win32_UI_Shell_PropertiesSystem`, `Win32_Storage_EnhancedStorage`, `Win32_System_LibraryLoader`, `Win32_System_Power`, `Win32_System_RemoteDesktop`, `Win32_System_StationsAndDesktops`, `Win32_System_SystemServices`.
 - Everything else compiled unchanged (`OpenProcessToken`, `GetTokenInformation`, `ConvertSidToStringSidW`, `LocalFree`, `GetStdHandle`, `AttachConsole`, `OpenProcess`, `GetProcessTimes`, `QueryFullProcessImageNameW`, ToolHelp, the `D3DKMT*` calls).

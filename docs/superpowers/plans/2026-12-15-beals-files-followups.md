@@ -83,5 +83,7 @@ run `cargo publish --dry-run`. The README's git-tag dependency line then changes
   clippy instead, as the executing-plans process says.
 - WSL runs used plain `cargo test` with the pinned toolchain on PATH and the compiler wrapper off:
   mise's shims and sccache fail inside WSL, and nextest is not installed there.
-- The Windows `windows` crate bump to 0.101 passed CI, but nobody read its release notes for
-  behaviour changes in the Win32 calls.
+- [x] The Windows `windows` crate bump to 0.101 passed CI, but nobody read its release notes for
+  behaviour changes in the Win32 calls. Read on 2026-12-17, with the 0.62.2 and 0.101.0 sources
+  compared against every Win32 name bealslib imports: nothing breaks. The one point to watch is in
+  [the beals-platform follow-ups](2026-12-15-beals-platform-followups.md) (PROPVARIANT).

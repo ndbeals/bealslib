@@ -284,6 +284,8 @@ fn app_id(window: WindowId, _: OwnCom) -> Option<String> {
     let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(raw(window)) }.ok()?;
     // SAFETY: `store` is a live interface, and the key is a static the call only reads.
     let value = unsafe { store.GetValue(&PKEY_AppUserModel_ID) }.ok()?;
+    // Dropping `value` frees the string (`windows` 0.101.0 calls PropVariantClear). Its release
+    // notes say that `Drop` was removed, so check it again on each `windows` bump.
     Some(value.to_string()).filter(|id| !id.is_empty())
 }
 
