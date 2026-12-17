@@ -69,6 +69,17 @@ impl Proj {
     }
 }
 
+/// The fixed defaults of a template's variables.
+pub fn value_defaults(t: &Template) -> toml::Table {
+    t.vars
+        .iter()
+        .filter_map(|v| match &v.default {
+            beals::vars::Default::Value(value) => Some((v.name.clone(), value.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A template with the `rust` template's four variables; paths are output paths.
 pub fn tpl(name: &str, files: &[(&str, &str)]) -> Template {
     let sources: Vec<(String, &str)> = files

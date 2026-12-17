@@ -48,18 +48,18 @@
   - `Template` loses `defaults` and gains `pub vars: Vec<Var>` and `pub description: String` (empty if the manifest has none)
   - `parse_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table>` (same module, new first parameter type), typed and validated by the schema
 
-- [ ] **Step 1: Write failing tests** in `tests/vars.rs` (use `Template::new` with manifest text):
+- [x] **Step 1: Write failing tests** in `tests/vars.rs` (use `Template::new` with manifest text):
   - `bare_value_is_shorthand`: `[vars]\ngui = false` gives one var, `kind == Boolean`, `default == Default::Value(false.into())`, empty description.
   - `table_form_reads_every_key`: the `edition` example from the spec (`type = "string"`, `enum = ["2021","2024"]`, `default = "2024"`, `description`) gives `choices == Some(["2021","2024"])`.
   - `check_applies_json_schema`: a string var with `pattern = "^[a-z]+$"` and `minLength = 2`: `check("ab")` ok, `check("A")` and `check("a")` Err; an integer with `minimum = 1`: `check(0)` Err.
   - `parse_is_typed`: integer var: `parse("12")` is `Integer(12)`; `parse("")`, `parse("abc")`, `parse("-")`, `parse("99999999999999999999")` are all Err; boolean: `parse("true")` ok, `parse("yes")` Err; enum string: `parse("2023")` Err.
   - `manifest_errors`: each is `Template::new(...).is_err()` and the message names the variable: unknown `type`; `default` and `default_expr` together; `default` failing its own schema (`enum` without it); `pattern = "("`; a template named `list`.
   - `parse_set_validates`: `parse_set(&vars, ["edition=2023"])` Err naming `edition`; unknown name Err listing known names; `gui=true` ok.
-- [ ] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test vars`. Expected: compile errors / FAIL.
-- [ ] **Step 3: Implement** `vars.rs` and the `Template` change. Build each var's JSON Schema from the table minus `default_expr` and `when` (convert TOML to `serde_json::Value`), compile it with `jsonschema` at parse time so a bad `pattern` fails the manifest; `check` converts the value and reports the first error's message. A bare value infers `type` from the value. `Template::new` calls `parse_vars`, reads the optional top-level `description`, and rejects the name `list`. `json_config` and the rest are untouched.
-- [ ] **Step 4: Fix compile fallout in the library, not behaviour:** `engine.rs` uses `t.defaults` in `plan_apply`, `stored_vars` and `computed`; keep today's behaviour for now by building the defaults table from `Default::Value` entries (a temporary `fn value_defaults(&Template) -> toml::Table` in `engine.rs`, deleted in Task 2). Update `tests/common/mod.rs` and `tests/template.rs` where they read `defaults` or call `parse_set`.
-- [ ] **Step 5: Run** `mise exec -- cargo nextest run -p beals`. Expected: all pass.
-- [ ] **Step 6: Commit** `feat(beals): template variables as a JSON-Schema manifest`
+- [x] **Step 2: Run** `mise exec -- cargo nextest run -p beals --test vars`. Expected: compile errors / FAIL.
+- [x] **Step 3: Implement** `vars.rs` and the `Template` change. Build each var's JSON Schema from the table minus `default_expr` and `when` (convert TOML to `serde_json::Value`), compile it with `jsonschema` at parse time so a bad `pattern` fails the manifest; `check` converts the value and reports the first error's message. A bare value infers `type` from the value. `Template::new` calls `parse_vars`, reads the optional top-level `description`, and rejects the name `list`. `json_config` and the rest are untouched.
+- [x] **Step 4: Fix compile fallout in the library, not behaviour:** `engine.rs` uses `t.defaults` in `plan_apply`, `stored_vars` and `computed`; keep today's behaviour for now by building the defaults table from `Default::Value` entries (a temporary `fn value_defaults(&Template) -> toml::Table` in `engine.rs`, deleted in Task 2). Update `tests/common/mod.rs` and `tests/template.rs` where they read `defaults` or call `parse_set`.
+- [x] **Step 5: Run** `mise exec -- cargo nextest run -p beals`. Expected: all pass.
+- [x] **Step 6: Commit** `feat(beals): template variables as a JSON-Schema manifest`
 
 ### Task 2: Computed defaults, `when`, and the rust template
 

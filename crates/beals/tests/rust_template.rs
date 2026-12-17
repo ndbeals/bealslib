@@ -1,3 +1,5 @@
+mod common;
+
 use beals::template::builtin;
 
 #[test]
@@ -5,7 +7,7 @@ fn renders_both_ways() {
     let templates = builtin().unwrap();
     let t = templates.iter().find(|t| t.name == "rust").unwrap();
     for (gui, license) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut vars = t.defaults.clone();
+        let mut vars = common::value_defaults(t);
         vars.insert("gui".into(), gui.into());
         vars.insert("license".into(), license.into());
         vars.insert("holder".into(), "Test Holder".into());

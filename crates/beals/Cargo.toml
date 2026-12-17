@@ -10,11 +10,12 @@ anyhow = "1"
 gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "index"] }
 gix-merge = { version = "0.24.0", features = ["sha1"] }
 jiff.workspace = true
+jsonschema = { version = "0.66", default-features = false }
 minijinja = { version = "3.1", features = ["serde"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-toml = "1"
+toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
 usage-rs = "7"
 

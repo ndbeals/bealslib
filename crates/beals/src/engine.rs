@@ -12,6 +12,7 @@ use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
 use crate::merge::{Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml};
 use crate::template::{Template, parse_set};
+use crate::vars::Default;
 
 pub struct Engine<'a> {
     pub templates: &'a [Template],
@@ -45,9 +46,9 @@ impl Engine<'_> {
         if lock.templates.contains_key(template) {
             bail!("{template} is already applied; use update");
         }
-        let mut vars = t.defaults.clone();
-        vars.extend(computed(dir, &t.defaults)?);
-        vars.extend(parse_set(&t.defaults, set)?);
+        let mut vars = value_defaults(t);
+        vars.extend(computed(dir, t)?);
+        vars.extend(parse_set(&t.vars, set)?);
         let license = vars.get("license") == Some(&Value::Boolean(true));
         if license && vars.get("holder").and_then(Value::as_str) == Some("") {
             bail!("a new project gets a LICENSE, but git has no user.name: pass --set holder=NAME");
@@ -398,26 +399,38 @@ fn exists(dir: &Path, path: &str) -> Result<bool> {
 
 /// The template's defaults, overridden by those stored values it still declares.
 fn stored_vars(t: &Template, stored: toml::Table) -> toml::Table {
-    let mut vars = t.defaults.clone();
+    let mut vars = value_defaults(t);
     vars.extend(
         stored
             .into_iter()
-            .filter(|(k, _)| t.defaults.contains_key(k)),
+            .filter(|(k, _)| t.vars.iter().any(|v| &v.name == k)),
     );
     vars
 }
 
+/// The fixed defaults of the template's variables. Temporary: replaced by `vars::defaults`.
+fn value_defaults(t: &Template) -> toml::Table {
+    t.vars
+        .iter()
+        .filter_map(|v| match &v.default {
+            Default::Value(value) => Some((v.name.clone(), value.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Values beals works out itself, for the variables the template declares.
-fn computed(dir: &Path, declared: &toml::Table) -> Result<toml::Table> {
+fn computed(dir: &Path, t: &Template) -> Result<toml::Table> {
+    let declared = |name: &str| t.vars.iter().any(|v| v.name == name);
     let mut vars = toml::Table::new();
-    if declared.contains_key("holder") {
+    if declared("holder") {
         vars.insert("holder".into(), git::user_name(dir).into());
     }
-    if declared.contains_key("year") {
+    if declared("year") {
         let year = jiff::ZonedDateTime::now().year();
         vars.insert("year".into(), i64::from(year).into());
     }
-    if declared.contains_key("license") {
+    if declared("license") {
         let mut license = !dir.join("Cargo.toml").exists();
         if license && dir.is_dir() {
             for entry in
