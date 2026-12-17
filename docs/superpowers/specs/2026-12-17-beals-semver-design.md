@@ -1,0 +1,65 @@
+# `beals semver`: version math and releases
+
+Date: 2026-12-17. Size: small change (short design).
+
+## Why
+
+Apps (alt-tab, PCPanel-rs, lghub-rs) use this repo through git tags. Cutting a tag is manual today.
+The owner wants `beals` to do the version work, and mise tasks to call it, so a release is one
+command.
+
+## Goals
+
+- `beals semver` with sub-subcommands, built in two steps (owner picked "both"):
+  1. **Math, touches nothing:** `bump <major|minor|patch> <version>` prints the next version;
+     `compare <a> <b>` prints `less`, `equal` or `greater`; `check <version>` exits 0 or 1.
+  2. **Repo-aware:** `get [dir]` prints the workspace version; `set <version> [dir]` writes it;
+     `release <major|minor|patch> [dir] [--dry-run]` bumps, commits and tags `vX.Y.Z`.
+- mise tasks `release-patch`, `release-minor`, `release-major` run `beals semver release <part>`
+  (the installed binary, like any other use of `beals`; `mise run install` refreshes it).
+
+## Non-goals
+
+- Pushing. CLAUDE.md says never push unless asked; `release` commits and tags locally, and the
+  task prints the `git push` line for the owner to run.
+- Pre-release or build-metadata bumps (`1.2.3-rc.1`). `check` and `compare` accept them (the
+  `semver` crate does); `bump` only does major, minor, patch.
+- Changelog generation, crates.io publishing, per-crate versions.
+
+## Anti-goals
+
+- A `release` that leaves the repo half-done: dirty tree, wrong branch, or an existing tag must
+  stop it before anything is written.
+
+## Constraints
+
+- `beals` already depends on `semver` and `toml_edit` (comment-preserving), and uses `usage-rs`
+  for the CLI (`crates/beals/src/main.rs`). No new dependencies.
+- Plain-cargo mise task bodies (CLAUDE.md); the logic lives in Rust, not in shell.
+- Only relative paths in docs and scripts.
+
+## Approaches
+
+1. Pure math only; mise does edit, commit, tag. Smallest, but release logic sits in shell.
+2. `release` only. Fewer commands, but nothing reusable and harder to test.
+3. **Chosen (owner): math first, then repo-aware commands built on it.**
+
+## Design (my calls, for approval)
+
+- **One lockstep version.** `[workspace.package] version` in the root `Cargo.toml` is the single
+  source; the tag is `v` + that version. Ten crates already inherit it.
+- **`beals` joins it.** Today `crates/beals/Cargo.toml` hardcodes `0.1.7` while the workspace is
+  `0.1.0` and the only tag is `v0.1.0`. Change it to `version.workspace = true`, and set the
+  workspace to `0.1.8` (`beals semver set 0.1.8`) so no version goes backwards (the template lock
+  records `beals`' version). First release after that is a normal `release patch` (0.1.9) or
+  whatever the owner prefers.
+- **Where it lives:** new `crates/beals/src/semver.rs` (pure functions: bump, compare; and the
+  Cargo.toml read/write with `toml_edit`), wired in `main.rs` as `Commands::Semver(SemverCommands)`.
+- **`release` steps, in order:** (1) refuse if the work tree is dirty, the branch isn't `main`,
+  or tag `vX.Y.Z` exists; (2) write the new version; (3) refresh `Cargo.lock` (`cargo metadata`);
+  (4) `git commit -am "release vX.Y.Z"`; (5) `git tag vX.Y.Z`. `--dry-run` does only (1) and prints
+  what it would do. Git runs by shelling out to `git` (builder's call: the existing `git.rs` is
+  read-only gix, and commit/tag through gix isn't worth it).
+- **Errors:** same style as the rest of `beals`: `error: ...`, exit 2; `check` fails with exit 1.
+- **Tests (builder's call):** unit tests for bump/compare/check in `crates/beals/tests/semver.rs`;
+  `release` tested against a temp git repo (the existing `tests/common` helpers), never this repo.
