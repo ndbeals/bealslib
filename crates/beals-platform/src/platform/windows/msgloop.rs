@@ -19,6 +19,16 @@ pub(crate) fn spawn_loop<T>(
     name: &str,
     setup: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<(u32, JoinHandle<()>)> {
+    spawn_loop_then(name, setup, || ())
+}
+
+/// `spawn_loop`, which runs `first` on the thread before its first message. The caller doesn't wait
+/// for it; messages do.
+pub(crate) fn spawn_loop_then<T>(
+    name: &str,
+    setup: impl FnOnce() -> io::Result<T> + Send + 'static,
+    first: impl FnOnce() + Send + 'static,
+) -> io::Result<(u32, JoinHandle<()>)> {
     let (ready_tx, ready) = mpsc::channel();
     let thread = thread::Builder::new().name(name.into()).spawn(move || {
         let mut msg = MSG::default();
@@ -34,6 +44,7 @@ pub(crate) fn spawn_loop<T>(
         };
         // SAFETY: plain call, no arguments.
         let _ = ready_tx.send(Ok(unsafe { GetCurrentThreadId() }));
+        first();
         pump_messages();
         drop(kept);
     })?;
@@ -92,6 +103,20 @@ mod tests {
         let (done, joined) = mpsc::channel();
         std::thread::spawn(move || done.send(thread.join().is_ok()).unwrap());
         assert_eq!(joined.recv_timeout(Duration::from_secs(2)), Ok(true));
+    }
+
+    #[test]
+    fn what_runs_first_does_not_delay_the_caller() {
+        let (go, wait) = mpsc::channel();
+        let (done, went) = mpsc::channel();
+        let first = move || {
+            let _ = done.send(wait.recv_timeout(Duration::from_secs(5)));
+        };
+        let (id, thread) = spawn_loop_then("beals-test-loop", || Ok(()), first).unwrap();
+        go.send(()).unwrap();
+        assert_eq!(went.recv(), Ok(Ok(())));
+        quit(id);
+        thread.join().unwrap();
     }
 
     #[test]
