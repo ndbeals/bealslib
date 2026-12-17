@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::io;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
 use std::time::Duration;
 
@@ -121,7 +121,10 @@ fn start_hook_with(
             stopped.unless_stopped(|| {
                 // A null id is a change to no window.
                 let window = (window.0 != 0).then_some(window);
-                if let Change::To(change) = report(filter, window) {
+                // `report` may have waited for Explorer while the watch was dropped.
+                if let Change::To(change) = report(filter, window)
+                    && !stopped.is_stopped()
+                {
                     on(change);
                 }
             });
@@ -156,6 +159,8 @@ fn start_poll(
             loop {
                 if let Change::To(change) = report(filter, foreground())
                     && last.as_ref() != Some(&change)
+                    // `report` may have waited for Explorer while the watch was dropped.
+                    && stopped.try_recv() != Err(TryRecvError::Disconnected)
                 {
                     last = Some(change.clone());
                     if guarded(|| on(change)).is_none() {
@@ -283,6 +288,31 @@ mod tests {
     #[test]
     fn a_focus_watch_dropped_from_its_own_callback_ends_its_thread() {
         drops_itself_in_the_callback(|mut call| started_hook(move |_| call()));
+    }
+
+    /// A callback that doesn't return: the drop gives up at its limit, and the thread left behind
+    /// ends once the call returns, dropping the callback while it still has COM.
+    #[test]
+    fn a_drop_leaves_a_blocked_callback_behind() {
+        let (release, blocked) = mpsc::channel::<()>();
+        let (running, started) = mpsc::channel();
+        let (tx, dropped) = mpsc::channel();
+        let captured = ComOnDrop(tx);
+        let limit = Duration::from_millis(200);
+        let watch = started_hook(move |_| {
+            let _ = &captured;
+            let _ = running.send(());
+            let _ = blocked.recv();
+        })
+        .with_drop_limit(limit);
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        let began = std::time::Instant::now();
+        drop(watch);
+        let took = began.elapsed();
+        assert!(took >= limit && took < Duration::from_secs(1), "{took:?}");
+        assert!(dropped.try_recv().is_err(), "dropped during the call");
+        release.send(()).unwrap();
+        assert_eq!(dropped.recv_timeout(Duration::from_secs(2)), Ok(true));
     }
 
     /// As for the poll thread: the callback may hold interface pointers.

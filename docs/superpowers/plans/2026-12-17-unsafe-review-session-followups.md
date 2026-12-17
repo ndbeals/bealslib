@@ -28,7 +28,7 @@ found (`19d05ac`, then `1c287f2` to `48e8d94`, and `2785f35`), and wrote
 
 - **A hung Explorer can block the focus watch.** With `FocusFilter::AppWindows`, a focused window that
   the shell cloaked makes the focus thread ask Explorer for the desktop. `Watch::drop` joins that
-  thread, so it would wait too. The `Watch` docs say so; a limit on the wait is the owner's call.
+  thread, so it would wait too, but at most 5 s; then it leaves the thread behind (the owner's answer).
 
 ## Numbers to treat with care
 
