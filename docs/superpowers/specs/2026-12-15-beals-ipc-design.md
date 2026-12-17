@@ -99,7 +99,7 @@ Exact types are the builder's to design.
 - **Bind** (blocking; async with `tokio`):
   - **Windows:** as today. DACL `D:P(A;;GA;;;<user SID>)(A;;GA;;;SY)` with the SID from `beals_instance::user_sid` (not `OW`: an elevated owner is Administrators). The first pipe instance is created exclusively, so a second daemon or a squatter fails to bind. Remote clients are rejected.
   - **Unix:**
-    - The socket file gets mode 0600, set before `bind`/`listen` where the OS allows (interprocess's `mode` works on Linux, not macOS; on macOS the folder protects it, so the builder makes sure the instance folder is not reachable by other users or sets the mode after bind).
+    - The socket file gets mode 0600, set before `bind`/`listen` where the OS allows (interprocess's `mode` works on Linux, not macOS; on macOS it is set right after bind, and until then the uid check on accept keeps other users out).
     - **A root daemon acting for a user is refused** (chosen by the user): binding fails with an error saying that IPC does not support acting for a user yet. Root would be working on paths inside a folder the user controls, and beals-instance's rule is that root never follows a symlink the user could plant there. On Linux that can be met by working relative to the open folder and binding through `/proc/self/fd/<fd>/`; macOS has no way to bind relative to an open folder. No app runs on Linux or macOS today, so nothing loses a feature. Recorded as a follow-up. Clients acting for a user (`sudo app status`) are not affected: they only connect.
     - Every accepted connection's peer uid is checked: the endpoint's user (`Home`'s acting user, else the effective uid) and root are let in; anyone else is closed at once and logged at debug level without the uid.
     - **Leftover file:** binding takes proof that the caller holds the instance's lock (`&InstanceLock`). With it, an existing socket file is removed before binding, since no live daemon can own it. Without it (the raw form), an existing file is an error, never removed.
@@ -184,8 +184,8 @@ Ported from PCPanel-rs `schema.rs`. The generic part is identical in both apps a
 ## Known limits
 
 - On Unix the socket is in the home folder. A home folder on NFS or similar may not support sockets.
-- On macOS the socket mode cannot be set before bind; the folder carries the protection.
-- A client does not check who serves the endpoint. On Windows the first-instance rule and on Unix the private folder make a squatter impossible for other users; root or SYSTEM can always impersonate.
+- On macOS the socket mode cannot be set before bind. Until it is set, the uid check on accept keeps other users out.
+- A client does not check who serves the endpoint. On Windows the first-instance rule makes a squatter impossible for other users. On Unix that holds only while others can't write to the instance folder, and beals-instance creates it with the process's umask (0755 with the usual 022, but writable by the group with 002); root or SYSTEM can always impersonate.
 - The connect timeout is only a "busy" timeout on Windows. A Unix connect to a live socket does not wait.
 - The hooks see member strings the client sent; the app must treat them as untrusted (PCPanel-rs keeps only known client kinds).
 - A root daemon acting for a user cannot bind on Unix (above).

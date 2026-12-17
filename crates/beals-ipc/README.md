@@ -233,7 +233,10 @@ shutdown.cancel();
   push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
   Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
   and the limit. A short `XDG_*` base or a shorter instance name fixes it.
-- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. The
-  instance folder carries the protection.
+- **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. Another
+  user who connects then is still refused: every connection's user id is checked on accept.
+- **Unix: the instance folder must not be writable by other users.** It is created with the
+  process's umask, so a umask that lets a group or everyone write (002 or 000) lets them put a
+  socket of their own in its place, and a client does not check who serves it.
 - A socket file left by a crashed daemon is removed only when you pass the instance lock to
   `bind`; a file that is not a socket is never touched.

@@ -16,8 +16,9 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
 
 ## Found while building it (2026-12-16)
 
-- `bind.rs`: on macOS/BSD the `chmod` after bind follows symlinks. Low risk, since the folder is the user's own. `fchmod` on the listener's descriptor is no fix: on macOS it does not change a socket file's mode (interprocess refuses it for that reason). Use `lchmod`/`fchmodat` with `AT_SYMLINK_NOFOLLOW`, or leave it to the instance folder.
-- macOS sets the socket's mode after the bind, so there is a short window before it is 0600. The instance folder carries the protection (documented in the README). Untested outside CI.
+- `bind.rs`: on macOS/BSD the `chmod` after bind follows symlinks. Low risk: someone must be able to write to the instance folder, and the mode of one of the user's files becomes 0600. `fchmod` on the listener's descriptor is no fix: on macOS it does not change a socket file's mode (interprocess refuses it for that reason). Use `lchmod`/`fchmodat` with `AT_SYMLINK_NOFOLLOW`, or leave it to the instance folder.
+- macOS sets the socket's mode after the bind, so there is a short window before it is 0600. Until then the uid check on accept keeps other users out (documented in the README). Untested outside CI.
+- The instance folder is created with the umask, so with 002 or 000 others can write to it and put a socket of their own at the address; `connect` does not check who serves it. Found by reading, not tried.
 - The refused-peer branch of `accept` has no test (it needs a second user). The rule it asks, `peer_allowed(uid, user)`, is factored out and tested.
 - Client members are added to requests and batches only, not to notifications or jsonrpsee's own unsubscribe lines (PCPanel-rs's global `CLIENT_KIND` reached every line). `client_over` ignores members, as PCPanel-rs does. Members are added to requests and batches only, so a switch of PCPanel-rs must note that the client member is missing on jsonrpsee's unsubscribe lines.
 - On Windows, `Listener::accept` returns a `local_socket::Stream` but `connect` returns a `DuplexPipeStream<Bytes>`: two types for the two ends.
