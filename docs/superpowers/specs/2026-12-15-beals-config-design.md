@@ -140,7 +140,8 @@ impl ConfigFile for SettingsFile {}
   `u16::from_node(..)` is ambiguous, in apps without a marker too. `Vec<T>` and `Entry<T>` pass their
   item's marker on, and so do the field kinds.
 - **`ConfigFile`, `patch`, `rebase`, `load`, `save` and `schema_for` don't have one**, so a whole file
-  is a local type: a struct whose only field is the foreign one, with `flatten`. The file's type
+  is a local type: a struct whose only field is the foreign one, with `flatten`, or a newtype
+  (`struct SettingsFile(pub Settings);`, which the derive reads as that field flattened). The file's type
   description, labels and `unknown` are then the local struct's.
 - **Maps** stay a `FieldKind` of the app's own, which can be generic over the marker.
 - **Descriptions** come from the core crate's doc comments, as with A: the core type derives

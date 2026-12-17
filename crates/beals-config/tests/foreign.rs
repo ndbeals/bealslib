@@ -352,3 +352,47 @@ fn descriptions_come_from_the_core_crate() {
     let text = serde_json::to_string(&schema).unwrap();
     assert!(text.contains("Thin lines."), "{text}");
 }
+
+/// A whole file as a newtype: its one field, flattened.
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+struct NewFile(Settings);
+
+impl ConfigFile for NewFile {
+    const VERSION: Option<i64> = Some(1);
+}
+
+#[test]
+fn a_newtype_is_its_field_flattened() {
+    let parsed = NewFile::read(TEXT).unwrap();
+    assert_eq!(parsed.value.0, read(TEXT).settings);
+    let mut file = parsed.value;
+    file.0.daemon.delay_ms = 400;
+    assert_eq!(file.patch(TEXT).unwrap(), TEXT.replace("300", "400"));
+    let unknown = NewFile::read("version = 1\nnope = 1\n").unwrap();
+    assert_eq!(unknown.problems.len(), 1, "{:?}", unknown.problems);
+    assert_eq!(unknown.problems[0].path.to_string(), "nope");
+}
+
+/// A newtype of a local struct, with its own `unknown`.
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+struct Plain {
+    /// A number.
+    count: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, FileType)]
+#[file(unknown = "error")]
+struct Wrapped(Plain);
+
+#[test]
+fn a_newtype_takes_its_own_options() {
+    let node = Node::parse("count = 3\n").unwrap();
+    assert_eq!(
+        Wrapped::from_node(&node, &mut ReadCx::new()),
+        Some(Wrapped(Plain { count: 3 }))
+    );
+    let node = Node::parse("count = 3\nnope = 1\n").unwrap();
+    let mut cx = ReadCx::new();
+    assert_eq!(Wrapped::from_node(&node, &mut cx), None);
+    assert_eq!(cx.into_diagnostics("count = 3\nnope = 1\n").len(), 1);
+}

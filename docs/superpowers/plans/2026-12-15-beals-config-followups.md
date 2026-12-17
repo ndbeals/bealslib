@@ -104,7 +104,6 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - Merge note: main's path guard (`.githooks/`, CI) scans every commit on the branch and flags 9 generic Windows-path lines in test data and fixtures. Squash-merge, or list those files in `.githooks/allow-paths`. Main has also changed `mise.toml`, `Cargo.lock`, `CLAUDE.md` and `.github/workflows/test.yml` since this branch started.
 - Merge of an exactly_one map is one value: both sides editing different parts of the same entry gives a Conflict note (a finer merge would go key by key).
 - Foreign types (from an adopting app, 2026-12-17): built on branch `feat/foreign-types` (spec section "Types from another crate", plan `2026-12-17-beals-config-foreign-types.md`). What's left:
-    - Open decision: whether the derive should also take a newtype, `struct SettingsFile(pub Settings);` (tavo's form; not in the plan, so not built). A one-field struct with `flatten` works without it.
     - A generic derived struct (`struct Wrapper<T>`) bounds each `T` with `FileType`, which is the `()` marker, so it can't take a foreign type. Build it when an app needs it.
     - Not tried: `id_key` on foreign fields, anything but Windows, and tavo itself.
     - Shortcut: the two compiler notes (`FileType`, `ConfigFile`) were checked by hand, not with a compile-fail snapshot, so a later change could break them unnoticed.
