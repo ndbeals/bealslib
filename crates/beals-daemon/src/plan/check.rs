@@ -10,6 +10,8 @@ use super::LOGOFF_LIMIT;
 pub struct Shape {
     pub name: &'static str,
     pub max: Duration,
+    /// `rest_of_limit`: may run past `max`, until the limit.
+    pub rest: bool,
     pub after: &'static [usize],
     pub needs: &'static [usize],
 }
@@ -17,7 +19,8 @@ pub struct Shape {
 const NONE: usize = usize::MAX;
 
 /// Panics (at compile time, from `stop_plan!`) if two stages share a name, the stages have a
-/// cycle, or the longest chain of max times is over `limit` or `LOGOFF_LIMIT`.
+/// cycle, a stage comes after a `rest` one, or the longest chain of max times is over `limit` or
+/// `LOGOFF_LIMIT`.
 #[doc(hidden)]
 pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
     let mut i = 0;
@@ -59,6 +62,13 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
             "shutdown plan has a cycle at stage ",
             stages[in_cycle(stages, &placed)].name,
         ]);
+    }
+
+    let mut i = 0;
+    while i < N {
+        refuse_after_rest(stages, i, stages[i].after);
+        refuse_after_rest(stages, i, stages[i].needs);
+        i += 1;
     }
 
     let mut last = NONE;
@@ -105,6 +115,23 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
         len = put(&mut buf, len, " (the Windows logoff limit)");
     }
     panic_with(&buf, len);
+}
+
+/// Panics if stage `i` waits for one that takes the rest of the limit: it could get no time.
+const fn refuse_after_rest(stages: &[Shape], i: usize, deps: &[usize]) {
+    let mut d = 0;
+    while d < deps.len() {
+        if stages[deps[d]].rest {
+            fail(&[
+                "shutdown stage ",
+                stages[i].name,
+                " comes after ",
+                stages[deps[d]].name,
+                ", which takes the rest of the limit",
+            ]);
+        }
+        d += 1;
+    }
 }
 
 /// Panics with the given strings joined.
@@ -246,6 +273,7 @@ mod tests {
         let s = |name| Shape {
             name,
             max: Duration::ZERO,
+            rest: false,
             after: &[],
             needs: &[],
         };

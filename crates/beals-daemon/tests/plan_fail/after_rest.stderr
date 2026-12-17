@@ -1,0 +1,43 @@
+error[E0080]: evaluation panicked: shutdown stage store comes after rest, which takes the rest of the limit
+  --> tests/plan_fail/after_rest.rs:5:17
+   |
+ 5 |       let _plan = stop_plan! {
+   |  _________________^
+ 6 | |         limit: secs(4);
+ 7 | |         ipc   (ms(500))                             => async {},
+ 8 | |         rest  (ms(500), rest_of_limit, after [ipc]) => async {},
+ 9 | |         store (ms(500), needs [rest])               => async {},
+10 | |     };
+   | |_____^ evaluation of `main::_` failed inside this call
+   |
+note: inside `beals_daemon::plan::check::<3>`
+  --> src/plan/check.rs
+   |
+   |         refuse_after_rest(stages, i, stages[i].needs);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::refuse_after_rest`
+  --> src/plan/check.rs
+   |
+   | /             fail(&[
+   | |                 "shutdown stage ",
+   | |                 stages[i].name,
+   | |                 " comes after ",
+   | |                 stages[deps[d]].name,
+   | |                 ", which takes the rest of the limit",
+   | |             ]);
+   | |______________^
+note: inside `plan::check::fail`
+  --> src/plan/check.rs
+   |
+   |     panic_with(&buf, len)
+   |     ^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::panic_with`
+  --> $RUST/core/src/panic.rs
+   |
+   |         $crate::panicking::panic_display(&$arg);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/plan/check.rs
+   |
+   |         Ok(s) => panic!("{}", s),
+   |                  --------------- in this macro invocation
