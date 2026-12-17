@@ -104,7 +104,8 @@ pub trait Hooks: Send + Sync + 'static {
 
     /// The number of open connections changed to `open`. Calls come one at a time, in the order
     /// of the changes, so the last number is the true one. A lock is held meanwhile: don't block
-    /// here, and don't call back into the server.
+    /// or panic here (a panic while a connection opens ends `serve`), and don't call back into the
+    /// server.
     fn connections(&self, open: u64) {
         let _ = open;
     }

@@ -5,28 +5,20 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Longest Unix socket path, in bytes, plus one (`sun_path` holds the path and a NUL).
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
+/// Longest Unix socket path, in bytes, plus one (`sun_path` holds the path and a NUL): 104 on the
+/// BSDs and Apple systems, 108 elsewhere.
+#[cfg(unix)]
+pub(crate) const MAX_SOCKET_PATH: usize = if cfg!(any(
+    target_vendor = "apple",
     target_os = "freebsd",
     target_os = "openbsd",
     target_os = "netbsd",
     target_os = "dragonfly"
-))]
-pub(crate) const MAX_SOCKET_PATH: usize = 104;
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))
-))]
-pub(crate) const MAX_SOCKET_PATH: usize = 108;
+)) {
+    104
+} else {
+    108
+};
 
 #[cfg(windows)]
 const PIPE_PREFIX: &str = r"\\.\pipe\";
