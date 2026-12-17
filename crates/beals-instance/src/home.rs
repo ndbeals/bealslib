@@ -249,14 +249,18 @@ impl Paths {
         }
     }
 
-    /// Gives `path` to the owner when acting for another user; otherwise does nothing. It is
-    /// reached without following a symlink the user could have planted, and must be a folder or a
-    /// plain file with one name (Unix; see `platform::nofollow`).
+    /// Gives the folder `path` to the owner when acting for another user; otherwise does nothing.
+    /// It is reached without following a symlink the user could have planted (Unix; see
+    /// `platform::nofollow`). Never a file: by path, a file root made can't be told from one of
+    /// root's that the user linked or moved there.
+    ///
+    /// Pass only a folder the app has just made itself: a user can move a folder of root's that
+    /// already lies in their own folder to that name, and would then be given it.
     ///
     /// # Errors
     ///
-    /// Returns the I/O error if `path` is a symlink, is not a folder or single-name file, or can't
-    /// be given to the owner (Unix only; elsewhere this never fails).
+    /// Returns the I/O error if `path` is a symlink, is not a folder, or can't be given to the
+    /// owner (Unix only; elsewhere this never fails).
     pub fn hand_over(&self, path: &Path) -> io::Result<()> {
         match self.owner {
             #[cfg(unix)]

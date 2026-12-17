@@ -48,11 +48,16 @@ Only root acts for someone else; for any other process the setting is ignored. W
 another user, root's `XDG_*` variables and `<PREFIX>_CONFIG_DIR` are ignored, and the folders
 and lock files the library creates are handed to that user (`Home::owner` gives the uid and gid
 to pass to `RealFs::with_owner`). Root then follows none of that user's symlinks, on the way to
-the instance folder or as the folder, lock or PID file, and refuses (`PermissionDenied`) instead.
+the instance folder or as the folder or lock file, and refuses (`PermissionDenied`) instead.
 Only root's own symlinks in root's own folders, such as `/home -> /usr/home`, are followed. The
 cost: a user whose data folder is a symlink they made (a dotfile manager, say) is refused.
-`Paths::hand_over` then also refuses a relative path, a symlink, and anything but a folder or a
-regular file with one name (a socket, a FIFO, a file with a hard link).
+
+Root writes or gives away only files that already belong to the user, or that it made itself a
+moment before. The PID file is always made new: a link or file the user left under its name is
+removed, not written through. A lock file that is someone else's, or has a second name (a hard
+link), is refused (`PermissionDenied`); if an interrupted start left a root-owned one, delete it
+(the folder is the user's, so they can). `Paths::hand_over` takes folders only, and a relative
+path, a symlink or a file is refused: pass only a folder the app has just made itself.
 
 Prefer not to run as root at all: a udev rule that gives the logged-in user access to the device
 (for example `TAG+="uaccess"`) lets the daemon run unprivileged, so `ActFor::Me` is enough.
