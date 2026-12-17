@@ -390,8 +390,8 @@ impl Window {
         release.wait(limit.saturating_sub(started.elapsed()));
     }
 
-    /// Once a second: watches for a wall-clock jump (a wake whose message hasn't come), and polls the lock state while session
-    /// notifications aren't registered.
+    /// Once a second: watches for a wall-clock jump (a wake whose message hasn't come), and polls the
+    /// lock state while session notifications aren't registered.
     fn tick(&mut self, hwnd: HWND) {
         let now = SystemTime::now();
         let jumped = now
@@ -444,8 +444,10 @@ impl Window {
     fn send(&mut self, event: SessionEvent) {
         let Some(on) = &mut self.on else { return };
         if guarded(|| on(event)).is_none() {
-            // The thread ends (and unregisters); dropping the `Watch` still returns.
-            self.on = None;
+            // The thread ends (and unregisters); dropping the `Watch` still returns. What the
+            // callback captured can panic too, as it is dropped.
+            let on = self.on.take();
+            let _ = guarded(move || drop(on));
             // SAFETY: plain call; sets this thread's quit flag.
             unsafe { PostQuitMessage(0) };
         }
@@ -894,6 +896,25 @@ mod tests {
             assert!(Instant::now() < deadline, "the watch still runs");
             thread::sleep(Duration::from_millis(10));
         }
+        drops_within_2s(watch);
+    }
+
+    /// What the callback captured is the app's code too, and no panic may leave the window procedure.
+    #[test]
+    fn a_panic_while_dropping_a_panicked_callback_ends_only_its_watch() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the captured value's drop");
+            }
+        }
+        let captured = PanicsOnDrop;
+        let on = move |_| {
+            let _ = &captured;
+            panic!("the app's callback")
+        };
+        let (watch, hwnd) = start_session(LIMITS, on).unwrap();
+        send(hwnd, WM_WTSSESSION_CHANGE, LOCK);
         drops_within_2s(watch);
     }
 

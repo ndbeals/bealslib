@@ -108,7 +108,9 @@ impl Flash {
             return;
         }
         if guarded(|| on(app)).is_none() {
-            self.on = None;
+            // What the callback captured can panic too, as it is dropped.
+            let on = self.on.take();
+            let _ = guarded(move || drop(on));
             // SAFETY: plain call; sets this thread's quit flag.
             unsafe { PostQuitMessage(0) };
         }
@@ -147,6 +149,32 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// What the callback captured is the app's code too, and no panic may leave the window procedure.
+    #[test]
+    fn a_panic_while_dropping_a_panicked_callback_is_caught() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the captured value's drop");
+            }
+        }
+        let class = Mutex::new(false);
+        // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
+        let window =
+            unsafe { Hidden::create(w!("beals-platform-test-flash"), &class, Some(window_proc)) }
+                .unwrap();
+        let captured = PanicsOnDrop;
+        let mut flash = Flash {
+            shell_message: 0,
+            on: Some(Box::new(move |_| {
+                let _ = &captured;
+                panic!("the app's callback")
+            })),
+        };
+        flash.flashed(window.hwnd());
+        assert!(flash.on.is_none());
+    }
 
     /// Registers a shell-hook window of its own and drops it; reads nothing.
     #[test]
