@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if mise=$(command -v mise); then mise trust --quiet; printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$mise\")\" > \"$CLAUDE_ENV_FILE\"; fi"
+            "command": "if mise=$(command -v mise); then mise -C \"$CLAUDE_PROJECT_DIR\" trust --quiet; printf 'export PATH=%q:\"$PATH\"\\neval \"$(mise env -s bash)\"\\n' \"$(dirname \"$mise\")\" > \"$CLAUDE_ENV_FILE\"; fi"
           }
         ]
       },

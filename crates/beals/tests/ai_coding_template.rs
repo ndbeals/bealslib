@@ -134,6 +134,14 @@ fn rust_and_ai_coding_share_settings_gitignore_and_mise_in_either_order() {
         // Moving into a folder must not trust it: its mise.toml can run code.
         let moved = &settings["hooks"]["CwdChanged"][0]["hooks"][0]["command"];
         assert!(!moved.as_str().unwrap().contains("mise trust"), "{moved}");
+        // It also runs after a compaction, maybe in such a folder: it names the project.
+        let start = settings["hooks"]["SessionStart"].as_array().unwrap();
+        let start = start.iter().find(|h| h["_tag"] == "rust/mise-env").unwrap();
+        let start = start["hooks"][0]["command"].as_str().unwrap();
+        assert!(
+            start.contains(r#"mise -C "$CLAUDE_PROJECT_DIR" trust"#),
+            "{start}"
+        );
 
         let mise: toml::Table = p.read("mise.toml").parse().unwrap();
         assert!(
