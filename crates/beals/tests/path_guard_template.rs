@@ -59,20 +59,38 @@ fn applies_cleanly_and_stays_up_to_date() {
     assert!(plan.writes.contains_key(".githooks/check-paths.sh"));
     p.put(&plan);
     p.git_init();
-    // The project's own files, its lock included (it holds a copy of test.sh), pass its own guard.
+    // The project's own guard, started by git so that its bash is the one that runs (on Windows,
+    // a bare `bash` can be the WSL launcher).
+    let noreply = "1+test@users.noreply.github.com";
+    let guard = || {
+        Command::new("git")
+            .args([
+                "-c",
+                "alias.guard=!bash .githooks/check-paths.sh staged",
+                "guard",
+            ])
+            .current_dir(p.path())
+            .env("CI", "1")
+            .env("GIT_AUTHOR_EMAIL", noreply)
+            .env("GIT_COMMITTER_EMAIL", noreply)
+            .output()
+            .unwrap()
+    };
+    // Its own files, the lock included (it holds a copy of test.sh), pass.
     p.git(&["add", "-A"]);
-    p.git(&["config", "user.email", "1+test@users.noreply.github.com"]);
-    let guard = Command::new("bash")
-        .args([".githooks/check-paths.sh", "staged"])
-        .current_dir(p.path())
-        .env("CI", "1")
-        .output()
-        .unwrap();
+    let out = guard();
     assert!(
-        guard.status.success(),
+        out.status.success(),
         "{}",
-        String::from_utf8_lossy(&guard.stderr)
+        String::from_utf8_lossy(&out.stderr)
     );
+    // The check can fail: a file with a drive path (built from pieces) is named and refused.
+    p.write("leak.md", &format!("see {}:/Home/x\n", "H"));
+    p.git(&["add", "leak.md"]);
+    let out = guard();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("leak.md"));
+    p.git(&["rm", "-q", "-f", "leak.md"]);
     p.commit();
     let plan = engine.plan_update(p.path(), None).unwrap();
     assert!(plan.writes.is_empty(), "{:?}", plan.writes.keys());
