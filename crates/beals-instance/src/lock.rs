@@ -128,15 +128,19 @@ impl Folder {
 /// Why the lock could not be acquired.
 #[derive(Debug)]
 pub enum LockError {
-    AlreadyRunning { pid: Option<u32> },
+    /// `what` is the noun the caller gave [`acquire_as`] (`instance` for [`acquire`]).
+    AlreadyRunning {
+        pid: Option<u32>,
+        what: &'static str,
+    },
     Io(io::Error),
 }
 
 impl fmt::Display for LockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LockError::AlreadyRunning { pid } => {
-                write!(f, "another instance is already running (pid {pid:?})")
+            LockError::AlreadyRunning { pid, what } => {
+                write!(f, "another {what} is already running (pid {pid:?})")
             }
             LockError::Io(e) => e.fmt(f),
         }
@@ -217,16 +221,35 @@ const ACQUIRE_RETRY: Duration = Duration::from_millis(250);
 /// [`LockError::AlreadyRunning`] if another process holds the lock; [`LockError::Io`] if the lock
 /// or PID file can't be opened, locked, written or handed over to the owner.
 pub fn acquire(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
-    acquire_within(paths, stem, ACQUIRE_RETRY)
+    acquire_as(paths, stem, "instance")
+}
+
+/// [`acquire`], naming the holder in the error: "another `what` is already running" (for
+/// example `daemon`, `tray` or `window`).
+///
+/// # Errors
+///
+/// As [`acquire`].
+pub fn acquire_as(
+    paths: &Paths,
+    stem: &str,
+    what: &'static str,
+) -> Result<InstanceLock, LockError> {
+    acquire_within(paths, stem, what, ACQUIRE_RETRY)
 }
 
 /// [`acquire`] with a longer wait for probes (the 30 s variant of the PCPanel-rs daemon).
 #[cfg(test)]
 fn acquire_with_retry(paths: &Paths, stem: &str) -> Result<InstanceLock, LockError> {
-    acquire_within(paths, stem, Duration::from_secs(30))
+    acquire_within(paths, stem, "instance", Duration::from_secs(30))
 }
 
-fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<InstanceLock, LockError> {
+fn acquire_within(
+    paths: &Paths,
+    stem: &str,
+    what: &'static str,
+    retry: Duration,
+) -> Result<InstanceLock, LockError> {
     let folder = Folder::new(paths)?;
     let pid_name = pid_name(stem);
     let file = folder.open(&lock_name(stem), Access::Lock)?;
@@ -249,6 +272,7 @@ fn acquire_within(paths: &Paths, stem: &str, retry: Duration) -> Result<Instance
         if !only_probes || Instant::now() >= deadline {
             return Err(LockError::AlreadyRunning {
                 pid: folder.read_pid(&pid_name),
+                what,
             });
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -330,7 +354,7 @@ mod tests {
         let (_t, paths) = temp_dir();
         let _held = acquire(&paths, "appd").unwrap();
         match acquire(&paths, "appd") {
-            Err(LockError::AlreadyRunning { pid }) => assert_eq!(pid, Some(std::process::id())),
+            Err(LockError::AlreadyRunning { pid, .. }) => assert_eq!(pid, Some(std::process::id())),
             other => panic!("expected AlreadyRunning, got {other:?}"),
         }
         assert!(matches!(
@@ -556,13 +580,30 @@ mod tests {
     }
 
     #[test]
+    fn the_error_names_the_holder() {
+        let (_t, paths) = temp_dir();
+        let _held = acquire_as(&paths, "appd", "daemon").unwrap();
+        let pid = std::process::id();
+        let err = acquire_as(&paths, "appd", "daemon").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("another daemon is already running (pid Some({pid}))")
+        );
+        let err = acquire(&paths, "appd").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("another instance is already running (pid Some({pid}))")
+        );
+    }
+
+    #[test]
     fn tray_lock_is_separate_from_daemon_lock() {
         let (_t, paths) = temp_dir();
         let _daemon = acquire(&paths, "appd").unwrap();
         let tray = acquire(&paths, "app-tray").unwrap();
         assert!(matches!(
             acquire(&paths, "app-tray"),
-            Err(LockError::AlreadyRunning { pid: Some(_) })
+            Err(LockError::AlreadyRunning { pid: Some(_), .. })
         ));
         drop(tray);
         assert_eq!(probe(&paths, "app-tray").unwrap(), LockState::Free);
@@ -580,7 +621,7 @@ mod tests {
         let _gui = acquire(&paths, "app-gui").unwrap();
         assert!(matches!(
             acquire(&paths, "app-gui"),
-            Err(LockError::AlreadyRunning { pid: Some(_) })
+            Err(LockError::AlreadyRunning { pid: Some(_), .. })
         ));
     }
 

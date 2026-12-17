@@ -25,6 +25,10 @@ pub struct RpcDaemon<'a> {
     pub timeout: Duration,
     /// Added to each request, as in [connect].
     pub members: Option<MembersFn>,
+    /// How a protocol mismatch names the daemon (see [`Daemon::name`]).
+    pub name: String,
+    /// The instruction that ends that message (see [`Daemon::restart_hint`]).
+    pub restart_hint: Option<String>,
     /// Set by tests: connect here instead of at the instance's endpoint.
     fixed: Option<Endpoint>,
 }
@@ -37,6 +41,8 @@ impl<'a> RpcDaemon<'a> {
             home,
             timeout: CONNECT_TIMEOUT,
             members: None,
+            name: "the daemon".to_owned(),
+            restart_hint: None,
             fixed: None,
         }
     }
@@ -117,13 +123,21 @@ impl Daemon for RpcDaemon<'_> {
             .map(drop)
             .map_err(RpcDaemonError::Call)
     }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn restart_hint(&self) -> Option<String> {
+        self.restart_hint.clone()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::{serve_for_test, unique_endpoint};
-    use beals_daemon::{StopOptions, StopOutcome, stop_daemon};
+    use beals_daemon::{StopOptions, StopOutcome, ensure_compatible, stop_daemon};
     use beals_instance::App;
     use jsonrpsee::RpcModule;
     use serde_json::json;
@@ -157,6 +171,34 @@ mod tests {
     async fn protocol_reads_only_protocol_version() {
         let info = json!({"version":"1","protocol_version":"0.10.0","pid":1,"uptime_secs":2,"elevated":false});
         assert_eq!(protocol_of(info).await.unwrap(), "0.10.0");
+    }
+
+    #[tokio::test]
+    async fn the_mismatch_message_uses_the_name_and_hint() {
+        let (endpoint, _shutdown) =
+            serve_for_test(info_module(json!({"protocol_version":"9.0.0"})));
+        let home = home();
+        let mut daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        let err = ensure_compatible(&daemon, &client, "1.0.0")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the daemon speaks protocol 9.0.0, this client expects 1.0.0; restart the daemon"
+        );
+        daemon.name = "myappd".to_owned();
+        daemon.restart_hint = Some("run `myapp daemon restart`".to_owned());
+        let err = ensure_compatible(&daemon, &client, "1.0.0")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`"
+        );
     }
 
     #[tokio::test]

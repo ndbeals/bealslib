@@ -34,6 +34,17 @@ pub trait Daemon {
     async fn protocol(&self, client: &Self::Client) -> Result<String, Self::Error>;
     /// Asks the daemon to shut down.
     async fn shutdown(&self, client: &Self::Client) -> Result<(), Self::Error>;
+
+    /// How [`CompatError::Incompatible`] names the daemon: "<name> speaks protocol X, ...".
+    fn name(&self) -> &str {
+        "the daemon"
+    }
+
+    /// The whole instruction that ends the same message, such as "run `myapp daemon restart`".
+    /// `None` gives "restart the daemon".
+    fn restart_hint(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Why [`Daemon::connect`] failed.
@@ -75,9 +86,37 @@ impl StartOptions<'_> {
 pub enum StartError<E> {
     Exe(ExeError),
     Spawn(io::Error),
-    Timeout { log_dir: PathBuf },
-    Exited { code: Option<i32>, log_dir: PathBuf },
+    /// Not connectable after `after` (the configured [`StartOptions::timeout`]).
+    Timeout {
+        log_dir: PathBuf,
+        after: Duration,
+    },
+    Exited {
+        code: Option<i32>,
+        log_dir: PathBuf,
+    },
     Connect(E),
+}
+
+/// "5 seconds" for a whole number of seconds, else "1500 milliseconds".
+fn show_duration(d: Duration) -> String {
+    let (n, unit) = if d.subsec_nanos() == 0 && d.as_secs() > 0 {
+        (u128::from(d.as_secs()), "second")
+    } else {
+        (d.as_millis(), "millisecond")
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A missing daemon executable fails like a spawn that found nothing to run, at the same stage;
+/// `IgnoredWhileElevated` stays its own error.
+fn exe_error<E>(e: ExeError) -> StartError<E> {
+    match e {
+        ExeError::NotFound { .. } => {
+            StartError::Spawn(io::Error::new(io::ErrorKind::NotFound, e.to_string()))
+        }
+        e @ ExeError::IgnoredWhileElevated { .. } => StartError::Exe(e),
+    }
 }
 
 impl<E: fmt::Display> fmt::Display for StartError<E> {
@@ -85,10 +124,11 @@ impl<E: fmt::Display> fmt::Display for StartError<E> {
         match self {
             Self::Exe(e) => e.fmt(f),
             Self::Spawn(e) => write!(f, "could not start the daemon: {e}"),
-            Self::Timeout { log_dir } => {
+            Self::Timeout { log_dir, after } => {
                 write!(
                     f,
-                    "the daemon did not come up in time; see the logs in {}",
+                    "the daemon did not come up within {}; see the logs in {}",
+                    show_duration(*after),
                     log_dir.display()
                 )
             }
@@ -122,8 +162,9 @@ impl<E: std::error::Error + 'static> std::error::Error for StartError<E> {
 /// # Errors
 ///
 /// Fails when the first connect fails for any reason but "not running", when the daemon
-/// executable is not found or cannot be spawned, when it exits at startup, or when it is not
-/// connectable within `opts.timeout`.
+/// executable is not found (`StartError::Spawn` with kind `NotFound`; `StartError::Exe` when
+/// only an ignored variable named one) or cannot be spawned, when it exits at startup, or when it
+/// is not connectable within `opts.timeout`.
 pub async fn connect_or_start<D: Daemon>(
     d: &D,
     home: &Home,
@@ -135,7 +176,7 @@ pub async fn connect_or_start<D: Daemon>(
         Err(Connect::NotRunning) => {}
         Err(Connect::Failed(e)) => return Err(StartError::Connect(e)),
     }
-    let exe = daemon_exe(&opts.exe, opts.explicit_exe.as_deref()).map_err(StartError::Exe)?;
+    let exe = daemon_exe(&opts.exe, opts.explicit_exe.as_deref()).map_err(exe_error)?;
     let mut cmd = daemon_command(instance, &exe);
     let started = match opts.hook {
         Some(hook) => hook(cmd),
@@ -168,7 +209,10 @@ pub async fn connect_or_start<D: Daemon>(
             }
         }
         if Instant::now() >= deadline {
-            return Err(StartError::Timeout { log_dir: log_dir() });
+            return Err(StartError::Timeout {
+                log_dir: log_dir(),
+                after: opts.timeout,
+            });
         }
         delay = (delay * 2).min(Duration::from_millis(500));
     }
@@ -200,6 +244,10 @@ pub enum CompatError<E> {
     Incompatible {
         daemon: String,
         ours: String,
+        /// [`Daemon::name`].
+        name: String,
+        /// [`Daemon::restart_hint`], or "restart the daemon".
+        restart: String,
     },
 }
 
@@ -207,9 +255,14 @@ impl<E: fmt::Display> fmt::Display for CompatError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Protocol(e) => write!(f, "asking the daemon for its protocol failed: {e}"),
-            Self::Incompatible { daemon, ours } => write!(
+            Self::Incompatible {
+                daemon,
+                ours,
+                name,
+                restart,
+            } => write!(
                 f,
-                "the daemon speaks protocol {daemon}, this client expects {ours}; restart the daemon"
+                "{name} speaks protocol {daemon}, this client expects {ours}; {restart}"
             ),
         }
     }
@@ -242,6 +295,10 @@ pub async fn ensure_compatible<D: Daemon>(
         Err(CompatError::Incompatible {
             daemon: theirs,
             ours: ours.to_owned(),
+            name: d.name().to_owned(),
+            restart: d
+                .restart_hint()
+                .unwrap_or_else(|| "restart the daemon".to_owned()),
         })
     }
 }
@@ -287,6 +344,9 @@ pub enum StopError<E> {
     /// file was written), so it was not killed.
     UnverifiedPid {
         pid: u32,
+        /// The executable file name the process had to have (`ExeSpec::name`, with `.exe` on
+        /// Windows).
+        exe: String,
     },
     Io(io::Error),
 }
@@ -298,10 +358,10 @@ impl<E: fmt::Display> fmt::Display for StopError<E> {
             Self::Shutdown(e) => write!(f, "asking the daemon to shut down failed: {e}"),
             Self::Timeout => f.write_str("the daemon did not exit in time"),
             Self::UnknownPid => f.write_str("the daemon holds the lock but its pid is unknown"),
-            Self::UnverifiedPid { pid } => write!(
+            Self::UnverifiedPid { pid, exe } => write!(
                 f,
                 "the daemon holds the lock, but pid {pid} from the PID file is not provably it \
-                 (another program, or started after the file was written); not killing it"
+                 (not {exe}, or started after the file was written); not killing it"
             ),
             Self::Io(e) => e.fmt(f),
         }
@@ -380,5 +440,115 @@ pub async fn stop_daemon<D: Daemon>(
             Err(e) => Err(e),
         },
         None => Ok(StopOutcome::Stopped),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A daemon that answers a fixed protocol and names itself like a real app would.
+    struct Fake {
+        protocol: &'static str,
+        named: bool,
+    }
+
+    impl Daemon for Fake {
+        type Client = ();
+        type Error = io::Error;
+
+        async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
+            Err(Connect::NotRunning)
+        }
+        async fn protocol(&self, (): &()) -> io::Result<String> {
+            Ok(self.protocol.to_owned())
+        }
+        async fn shutdown(&self, (): &()) -> io::Result<()> {
+            Ok(())
+        }
+        fn name(&self) -> &str {
+            if self.named { "myappd" } else { "the daemon" }
+        }
+        fn restart_hint(&self) -> Option<String> {
+            self.named.then(|| "run `myapp daemon restart`".to_owned())
+        }
+    }
+
+    fn timeout(after: Duration) -> String {
+        StartError::<io::Error>::Timeout {
+            log_dir: PathBuf::from("logs"),
+            after,
+        }
+        .to_string()
+    }
+
+    #[test]
+    fn the_timeout_message_names_the_wait() {
+        assert_eq!(
+            timeout(DEFAULT_START_TIMEOUT),
+            "the daemon did not come up within 5 seconds; see the logs in logs"
+        );
+        assert!(timeout(Duration::from_secs(1)).contains("within 1 second;"));
+        assert!(timeout(Duration::from_millis(1500)).contains("within 1500 milliseconds;"));
+        assert!(timeout(Duration::from_millis(250)).contains("within 250 milliseconds;"));
+    }
+
+    #[tokio::test]
+    async fn the_protocol_message_uses_the_apps_name_and_hint() {
+        let named = Fake {
+            protocol: "9.0.0",
+            named: true,
+        };
+        let err = ensure_compatible(&named, &(), "1.0.0").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`"
+        );
+        let plain = Fake {
+            protocol: "9.0.0",
+            named: false,
+        };
+        let err = ensure_compatible(&plain, &(), "1.0.0").await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "the daemon speaks protocol 9.0.0, this client expects 1.0.0; restart the daemon"
+        );
+        assert_eq!(
+            ensure_compatible(&named, &(), "9.0.1").await.unwrap(),
+            "9.0.0"
+        );
+    }
+
+    #[test]
+    fn the_force_stop_refusal_names_the_exe() {
+        let err = StopError::<Infallible>::UnverifiedPid {
+            pid: 42,
+            exe: "myappd.exe".to_owned(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "the daemon holds the lock, but pid 42 from the PID file is not provably it \
+             (not myappd.exe, or started after the file was written); not killing it"
+        );
+    }
+
+    #[test]
+    fn a_missing_exe_fails_like_a_spawn() {
+        let missing = ExeError::NotFound {
+            tried: vec![PathBuf::from("a"), PathBuf::from("b")],
+        };
+        let StartError::<io::Error>::Spawn(e) = exe_error(missing) else {
+            panic!("expected Spawn");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            StartError::<io::Error>::Spawn(e).to_string(),
+            "could not start the daemon: daemon executable not found; tried a b"
+        );
+        let elevated = ExeError::IgnoredWhileElevated { var: "MYAPPD_PATH" };
+        assert!(matches!(
+            exe_error::<io::Error>(elevated),
+            StartError::Exe(ExeError::IgnoredWhileElevated { .. })
+        ));
     }
 }

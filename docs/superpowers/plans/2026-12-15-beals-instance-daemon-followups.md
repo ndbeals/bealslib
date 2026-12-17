@@ -26,6 +26,20 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 - **`StartOptions::lock_stem` is public but unused.** Kept on purpose, because it is in the plan's Interfaces block. Use it in `connect_or_start` or remove it before the apps adopt a tag; removing it later is a breaking change.
 
+### Message parity for an adopting app (2026-12-17)
+
+Breaking changes so an app can keep its own messages; each has a test that pins the text.
+
+- `LockError::AlreadyRunning` gained `what` (new `acquire_as`; `acquire` keeps working and says "instance"). `acquire_with_retry` is still test-only and says "instance".
+- `ConfigDirError::NoHome` and `ProtectedDir` became struct variants (`var`; `path` and `protected`).
+- `StartError::Timeout` gained `after`. A missing exe is now `StartError::Spawn` (kind `NotFound`); `Exe` only holds `IgnoredWhileElevated`.
+- `CompatError::Incompatible` gained `name` and `restart`; `Daemon` gained `name` and `restart_hint` (defaults, not breaking).
+- `StopError::UnverifiedPid` gained `exe`; its text changed from "another program" to "not `<exe>`".
+- `beals_ipc::rpc::RpcDaemon` has `name` and `restart_hint` fields and forwards them to `Daemon`.
+- Open: the timeout prints whole seconds only when exact ("within 1500 milliseconds", not "1 second"). The `exe` in `UnverifiedPid` has no `.exe` on Unix.
+- The `beals-daemon` and `beals-instance` README snippets are now compiled as doc tests (`no_run`, with hidden `# ` setup lines). That found two defects: `acquire_as` was not exported, and the `stop_plan!` example's chain (4.5 s) exceeded its own limit (4 s).
+- The plan's Interfaces block (`2026-12-15-beals-instance-daemon.md`) was left as the original; the spec and READMEs are current.
+
 ### Platform limits (documented in the code)
 
 - **Linux:** the start time comes from whole-second `btime`, so it can be up to 1 s early. Kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`.
