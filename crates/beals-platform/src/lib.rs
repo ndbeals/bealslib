@@ -39,7 +39,7 @@ pub use platform::windows;
 pub use priority::{make_thread_urgent, raise_process};
 #[cfg(feature = "processes")]
 pub use process::processes;
-pub use process::{Process, ProcessEntry};
+pub use process::{Process, ProcessEntry, exe_of_pid};
 #[cfg(feature = "session")]
 pub use session::{SessionEvent, watch_session};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};

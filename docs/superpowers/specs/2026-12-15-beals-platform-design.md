@@ -270,6 +270,7 @@ pub struct Window {
 
 ```rust
 pub fn processes() -> Result<Vec<ProcessEntry>, Unsupported>;  // pid and file name; cheap
+pub fn exe_of_pid(pid: u32) -> io::Result<PathBuf>;           // query-only: never asks to end the process (anti-cheat)
 pub struct Process;                                            // an open process, pinned while held
 impl Process {
     pub fn open(pid: u32) -> io::Result<Process>;

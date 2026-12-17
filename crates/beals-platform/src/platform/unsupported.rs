@@ -23,6 +23,10 @@ impl Process {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub(crate) fn query(_pid: u32) -> io::Result<Process> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub(crate) fn exe(&self) -> io::Result<PathBuf> {
         match *self {}
     }

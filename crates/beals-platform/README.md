@@ -16,6 +16,10 @@ alone:
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
 | `session` (enables `processes`) | `watch_session`, and on Windows `windows::watch_flash` |
 
+No feature is needed for `Process` and `exe_of_pid(pid)`. The latter reads a process's program path
+through a query-only handle: it never asks for the right to end the process, which anti-cheat
+software watches for (`Process::open` does ask).
+
 ```toml
 [dependencies]
 beals-platform = { git = "https://github.com/ndbeals/bealslib", tag = "v0.1.0", features = ["focus", "session"] }

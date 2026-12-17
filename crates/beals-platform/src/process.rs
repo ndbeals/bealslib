@@ -25,6 +25,17 @@ pub fn processes() -> Result<Vec<ProcessEntry>, Unsupported> {
     platform::entries()
 }
 
+/// The full path of the program running as `pid`, read through a handle opened for querying only.
+/// Unlike [`Process::open`] it never asks for the right to end the process, which anti-cheat
+/// software watches for, so use it when all that is needed is a name.
+///
+/// # Errors
+/// The OS error when the process can't be opened or its path read (it is gone, or access is
+/// denied even for querying); `Unsupported` off Windows.
+pub fn exe_of_pid(pid: u32) -> io::Result<PathBuf> {
+    platform::Process::query(pid)?.exe()
+}
+
 /// A process opened by pid. Holding it keeps the pid from being reused for another process. Off
 /// Windows every method returns `io::ErrorKind::Unsupported`.
 pub struct Process(platform::Process);
@@ -68,6 +79,24 @@ impl Process {
     }
 }
 
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn exe_of_pid_names_this_process() {
+        assert_eq!(
+            exe_of_pid(std::process::id()).unwrap(),
+            std::env::current_exe().unwrap()
+        );
+    }
+
+    #[test]
+    fn exe_of_pid_fails_for_a_pid_that_does_not_exist() {
+        assert!(exe_of_pid(u32::MAX - 3).is_err());
+    }
+}
+
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
@@ -76,6 +105,14 @@ mod tests {
     #[test]
     fn processes_is_unsupported() {
         assert!(processes().is_err());
+    }
+
+    #[test]
+    fn exe_of_pid_is_unsupported() {
+        assert_eq!(
+            exe_of_pid(1).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
     }
 
     #[test]

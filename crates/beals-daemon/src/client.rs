@@ -252,7 +252,7 @@ pub enum CompatError<E> {
 impl<E: fmt::Display> fmt::Display for CompatError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Protocol(e) => write!(f, "asking the daemon for its protocol failed: {e}"),
+            Self::Protocol(e) => write!(f, "asking the daemon for its info failed: {e}"),
             Self::Incompatible {
                 daemon,
                 ours,
@@ -514,6 +514,15 @@ mod tests {
         assert_eq!(
             ensure_compatible(&named, &(), "9.0.1").await.unwrap(),
             "9.0.0"
+        );
+    }
+
+    #[test]
+    fn asking_for_the_protocol_reads_as_asking_for_info() {
+        let err = CompatError::Protocol(io::Error::other("boom"));
+        assert_eq!(
+            err.to_string(),
+            "asking the daemon for its info failed: boom"
         );
     }
 
