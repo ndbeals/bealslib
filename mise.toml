@@ -99,7 +99,10 @@ run = [
 description = "Run all tests with every feature on (nextest, then doc tests), after the features check and the path-guard test"
 depends = ["features", "hooks-test"]
 run = [
-    "cargo nextest run --workspace --all-features --no-tests=pass",
+    # beals runs alone: its serde_json feature arbitrary_precision would reach every crate built with it,
+    # and trybuild (a test dependency) then writes a Cargo.toml that cargo can't read.
+    "cargo nextest run --workspace --exclude beals --all-features --no-tests=pass",
+    "cargo nextest run -p beals --all-features --no-tests=pass",
     # beals-otlp-file is upstream's code, whose docs import upstream's crate name (see its Cargo.toml).
     "cargo test --workspace --all-features --doc --exclude beals-otlp-file",
 ]
