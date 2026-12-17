@@ -20,6 +20,7 @@ Open items from the implementation and its reviews. Both crates are merged (PRs 
 
 - **`force_stop` trusts a PID file the user owns.** In "act for user" mode the user owns the lock and PID files, so they can write any PID and set its modified time. A root `force_stop` then kills any process with the same exe name (for example another user's instance). Fix: decide from the lock holder, not from the user-controlled file. Existed before the symlink fix.
 - **Root still reads some user paths by path** in `beals-daemon/src/force.rs`, `beals-files/src/watch.rs` and `beals-instance/src/config_dir.rs`. None of them can lead to a write. Check again if one starts to.
+- **Open limit, fix before an app first uses `ActFor::Invoker`: a folder of root's can be given to the user.** Root makes a missing folder, opens it by name and hands it over. In between, the user can move a root-owned folder that already lies in their own folder to that name, and is given that one: its listing and names, not the contents of root's files in it. `Paths::hand_over` on a folder has the same gap without a race. Left open because no app acts for a user yet, and a fix could make two first starts at once fail (`nofollow.rs`, here and in beals-files).
 - **A user's own symlinked config folder is refused** while a root daemon acts for them (dotfile managers do this). It is documented in the beals-instance README. Decide whether to accept it or add an explicit allow-list.
 
 ### API
