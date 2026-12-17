@@ -54,6 +54,9 @@ assert!(!is_temp_name(".settings.toml.12-3.otherapp-tmp", "myapp"));
 Running as root for a user: pass `home.owner()` from beals-instance to `RealFs::with_owner`. Then
 no symlink of that user's is followed, not even a folder or file they linked on purpose (a dotfile
 manager): it is refused (`PermissionDenied`). Only root's own symlinks in root's own folders count.
+Root reads a file of someone else's only if it has one name and everybody may read it (a private
+file of root's, linked or moved into the user's folder, is refused); writes only ever go to a new
+temporary file that root makes and gives to the user.
 
 ## Backups: `BackupRules`
 

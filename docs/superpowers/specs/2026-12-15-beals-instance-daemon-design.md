@@ -158,7 +158,7 @@ Exact types are the builder's to design.
   - The user is: an explicit uid the app passes (for example from a systemd unit's `--user-id`), else `SUDO_UID`, else `PKEXEC_UID`. Root with no identifiable user is refused, so it never falls back to root's own folders.
   - That user's home folder, uid and primary group then drive the folders, the endpoint name, and ownership: every file and folder this crate creates is handed over to the user.
   - It works the same for clients, so `sudo app status` finds the user's daemon.
-  - `hand_over(path)` is public, for files the app creates itself (log files from #7, for example). It does nothing when not acting for a user.
+  - `hand_over(path)` is public, for folders the app has just made itself. It does nothing when not acting for a user, and refuses a file: by path, root's own file can't be told from one of root's that the user linked or moved there. Root writes or gives away only a file that is already the user's or one it just made (`O_EXCL`) and gave them through the same handle: the PID file is always made new, and a lock file that isn't the user's is refused.
 - **`endpoint_name`**:
   - `<prefix>-<user id>-<instance>` on every OS.
   - Turning it into a pipe or socket path is #6's job. Unix socket paths have a 104-byte limit (macOS), which #6 must respect.
@@ -331,7 +331,7 @@ Chosen after two comparisons by Sonnet subagents (2026-12-15; facts not verified
 - Plan durations can't come from a config file (constants only).
 - On Unix, endpoint names are only strings until #6. #6 must also let the acting user connect to a root daemon's socket.
 - "Act for the invoking user" trusts `SUDO_UID` and `PKEXEC_UID`. This is safe only because the mode applies at effective uid 0, where whoever set the environment was already root.
-- Files the app creates outside this crate and beals-files stay root-owned, unless the app calls `hand_over`.
+- Files the app creates outside this crate and beals-files stay root-owned, unless it writes them through `RealFs::with_owner`.
 
 ## Left to the builder
 
