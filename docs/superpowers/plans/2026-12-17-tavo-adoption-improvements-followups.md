@@ -13,10 +13,8 @@ into `main` (merge `49d70f6`); lint, 784 tests and the build passed there at `5e
 
 ## Not done
 
-- **Tavo still has every workaround.** It pins `v0.1.2` and drops `Ending` holds, so a log-off can
-  still end `tavod` before the mouse is back in onboard mode.
-- **Its fixed 500 ms sleep wait is tavo's to fix.** bealslib got no sleep API: a `Hold` can already go
-  into an async task, but tavo's `engine.session(Suspend)` doesn't say when its writes end.
+- Done in tavo (it pins `v0.1.9`): it holds `Ending` until its stop plan has run, and `Sleeping` until
+  the lights are written; the fixed 500 ms wait is gone.
 - **Two wishes in tavo's own notes were not in the list this session worked from:** a helper for
   machine-written serde files (atomic write, a bad file moved aside), and stable names on `KeyRule`
   and `StrCheck`, so tavo's round-trip test needn't match their message text.
