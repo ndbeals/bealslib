@@ -67,7 +67,7 @@ pub struct Raw {
     pub text: String,
 }
 
-impl<T: FileType> FileType for Entry<T> {
+impl<C, T: FileType<C>> FileType<C> for Entry<T> {
     const ID_KEY: Option<&'static str> = T::ID_KEY;
     const KIND_KEY: Option<&'static str> = T::KIND_KEY;
 

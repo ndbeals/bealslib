@@ -884,7 +884,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
                 }
             });
             let read =
-                quote!(<_ as ::beals_config::Values<#value_ty>>::read(&#values, __node, __cx)?);
+                quote!(<_ as ::beals_config::Values<#value_ty, _>>::read(&#values, __node, __cx)?);
             let read = if *is_option {
                 quote!(::std::option::Option::Some(#read))
             } else {
@@ -1110,12 +1110,12 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                 // Its fields go directly in the table.
                 let ty = &variant.fields.fields[0].ty;
                 (
-                    quote!(<#ty as ::beals_config::FileFields>::fields()),
+                    quote!(<#ty as ::beals_config::FileFields<_>>::fields()),
                     quote!(Self::#variant_ident(__inner) => {
                         #push_tag
-                        ::beals_config::FileFields::write_fields(__inner, __out);
+                        <#ty as ::beals_config::FileFields<_>>::write_fields(__inner, __out);
                     }),
-                    quote!(<#ty as ::beals_config::FileFields>::read_fields(__table, __cx)
+                    quote!(<#ty as ::beals_config::FileFields<_>>::read_fields(__table, __cx)
                         .map(Self::#variant_ident)),
                 )
             }

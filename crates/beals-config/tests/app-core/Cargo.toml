@@ -1,0 +1,14 @@
+[package]
+name = "app-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Test fixture: types in a core crate that doesn't depend on beals-config"
+
+[dependencies]
+schemars.workspace = true
+
+[lints]
+workspace = true

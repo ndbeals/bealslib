@@ -18,7 +18,7 @@ pub struct Tuned<V> {
     pub ignore_case: bool,
 }
 
-impl<T, V: Values<T>> Values<T> for Tuned<V> {
+impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
     /// Panics if an option doesn't fit the shape: the field's type is wrong for it.
     fn shape(&self) -> Shape {
         let mut shape = match self.values.shape() {
