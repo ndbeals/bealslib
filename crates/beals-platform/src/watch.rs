@@ -149,6 +149,7 @@ pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
@@ -211,8 +212,15 @@ mod tests {
     #[test]
     fn dropping_a_watch_stops_and_joins_its_thread() {
         let (stop, stopped) = mpsc::channel::<()>();
-        let thread = thread::spawn(move || {
-            let _ = stopped.recv();
+        let finished = Arc::new(AtomicBool::new(false));
+        let thread = thread::spawn({
+            let finished = Arc::clone(&finished);
+            move || {
+                let _ = stopped.recv();
+                // Long enough that a drop which didn't join would check the flag first.
+                thread::sleep(Duration::from_millis(100));
+                finished.store(true, Ordering::SeqCst);
+            }
         });
         let watch = Watch::new(
             "test",
@@ -224,6 +232,10 @@ mod tests {
         assert_eq!(watch.missing(), [EventKind::Display]);
         assert!(watch.is_running());
         drop(watch); // would hang if stop were not called before the join
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the drop returned before the thread ended"
+        );
     }
 
     #[test]

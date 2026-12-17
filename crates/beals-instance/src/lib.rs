@@ -10,14 +10,22 @@ mod lock;
 mod platform;
 
 pub use app::{ActFor, App, MacLayout};
-#[cfg(windows)]
-pub use beals_platform::user_id as user_sid;
 pub use config_dir::{ConfigDir, ConfigDirError};
 pub use home::{Home, Owner, Paths};
 pub use instance::{Instance, InvalidInstance};
 pub use lock::{
     InstanceLock, LockError, LockState, acquire, acquire_as, lock_file, pid_file, probe, read_pid,
 };
+
+/// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names from
+/// `Home::endpoint_name`. Looked up once.
+///
+/// # Errors
+/// The OS error when the process token or its SID can't be read.
+#[cfg(windows)]
+pub fn user_sid() -> std::io::Result<String> {
+    beals_platform::user_id()
+}
 
 /// Whether this process is elevated (administrator on Windows, root on Unix). A failed check
 /// counts as not elevated.

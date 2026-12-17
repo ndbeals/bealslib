@@ -163,23 +163,35 @@ unsafe extern "system" fn on_event(
     _: u32,
     _: u32,
 ) {
-    if object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() {
-        return;
-    }
-    // A change of the foreground can name no window: nothing is in front. Any other event needs
-    // one, and only top-level windows count. A destroyed window has no ancestor any more, so
-    // it isn't checked.
-    let nothing_in_front = window.is_invalid() && event == EVENT_SYSTEM_FOREGROUND;
     // SAFETY: a plain query; a window closed since gives null, which drops the event.
-    let top_level =
-        || event == EVENT_OBJECT_DESTROY || unsafe { GetAncestor(window, GA_ROOT) } == window;
-    if !nothing_in_front && (window.is_invalid() || !top_level()) {
+    let top_level = || unsafe { GetAncestor(window, GA_ROOT) } == window;
+    if !wanted(event, object, child, window, top_level) {
         return;
     }
     if !dispatch(hook.0 as usize, event, window_id(window.0 as isize)) {
         // SAFETY: plain call; posts WM_QUIT to this thread, which ends its message loop.
         unsafe { PostQuitMessage(0) };
     }
+}
+
+/// Whether an event reaches the callback: one about a window itself, not one of its parts, and
+/// of a top-level window. Two events name no such window: a change of the foreground can name no
+/// window (nothing is in front), and a destroyed window has no ancestor any more, so it isn't
+/// checked. `top_level` is only asked when the rest doesn't decide.
+fn wanted(
+    event: u32,
+    object: i32,
+    child: i32,
+    window: HWND,
+    top_level: impl FnOnce() -> bool,
+) -> bool {
+    if object != OBJID_WINDOW.0 || child != CHILDID_SELF.cast_signed() {
+        return false;
+    }
+    if window.is_invalid() {
+        return event == EVENT_SYSTEM_FOREGROUND;
+    }
+    event == EVENT_OBJECT_DESTROY || top_level()
 }
 
 /// Gives the event to the callback of `hook`, if it still has one. False when app code panicked: the
@@ -293,7 +305,7 @@ impl Drop for Com {
 pub(crate) fn watch_windows(
     mut on: impl FnMut(WindowEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
-    let backend = WINDOWS.get_or_probe(&[("winevent", &|| Ok("winevent"))])?;
+    let backend = WINDOWS.get_or_probe(&[("winevent", &|| Ok(()))])?;
     // Skips what is still queued once the watch is dropped, so a steady flow of events can't keep
     // the thread from reading its WM_QUIT.
     let stopping = Arc::new(AtomicBool::new(false));
@@ -445,6 +457,69 @@ mod tests {
         });
         *slot.borrow_mut() = Some(hook);
         assert!(!send(1), "the loop should end");
+    }
+
+    /// The panic reaches the thread's message loop through `on_event`, as Windows calls it, and ends
+    /// the loop; the null hook means no real event hook is installed.
+    #[test]
+    fn a_panicking_callback_ends_the_hook_thread() {
+        let (_, thread) = spawn_loop("beals-test-hook", || {
+            let hook = null_hook(|_, _| panic!("the app's callback"));
+            // SAFETY: the call Windows makes, on the hooking thread; a destroy of a made-up window
+            // needs no ancestor lookup, and the null hook is the one installed above.
+            unsafe {
+                on_event(
+                    HWINEVENTHOOK::default(),
+                    EVENT_OBJECT_DESTROY,
+                    HWND(1 as _),
+                    OBJID_WINDOW.0,
+                    CHILDID_SELF.cast_signed(),
+                    0,
+                    0,
+                );
+            }
+            Ok(hook)
+        })
+        .unwrap();
+        let watch = Watch::new("test", vec![], Box::new(|| {}), thread);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while watch.is_running() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the thread still runs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(watch);
+    }
+
+    /// Each rule of `on_event`'s filter, with `top_level` asked only when the rest doesn't decide.
+    #[test]
+    fn the_filter_passes_top_level_windows_and_two_special_cases() {
+        let window = HWND(1 as _);
+        let null = HWND::default();
+        let (win, own) = (OBJID_WINDOW.0, CHILDID_SELF.cast_signed());
+        let never = || -> bool { panic!("top_level should not be asked") };
+        let show = EVENT_OBJECT_SHOW;
+        assert!(wanted(show, win, own, window, || true));
+        assert!(!wanted(show, win, own, window, || false), "a child window");
+        assert!(
+            !wanted(show, win + 1, own, window, never),
+            "not the window itself"
+        );
+        assert!(!wanted(show, win, own + 1, window, never), "a part of it");
+        assert!(!wanted(show, win, own, null, never), "no window");
+        assert!(
+            wanted(EVENT_SYSTEM_FOREGROUND, win, own, null, never),
+            "nothing in front"
+        );
+        assert!(wanted(EVENT_SYSTEM_FOREGROUND, win, own, window, || true));
+        assert!(
+            wanted(EVENT_OBJECT_DESTROY, win, own, window, never),
+            "gone has no ancestor"
+        );
+        assert!(!wanted(EVENT_OBJECT_DESTROY, win, own, null, never));
+        assert!(!wanted(EVENT_SYSTEM_FOREGROUND, win + 1, own, null, never));
     }
 
     #[test]

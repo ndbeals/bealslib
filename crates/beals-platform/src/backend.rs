@@ -6,49 +6,52 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::Unsupported;
 
-/// A backend's name and its probe: the backend, or why it can't run here.
-pub(crate) type Probe<'a, B> = (&'static str, &'a dyn Fn() -> Result<B, String>);
+/// A backend's name and its probe: `Ok`, or why it can't run here.
+pub(crate) type Probe<'a> = (&'static str, &'a dyn Fn() -> Result<(), String>);
 
 /// One kind's latest choice: the first working backend, or why none worked.
-pub(crate) struct Choice<B: Copy>(Mutex<Option<Chosen<B>>>);
+pub(crate) struct Choice(Mutex<Option<Chosen>>);
 
-struct Chosen<B> {
-    result: Result<B, Unsupported>,
+struct Chosen {
+    result: Result<&'static str, Unsupported>,
     /// It is the first of the kind's backends, so it is kept.
     keep: bool,
 }
 
 /// Each kind's choice, by the chosen backend's name.
-pub(crate) static FOCUS: Choice<&'static str> = Choice::new();
-pub(crate) static SESSION: Choice<&'static str> = Choice::new();
-pub(crate) static WINDOWS: Choice<&'static str> = Choice::new();
+pub(crate) static FOCUS: Choice = Choice::new();
+pub(crate) static SESSION: Choice = Choice::new();
+pub(crate) static WINDOWS: Choice = Choice::new();
 
-impl<B: Copy> Choice<B> {
+impl Choice {
     pub(crate) const fn new() -> Self {
         Choice(Mutex::new(None))
     }
 
     /// The latest choice; waits for a probe that is running.
-    fn latest(&self) -> Option<Result<B, Unsupported>> {
+    fn latest(&self) -> Option<Result<&'static str, Unsupported>> {
         let chosen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         chosen.as_ref().map(|chosen| chosen.result.clone())
     }
 
-    /// Runs `probes` in order and returns the first `Ok`, or `Unsupported` naming each probe and
-    /// why it failed. Once the first probe has worked, later calls return it without probing.
+    /// Runs `probes` in order and returns the name of the first that works, or `Unsupported` naming
+    /// each probe and why it failed. Once the first probe has worked, later calls return it without probing.
     #[cfg_attr(
         not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
         expect(dead_code, reason = "only the Windows watches call it")
     )]
-    pub(crate) fn get_or_probe(&self, probes: &[Probe<'_, B>]) -> Result<B, Unsupported> {
+    pub(crate) fn get_or_probe(&self, probes: &[Probe<'_>]) -> Result<&'static str, Unsupported> {
         let mut chosen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(Chosen { result, keep: true }) = &*chosen {
             return result.clone();
         }
         let mut tried = Vec::new();
-        let working = probes
-            .iter()
-            .find_map(|(name, probe)| probe().map_err(|why| tried.push((*name, why))).ok());
+        let working = probes.iter().find_map(|(name, probe)| {
+            probe()
+                .map_err(|why| tried.push((*name, why)))
+                .ok()
+                .map(|()| *name)
+        });
         let keep = tried.is_empty();
         let result = working.ok_or(Unsupported { tried });
         *chosen = Some(Chosen {
@@ -89,10 +92,10 @@ mod tests {
         let runs = Cell::new(0);
         let probe = || {
             runs.set(runs.get() + 1);
-            Ok(7)
+            Ok(())
         };
-        assert_eq!(choice.get_or_probe(&[("a", &probe)]), Ok(7));
-        assert_eq!(choice.get_or_probe(&[("a", &probe)]), Ok(7));
+        assert_eq!(choice.get_or_probe(&[("a", &probe)]), Ok("a"));
+        assert_eq!(choice.get_or_probe(&[("a", &probe)]), Ok("a"));
         assert_eq!(runs.get(), 1);
     }
 
@@ -102,14 +105,14 @@ mod tests {
         let c_ran = Cell::new(false);
         let c = || {
             c_ran.set(true);
-            Ok(3)
+            Ok(())
         };
         let got = choice.get_or_probe(&[
             ("a", &|| Err("no a".to_string())),
-            ("b", &|| Ok(2)),
+            ("b", &|| Ok(())),
             ("c", &c),
         ]);
-        assert_eq!(got, Ok(2));
+        assert_eq!(got, Ok("b"));
         assert!(!c_ran.get());
     }
 
@@ -123,10 +126,10 @@ mod tests {
             if runs.get() == 1 {
                 Err("not yet".to_string())
             } else {
-                Ok("hook")
+                Ok(())
             }
         };
-        let pick = || choice.get_or_probe(&[("hook", &hook), ("poll", &|| Ok("poll"))]);
+        let pick = || choice.get_or_probe(&[("hook", &hook), ("poll", &|| Ok(()))]);
         assert_eq!(pick(), Ok("poll"));
         assert_eq!(pick(), Ok("hook"));
         assert_eq!(pick(), Ok("hook"));
@@ -135,7 +138,7 @@ mod tests {
 
     #[test]
     fn no_working_backend_names_each_one() {
-        let choice = Choice::<u8>::new();
+        let choice = Choice::new();
         let got = choice.get_or_probe(&[
             ("a", &|| Err("why a".to_string())),
             ("b", &|| Err("why b".to_string())),

@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn file_names_match_the_apps() {
-        for service in ["pcpaneld", "tavod", "alt-tab"] {
+        for service in ["pcpaneld", "appd", "alt-tab"] {
             let dir = tempfile::tempdir().unwrap();
             let stem = format!("{service}-traces");
             Daily::with_clock(dir.path(), stem, Box::new(|| date(2026, 12, 15))).unwrap();

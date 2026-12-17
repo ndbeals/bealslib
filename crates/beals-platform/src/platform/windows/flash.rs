@@ -2,16 +2,17 @@
 //! `system_win.rs`). The `WinEvent` hook has no flash event.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::{Mutex, mpsc};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DeregisterShellHookWindow, GetWindowThreadProcessId, HSHELL_HIGHBIT,
-    HSHELL_REDRAW, PostQuitMessage, RegisterShellHookWindow, RegisterWindowMessageW,
+    ChangeWindowMessageFilterEx, DefWindowProcW, DeregisterShellHookWindow,
+    GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_REDRAW, MSGFLT_ALLOW, PostQuitMessage,
+    RegisterShellHookWindow, RegisterWindowMessageW,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use super::msgloop::spawn_loop;
 use super::process::app_of_pid;
@@ -31,8 +32,17 @@ struct Flash {
     on: Option<Box<dyn FnMut(App)>>,
 }
 
+/// The `TaskbarCreated` message number and what handles it.
+type OnTaskbarCreated = (u32, fn(HWND));
+
 thread_local! {
     static FLASH: RefCell<Option<Flash>> = const { RefCell::new(None) };
+    /// The `"TaskbarCreated"` message number and what handles it (`register_again`, but a test's
+    /// own). Explorer sends the message to every top-level window when it makes its taskbar: after
+    /// a restart, which may have lost the shell-hook registrations, and also when the primary
+    /// display's DPI changes. Apart from `FLASH`, which is borrowed while the app's callback runs,
+    /// and that callback may pump messages.
+    static TASKBAR_CREATED: Cell<Option<OnTaskbarCreated>> = const { Cell::new(None) };
 }
 
 /// The shell-hook window, kept on its thread: dropping it deregisters, then destroys the window.
@@ -43,6 +53,7 @@ impl Drop for ShellHook {
         // SAFETY: `self.0` is this thread's live window; deregistering one never registered fails.
         let _ = unsafe { DeregisterShellHookWindow(self.0.hwnd()) };
         FLASH.take();
+        TASKBAR_CREATED.take();
     }
 }
 
@@ -50,20 +61,51 @@ fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
     // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
     let window = unsafe { Hidden::create(w!("beals-platform-flash"), &CLASS, Some(window_proc)) }?;
     // SAFETY: the string is a static, NUL-terminated literal.
-    let shell_message = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
-    if shell_message == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let taskbar_created = unsafe { message(w!("TaskbarCreated")) }?;
+    // Explorer runs at medium integrity, so a window of an elevated process would not get its
+    // message; the most another program can do with it is make us register again. A failure only
+    // leaves an elevated app without the re-registration.
+    // SAFETY: `window` is the live window this thread just made; no filter struct is asked for.
+    let _ =
+        unsafe { ChangeWindowMessageFilterEx(window.hwnd(), taskbar_created, MSGFLT_ALLOW, None) };
+    // SAFETY: the string is a static, NUL-terminated literal.
+    let shell_message = unsafe { message(w!("SHELLHOOK")) }?;
+    TASKBAR_CREATED.set(Some((taskbar_created, register_again)));
     FLASH.set(Some(Flash {
         shell_message,
         on: Some(on),
     }));
     let hook = ShellHook(window);
-    // SAFETY: `hook.0` is the live window this thread just made.
-    if !unsafe { RegisterShellHookWindow(hook.0.hwnd()) }.as_bool() {
+    if !register_shell_hook(hook.0.hwnd()) {
         return Err(io::Error::last_os_error());
     }
     Ok(hook)
+}
+
+/// The number of the registered window message `name`.
+///
+/// # Safety
+/// `name` is a NUL-terminated string.
+unsafe fn message(name: PCWSTR) -> io::Result<u32> {
+    // SAFETY: the caller promises a NUL-terminated string.
+    match unsafe { RegisterWindowMessageW(name) } {
+        0 => Err(io::Error::last_os_error()),
+        number => Ok(number),
+    }
+}
+
+fn register_shell_hook(window: HWND) -> bool {
+    // SAFETY: any handle is fine: one that isn't a live window of this thread only fails the call.
+    unsafe { RegisterShellHookWindow(window) }.as_bool()
+}
+
+/// Registers `window` after a `TaskbarCreated`, first removing a registration that survived (a
+/// DPI change sends it too), so the window is never registered twice. A failure has nobody to
+/// report to, so it is ignored.
+fn register_again(window: HWND) {
+    // SAFETY: any handle is fine: one that isn't registered only fails the call.
+    let _ = unsafe { DeregisterShellHookWindow(window) };
+    let _ = register_shell_hook(window);
 }
 
 /// # Safety
@@ -77,9 +119,18 @@ unsafe extern "system" fn window_proc(
     if stop_or_close(msg) {
         return LRESULT(0);
     }
+    if let Some((taskbar_created, register_again)) = TASKBAR_CREATED.get()
+        && msg == taskbar_created
+    {
+        register_again(hwnd);
+        return LRESULT(0);
+    }
     let handled = FLASH.with(|cell| {
         let mut flash = cell.try_borrow_mut().ok()?;
-        let flash = flash.as_mut().filter(|f| f.shell_message == msg)?;
+        let flash = flash.as_mut()?;
+        if msg != flash.shell_message {
+            return None;
+        }
         if u32::try_from(wparam.0) == Ok(HSHELL_FLASH) {
             flash.flashed(HWND(lparam.0 as _));
         }
@@ -174,6 +225,56 @@ mod tests {
         };
         flash.flashed(window.hwnd());
         assert!(flash.on.is_none());
+    }
+
+    thread_local! {
+        static REGISTERED: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Explorer broadcasts `TaskbarCreated` after a restart; the window registers again. A real
+    /// Explorer restart is not tested: the registration itself is the test's own.
+    #[test]
+    fn taskbar_created_registers_the_window_again() {
+        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let class = Mutex::new(false);
+        // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
+        let window = unsafe {
+            Hidden::create(
+                w!("beals-platform-test-flash-taskbar"),
+                &class,
+                Some(window_proc),
+            )
+        }
+        .unwrap();
+        // SAFETY: the string is a static, NUL-terminated literal.
+        let taskbar_created = unsafe { message(w!("TaskbarCreated")) }.unwrap();
+        // SAFETY: as above.
+        let shell_message = unsafe { message(w!("SHELLHOOK")) }.unwrap();
+        TASKBAR_CREATED.set(Some((taskbar_created, |window| {
+            REGISTERED.with_borrow_mut(|all| all.push(window));
+        })));
+        FLASH.set(Some(Flash {
+            shell_message,
+            on: None,
+        }));
+        let send = |msg| {
+            // SAFETY: a plain call to this thread's own live window.
+            unsafe { SendMessageW(window.hwnd(), msg, None, None) };
+        };
+        send(taskbar_created - 1);
+        assert!(REGISTERED.with_borrow(Vec::is_empty), "another message");
+        send(taskbar_created);
+        assert_eq!(REGISTERED.with_borrow(Clone::clone), [window.hwnd()]);
+        // The app's callback may pump messages, so it can arrive while `FLASH` is borrowed.
+        REGISTERED.with_borrow_mut(Vec::clear);
+        FLASH.with_borrow_mut(|_| send(taskbar_created));
+        assert_eq!(
+            REGISTERED.with_borrow(Clone::clone),
+            [window.hwnd()],
+            "while borrowed"
+        );
+        FLASH.take();
+        TASKBAR_CREATED.take();
     }
 
     /// Registers a shell-hook window of its own and drops it; reads nothing.

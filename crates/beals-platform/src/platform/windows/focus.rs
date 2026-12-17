@@ -19,6 +19,9 @@ use crate::focus::apply_filter;
 use crate::watch::guarded;
 use crate::{FocusFilter, Focused, Unsupported, Watch, WindowId, make_thread_urgent};
 
+const WINEVENT: &str = "winevent";
+const POLL_BACKEND: &str = "poll";
+
 /// How often the poll backend asks.
 const POLL: Duration = Duration::from_secs(1);
 
@@ -65,12 +68,12 @@ fn report(filter: FocusFilter, window: Option<WindowId>) -> Change {
 }
 
 /// Whether the hook can be installed here, tried on a thread that ends at once.
-fn probe_hook() -> Result<&'static str, String> {
+fn probe_hook() -> Result<(), String> {
     let (thread_id, thread) =
         spawn_loop("beals-focus-probe", || hook(Box::new(|_, _| {}))).map_err(|e| e.to_string())?;
     quit(thread_id);
     let _ = thread.join();
-    Ok("winevent")
+    Ok(())
 }
 
 fn hook(on: Box<dyn FnMut(u32, WindowId)>) -> io::Result<WindowEventHook> {
@@ -113,7 +116,7 @@ fn start_hook(
     let warm_up = || drop(focused());
     let (thread_id, thread) = spawn_loop_then("beals-focus", setup, warm_up)?;
     Ok(Watch::new(
-        "winevent",
+        WINEVENT,
         vec![],
         Box::new(move || quit(thread_id)),
         thread,
@@ -150,7 +153,7 @@ fn start_poll(
             }
         })?;
     Ok(Watch::new(
-        "poll",
+        POLL_BACKEND,
         vec![],
         Box::new(move || drop(stop)),
         thread,
@@ -161,8 +164,8 @@ pub(crate) fn watch_focus(
     filter: FocusFilter,
     on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
-    let backend = FOCUS.get_or_probe(&[("winevent", &probe_hook), ("poll", &|| Ok("poll"))])?;
-    let started = if backend == "winevent" {
+    let backend = FOCUS.get_or_probe(&[(WINEVENT, &probe_hook), (POLL_BACKEND, &|| Ok(()))])?;
+    let started = if backend == WINEVENT {
         start_hook(filter, on)
     } else {
         start_poll(filter, on)
@@ -210,9 +213,22 @@ mod tests {
             let _ = tx.send(f);
         })
         .unwrap();
-        assert_eq!(watch.backend(), "poll");
+        assert_eq!(watch.backend(), POLL_BACKEND);
         // The first reading is sent whatever is in front.
         assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        let started = std::time::Instant::now();
+        drop(watch);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_panicking_callback_ends_the_poll_watch() {
+        let watch = start_poll(FocusFilter::All, |_| panic!("the app's callback")).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while watch.is_running() {
+            assert!(std::time::Instant::now() < deadline, "the watch still runs");
+            thread::sleep(Duration::from_millis(10));
+        }
         let started = std::time::Instant::now();
         drop(watch);
         assert!(started.elapsed() < Duration::from_millis(500));
