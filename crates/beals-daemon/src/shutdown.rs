@@ -99,9 +99,11 @@ macro_rules! recv_win {
 /// ignored.
 ///
 /// **Log-off and shutdown on Windows need `beals_platform`'s `SessionEvent::Ending`** (see
-/// [`Shutdown::request_holding`]). This listens for their console events too, but Windows doesn't
-/// send those to a process that loads `user32.dll`, as any with a window does, and ends other
-/// interactive programs before it sends them.
+/// [`Shutdown::request_holding`]). This listens for their console events too, but per Microsoft's
+/// `SetConsoleCtrlHandler` page (which covers Windows 7 to 10) Windows doesn't send those to a
+/// process that loads `user32.dll` (or `gdi32.dll`), as any with a window does. It also ends
+/// other interactive programs before it sends them. Neither is tested here: the claim comes from
+/// that page.
 pub fn on_os_signals<R: Clone + Send + Sync + 'static>(
     s: &Shutdown<R>,
     reason: R,
