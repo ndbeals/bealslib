@@ -16,7 +16,7 @@ const ATTEMPTS: usize = 3;
 pub struct Loaded<T> {
     pub read: Result<Parsed<T>, Vec<Diagnostic>>,
     /// The exact bytes read, to pass to [`save`] as `seen`. `None`: there's no file, and it reads
-    /// as the type's default.
+    /// as an empty file (see [`load`]).
     pub bytes: Option<Vec<u8>>,
 }
 
@@ -74,6 +74,13 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
 /// are merged into what's there now and the save is tried again, up to three times. A file that
 /// was deleted meanwhile is recreated with the draft.
 ///
+/// A save that would write the bytes the file already has leaves it alone: no write, no new
+/// modification time, no backup. That includes `private`: the permissions of a file that exists
+/// are not re-applied then.
+///
+/// The file's folder must exist; `save` doesn't create it (the app makes it, with the owner and
+/// permissions it needs, through [`Fs::create_dir`]).
+///
 /// # Errors
 ///
 /// [`SaveError`]: the file can't be read or written, the draft can't be patched into it, the
@@ -91,7 +98,11 @@ pub fn save<T: ConfigFile>(
     let (mut value, mut notes) = (draft.clone(), Vec::new());
     for attempt in 1..=ATTEMPTS {
         let (bytes, untouched) = render(&value, expected.as_deref(), mode)?;
-        if fs.replace(path, expected.as_deref(), Some(&bytes), private)? == Replaced::Done {
+        // Nothing to write: check the file is still what was expected, and if so, don't touch it.
+        let unchanged = expected.as_deref() == Some(&bytes[..]) && fs.read(path)? == expected;
+        if unchanged
+            || fs.replace(path, expected.as_deref(), Some(&bytes), private)? == Replaced::Done
+        {
             return Ok(SavedFile {
                 value,
                 bytes,
