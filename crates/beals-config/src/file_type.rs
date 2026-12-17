@@ -377,7 +377,9 @@ macro_rules! file_struct {
             $(const ID_KEY: Option<&'static str> = Some($id_key);)?
 
             fn shape() -> $crate::Shape {
-                $crate::Shape::Named(stringify!($ty), || {
+                // A function that isn't inlined has one address, which the schema tells types apart by.
+                #[inline(never)]
+                fn shape() -> $crate::Shape {
                     let fields = <$ty as $crate::FileFields<$crate::file_struct!(@ctx [$($ctx)?])>>::fields();
                     $crate::Shape::Table($crate::TableShape {
                         fields,
@@ -386,7 +388,8 @@ macro_rules! file_struct {
                         $(unknown: $crate::file_struct!(@unknown $unknown),)?
                         ..$crate::TableShape::default()
                     })
-                })
+                }
+                $crate::Shape::Named(stringify!($ty), shape)
             }
 
             fn to_value(&self) -> $crate::Value {
@@ -423,13 +426,16 @@ macro_rules! file_enum {
     ($ty:ident $(in $ctx:ty)? { $($variant:ident => $value:literal),+ $(,)? }) => {
         impl $crate::FileType<$crate::file_struct!(@ctx [$($ctx)?])> for $ty {
             fn shape() -> $crate::Shape {
-                $crate::Shape::Named(stringify!($ty), || {
+                // A function that isn't inlined has one address, which the schema tells types apart by.
+                #[inline(never)]
+                fn shape() -> $crate::Shape {
                     let docs = $crate::Docs::of::<$ty>();
                     $crate::Shape::Choice {
                         choices: vec![$(docs.choice(stringify!($variant), $value)),+],
                         ignore_case: false,
                     }
-                })
+                }
+                $crate::Shape::Named(stringify!($ty), shape)
             }
 
             fn to_value(&self) -> $crate::Value {
@@ -456,6 +462,10 @@ macro_rules! file_enum {
 /// The [`StrCheck`](crate::StrCheck) describes the string, and its `rule` is the error when the
 /// parser, from `&str` to an `Option`, gives `None`. The type's `Display` gives what's written, which
 /// the parser must take back.
+///
+/// Only the `StrCheck` reaches the shape, so `check_field` and the JSON Schema know nothing else:
+/// a value that only the parser refuses passes there and fails on reading. Make the check refuse
+/// everything the parser does.
 #[macro_export]
 macro_rules! string_type {
     ($ty:ident $(in $ctx:ty)?, $check:expr, $parse:expr $(,)?) => {
@@ -561,11 +571,21 @@ pub struct Defaulted<V>(pub V);
 
 impl<C, T: FileType<C>, V: Values<T, C>> FieldKind<T, C> for Defaulted<V> {
     fn describe(&self, key: &'static str, doc: &str, default: &T, out: &mut Vec<Field>) {
+        let shape = self.0.shape();
+        let default = default.to_value();
+        // A number above what a file holds is its text (see `int_value`).
+        if let (Shape::Int(_) | Shape::Float(_), Value::Str(text)) = (&shape, &default) {
+            panic!(
+                "the default of `{key}` is {text}, which is above {}, the largest integer a TOML \
+                 file holds, so it can't be a default",
+                i64::MAX
+            );
+        }
         out.push(Field {
             name: key,
             doc: doc.to_owned(),
-            shape: self.0.shape(),
-            presence: Presence::Default(default.to_value()),
+            shape,
+            presence: Presence::Default(default),
             labels: Labels::default(),
             layout: Layout::Auto,
         });
@@ -1085,6 +1105,13 @@ impl<C, T: FileType<C>> FileType<C> for Vec<T> {
 }
 
 /// A number, which a field can limit to a range. A number outside the range is an error.
+///
+/// TOML integers are `i64`, so `u64` and `usize` read up to `i64::MAX` (their range without one of
+/// their own). A value above that is never wrapped: it has no file form, so `check` and `patch`
+/// (and so `save`) refuse it with an error at its path, and a file can't hold one to read. A
+/// field's default or a range end above it panics when the field is described (by a schema or
+/// `patch`; `check` doesn't describe it and gives its usual error), with a message that says so,
+/// since there is nothing to fall back to.
 pub trait Number: FileType {
     type Limit: Clone;
 
@@ -1119,14 +1146,14 @@ macro_rules! number_type {
 
 macro_rules! integer_types {
     ($($ty:ty),+) => {$(
-        number_type!($ty, <$ty>::MIN..=<$ty>::MAX, |value| Value::Int(value.into()));
+        number_type!($ty, <$ty>::MIN..=largest(<$ty>::MAX), |value| int_value(value));
 
         impl Number for $ty {
             type Limit = $ty;
 
             fn shape_in(range: RangeInclusive<$ty>) -> Shape {
                 let (min, max) = range.into_inner();
-                Shape::Int(min.into()..=max.into())
+                Shape::Int(toml_int(min, "the range's start")..=toml_int(max, "the range's end"))
             }
 
             fn from_node_in(
@@ -1138,7 +1165,7 @@ macro_rules! integer_types {
                     cx.wrong_type(node, "a whole number");
                     return None;
                 };
-                let value = <$ty>::try_from(value).ok().filter(|v| range.contains(v));
+                let value = from_toml_int::<$ty>(value).filter(|v| range.contains(v));
                 if value.is_none() {
                     let (min, max) = range.into_inner();
                     cx.error(&node.span, format!("must be from {min} to {max}"));
@@ -1149,7 +1176,37 @@ macro_rules! integer_types {
     )+};
 }
 
-integer_types!(u8, u16, u32, i8, i16, i32);
+integer_types!(u8, u16, u32, u64, usize, i8, i16, i32, i64);
+
+/// A number's value. TOML integers are `i64`, so a larger `u64` or `usize` has no file form: it
+/// is its text, a string, so that it is never wrapped, and reading it back (as `check` and `patch`
+/// do) refuses it at its path, as for any value a field can't hold.
+fn int_value<T: Copy + std::fmt::Display + TryInto<i64>>(value: T) -> Value {
+    value
+        .try_into()
+        .map_or_else(|_| Value::Str(value.to_string()), Value::Int)
+}
+
+/// A number as a TOML integer, for the ends of a range, which have no such fallback: this panics
+/// instead of wrapping. `what` says which number it is.
+fn toml_int<T: Copy + std::fmt::Display + TryInto<i64>>(value: T, what: &str) -> i64 {
+    value.try_into().unwrap_or_else(|_| {
+        panic!(
+            "{what} {value} is above {}, the largest integer a TOML file holds",
+            i64::MAX
+        )
+    })
+}
+
+/// A TOML integer as `T`, if it fits.
+fn from_toml_int<T: TryFrom<i64>>(value: i64) -> Option<T> {
+    T::try_from(value).ok()
+}
+
+/// The type's `MAX`, or `i64::MAX` if that is lower: the largest value a file can hold.
+fn largest<T: TryFrom<i64>>(max: T) -> T {
+    T::try_from(i64::MAX).unwrap_or(max)
+}
 
 number_type!(f32, f32::MIN..=f32::MAX, |value| Value::Float(
     shortest_f64(value)
@@ -1344,5 +1401,164 @@ mod tests {
         let note = sample.as_ref().and_then(|sample| sample.note.as_deref());
         assert_eq!(note, Some("one\ntwo"));
         assert_eq!(read(&lf.replace('\n', "\r\n")).0, sample);
+    }
+
+    // ---- Wide integers ----
+
+    /// Integers as wide as the file's own.
+    #[derive(Debug, PartialEq)]
+    #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+    struct Wide {
+        /// Unsigned.
+        big: u64,
+        /// Signed.
+        signed: i64,
+        /// A size.
+        size: usize,
+    }
+
+    crate::file_struct!(
+        Wide,
+        default = Wide {
+            big: 1,
+            signed: -1,
+            size: 2,
+        },
+        { big, signed, size }
+    );
+
+    /// A default that a file can't hold.
+    #[derive(Debug, PartialEq)]
+    #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+    struct BigDefault {
+        /// Unsigned.
+        big: u64,
+    }
+
+    crate::file_struct!(BigDefault, default = BigDefault { big: u64::MAX }, { big });
+
+    /// A range that goes past what a file can hold.
+    #[derive(Debug, PartialEq)]
+    #[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
+    struct TooWide {
+        /// Unsigned.
+        big: u64,
+    }
+
+    crate::file_struct!(TooWide, default = TooWide { big: 1 }, { big in 0..=u64::MAX });
+
+    fn read_wide(text: &str) -> (Option<Wide>, Vec<Diagnostic>) {
+        let node = Node::parse(text).expect("valid TOML");
+        let mut cx = ReadCx::new();
+        let wide = Wide::from_node(&node, &mut cx);
+        (wide, cx.into_diagnostics(text))
+    }
+
+    #[test]
+    fn wide_integers_read_and_write_back_up_to_the_files_limits() {
+        let text = "big = 9223372036854775807\nsigned = -9223372036854775808\nsize = 4\n";
+        let (wide, diagnostics) = read_wide(text);
+        assert_eq!(diagnostics, []);
+        let wide = wide.expect("it reads");
+        let top = u64::try_from(i64::MAX).expect("positive");
+        assert_eq!((wide.big, wide.signed, wide.size), (top, i64::MIN, 4));
+        let expected = [("big", i64::MAX), ("signed", i64::MIN), ("size", 4)];
+        let expected = expected.map(|(key, n)| (key.to_owned(), Value::Int(n)));
+        assert_eq!(wide.to_value(), Value::Table(expected.to_vec()));
+    }
+
+    #[test]
+    fn a_wide_integer_out_of_range_is_an_error_not_a_wrap() {
+        let (wide, diagnostics) = read_wide("big = -1\nsigned = 0\nsize = 0\n");
+        assert_eq!(wide, None);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].message,
+            "must be from 0 to 9223372036854775807"
+        );
+        // A file can't hold more than `i64::MAX`: the parser refuses it.
+        let text = "big = 9223372036854775808\nsigned = 0\nsize = 0\n";
+        assert!(Node::parse(text).is_err());
+    }
+
+    #[test]
+    fn a_u64_above_i64_max_is_written_as_text_not_wrapped() {
+        let value = Wide {
+            big: u64::MAX,
+            signed: 0,
+            size: 0,
+        }
+        .to_value();
+        let Value::Table(entries) = value else {
+            panic!("not a table")
+        };
+        assert_eq!(entries[0].1, Value::Str("18446744073709551615".into()));
+    }
+
+    #[test]
+    #[should_panic(expected = "the default of `big` is 18446744073709551615")]
+    fn a_default_above_i64_max_panics_when_described() {
+        let _ = <BigDefault as FileFields>::fields();
+    }
+
+    #[test]
+    #[should_panic(expected = "the range's end 18446744073709551615 is above 9223372036854775807")]
+    fn a_range_above_i64_max_panics_when_described() {
+        let Shape::Named(_, make) = TooWide::shape() else {
+            panic!("not a named shape")
+        };
+        let _ = make();
+    }
+
+    // ---- string_type! ----
+
+    /// Lower case letters, with no marker: a type of this crate.
+    #[derive(Debug, PartialEq)]
+    struct Word(String);
+
+    impl std::fmt::Display for Word {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+
+    const LOWER: StrCheck = StrCheck {
+        valid: |text| text.bytes().all(|b| b.is_ascii_lowercase()),
+        rule: "use lower case letters",
+    };
+
+    crate::string_type!(Word, LOWER, |text| (LOWER.valid)(text)
+        .then(|| Word(text.to_owned())));
+
+    #[test]
+    fn a_string_type_without_a_marker_reads_refuses_and_writes() {
+        let read = |text: &str| {
+            let node = Node::parse(text).expect("valid TOML");
+            let mut cx = ReadCx::new();
+            let word = read_table(&node, &mut cx, |table, cx| {
+                table.required("w", cx, Word::from_node)
+            });
+            (word, cx.into_diagnostics(text))
+        };
+        let (word, diagnostics) = read("w = \"abc\"");
+        assert_eq!((word, diagnostics), (Some(Word("abc".into())), vec![]));
+        for text in ["w = \"ABC\"", "w = \"a b\""] {
+            let (word, diagnostics) = read(text);
+            assert_eq!(word, None, "{text}");
+            let [found] = &diagnostics[..] else {
+                panic!("{text}: {diagnostics:?}")
+            };
+            assert_eq!(found.message, "use lower case letters");
+        }
+        let (_, diagnostics) = read("w = 3");
+        assert_eq!(
+            diagnostics[0].message,
+            "expected a string, found a whole number"
+        );
+        assert_eq!(Word("abc".into()).to_value(), Value::Str("abc".into()));
+        let Shape::Str(rule) = Word::shape() else {
+            panic!("not text")
+        };
+        assert_eq!(rule.check.map(|check| check.rule), Some(LOWER.rule));
     }
 }

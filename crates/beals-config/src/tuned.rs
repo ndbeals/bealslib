@@ -10,6 +10,8 @@ use crate::{Node, NodeKind, ReadCx, Shape, Values};
     reason = "one bool per derive attribute, built field by field by the derive"
 )]
 pub struct Tuned<V> {
+    /// The type and field, for the message when an option doesn't fit.
+    pub field: &'static str,
     pub values: V,
     pub fixed: bool,
     pub missing_is_default: bool,
@@ -19,37 +21,43 @@ pub struct Tuned<V> {
 }
 
 impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
-    /// Panics if an option doesn't fit the shape: the field's type is wrong for it.
+    /// Panics, naming the field and the option, if an option doesn't fit the shape: the field's
+    /// type is wrong for it.
     fn shape(&self) -> Shape {
         let mut shape = match self.values.shape() {
             Shape::Named(_, make) => make(),
             shape => shape,
         };
-        let list = self.fixed;
-        let map = self.missing_is_default || self.order.is_some() || self.exactly_one;
-        let choice = self.ignore_case;
-        let fits = match &mut shape {
-            Shape::List { fixed, .. } if !map && !choice => {
-                *fixed = true;
-                true
-            }
-            Shape::Map { options, .. } if !list && !choice => {
+        let found = match &shape {
+            Shape::List { .. } => "a list",
+            Shape::Map { .. } => "a map",
+            Shape::Choice { .. } => "a choice",
+            _ => "something else",
+        };
+        let options = [
+            ("fixed", self.fixed, "a list"),
+            ("missing_is_default", self.missing_is_default, "a map"),
+            ("order", self.order.is_some(), "a map"),
+            ("exactly_one", self.exactly_one, "a map"),
+            ("ignore_case", self.ignore_case, "a choice"),
+        ];
+        for (name, set, fits) in options {
+            assert!(
+                !set || fits == found,
+                "{}: `{name}` is for {fits}, but this field's shape is {found}",
+                self.field
+            );
+        }
+        match &mut shape {
+            Shape::List { fixed, .. } => *fixed |= self.fixed,
+            Shape::Map { options, .. } => {
                 options.missing_is_default |= self.missing_is_default;
                 options.order = self.order.or(options.order);
                 options.exactly_one |= self.exactly_one;
-                true
             }
-            Shape::Choice { ignore_case, .. } if !list && !map => {
-                *ignore_case = true;
-                true
-            }
-            _ => false,
-        };
-        assert!(
-            fits,
-            "`fixed` is for a list, `missing_is_default`, `order` and `exactly_one` for a map, \
-             and `ignore_case` for a choice"
-        );
+            Shape::Choice { ignore_case, .. } => *ignore_case |= self.ignore_case,
+            _ => {}
+        }
         shape
     }
 

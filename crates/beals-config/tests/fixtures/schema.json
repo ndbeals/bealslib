@@ -248,7 +248,9 @@
               "type": "object",
               "additionalProperties": {
                 "type": "string"
-              }
+              },
+              "maxProperties": 1,
+              "minProperties": 1
             }
           },
           "additionalProperties": false,

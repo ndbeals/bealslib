@@ -1,0 +1,19 @@
+error[E0277]: the trait bound `Duration: beals_config::FileType<_>` is not satisfied
+ --> tests/compile_fail/foreign_field.rs:5:19
+  |
+5 | #[derive(Default, FileType)]
+  |                   ^^^^^^^^ the trait `beals_config::FileType<_>` is not implemented for `Duration`
+  |
+  = note: derive `FileType` on a local type; if Duration is from another crate, declare `pub struct MyApp;` and describe the type with `file_struct!(.. in MyApp, ..)`, `file_enum!(.. in MyApp ..)` or `impl FileType<MyApp> for Duration`
+  = help: the following other types implement trait `beals_config::FileType<C>`:
+            `Settings` implements `beals_config::FileType`
+            `Sides` implements `beals_config::FileType`
+            `String` implements `beals_config::FileType`
+            `Vec<T>` implements `beals_config::FileType<C>`
+            `beals_config::Entry<T>` implements `beals_config::FileType<C>`
+            `bool` implements `beals_config::FileType`
+            `f32` implements `beals_config::FileType`
+            `i16` implements `beals_config::FileType`
+          and $N others
+  = note: required for `Defaulted<AnyValue>` to implement `FieldKind<Duration, _>`
+  = note: this error originates in the derive macro `FileType` (in Nightly builds, run with -Z macro-backtrace for more info)

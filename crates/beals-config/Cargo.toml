@@ -27,6 +27,7 @@ app-core = { path = "tests/app-core" }
 beals-files = { path = "../beals-files", features = ["testing"] }
 tempfile.workspace = true
 proptest.workspace = true
+trybuild.workspace = true
 # The schema test serialises the schema.
 serde_json.workspace = true
 

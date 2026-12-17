@@ -1,0 +1,5 @@
+error: `fixed` doesn't fit this field, which is a number
+ --> tests/compile_fail/option_on_wrong_type.rs:8:12
+  |
+8 |     #[file(fixed)]
+  |            ^^^^^

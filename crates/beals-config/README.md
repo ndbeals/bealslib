@@ -41,7 +41,9 @@ impl ConfigFile for Settings {
 
 A type that parses itself from a string, such as an id, takes one line:
 `string_type!(ProfileId, StrCheck::ID, |text| ProfileId::new(text).ok());`. The `StrCheck` gives the
-error's text, and the type's `Display` gives what's written.
+error's text, and the type's `Display` gives what's written. Only the `StrCheck` reaches the shape, so a
+value that only the parser refuses passes `check_field` and the JSON Schema and fails on reading:
+make the check refuse everything the parser does.
 
 ## Types from another crate
 
