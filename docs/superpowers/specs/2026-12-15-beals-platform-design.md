@@ -313,8 +313,9 @@ or is a console, never when it is redirected.
 ## What was built differently
 
 - `Watch` is `Sync`, so an app can keep it in `Arc` state.
-- The session and flash watches stop with a private message to their own window, because a thread message
-  is lost in a modal loop. `msgloop::quit` (a thread `WM_QUIT`) is for the other loops.
+- The session and flash watches stop with a private message to their own window, the others with a thread
+  `WM_QUIT` (`msgloop::quit`). A message loop in the app's callback can lose either, so `msgloop::Stop`
+  also sets a flag, and the thread ends its loop if that is set when a callback returns.
 - `Process::query` opens without the right to end the process; only `Process::open` asks for it.
 - The hold limit counts from when the message arrives, so the callback's own time is part of it.
 - A foreground change to no window reaches the focus callback as `None`.

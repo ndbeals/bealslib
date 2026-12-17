@@ -17,8 +17,6 @@ found (`19d05ac`, then `1c287f2` to `48e8d94`, and `2785f35`), and wrote
 - **Focus, lock, sleep, wake and flash.** Tests send fake messages to the watches' own windows, or call
   the code directly. No real event has gone through: the window event queue, one `Woke` per wake, the
   app id on focus events, the stop message. The ignored `live_*` tests were not run either.
-- **The focus hook thread's COM.** That it starts, and ends only after the hook and the callback are
-  gone, was checked by reading. Only the poll thread's order has a test.
 - **The focus warm-up (`2785f35`).** Tested: it runs before the first message and doesn't delay the
   caller. Not tested: that `start_hook` does it, or what a real first event costs. It does nothing when
   no window is in front as the watch starts. The poll backend has no warm-up, so its first report
@@ -30,11 +28,7 @@ found (`19d05ac`, then `1c287f2` to `48e8d94`, and `2785f35`), and wrote
 
 - **A hung Explorer can block the focus watch.** With `FocusFilter::AppWindows`, a focused window that
   the shell cloaked makes the focus thread ask Explorer for the desktop. `Watch::drop` joins that
-  thread, so it would wait too.
-- **`Watch::drop` on a window or focus watch.** Both stop with a thread `WM_QUIT`, which a modal loop
-  loses. If the app's callback runs one as the watch is dropped, the thread may never end and the drop
-  never return. Whether the loop inside a COM call (the `beals-windows` thread is an STA) loses it too
-  is unknown. The session and flash watches post to their own window instead, which would fit here.
+  thread, so it would wait too. The `Watch` docs say so; a limit on the wait is the owner's call.
 
 ## Numbers to treat with care
 

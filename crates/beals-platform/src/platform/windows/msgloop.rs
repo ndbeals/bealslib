@@ -2,19 +2,24 @@
 #![allow(unsafe_code)]
 
 use std::io;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW,
-    TranslateMessage, WM_QUIT, WM_USER,
+    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostQuitMessage,
+    PostThreadMessageW, TranslateMessage, WM_QUIT, WM_USER,
 };
 
 /// Spawns thread `name`, runs `setup` on it and returns its error, or the thread's id and handle
 /// once it is ready; the thread then pumps messages until `quit`, and drops what `setup` returned
 /// (hooks, COM) only after that.
+#[cfg_attr(
+    not(any(test, feature = "focus", feature = "session")),
+    expect(dead_code, reason = "the window watch uses `spawn_loop_then`")
+)]
 pub(crate) fn spawn_loop<T>(
     name: &str,
     setup: impl FnOnce() -> io::Result<T> + Send + 'static,
@@ -77,6 +82,34 @@ pub(crate) fn quit(id: u32) {
     let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM::default(), LPARAM::default()) };
 }
 
+/// Stops a watch: the message that asks its thread to end, and a flag for when that gets lost. The
+/// `Watch` keeps one, the callback on the thread the other.
+#[derive(Clone, Default)]
+pub(super) struct Stop(Arc<AtomicBool>);
+
+impl Stop {
+    /// Asks with `ask`, which posts the message that ends the thread's loop.
+    pub(super) fn stop(&self, ask: impl FnOnce()) {
+        self.0.store(true, Ordering::SeqCst); // first: `unless_stopped` relies on it
+        ask();
+    }
+
+    /// Runs `call`, which calls the app, on the watch's thread. Skipped once the watch is stopped, so
+    /// a steady flow of events can't keep the thread from reading the message. A message loop of the
+    /// app's inside `call` may take that message, or the `WM_QUIT` it leads to, and drop it: so a stop
+    /// during `call` ends the thread's loop again.
+    pub(super) fn unless_stopped(&self, call: impl FnOnce()) {
+        if self.0.load(Ordering::SeqCst) {
+            return;
+        }
+        call();
+        if self.0.load(Ordering::SeqCst) {
+            // SAFETY: plain call; sets this thread's quit flag.
+            unsafe { PostQuitMessage(0) };
+        }
+    }
+}
+
 fn pump_messages() {
     let mut msg = MSG::default();
     // SAFETY: `msg` is a live local the call fills in; a null window means every message of
@@ -90,11 +123,87 @@ fn pump_messages() {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::mpsc;
-    use std::time::Duration;
+pub(super) mod tests {
+    use std::sync::{Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::UI::WindowsAndMessaging::PM_REMOVE;
 
     use super::*;
+    use crate::Watch;
+
+    /// What an app's callback may do: says which thread it runs on, then runs a message loop that
+    /// drops thread messages, until it has dropped a `WM_QUIT`.
+    pub(in super::super) fn drop_thread_messages(running: &mpsc::Sender<u32>) {
+        // SAFETY: plain call, no arguments.
+        let _ = running.send(unsafe { GetCurrentThreadId() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut msg = MSG::default();
+        while msg.message != WM_QUIT && Instant::now() < deadline {
+            // SAFETY: `msg` is a live local the call fills in.
+            if !unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                thread::sleep(Duration::from_millis(5));
+            } else if !msg.hwnd.is_invalid() {
+                // SAFETY: `msg` was just filled in by PeekMessageW.
+                unsafe { DispatchMessageW(&raw const msg) };
+            }
+        }
+    }
+
+    /// Drops `watch` while its callback is in `drop_thread_messages`; fails if that takes 2 s.
+    pub(in super::super) fn drops_during_the_callback(watch: Watch, running: &mpsc::Receiver<u32>) {
+        let id = running
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the callback was not called");
+        let (done, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(watch);
+            let _ = done.send(());
+        });
+        let ended = dropped.recv_timeout(Duration::from_secs(2)).is_ok();
+        if !ended {
+            quit(id); // so that a failure leaves no thread behind
+        }
+        assert!(ended, "dropping the watch took over 2 s");
+    }
+
+    /// Starts a watch whose callback is `call`, which drops that watch from inside the callback, and
+    /// waits for the thread to end: the callback is dropped only after the loop has.
+    pub(in super::super) fn drops_itself_in_the_callback(
+        start: impl FnOnce(Box<dyn FnMut() + Send>) -> Watch,
+    ) {
+        struct SendsOnDrop(mpsc::Sender<()>);
+        impl Drop for SendsOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+        let slot: Arc<Mutex<Option<Watch>>> = Arc::default();
+        let in_callback = Arc::clone(&slot);
+        let (go, wait) = mpsc::channel::<()>();
+        let (tx, ended) = mpsc::channel();
+        let captured = SendsOnDrop(tx);
+        let watch = start(Box::new(move || {
+            let _ = &captured;
+            let _ = wait.recv(); // the watch is in the slot by now
+            drop(in_callback.lock().unwrap().take());
+        }));
+        *slot.lock().unwrap() = Some(watch);
+        go.send(()).unwrap();
+        ended
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the watch's thread did not end");
+    }
+
+    #[test]
+    fn nothing_is_called_once_the_watch_is_stopped() {
+        let stop = Stop::default();
+        let mut calls = 0;
+        stop.unless_stopped(|| calls += 1);
+        stop.stop(|| ());
+        stop.unless_stopped(|| calls += 1);
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     fn a_loop_starts_and_stops() {

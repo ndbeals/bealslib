@@ -7,8 +7,6 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
@@ -24,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Owned;
 
-use super::msgloop::{quit, spawn_loop};
+use super::msgloop::{Stop, quit, spawn_loop_then};
 use super::{io_error, window_id};
 use crate::backend::WINDOWS;
 use crate::watch::guarded;
@@ -303,42 +301,91 @@ impl Drop for Com {
 
 /// A `WindowEventHook` on thread `beals-windows`, with COM (STA) there for the callback's reads.
 pub(crate) fn watch_windows(
-    mut on: impl FnMut(WindowEvent) + Send + 'static,
+    on: impl FnMut(WindowEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     let backend = WINDOWS.get_or_probe(&[("winevent", &|| Ok(()))])?;
-    // Skips what is still queued once the watch is dropped, so a steady flow of events can't keep
-    // the thread from reading its WM_QUIT.
-    let stopping = Arc::new(AtomicBool::new(false));
-    let stopped = Arc::clone(&stopping);
-    let on = move |event| {
-        if !stopped.load(Ordering::Relaxed) {
-            on(event);
-        }
-    };
-    let started = spawn_loop("beals-windows", move || {
-        let com = Com::init(COINIT_APARTMENTTHREADED)?;
-        // Unhooked before COM ends: a tuple drops its fields in order.
-        Ok((WindowEventHook::install(on)?, com))
-    });
-    let (thread_id, thread) = started.map_err(|e| Unsupported {
+    start(backend, on, WindowEventHook::install, || ()).map_err(|e| Unsupported {
         tried: vec![(backend, e.to_string())],
-    })?;
+    })
+}
+
+/// `watch_windows` with the hook that `install` makes (a test's own calls nothing real), running
+/// `first` before the first message.
+fn start(
+    backend: &'static str,
+    mut on: impl FnMut(WindowEvent) + Send + 'static,
+    install: impl FnOnce(Box<dyn FnMut(WindowEvent)>) -> io::Result<WindowEventHook> + Send + 'static,
+    first: impl FnOnce() + Send + 'static,
+) -> io::Result<Watch> {
+    let stop = Stop::default();
+    let stopped = stop.clone();
+    let setup = move || {
+        let com = Com::init(COINIT_APARTMENTTHREADED)?;
+        let on = move |event| stopped.unless_stopped(|| on(event));
+        // Unhooked, and `on` dropped, before COM ends: a tuple drops its fields in order.
+        Ok((install(Box::new(on))?, com))
+    };
+    let (thread_id, thread) = spawn_loop_then("beals-windows", setup, first)?;
     Ok(Watch::new(
         backend,
         vec![],
-        Box::new(move || {
-            stopping.store(true, Ordering::Relaxed);
-            quit(thread_id);
-        }),
+        Box::new(move || stop.stop(|| quit(thread_id))),
         thread,
     ))
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
+    use std::sync::mpsc;
+
     use windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_CAPTURESTART;
 
+    use super::super::list::own_com;
+    use super::super::msgloop::spawn_loop;
+    use super::super::msgloop::tests::{
+        drop_thread_messages, drops_during_the_callback, drops_itself_in_the_callback,
+    };
     use super::*;
+
+    /// Says on drop whether its thread still has COM.
+    pub(in super::super) struct ComOnDrop(pub(in super::super) mpsc::Sender<bool>);
+
+    impl Drop for ComOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.send(own_com().is_some());
+        }
+    }
+
+    /// The window watch on a null hook, sent one event once it runs.
+    fn started(on: impl FnMut(WindowEvent) + Send + 'static) -> Watch {
+        let install = |mut on: Box<dyn FnMut(WindowEvent)>| {
+            Ok(null_hook(move |_, window| on(WindowEvent::Gone(window))))
+        };
+        start("test", on, install, || assert!(send(1))).unwrap()
+    }
+
+    #[test]
+    fn a_window_watch_stops_though_its_callback_drops_the_quit_message() {
+        let (tx, running) = mpsc::channel();
+        let watch = started(move |_| drop_thread_messages(&tx));
+        drops_during_the_callback(watch, &running);
+    }
+
+    #[test]
+    fn a_window_watch_dropped_from_its_own_callback_ends_its_thread() {
+        drops_itself_in_the_callback(|mut call| started(move |_| call()));
+    }
+
+    /// The callback may hold interface pointers, so COM ends only after it is dropped.
+    #[test]
+    fn the_window_thread_has_com_until_its_callback_is_dropped() {
+        let (tx, rx) = mpsc::channel();
+        let captured = ComOnDrop(tx);
+        drop(started(move |_| {
+            let _ = &captured;
+        }));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [true]);
+    }
 
     /// An app's callback may own another hook, whose drop needs the callbacks too.
     #[test]
@@ -358,14 +405,14 @@ mod tests {
     }
 
     /// `on` under the null hook, which Windows never calls and never unhooks: tests `send` to it.
-    fn null_hook(on: impl FnMut(u32, WindowId) + 'static) -> WindowEventHook {
+    pub(in super::super) fn null_hook(on: impl FnMut(u32, WindowId) + 'static) -> WindowEventHook {
         // SAFETY: a null hook, which is never unhooked.
         let hook = unsafe { Owned::new(HWINEVENTHOOK::default()) };
         WindowEventHook::of(vec![hook], Box::new(on))
     }
 
     /// An event of window `n`, as `on_event` passes it on.
-    fn send(n: isize) -> bool {
+    pub(in super::super) fn send(n: isize) -> bool {
         dispatch(0, EVENT_OBJECT_DESTROY, window_id(n))
     }
 

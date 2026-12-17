@@ -20,12 +20,12 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - A foreground change to no window reaches the focus callback as `None` (`All`); `WindowEventHook::install` drops it.
 - The focus watch's threads have COM (multithreaded), so `Focused.app.id` is read there. The first read after COM starts is slow, so the hook thread does one as it starts. Other reads of app ids and desktops need a thread that initialised COM itself; one that only shares another thread's multithreaded apartment gets `None`.
 - `beals-instance`'s `platform/windows.rs` is now a test-only helper and its `windows` dependency a dev-dependency.
-- The `session` and `flash` stop is a private message to the watch's own window (survives modal loops), not a thread `WM_QUIT`, and not `WM_CLOSE`, which other programs post.
+- The `session` and `flash` stop is a private message to the watch's own window, not a thread `WM_QUIT`, and not `WM_CLOSE`, which other programs post. A message loop in the app's callback can lose either kind, so every watch also has a flag (`msgloop::Stop`), read after each call.
 
 ## Review minors, still open
 
 - **Messages and loops**
-  - A `WM_QUIT` from `PostThreadMessageW` is lost in a modal loop (the session and flash watches post a message to their window instead). `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
+  - `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
   - `GetMessageW` returning -1 ends the loop silently.
   - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.
   - A callback on the app's own thread (`WindowEventHook`) that panics posts `WM_QUIT` to that thread: the app's loop ends. Kept, and said in the README.
