@@ -15,7 +15,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
     - A planted file name: both log writers append to any file, `mark_notice_seen` empties one, and the drain sends one to the collector.
     - A planted folder: `prune_rejected` deletes every file older than 14 days in it, and `purge` every `*.json` and `*.tmp`, also when telemetry is off.
     - `O_NOFOLLOW` on each file isn't enough: the folder can be the link, and tracing-appender opens the readable log itself.
-    - Smallest fix that covers all of it, with no new option: when the process is root, refuse `log_dir` and `data_dir` unless every folder on the way is root's and nobody else can write to it. Check before `purge_spool` and `prune`, and in `init_logging`, `install_id` and `mark_notice_seen`. The cost: root then has no logs in a user's folder.
+    - Draft plan, waiting for the owner's answer: [2026-12-17-telemetry-root.md](2026-12-17-telemetry-root.md). It is the smallest fix that covers all of it, with no new option: when the process is root, refuse `log_dir` and `data_dir` unless every folder on the way is root's and nobody else can write to it. Check before `purge_spool` and `prune`, and in `init_logging`, `install_id` and `mark_notice_seen`. The cost: root then has no logs in a user's folder.
 
 ## Found while building it (2026-12-15)
 
