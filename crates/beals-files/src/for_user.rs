@@ -187,8 +187,9 @@ impl Drop for Temp<'_> {
 }
 
 /// The file `name` in `dir`, for reading, or `None` if there's none.
-/// Only a regular file: NONBLOCK and the check keep a FIFO from blocking root. One with another
-/// name (a hard link) must be the user's (`owner`, a uid), or a file of root's could leak.
+/// Only a regular file: NONBLOCK and the check keep a FIFO from blocking root. One of someone
+/// else's (not `owner`, a uid) must also have one name and be readable by everybody, or a file of
+/// root's, linked or moved into the user's folder, could leak.
 fn open_existing(dir: &OwnedFd, name: &OsStr, path: &Path, owner: u32) -> io::Result<Option<File>> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK;
     let file = match open_in(dir, name, flags, Mode::empty(), path) {
@@ -197,12 +198,15 @@ fn open_existing(dir: &OwnedFd, name: &OsStr, path: &Path, owner: u32) -> io::Re
         Err(e) => return Err(e),
     };
     let meta = file.metadata()?;
-    if !meta.file_type().is_file() || (meta.nlink() != 1 && meta.uid() != owner) {
+    // The count alone can be raced: the user removes a name between our open and this look. So a
+    // file of someone else's must also be one that everybody may read.
+    let leaks = meta.uid() != owner && (meta.nlink() != 1 || meta.mode() & 0o004 == 0);
+    if !meta.file_type().is_file() || leaks {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!(
-                "{}: not a regular file, or another's with a second name (a hard link?), \
-                 refused while acting for another user",
+                "{}: not a regular file, or another's that not everybody may read or with a \
+                 second name (a hard link?), refused while acting for another user",
                 path.display()
             ),
         ));
@@ -245,4 +249,31 @@ fn refuse_read_only(dir: &OwnedFd, name: &OsStr, path: &Path) -> io::Result<()> 
 
 fn give(file: &File, (uid, gid): (u32, u32)) -> io::Result<()> {
     fchown(file, Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid))).map_err(io::Error::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Someone else's file with one name is read only if everybody may read it.
+    #[test]
+    fn a_private_file_of_someone_elses_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.toml");
+        std::fs::write(&file, b"a").unwrap();
+        let uid = std::fs::metadata(&file).unwrap().uid();
+        let other = ForUser {
+            app: "test",
+            owner: (uid + 1, 0),
+            trust: 0,
+        };
+        std::fs::set_permissions(&file, Permissions::from_mode(0o600)).unwrap();
+        let e = other.read(&file).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+        std::fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(other.read(&file).unwrap(), Some(b"a".to_vec()));
+    }
 }
