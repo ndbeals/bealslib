@@ -12,6 +12,7 @@ pub struct Saved {
     pub text: String,
     /// In lenient mode, the parts of the new text that couldn't be read and were left as they
     /// were: each item kept raw or left out, and each bad value that's read as its default.
+    /// What went with a table or item that was removed isn't listed.
     pub untouched: Vec<KeyPath>,
 }
 
@@ -215,6 +216,10 @@ pub trait ConfigFile: FileType + Clone + PartialEq {
     /// [`Raw::value`], so the parts that can't be read are left as they are. Its result must read
     /// back (leniently) as `self`, with no problem that `text` didn't have.
     ///
+    /// Removing a table or list item removes the parts in it that can't be read too. In a list
+    /// without an `id_key`, deleting one item and changing another in one save can leave the first
+    /// one's unreadable field on the second.
+    ///
     /// # Errors
     ///
     /// The same as [`ConfigFile::patch`].
@@ -400,8 +405,8 @@ pub(crate) fn rebase_text<T: ConfigFile>(
 
 /// Whether each of `new`'s problems is one of `old`'s, by path and message, counting each old one
 /// once. Indexes in paths don't count, since a list's items move when one before them is deleted.
-// shortcut: a problem that moves to another item with the same message passes; match items through
-// the patch's plan if that matters.
+// shortcut: a raw item replaced by a copy of another one with the same problem passes. The app asked for exactly that: the
+// caller also checks that the result reads back as the app's value, raw items included.
 fn has_no_new_problems(new: &[Diagnostic], old: &[Diagnostic]) -> bool {
     let key = |diagnostic: &Diagnostic| {
         let keys = diagnostic
