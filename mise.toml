@@ -12,7 +12,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
 # Compiler cache; wired up in .cargo/config.toml.
-sccache = "0.20.0"
+sccache = "latest"
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.9.25"
