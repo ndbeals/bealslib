@@ -2,6 +2,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "session")]
+use std::time::Duration;
 use std::time::SystemTime;
 
 #[cfg(feature = "session")]
@@ -53,6 +55,11 @@ pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
 pub(crate) fn watch_session(
     _on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "session")]
+pub(crate) fn idle_time() -> Result<Duration, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 

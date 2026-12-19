@@ -14,7 +14,7 @@ alone:
 | `priority` | `raise_process`, `make_thread_urgent` |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
-| `session` (enables `processes`) | `watch_session`, and on Windows `windows::watch_flash` |
+| `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), and on Windows `windows::watch_flash` |
 
 No feature is needed for `Process` and `exe_of_pid(pid)`. The latter reads a process's program path
 through a query-only handle: it never asks for the right to end the process, which anti-cheat

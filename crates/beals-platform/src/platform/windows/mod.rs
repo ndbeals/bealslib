@@ -7,6 +7,8 @@ mod flash;
 mod focus;
 #[cfg(feature = "windows-list")]
 mod hook;
+#[cfg(feature = "session")]
+mod idle;
 #[cfg(feature = "windows-list")]
 mod list;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
@@ -31,6 +33,8 @@ pub(crate) use focus::{focused, watch_focus};
 pub use hook::WindowEventHook;
 #[cfg(feature = "windows-list")]
 pub(crate) use hook::watch_windows;
+#[cfg(feature = "session")]
+pub(crate) use idle::idle_time;
 #[cfg(feature = "windows-list")]
 pub(crate) use list::app_windows;
 #[cfg(feature = "windows-list")]

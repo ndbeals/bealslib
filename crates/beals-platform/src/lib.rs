@@ -18,6 +18,8 @@
 mod backend;
 #[cfg(feature = "focus")]
 mod focus;
+#[cfg(feature = "session")]
+mod idle;
 mod platform;
 #[cfg(feature = "priority")]
 mod priority;
@@ -33,6 +35,8 @@ mod windows_list;
 pub use backend::{Backends, backends};
 #[cfg(feature = "focus")]
 pub use focus::{FocusFilter, Focused, focused, watch_focus};
+#[cfg(feature = "session")]
+pub use idle::idle_time;
 #[cfg(windows)]
 pub use platform::windows;
 #[cfg(feature = "priority")]

@@ -32,6 +32,8 @@ windows = { workspace = true, features = [
     "Win32_System_SystemServices",
     "Win32_System_Memory",
     "Wdk_Graphics_Direct3D",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Accessibility",
     "Win32_System_Com",
