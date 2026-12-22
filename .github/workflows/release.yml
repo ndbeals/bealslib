@@ -1,0 +1,63 @@
+name: Release
+
+# A version tag (`mise run release-*` pushes it) becomes a GitHub release with a beals binary for each
+# OS, which mise installs as `github:ndbeals/bealslib`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # musl: a static binary, whatever glibc the machine has.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      # Off: .cargo/config.toml asks for sccache, which mise would have to install first.
+      RUSTC_WRAPPER: ""
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version rust-toolchain.toml pins.
+      - run: rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - run: cargo build --release --locked -p beals --target "$TARGET"
+      - run: |
+          exe=beals
+          if [ "$RUNNER_OS" = Windows ]; then exe=beals.exe; fi
+          tar -czf "beals-$TARGET.tar.gz" -C "target/$TARGET/release" "$exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beals-${{ matrix.target }}
+          path: beals-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  # Only once every build passed, so a release never lacks an OS.
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes beals-*.tar.gz
