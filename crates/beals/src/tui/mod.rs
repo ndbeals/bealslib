@@ -67,14 +67,14 @@ pub fn resolve(
 ///
 /// # Errors
 ///
-/// Fails if `delta` or the terminal does.
+/// Fails if the terminal does. An error of `delta` shows in the viewer.
 pub fn view(diff: &str) -> Result<()> {
     let files = diff::files(diff)
         .into_iter()
-        .map(|(name, patch)| Ok((name, diff::coloured(patch)?)))
-        .collect::<Result<_>>()?;
+        .map(|(name, patch)| (name, patch.to_owned()))
+        .collect();
     terminal::run(
-        &mut diff::Viewer::new(files),
+        &mut diff::Viewer::new(files, diff::coloured),
         |viewer, key| viewer.key(key),
         |viewer, frame| viewer.render(frame),
     )

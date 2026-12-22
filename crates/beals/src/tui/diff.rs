@@ -1,7 +1,7 @@
 //! The diff viewer: the changed files and the diff of one of them. A state machine over key events;
-//! drawing reads it and changes nothing.
+//! drawing only notes what it drew and where scrolling stopped.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Seek, Write};
 use std::process::Command;
 
@@ -56,12 +56,20 @@ pub fn files(diff: &str) -> Vec<(String, &str)> {
         .collect()
 }
 
-/// One file's patch in colour: by `delta` if it is installed.
+/// How a diff is laid out: the columns it may take, and whether old and new go side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub width: u16,
+    pub side_by_side: bool,
+}
+
+/// One file's patch in colour, laid out as `shape` says: by `delta` if it is installed. Without it,
+/// `shape` changes nothing.
 ///
 /// # Errors
 ///
 /// Fails if `delta` does.
-pub fn coloured(patch: &str) -> Result<Text<'static>> {
+pub fn coloured(patch: &str, shape: Shape) -> Result<Text<'static>> {
     if let Some(mut delta) = delta_command() {
         // From a file: with two pipes, each side could wait for the other.
         let mut input = tempfile::tempfile().context("a file for delta's input")?;
@@ -69,6 +77,14 @@ pub fn coloured(patch: &str) -> Result<Text<'static>> {
         input.rewind()?;
         let done = delta
             .args(["--paging=never", "--file-style=omit"])
+            // Else it cuts the end off a long line that is side by side.
+            .arg("--wrap-max-lines=unlimited")
+            .arg(format!("--width={}", shape.width))
+            // As `git -c` does: no flag turns off a layout the user's git config turns on.
+            .env(
+                "GIT_CONFIG_PARAMETERS",
+                format!("'delta.side-by-side={}'", shape.side_by_side),
+            )
             .stdin(input)
             .output();
         match done {
@@ -99,24 +115,34 @@ pub fn coloured(patch: &str) -> Result<Text<'static>> {
     Ok(patch.lines().map(line).collect())
 }
 
+/// Turns a file's patch into what the viewer shows; [`coloured`], but for tests.
+pub type Colour = fn(&str, Shape) -> Result<Text<'static>>;
+
 pub struct Viewer {
-    /// Each file's name and coloured diff.
-    files: Vec<(String, Text<'static>)>,
+    /// Each file's name and patch.
+    files: Vec<(String, String)>,
+    colour: Colour,
     at: usize,
-    /// Rows the diff is scrolled down.
-    scroll: u16,
-    /// The size of the diff's pane when last drawn, for paging and for where scrolling stops.
-    pane: Cell<(u16, u16)>,
+    side_by_side: bool,
+    /// Rows the diff is scrolled down. Drawing stops it at the end.
+    scroll: Cell<u16>,
+    /// The height of the diff's pane when last drawn, for paging.
+    page: Cell<u16>,
+    /// The diff last drawn, with its file and shape, so `delta` runs only when one changes.
+    drawn: RefCell<Option<(usize, Shape, Text<'static>)>>,
 }
 
 impl Viewer {
     #[must_use]
-    pub fn new(files: Vec<(String, Text<'static>)>) -> Viewer {
+    pub fn new(files: Vec<(String, String)>, colour: Colour) -> Viewer {
         Viewer {
             files,
+            colour,
             at: 0,
-            scroll: 0,
-            pane: Cell::new((u16::MAX, 1)),
+            side_by_side: false,
+            scroll: Cell::new(0),
+            page: Cell::new(1),
+            drawn: RefCell::new(None),
         }
     }
 
@@ -128,7 +154,7 @@ impl Viewer {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return (key.code == KeyCode::Char('c')).then_some(());
         }
-        let page = self.pane.get().1.max(1);
+        let row = self.scroll.get();
         // Caps Lock gives capitals: the keys are the same.
         let code = match key.code {
             KeyCode::Char(c) => KeyCode::Char(c.to_ascii_lowercase()),
@@ -140,14 +166,18 @@ impl Viewer {
             KeyCode::Char('p') | KeyCode::Left | KeyCode::BackTab => {
                 self.show(self.at.saturating_sub(1));
             }
-            KeyCode::Down | KeyCode::Char('j') => self.scroll_to(self.scroll.saturating_add(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.scroll_to(self.scroll.saturating_sub(1)),
-            KeyCode::PageDown | KeyCode::Char(' ') => {
-                self.scroll_to(self.scroll.saturating_add(page));
+            KeyCode::Char('s') => {
+                self.side_by_side = !self.side_by_side;
+                self.scroll.set(0);
             }
-            KeyCode::PageUp => self.scroll_to(self.scroll.saturating_sub(page)),
-            KeyCode::Home => self.scroll_to(0),
-            KeyCode::End => self.scroll_to(u16::MAX),
+            KeyCode::Down | KeyCode::Char('j') => self.scroll.set(row.saturating_add(1)),
+            KeyCode::Up | KeyCode::Char('k') => self.scroll.set(row.saturating_sub(1)),
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                self.scroll.set(row.saturating_add(self.page.get()));
+            }
+            KeyCode::PageUp => self.scroll.set(row.saturating_sub(self.page.get())),
+            KeyCode::Home => self.scroll.set(0),
+            KeyCode::End => self.scroll.set(u16::MAX),
             _ => {}
         }
         None
@@ -157,20 +187,8 @@ impl Viewer {
         let file = file.min(self.files.len().saturating_sub(1));
         if file != self.at {
             self.at = file;
-            self.scroll = 0;
+            self.scroll.set(0);
         }
-    }
-
-    /// Scrolls to `row`, at most so far that the last row is at the bottom of the pane.
-    fn scroll_to(&mut self, row: u16) {
-        let (width, height) = self.pane.get();
-        let lines = self.files.get(self.at).map_or(&[][..], |(_, t)| &t.lines);
-        let all: usize = lines
-            .iter()
-            .map(|line| rows(&line.to_string(), width.into()))
-            .sum();
-        let last = all.saturating_sub(height.into());
-        self.scroll = row.min(u16::try_from(last).unwrap_or(u16::MAX));
     }
 
     /// Draws the viewer.
@@ -188,7 +206,7 @@ impl Viewer {
         self.render_diff(frame, right);
         frame.render_widget(
             Paragraph::new(
-                "n/p: next/previous file   Up/Down, PgUp/PgDn, Home/End: scroll   q: quit",
+                "n/p: file   Up/Down, PgUp/PgDn, Home/End: scroll   s: side by side (delta)   q: quit",
             )
             .style(Style::new().fg(Color::DarkGray)),
             footer,
@@ -208,17 +226,34 @@ impl Viewer {
     }
 
     fn render_diff(&self, frame: &mut Frame, area: Rect) {
-        let Some((name, text)) = self.files.get(self.at) else {
+        let Some((name, patch)) = self.files.get(self.at) else {
             return;
         };
         let block = Block::bordered().title(name.as_str());
         let inner = block.inner(area);
-        self.pane.set((inner.width, inner.height));
+        let shape = Shape {
+            width: inner.width,
+            side_by_side: self.side_by_side,
+        };
+        let mut drawn = self.drawn.borrow_mut();
+        if !matches!(&*drawn, Some((at, was, _)) if (*at, *was) == (self.at, shape)) {
+            let text = (self.colour)(patch, shape).unwrap_or_else(|e| Text::from(format!("{e:#}")));
+            *drawn = Some((self.at, shape, text));
+        }
+        let text = drawn.as_ref().map_or_else(Text::default, |d| d.2.clone());
+        let all: usize = text
+            .lines
+            .iter()
+            .map(|line| rows(&line.to_string(), inner.width.into()))
+            .sum();
+        let last = u16::try_from(all.saturating_sub(inner.height.into())).unwrap_or(u16::MAX);
+        self.scroll.set(self.scroll.get().min(last));
+        self.page.set(inner.height.max(1));
         frame.render_widget(
-            Paragraph::new(text.clone())
+            Paragraph::new(text)
                 .block(block)
                 .wrap(Wrap { trim: false })
-                .scroll((self.scroll, 0)),
+                .scroll((self.scroll.get(), 0)),
             area,
         );
     }

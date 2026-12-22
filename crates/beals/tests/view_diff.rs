@@ -1,4 +1,4 @@
-use beals::tui::diff::{Viewer, files};
+use beals::tui::diff::{Shape, Viewer, files};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -9,19 +9,28 @@ fn press(v: &mut Viewer, code: KeyCode) -> Option<()> {
 }
 
 fn screen(v: &Viewer) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(60, 13)).unwrap();
+    sized(v, 60)
+}
+
+fn sized(v: &Viewer, width: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, 13)).unwrap();
     terminal.draw(|frame| v.render(frame)).unwrap();
     let buffer = terminal.backend().buffer();
-    let row = |y| (0..60).map(|x| buffer[(x, y)].symbol()).collect::<String>();
+    let row = |y| {
+        (0..width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
     (0..13).map(row).collect::<Vec<_>>().join("\n")
 }
 
 fn viewer() -> Viewer {
     let long: Vec<String> = (0..30).map(|n| format!("line {n}.")).collect();
-    Viewer::new(vec![
-        ("a.toml".to_owned(), Text::from(long.join("\n"))),
-        ("b.toml".to_owned(), Text::from("second file")),
-    ])
+    let files = vec![
+        ("a.toml".to_owned(), long.join("\n")),
+        ("b.toml".to_owned(), "second file".to_owned()),
+    ];
+    Viewer::new(files, |patch, _| Ok(Text::from(patch.to_owned())))
 }
 
 #[test]
@@ -87,4 +96,23 @@ fn q_esc_and_ctrl_c_close_it() {
     assert!(v.key(ctrl_c).is_some());
     let release = KeyEvent::new_with_kind(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Release);
     assert!(v.key(release).is_none());
+}
+
+#[test]
+fn the_diff_is_laid_out_for_the_pane_again_when_it_or_the_layout_changes() {
+    let show = |_: &str, shape: Shape| Ok(Text::from(format!("{shape:?}")));
+    let mut v = Viewer::new(vec![("a".to_owned(), String::new())], show);
+    // The list takes 12 columns and the pane's border 2.
+    assert!(sized(&v, 100).contains("width: 86, side_by_side: false"));
+    assert!(sized(&v, 80).contains("width: 66, side_by_side: false"));
+    press(&mut v, KeyCode::Char('s'));
+    assert!(sized(&v, 80).contains("width: 66, side_by_side: true"));
+}
+
+#[test]
+fn a_failing_delta_shows_its_error() {
+    let v = Viewer::new(vec![("a".to_owned(), String::new())], |_, _| {
+        anyhow::bail!("delta failed")
+    });
+    assert!(screen(&v).contains("delta failed"));
 }
