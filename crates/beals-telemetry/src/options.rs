@@ -35,7 +35,8 @@ pub struct Options {
     /// can be the user's own). It follows their symlinks, so it could write to, empty, delete or
     /// send files it must not, and it leaves files of root's there.
     pub log_dir: PathBuf,
-    /// Where the app keeps its data.
+    /// Where the app keeps its data. An empty path means that it has no data folder: then no spool is
+    /// opened, purged or sent, and no install ID is written. (It is never the current folder.)
     pub data_dir: PathBuf,
     /// Resource attributes added to every signal.
     pub attributes: Vec<opentelemetry::KeyValue>,

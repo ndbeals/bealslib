@@ -1400,6 +1400,54 @@ mod tests {
             }
         }
 
+        /// An app that can't find its data folder passes an empty path, which is the current folder.
+        #[test]
+        fn an_empty_data_dir_is_never_touched() {
+            let dir = tempfile::tempdir().unwrap();
+            // This test's own process, under nextest.
+            std::env::set_current_dir(dir.path()).unwrap();
+            let planted = Path::new("spool").join("0000000000001-1-000001.logs.json");
+            std::fs::create_dir("spool").unwrap();
+            std::fs::write(&planted, "x").unwrap();
+            let nowhere = |delivery| Options {
+                data_dir: PathBuf::new(),
+                delivery,
+                ..options(&dir.path().join("logs"))
+            };
+            let off = |_: &str| Some("off".to_owned());
+            start_with(nowhere(None), off).unwrap();
+            assert!(planted.exists());
+            let sending = delivering(dir.path()).delivery;
+            let telemetry = start_with(nowhere(sending), |_| None).unwrap();
+            start_with(nowhere(None), |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert_eq!(names(Path::new(".")), ["logs", "spool"]);
+            assert_eq!(names(Path::new("spool")).len(), 1);
+            assert!(only_line(&dir.path().join("logs"), "-logs-").contains("ready"));
+            let refused = install_id(Path::new("")).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(names(Path::new(".")), ["logs", "spool"]);
+        }
+
+        /// The first start of a process, with delivery off for good.
+        #[test]
+        fn an_empty_data_dir_is_not_purged_without_delivery() {
+            let dir = tempfile::tempdir().unwrap();
+            std::env::set_current_dir(dir.path()).unwrap();
+            let planted = Path::new("spool").join("0000000000001-1-000001.logs.json");
+            std::fs::create_dir("spool").unwrap();
+            std::fs::write(&planted, "x").unwrap();
+            let options = Options {
+                data_dir: PathBuf::new(),
+                ..options(&dir.path().join("logs"))
+            };
+            assert!(start_with(options, |_| None).unwrap().is_on());
+            assert!(planted.exists());
+        }
+
         #[test]
         fn delivery_off_for_an_http_endpoint_purges_the_spool() {
             let dir = tempfile::tempdir().unwrap();

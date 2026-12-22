@@ -75,11 +75,19 @@ impl fmt::Debug for Delivery {
     }
 }
 
+/// Whether the app has no data folder: an empty path would be the current folder, whatever that is.
+fn is_nowhere(data_dir: &Path) -> bool {
+    data_dir.as_os_str().is_empty()
+}
+
 /// Deletes what the spool holds unsent: its own `.json` and `.tmp` files in `spool/` and
 /// `spool/rejected/`, and `rejected/` itself if that leaves it empty. Keeps `install-id` and any
-/// file the spool didn't name. A missing folder is fine, and so is one under a file: there is no
+/// file the spool didn't name. An empty `data_dir` has no spool. A missing folder is fine, and so is one under a file: there is no
 /// spool.
 pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
+    if is_nowhere(data_dir) {
+        return Ok(());
+    }
     let dir = data_dir.join("spool");
     let rejected = dir.join("rejected");
     // Each step runs even after a failure, so one stuck file doesn't keep the rest.
@@ -149,8 +157,13 @@ pub(crate) struct Sending {
 
 impl Sending {
     /// Opens the spool in `data_dir` and reads the install ID when the app wants one. If either
-    /// fails it warns and returns `None`: the app goes on with local files only.
+    /// fails, or `data_dir` is empty, it warns and returns `None`: the app goes on with local files
+    /// only.
     pub(crate) fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
+        if is_nowhere(data_dir) {
+            warn("there is no data folder, so nothing is sent");
+            return None;
+        }
         let spool = match Spool::open(data_dir.join("spool"), delivery.max_bytes) {
             Ok(spool) => Arc::new(spool.keep_rejected(delivery.keep_rejected)),
             Err(e) => {

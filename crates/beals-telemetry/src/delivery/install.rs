@@ -25,7 +25,8 @@ const WAITS: u32 = 20;
 ///
 /// # Errors
 ///
-/// Fails if the folder can't be created, or the file can't be written, read or replaced.
+/// Fails if the folder can't be created, or the file can't be written, read or replaced, and with
+/// `InvalidInput` if `dir` is empty (that would be the current folder).
 pub fn install_id(dir: &Path) -> io::Result<String> {
     install_id_with(dir, WAITS, WAIT, || {})
 }
@@ -38,6 +39,10 @@ fn install_id_with(
     wait: Duration,
     mut before_reread: impl FnMut(),
 ) -> io::Result<String> {
+    if super::is_nowhere(dir) {
+        let message = "there is no data folder for the install ID";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    }
     fs::create_dir_all(dir)?;
     let path = dir.join(FILE);
     let mut waited = 0;
