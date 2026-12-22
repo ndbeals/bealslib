@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+ansi-to-tui = "9"
 anyhow = "1"
 beals-files = { path = "../beals-files" }
 gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "index"] }
