@@ -145,6 +145,8 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   batch is written, on an export thread. `spool.bytes` has no value before that.
 - **Batches the server refused are deleted when a new one needs their space**, the oldest first. They could fill the
   spool, and then every new batch was turned away. `keep_rejected: None` now means "until the space is needed".
+- **A panic's location says which crate it was in** (`PanicMessages::LocationOnly`): `foo-1.0/src/lib.rs` for a
+  dependency, `foo/src/a.rs` for a crate in `crates/`. It was `src/lib.rs`. Look for alerts that match the text.
 
 **New:**
 

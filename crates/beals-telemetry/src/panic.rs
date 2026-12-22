@@ -99,16 +99,35 @@ fn describe(info: &PanicHookInfo<'_>, messages: PanicMessages) -> String {
     }
 }
 
-/// A source path from its last `src` folder on (`src/foo.rs`), or else just the file name: an
-/// absolute path can hold the user's name. Splits on `/` and `\`, and joins with `/`.
+/// A source path without what an absolute one starts with, which can hold the user's name. Kept is,
+/// from the first of these that the path has:
+///
+/// - a dependency's own folder on: `foo-1.0/src/lib.rs` after `registry/src/<index>/`, and
+///   `<repo>/<rev>/src/lib.rs` after `git/checkouts/`;
+/// - the last `src` folder on (`src/foo.rs`), with the crate's folder if it is `crates/<name>/src`
+///   (`foo/src/a.rs`);
+/// - the file name.
+///
+/// Splits on `/` and `\`, and joins with `/`.
 fn short_path(path: &str) -> String {
     let parts: Vec<&str> = path.split(['/', '\\']).collect();
     let last = parts.len() - 1;
-    let from = parts
-        .iter()
-        .rposition(|p| *p == "src")
-        .filter(|&i| i < last);
-    parts[from.unwrap_or(last)..].join("/")
+    let marker = |marker: [&str; 2]| parts.windows(2).rposition(|pair| pair == marker);
+    let registry = marker(["registry", "src"])
+        .map(|i| i + 3)
+        .filter(|&from| from <= last);
+    // The repo's folder, a revision's in it, and a file.
+    let git = marker(["git", "checkouts"])
+        .map(|i| i + 2)
+        .filter(|&from| from + 2 <= last);
+    let src = || {
+        let src = parts.iter().rposition(|p| *p == "src");
+        let src = src.filter(|&i| i < last)?;
+        let in_crates = src >= 2 && parts[src - 2] == "crates";
+        Some(if in_crates { src - 1 } else { src })
+    };
+    let from = registry.max(git).or_else(src).unwrap_or(last);
+    parts[from..].join("/")
 }
 
 #[cfg(test)]
@@ -142,7 +161,7 @@ mod tests {
             .path();
         let text = std::fs::read_to_string(file).unwrap();
         assert!(
-            text.contains(&format!(" at src/panic.rs:{line}:")),
+            text.contains(&format!(" at beals-telemetry/src/panic.rs:{line}:")),
             "{text}"
         );
         assert!(!text.contains("secret-123"), "{text}");
@@ -342,7 +361,10 @@ mod tests {
         for file in ["-logs-", "app.log"] {
             let text = text_of(dir.path(), file);
             assert!(!text.contains("secret"), "{file}: {text}");
-            assert!(text.contains("message withheld at src/panic.rs:"), "{text}");
+            assert!(
+                text.contains("message withheld at beals-telemetry/src/panic.rs:"),
+                "{text}"
+            );
             assert!(
                 text.contains("shown-1") && text.contains("shown-2"),
                 "{text}"
@@ -360,6 +382,47 @@ mod tests {
             ("/home/bob/build.rs", "build.rs"),       // path-ok
             (r"C:\Users\bob\mysrc\foo.rs", "foo.rs"), // path-ok
             ("lib.rs", "lib.rs"),
+            // A dependency, from its crate's folder on.
+            (
+                "/home/bob/.cargo/registry/src/index.crates.io-1949cf8c/foo-1.0/src/lib.rs", // path-ok
+                "foo-1.0/src/lib.rs",
+            ),
+            (
+                r"C:\Users\bob\.cargo\registry\src\index.crates.io-1949cf8c\foo-1.0\src\a\b.rs", // path-ok
+                "foo-1.0/src/a/b.rs",
+            ),
+            (
+                "/home/bob/.cargo/registry/src/index.crates.io-1949cf8c/foo-1.0/build.rs", // path-ok
+                "foo-1.0/build.rs",
+            ),
+            (
+                "/home/bob/.cargo/git/checkouts/foo-0123abcd/89ef012/crates/bar/src/lib.rs", // path-ok
+                "foo-0123abcd/89ef012/crates/bar/src/lib.rs",
+            ),
+            (
+                r"C:\Users\bob\.cargo\git\checkouts\foo-0123abcd\89ef012\src\lib.rs", // path-ok
+                "foo-0123abcd/89ef012/src/lib.rs",
+            ),
+            // A workspace's own crate.
+            ("/home/x/src/crates/foo/src/a.rs", "foo/src/a.rs"), // path-ok
+            (
+                r"C:\Users\bob\proj\crates\foo\src\ui\a.rs", // path-ok
+                "foo/src/ui/a.rs",
+            ),
+            ("crates/foo/src/a.rs", "foo/src/a.rs"),
+            // A dependency with a workspace of its own is still that dependency.
+            (
+                "/x/registry/src/index/foo-1.0/crates/bar/src/a.rs",
+                "foo-1.0/crates/bar/src/a.rs",
+            ),
+            ("/home/crates/bob/src/proj/src/a.rs", "src/a.rs"), // path-ok
+            // Parts of a marker only.
+            ("/home/registry/src/bob/a.rs", "a.rs"), // path-ok
+            ("/home/git/checkouts/bob/a.rs", "a.rs"), // path-ok
+            ("/home/crates/bob/a.rs", "a.rs"),       // path-ok
+            ("/home/bob/crates/foo/tests/a.rs", "a.rs"), // path-ok
+            ("crates/foo/src", "src"),
+            ("", ""),
         ] {
             assert_eq!(short_path(path), short, "{path}");
         }
