@@ -64,9 +64,11 @@ pub fn checked_name(name: &str) -> Result<String> {
 /// The name of the folder `dir` itself, also for `.` and for one that does not exist yet.
 #[must_use]
 pub fn folder_name(dir: &Path) -> Option<String> {
-    let full = std::fs::canonicalize(dir)
-        .or_else(|_| std::path::absolute(dir))
-        .ok()?;
+    let mut full = std::path::absolute(dir).ok()?;
+    // Only for one that ends in `..`: this would replace a link's name with its target's.
+    if full.file_name().is_none() {
+        full = std::fs::canonicalize(dir).ok()?;
+    }
     Some(full.file_name()?.to_str()?.to_owned())
 }
 

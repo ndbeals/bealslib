@@ -166,6 +166,12 @@ impl Engine<'_> {
             if key == Some(NAME_VAR) {
                 continue;
             }
+            // A value of the wrong type for a later template fails now, not after the first forms.
+            for other in &selected {
+                if other.vars.iter().any(|v| Some(v.name.as_str()) == key) {
+                    read_set(&other.vars, std::slice::from_ref(pair))?;
+                }
+            }
             if let Some(key) = key
                 && !t.vars.iter().any(|v| v.name == key)
             {
