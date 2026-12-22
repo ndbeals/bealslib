@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.1.11"
+beals = "0.2.0"
 skipped = []
 
 [template.ai-coding.vars]
@@ -150,6 +150,10 @@ To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` 
   }
 }
 """
+".gitattributes" = """
+# A shell script with CRLF line ends doesn't run on Linux and macOS.
+*.sh text eol=lf
+"""
 ".gitignore" = """
 # Personal agent settings, agent worktrees and tool output
 /.claude/settings.local.json
@@ -219,7 +223,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.1.11"
+beals = "0.2.0"
 skipped = []
 
 [template.path-guard.vars]
@@ -239,10 +243,15 @@ this machine's user name and commit emails that aren't noreply addresses.
 - `sh .githooks/check-paths.sh staged`: check what is staged now.
 - `mise run check-paths`: check the commits not yet on `origin/main`.
 - `mise run hooks-test`: test the guard itself.
+- On Windows, run all but the first from Git Bash: they need `sh`.
 - CI runs it on every push and pull request (`.github/workflows/path-guard.yml`).
 
 A deliberate path goes in `.githooks/allow-paths`, or on a line that carries `path-ok`. Never skip
 the hooks with `--no-verify`.
+"""
+".gitattributes" = """
+# A shell script with CRLF line ends doesn't run on Linux and macOS.
+.githooks/** text eol=lf
 """
 ".githooks/allow-paths" = """
 # Files the path guard skips, one per line (repo-relative, forward slashes). They hold paths on
@@ -268,7 +277,7 @@ BEGIN {
     user = ENVIRON["PATH_GUARD_USER"]
     while (allow_file != "" && (getline entry < allow_file) > 0) {
         sub(/#.*/, "", entry)
-        gsub(/^[ \t]+|[ \t]+$/, "", entry)
+        gsub(/^[ \t]+|[ \t\r]+$/, "", entry) # \r: a checkout with CRLF
         if (entry != "") allowed[entry] = 1
     }
     n_rules = 0
@@ -337,10 +346,16 @@ mode=${1:-}
 shift || true
 
 export PATH_GUARD_ALLOW=${PATH_GUARD_ALLOW:-$here/allow-paths}
-PATH_GUARD_EMAIL_RE=$(cat "$here/allowed-emails")
+PATH_GUARD_EMAIL_RE=$(tr -d '\r' < "$here/allowed-emails") # \r: a checkout with CRLF
 export PATH_GUARD_EMAIL_RE
 # The user name check is for this machine; CI's runner name would only cause false hits.
 if [ -z "${CI:-}" ]; then export PATH_GUARD_USER=${USERNAME:-${USER:-}}; else export PATH_GUARD_USER=; fi
+# Nor does a stock account name say who the user is, and it is a word that files need.
+case "$PATH_GUARD_USER" in
+root | [Uu]ser | [Aa]dmin | Administrator | ubuntu | debian | runner | vscode | node) PATH_GUARD_USER= ;;
+esac
+# Bytes, not characters: macOS's awk stops at text that isn't valid in the locale's encoding.
+export LC_ALL=C
 
 status=0
 case "$mode" in
@@ -455,6 +470,17 @@ expect_staged 0 "the path-ok marker skips a line" a.md "see $drive path-ok"
 expect_staged 0 "an allowed file is skipped" allowed.md "see $drive"
 expect_staged 1 "a file that is not allowed is not" other.md "see $drive"
 
+printf 'allowed.md\r\n' > allow
+expect_staged 0 "an allow list with CRLF line ends works" allowed.md "see $drive"
+echo "allowed.md" > allow
+expect_staged 1 "a path after a byte that isn't UTF-8 fails" a.md "$(printf 'caf\351 ')$drive"
+
+# The user name rule, which CI turns off.
+stage a.md "zaphodb runs as root"
+expect 1 "the user's name fails" env CI= USERNAME=zaphodb sh "$guard" staged
+expect 0 "a stock account name is only a word" env CI= USERNAME=root sh "$guard" staged
+unstage a.md
+
 # Only added lines count: a removed path, or one already committed, is not a new problem.
 stage old.md "see $drive"
 GIT_AUTHOR_EMAIL=1+t@users.noreply.github.com git commit -q --no-verify -m seed
@@ -534,6 +560,8 @@ run = [
     "git config core.hooksPath .githooks",
     "chmod +x .githooks/pre-commit .githooks/pre-push",
 ]
+# Windows has no executable bit, and no chmod outside Git Bash.
+run_windows = "git config core.hooksPath .githooks"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
@@ -545,7 +573,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.1.11"
+beals = "0.2.0"
 skipped = []
 
 [template.rust.vars]
@@ -876,6 +904,9 @@ target
 # rustc writes these when it crashes
 rustc-ice-*.txt
 
+# macOS Finder
+.DS_Store
+
 # Throwaway experiments and proofs of concept
 /scratch/
 
@@ -952,7 +983,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
 # Compiler cache; wired up in .cargo/config.toml.
-sccache = "0.20.0"
+sccache = "0.21.0"
 # The PowerShell PATH hook (.claude/hooks/mise-path-pwsh.sh) parses its input with jq.
 jq = "1.8.2"
 

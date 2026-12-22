@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# A shell script with CRLF line ends doesn't run on Linux and macOS.
+*.sh text eol=lf
+.githooks/** text eol=lf

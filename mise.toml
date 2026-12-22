@@ -12,7 +12,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.152"
 # Compiler cache; wired up in .cargo/config.toml.
-sccache = "latest"
+sccache = "0.21.0"
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.9.25"
@@ -112,6 +112,8 @@ run = [
 [tasks.hooks]
 description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
 run = "git config core.hooksPath .githooks"
+# Windows has no executable bit, and no chmod outside Git Bash.
+run_windows = "git config core.hooksPath .githooks"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
