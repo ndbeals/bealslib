@@ -131,6 +131,15 @@ tavo wasn't on the PC this was written on, so only what the task said about it i
 still compile. If it builds a `MapOptions` or `Shape::List` by hand, the table applies; search it for
 `exactly_one:` and `kind_key:`.
 
+## Past v0.1.16: fixes from the first switch
+
+Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-design.md).
+
+**Behaves differently, with nothing to change:**
+
+- **`<PREFIX>_TELEMETRY=off` leaves the spool alone when `Delivery::keep_unsent` is on.** It used to delete it. An app
+  that wants a user's opt-out to delete what is unsent passes `delivery: None`, as before.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

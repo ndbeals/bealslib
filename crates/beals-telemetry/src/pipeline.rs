@@ -210,10 +210,10 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 ///
 /// With `options.delivery` (an `https://` endpoint, the scheme in any case, and not switched off)
 /// every batch also goes to
-/// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
-/// when telemetry is off, the spool's unsent files are deleted. They are too for another endpoint,
-/// unless `Delivery::keep_unsent` is on: then the spool is left as it is. A spool that can't be
-/// opened is warned about, and the process goes on with local files only.
+/// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery the
+/// spool's unsent files are deleted. They are too for another endpoint and with
+/// `<ENV_PREFIX>_TELEMETRY=off`, unless `Delivery::keep_unsent` is on: then the spool is left as it
+/// is. A spool that can't be opened is warned about, and the process goes on with local files only.
 ///
 /// # Errors
 ///
@@ -236,7 +236,9 @@ pub(crate) fn start_with(
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let off = format!("{}_TELEMETRY", options.env_prefix);
     if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
-        purge_spool(&options);
+        if !keeps_unsent(&options) {
+            purge_spool(&options);
+        }
         return Ok(Telemetry::with(None, &options));
     }
     // Old run folders are deleted as this run's is made.
@@ -361,6 +363,17 @@ fn is_https(endpoint: &str) -> bool {
     endpoint
         .get(..8)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}
+
+/// Whether a run that doesn't send leaves the spool alone, for a later run or another build.
+fn keeps_unsent(options: &Options) -> bool {
+    #[cfg(feature = "delivery")]
+    return options.delivery.as_ref().is_some_and(|d| d.keep_unsent);
+    #[cfg(not(feature = "delivery"))]
+    {
+        let _ = options;
+        false
+    }
 }
 
 /// Deletes what the spool holds unsent: nothing is delivered, so nothing should wait. A failure is
@@ -1358,16 +1371,32 @@ mod tests {
             assert!(!open(dir.path()).pending().unwrap().is_empty());
         }
 
-        /// How a user's "off" is honoured, whatever the endpoint and `keep_unsent` say.
+        /// Whether the spool is left alone, for every combination of `off`, `delivery` and
+        /// `keep_unsent`. Off, the spool is never added to or sent, and no install ID is made.
         #[test]
-        fn telemetry_off_purges_even_with_keep_unsent() {
+        fn off_purges_unless_keep_unsent_says_to_keep() {
+            let off = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
             for endpoint in ["https://collector.example", "http://collector.example", ""] {
+                for (keep_unsent, kept) in [(true, true), (false, false)] {
+                    let dir = tempfile::tempdir().unwrap();
+                    seeded(dir.path());
+                    let before = names(&spool_dir(dir.path()));
+                    let mut options = keeping(dir.path(), endpoint);
+                    options.delivery.as_mut().unwrap().keep_unsent = keep_unsent;
+                    assert!(!start_with(options, off).unwrap().is_on());
+                    let left = names(&spool_dir(dir.path()));
+                    let expected = if kept { before } else { Vec::new() };
+                    assert_eq!(left, expected, "{endpoint}, keep_unsent: {keep_unsent}");
+                    assert_eq!(drains(), 0);
+                    assert!(!dir.path().join("data").join("install-id").exists());
+                }
+            }
+            // Opted out for good, with and without the variable.
+            for env in [Some("off".to_owned()), None] {
                 let dir = tempfile::tempdir().unwrap();
                 seeded(dir.path());
-                let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
-                let telemetry = start_with(keeping(dir.path(), endpoint), env).unwrap();
-                assert!(!telemetry.is_on());
-                assert_eq!(files(dir.path()), 0, "{endpoint}");
+                start_with(options(dir.path()), |_| env.clone()).unwrap();
+                assert_eq!(files(dir.path()), 0, "{env:?}");
             }
         }
 

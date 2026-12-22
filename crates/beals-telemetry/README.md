@@ -191,11 +191,16 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 ## Good to know
 
 - Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.
-- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included,
-  and deletes what is waiting in the spool, as turning delivery off does.
-- Turning delivery off (no `Options::delivery`, or an endpoint that isn't `https://`) deletes what
-  is waiting in the spool. `Delivery::keep_unsent` changes that for the endpoint only: the spool is
-  then left as it is, with nothing sent, added or deleted.
+- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
+- A run that doesn't send deletes what is waiting in the spool:
+
+  | | `keep_unsent: false` | `keep_unsent: true` |
+  |---|---|---|
+  | `Options::delivery` is `None` (the user opted out for good) | deleted | (no `Delivery`) |
+  | `<ENV_PREFIX>_TELEMETRY=off` | deleted | left as it is |
+  | the endpoint isn't `https://` | deleted | left as it is |
+
+  "Left as it is" means nothing is sent, added or deleted.
 - Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
   days). They count toward `max_bytes`: kept for ever (`None`), they can fill it, and then new
   batches are turned away.

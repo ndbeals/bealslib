@@ -38,10 +38,11 @@ pub struct Delivery {
     /// all. They count toward `max_bytes`, so kept for ever they can fill it, and then no new batch
     /// is taken.
     pub keep_rejected: Option<Duration>,
-    /// What to do with the spool when `endpoint` isn't `https://`, so this build can't send. Off:
-    /// what it holds is deleted. On: it is left alone, with nothing added or deleted, for another
-    /// build that shares the data folder. [`Options::delivery`](crate::Options::delivery) `None` and
-    /// `<ENV_PREFIX>_TELEMETRY=off` delete it either way: that is how a user turns telemetry off.
+    /// What to do with the spool in a run that doesn't send: `endpoint` isn't `https://`, or
+    /// `<ENV_PREFIX>_TELEMETRY=off` turns telemetry off for the run. Off: what it holds is deleted.
+    /// On: it is left alone, with nothing added, sent or deleted, for a later run or another build
+    /// that shares the data folder. [`Options::delivery`](crate::Options::delivery) `None` deletes it
+    /// either way: that is how an app honours a user who turns telemetry off for good.
     pub keep_unsent: bool,
     /// The resource attribute that carries the install ID, if the app wants one.
     pub install_id_key: Option<&'static str>,
