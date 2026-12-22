@@ -3,7 +3,8 @@
 OS-neutral focus, window lists, session events, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations. On other OSes each neutral call returns
 `Unsupported` (`user_id` and `is_elevated` work everywhere; `raise_process` and
-`make_thread_urgent` return a `Report` with a warning instead), so an app compiles everywhere and
+`make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
+because output works there already), so an app compiles everywhere and
 falls back on its own.
 
 Not on crates.io: use a git dependency with a tag. No feature is on by default, and each builds
@@ -11,13 +12,13 @@ alone:
 
 | Feature | Adds |
 |---|---|
-| `processes` | `processes()` |
+| `processes` | `processes()`, `process_stats()` (this process's memory, CPU time, threads and handles) |
 | `priority` | `raise_process`, `make_thread_urgent` |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
-| `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), and on Windows `windows::watch_flash` |
+| `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
 
-No feature is needed for `Process` and `exe_of_pid(pid)`. The latter reads a process's program path
+No feature is needed for `Process`, `exe_of_pid(pid)` and `attach_parent_console()`. `exe_of_pid` reads a process's program path
 through a query-only handle: it never asks for the right to end the process, which anti-cheat
 software watches for (`Process::open` does ask).
 
@@ -115,9 +116,8 @@ if let Ok(watch) = &session {
     eprintln!("session events not delivered: {:?}", watch.missing());
 }
 
-// Windows only: the taskbar flash.
-#[cfg(windows)]
-let _flash = beals_platform::windows::watch_flash(|app| println!("{} flashed", app.name));
+// Apps that ask for attention: on Windows, by a flash of their taskbar button.
+let _attention = beals_platform::watch_attention(|app| println!("{} wants attention", app.name));
 ```
 
 ## alt-tab: the window list and its events on its own thread
@@ -146,6 +146,16 @@ let report = beals_platform::raise_process(64 << 20);
 eprintln!("{:?}", report.warnings);
 #[cfg(windows)]
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
+```
+
+`process_stats()` has the numbers of alt-tab's `process_sample` and `thread_count`. A number that can't be
+read is `None` instead of 0, and CPU times are `Duration`s:
+
+```no_run
+let stats = beals_platform::process_stats().unwrap_or_default();
+let working_set = stats.memory.unwrap_or(0);
+let cpu_user_ms = stats.cpu_user.unwrap_or_default().as_millis();
+# let _ = (working_set, cpu_user_ms);
 ```
 
 `windows::facts(id)` reads one window. `windows::FactsReader` reads the same for many: it keeps the

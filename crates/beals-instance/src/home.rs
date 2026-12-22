@@ -136,7 +136,7 @@ impl Home {
                 dirs.data_local_dir().to_path_buf(),
             );
             let bases = base_folders(&os, dirs.home_dir(), |v| std::env::var_os(v), app.name);
-            (bases, crate::user_sid()?, None)
+            (bases, beals_platform::user_id()?, None)
         };
         #[cfg(unix)]
         let (bases, user_id, owner) = {
@@ -479,7 +479,7 @@ mod tests {
         let home = Home::new(App::new("lghub-rs", "lghub", "LGHUB")).unwrap();
         assert_eq!(
             home.endpoint_name(&Instance::default_instance()),
-            format!("lghub-{}-default", crate::user_sid().unwrap())
+            format!("lghub-{}-default", beals_platform::user_id().unwrap())
         );
     }
 

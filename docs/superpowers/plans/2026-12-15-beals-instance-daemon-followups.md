@@ -9,7 +9,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 - ~~**beals-files uses beals-instance's user SID**~~ Done: both use `beals-platform` (candidate #8).
 - **alt-tab switches** from its `Local\\` mutexes to the file lock, with one stem per role: switcher and settings.
   - Its folders (`%APPDATA%\\alt-tab`, `%LOCALAPPDATA%\\alt-tab`) are not the `directories` layout (`...\\alt-tab\\config`, `...\\data`). Done (2026-12-22): it keeps them with `WindowsLayout::Flat`, so nothing moves.
-  - It treats an admin-held mutex as running. The file lock should give the same result (past v0.1.16; read and tested
+  - It treats an admin-held mutex as running. The file lock should give the same result (past v0.2.0; read and tested
     without elevating, not yet checked on a real elevated process):
     - Windows keeps the lock with the file, whoever holds it, and `probe` only needs to read the file. In
       `%LOCALAPPDATA%` and `%TEMP%` what an elevated process creates inherits full access for the user, and a file

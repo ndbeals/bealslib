@@ -113,9 +113,9 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - `tag_after` (2026-12-22):
     - In an item whose tag comes first in the file, a new key goes right after the tag, before `keys`: the nearest key before it in the new order. Without the option, the same happens in an item that has `keys` first.
     - Every variant needs the named field, so an enum with a variant without data can't use it. Letting such a variant put its tag first would be easy, if an app needs it.
-    - Done (past v0.1.16, `match_by` and `edit_variants`): changing an item's variant (its tag's value) wrote the
+    - Done (past v0.2.0, `match_by` and `edit_variants`): changing an item's variant (its tag's value) wrote the
       block again from scratch, so its comments were lost.
-    - Done (past v0.1.16, `#[file(blocks)]`): a tagged list that the file doesn't have yet was written as `shortcut = [{ .. }]`.
+    - Done (past v0.2.0, `#[file(blocks)]`): a tagged list that the file doesn't have yet was written as `shortcut = [{ .. }]`.
 - `all_keys` and files with a key that decides the rest (2026-12-22):
     - A reader on the bare `read_map` can allow a key that `all_keys` lacks, and nothing notices.
     - With a listed map, the schema's description is still the `KeyRule`'s text, which an editor shows for the map.

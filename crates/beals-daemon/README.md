@@ -76,18 +76,16 @@ let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
 Without a hook the daemon is spawned detached. A hook gets the ready command line and returns
 `Started::Child(child)` or `Started::Elsewhere` (something else started it).
 
-lghub-rs: run the autostart entry when there is one, else spawn. `Autostart` is the same on every OS;
-so far only Windows has a backend (a Task Scheduler task), and elsewhere `start` fails with
-`Unsupported`. The app registers the entry itself.
+lghub-rs: run the elevated [autostart entry](#start-at-sign-in-autostart) when there is one, else spawn.
 
 ```rust,no_run
 # use beals_daemon::{Started, spawn_detached};
-# fn task_exists(_: &str) -> bool { false }
-let hook = |mut cmd: std::process::Command| {
-    if task_exists("lghub-rs") {
-        return beals_daemon::Autostart::new("lghub-rs").start();
-    }
-    spawn_detached(&mut cmd).map(Started::Child)
+use std::io::ErrorKind::{NotFound, Unsupported};
+
+let hook = |mut cmd: std::process::Command| match beals_daemon::Autostart::new("lghub-rs").start() {
+    // No elevated entry, or an OS that has none.
+    Err(e) if matches!(e.kind(), NotFound | Unsupported) => spawn_detached(&mut cmd).map(Started::Child),
+    started => started,
 };
 ```
 
@@ -111,6 +109,32 @@ pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find
 in the variable or next to the current executable only, and gives `None` instead of an error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
 change breaks) and gives back the daemon's whole `Info`; `protocol_compatible` is the bare check.
+
+## Start at sign-in: `Autostart`
+
+```rust,no_run
+# fn main() -> std::io::Result<()> {
+use beals_daemon::Autostart;
+
+let entry = Autostart::new("myapp");
+let elevated = false; // true: with the user's full rights, without a prompt
+entry.register(&std::env::current_exe()?, &["--instance", "default"], elevated)?;
+assert!(entry.is_registered()?);
+entry.unregister()?; // fine when there is none
+# Ok(())
+# }
+```
+
+The API is the same on every OS. So far only Windows has a backend; elsewhere every call fails with
+`Unsupported`. A plain entry is a value of the user's `Run` registry key, an elevated one a Task
+Scheduler task. A name has one entry: registering either kind replaces the other, and
+`is_registered` and `unregister` see both. Registering an elevated entry, and replacing or removing
+one, takes an elevated process: it fails with `PermissionDenied` in any other, and never prompts.
+**The program of an elevated entry must be where only administrators can write** (`Program Files`),
+or any program of the user can replace it and run with full rights.
+
+`start` has the OS run an elevated entry now (`Started::Elsewhere`). `NotFound` means there is none;
+a plain entry counts as none, since spawning the daemon does the same. Any other error is a failure.
 
 ## Stop it: `stop_daemon`
 
@@ -282,3 +306,8 @@ The lifecycle tests use a real `beals-test-daemon` binary (feature `test-daemon`
 `live_root_daemon_acts_for_the_user`, runs the daemon as root through `sudo -n`. It is ignored by
 default and skips itself unless `BEALS_SUDO_TESTS=1` is set and `sudo -n true` works. It uses the
 test app's real config folder and removes the file it makes there.
+
+On Windows, `live_each_kind_of_entry_replaces_the_other` registers real autostart entries under a
+name of its own and removes them. It is ignored by default and skips itself unless
+`BEALS_LIVE_AUTOSTART=1` is set. Run it from an elevated prompt too: only there does it make the
+scheduled task.

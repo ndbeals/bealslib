@@ -32,6 +32,7 @@ rustix = { workspace = true, features = ["event", "process"] }
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+beals-platform = { path = "../beals-platform" }
 widestring.workspace = true
 
 [dev-dependencies]

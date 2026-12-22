@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use windows::Win32::Foundation::{FILETIME, HANDLE};
+#[cfg(feature = "processes")]
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
@@ -116,43 +120,45 @@ fn filetime_to_system_time(ft: FILETIME) -> SystemTime {
     SystemTime::UNIX_EPOCH + since_unix
 }
 
-/// Each running process's id and file name, from a `ToolHelp` snapshot, which needs no access to
-/// the processes.
+/// Each running process's id and file name.
 #[cfg(feature = "processes")]
 pub(crate) fn entries() -> Result<Vec<crate::ProcessEntry>, crate::Unsupported> {
-    use super::size_u32;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-
-    // SAFETY: plain call that takes flags only.
-    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| {
-        crate::Unsupported {
-            tried: vec![("toolhelp", e.to_string())],
-        }
-    })?;
-    // SAFETY: the call just returned this open handle, and nothing else closes it.
-    let snapshot = unsafe { Owned::new(handle) };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_u32::<PROCESSENTRY32W>(),
-        ..Default::default()
-    };
     let mut entries = Vec::new();
-    // SAFETY: the snapshot is open, and `entry` is a live PROCESSENTRY32W with `dwSize` set,
-    // which the call fills in.
-    let mut more = unsafe { Process32FirstW(*snapshot, &raw mut entry) }.is_ok();
-    while more {
+    each_process(|entry| {
         let exe = &entry.szExeFile;
         let len = exe.iter().position(|&c| c == 0).unwrap_or(exe.len());
         entries.push(crate::ProcessEntry {
             pid: entry.th32ProcessID,
             name: String::from_utf16_lossy(&exe[..len]),
         });
+    })
+    .map_err(|e| crate::Unsupported {
+        tried: vec![("toolhelp", e.to_string())],
+    })?;
+    Ok(entries)
+}
+
+/// Calls `on` for each running process, from a `ToolHelp` snapshot, which needs no access to the
+/// processes.
+#[cfg(feature = "processes")]
+pub(super) fn each_process(mut on: impl FnMut(&PROCESSENTRY32W)) -> windows::core::Result<()> {
+    // SAFETY: plain call that takes flags only.
+    let handle = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?;
+    // SAFETY: the call just returned this open handle, and nothing else closes it.
+    let snapshot = unsafe { Owned::new(handle) };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: super::size_u32::<PROCESSENTRY32W>(),
+        ..Default::default()
+    };
+    // SAFETY: the snapshot is open, and `entry` is a live PROCESSENTRY32W with `dwSize` set,
+    // which the call fills in.
+    let mut more = unsafe { Process32FirstW(*snapshot, &raw mut entry) }.is_ok();
+    while more {
+        on(&entry);
         // SAFETY: as for Process32FirstW.
         more = unsafe { Process32NextW(*snapshot, &raw mut entry) }.is_ok();
     }
-    Ok(entries)
+    Ok(())
 }
 
 /// The app running as `pid`. `exe` is None for a protected process or one that is gone; `name`

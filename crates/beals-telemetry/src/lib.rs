@@ -10,8 +10,7 @@ mod options;
 mod panic;
 mod parent;
 mod pipeline;
-#[cfg(windows)]
-mod process_win;
+mod process_gauges;
 mod propagate;
 mod readable;
 mod run;

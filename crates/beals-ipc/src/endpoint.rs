@@ -198,7 +198,7 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn windows_names_match_the_apps() {
-        let sid = beals_instance::user_sid().unwrap();
+        let sid = beals_platform::user_id().unwrap();
         let pcpanel = home(App::new("pcpanel-rs", "pcpanel", "PCPANEL"));
         let ep = Endpoint::for_instance(&pcpanel, &Instance::default_instance(), None).unwrap();
         assert_eq!(

@@ -15,8 +15,10 @@ have a README):
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
+  and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
-- `beals-platform`: focus, window lists, session events, processes (Windows only so far)
+- `beals-platform`: focus, window lists, session events, attention, processes and this process's
+  numbers (Windows only so far; the calls are the same on every OS)
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
@@ -37,9 +39,10 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 ## Running it safely
 
 What the code can do to the PC: take focus and hook window events (`beals-platform`), open named
-pipes and sockets (`beals-ipc`), spawn and force-stop processes (`beals-daemon`), and send
-telemetry over the network (`beals-telemetry` `delivery`). Normal tests stay inside temp folders
-and their own processes.
+pipes and sockets (`beals-ipc`), spawn and force-stop processes and register autostart entries
+(`beals-daemon`), and send telemetry over the network (`beals-telemetry` `delivery`). Normal tests
+stay inside temp folders and their own processes; on Windows `beals-daemon`'s also make and remove a
+registry key of their own, and ask Task Scheduler for a task that isn't there.
 
 General rules for agents are in `.claude/rules/agent-safety.md`; here, in addition:
 
@@ -56,8 +59,8 @@ General rules for agents are in `.claude/rules/agent-safety.md`; here, in additi
 ## Testing
 
 The opt-in environment variables for `live_*` tests (agents never set them) are
-`BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, and `BEALS_LIVE_OTLP_ENDPOINT` with `BEALS_LIVE_OTLP_TOKEN` (a real
-telemetry server; the token is a secret, so never print either).
+`BEALS_LIVE_AUTOSTART`, `BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, and `BEALS_LIVE_OTLP_ENDPOINT` with
+`BEALS_LIVE_OTLP_TOKEN` (a real telemetry server; the token is a secret, so never print either).
 
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for

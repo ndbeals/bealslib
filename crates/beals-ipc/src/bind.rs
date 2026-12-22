@@ -120,9 +120,9 @@ fn options<'a>(
         use crate::platform::windows::{pipe_sddl, security_descriptor};
         use interprocess::os::windows::local_socket::ListenerOptionsExt;
         let _ = lock;
-        options.security_descriptor(security_descriptor(&pipe_sddl(
-            &beals_instance::user_sid()?
-        ))?)
+        options.security_descriptor(security_descriptor(
+            &pipe_sddl(&beals_platform::user_id()?),
+        )?)
     };
     #[cfg(unix)]
     clear_leftover(&endpoint.address, lock)?;
@@ -292,7 +292,7 @@ mod tests {
             pipe_sddl("S-1-5-21-1"),
             "D:P(A;;GA;;;S-1-5-21-1)(A;;GA;;;SY)"
         );
-        let sid = beals_instance::user_sid().unwrap();
+        let sid = beals_platform::user_id().unwrap();
         let sddl = pipe_sddl(&sid);
         let dacl = security_descriptor(&sddl)
             .unwrap()

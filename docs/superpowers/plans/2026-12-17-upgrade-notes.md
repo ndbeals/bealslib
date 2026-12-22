@@ -84,13 +84,13 @@ What alt-tab sets, and what to look at when it does:
 - **`Files::PerRun` deletes old run folders**, those alt-tab made before the switch too, since their names are
   the same. It never deleted any: `keep_days: None` keeps that.
 - **`ALT_TAB_LOG=alt_tab=debug`** shows only alt-tab's own messages here. alt-tab adds `info` for everything
-  else: `level_adds: true` does that (past v0.1.16, as is skipping only the directives that aren't valid).
+  else: `level_adds: true` does that (past v0.2.0, as is skipping only the directives that aren't valid).
 - **Turning telemetry off deletes the spool** (`delivery: None`). alt-tab keeps it, unsent, until telemetry is
   on again.
-- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]` on the type, and past v0.1.16
+- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]` on the type, and past v0.2.0
   `#[file(rename = "shortcut", blocks, match_by = "keys")]` on the list: the first item is a `[[shortcut]]` block, and
   a shortcut whose action changes keeps its block.
-- **Requests to the running app** (past v0.1.16): `ask_at`, `send` and `receive` become `beals_ipc::ask`, and the server's
+- **Requests to the running app** (past v0.2.0): `ask_at`, `send` and `receive` become `beals_ipc::ask`, and the server's
   `answer` becomes `beals_ipc::answer`, with the same bytes on the pipe. The app keeps its accept loop.
 
 ## Past v0.1.14: five additions for a switch
@@ -133,7 +133,41 @@ tavo wasn't on the PC this was written on, so only what the task said about it i
 still compile. If it builds a `MapOptions` or `Shape::List` by hand, the table applies; search it for
 `exactly_one:` and `kind_key:`.
 
-## Past v0.1.16: fixes from the first switch
+## Past v0.1.16: one API on every OS
+
+These had a Windows-only name. They now have the same name on every OS, so an app needs no `cfg` for them.
+Without a backend they return `Unsupported`, unless the table says otherwise.
+
+**Stops compiling:**
+
+| old | new |
+|---|---|
+| `beals_platform::windows::watch_flash(on)` | `beals_platform::watch_attention(on)`, same feature (`session`) |
+| `beals_platform::EventKind::Flash` | `EventKind::Attention` |
+| `beals_platform::windows::attach_parent_console()` | `beals_platform::attach_parent_console()`; does nothing off Windows |
+| `beals_instance::user_sid()` | `beals_platform::user_id()`, or `Home::user_id` where there is a `Home` |
+
+**Behaves differently:**
+
+- **`Autostart::start`** fails with `NotFound` when there is no elevated entry (it was `Other`), and only then,
+  so a hook needs no check of its own first. A plain entry (a `Run` value) counts as none.
+- **An `Autostart` name must be a file name** (no `\`, `/` or `*`), so a task in a Task Scheduler folder can't be
+  named.
+
+**New calls:**
+
+- `Autostart::register`, `unregister` and `is_registered` replace an app's own: PCPanel-rs's
+  `autostart.rs` (`elevated: false`), and lghub-rs's and alt-tab's logon task (`elevated: true`). Keep the entry's
+  name, and the first `register` replaces the old entry, of either kind. alt-tab's task is for every user, at
+  High priority; this one is for the user who registers it (so not from an installer that runs as the system),
+  at normal priority (`raise_process` sets its own). Its second task, which has no trigger, has no counterpart here.
+- `beals_platform::process_stats()` (feature `processes`) can replace alt-tab's `process_sample` and
+  `thread_count`. Numbers are `None` when they can't be read, and CPU times are `Duration`s.
+
+`beals-telemetry` reads its process gauges from there: names, units and values are the same, and an app needs
+to change nothing.
+
+## Past v0.2.0: fixes from the first switch
 
 Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-design.md).
 

@@ -363,9 +363,8 @@ pub(crate) fn start_with(
     if let (Some(sending), Some(delivery)) = (sending, options.delivery.as_ref()) {
         sending.start(delivery, &meter());
     }
-    #[cfg(windows)]
     if options.process_gauges {
-        crate::process_win::register(&meter());
+        crate::process_gauges::register(&meter());
     }
     Ok(Telemetry::with(Some(providers.clone()), &options))
 }
@@ -951,7 +950,6 @@ mod tests {
         shutdown();
     }
 
-    #[cfg(windows)]
     #[test]
     fn process_gauges_reach_the_metrics_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -964,7 +962,14 @@ mod tests {
         let name = jsonl_files(dir.path())
             .into_iter()
             .find(|n| n.contains("-metrics-"));
+        // An OS without a backend has nothing to record.
+        let Ok(stats) = beals_platform::process_stats() else {
+            let metrics = name.map(|n| std::fs::read_to_string(dir.path().join(n)).unwrap());
+            assert!(!metrics.unwrap_or_default().contains("process."));
+            return;
+        };
         let metrics = std::fs::read_to_string(dir.path().join(name.unwrap())).unwrap();
+        assert!(stats.memory.is_some());
         assert!(metrics.contains("process.memory.working_set"), "{metrics}");
     }
 
