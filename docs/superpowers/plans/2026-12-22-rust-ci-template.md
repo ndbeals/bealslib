@@ -30,23 +30,23 @@ The spec builds the template after the workflow has passed on GitHub. The owner 
 
 **Files:** Modify `.github/drop-sccache-libs.py`. Create `crates/beals/tests/rust_ci_template.rs`.
 
-- [ ] Test `drop_script_keeps_what_macros_use`: a made-up `build/` folder with library `a`, macro `m` (`.so`, depends on `a`) and library `b`. The script, run with `uv run --no-project`, removes only `b`.
-- [ ] Test `drop_script_needs_units_not_libraries`: with only a program it exits 0; with an empty folder it fails and names "build-dir layout".
-- [ ] Run `cargo nextest run -p beals drop_script`: the second test fails.
-- [ ] Exit with the error only if no unit was found (`deps` is empty). Run again: both pass. Commit.
+- [x] Test `drop_script_keeps_what_macros_use`: a made-up `build/` folder with library `a`, macro `m` (`.so`, depends on `a`) and library `b`. The script, run with `uv run --no-project`, removes only `b`.
+- [x] Test `drop_script_needs_units_not_libraries`: with only a program it exits 0; with an empty folder it fails and names "build-dir layout".
+- [x] Run `cargo nextest run -p beals drop_script`: the second test fails.
+- [x] Exit with the error only if no unit was found (`deps` is empty). Run again: both pass. Commit.
 
 ### Task 2: The template
 
 **Files:** Create `templates/rust-ci/template.toml` and, under `files/`, `.github/workflows/test.yml.jinja`, `.github/drop-sccache-libs.py.jinja`, `.github/dependabot.yml.jinja`, `mise.toml.jinja`. Modify `.github/workflows/test.yml` (two comments that are true only here).
 
-- [ ] Test `renders_this_repos_ci`: with the defaults, the script and `dependabot.yml` equal this repo's, and `test.yml` equals this repo's without the sudo step, ignoring `uses:` lines.
-- [ ] Test `runs_on_the_chosen_oses`: for all eight combinations, the `os:` line lists exactly the chosen ones; none chosen gives no `test.yml`.
-- [ ] Test `tool_versions_match_the_other_templates`: sccache in `test.yml` and `rust`, `uv` in `rust-ci` and `ai-coding`.
-- [ ] Test `applies_with_the_other_templates`: `rust`, `ai-coding`, `path-guard`, `rust-ci` in one project have no conflicts, and `plan_update` then writes nothing.
-- [ ] Test `an_existing_workflow_stays`: a project's own `test.yml` is not written, and a note says so.
-- [ ] Run them: they fail, the template is unknown. Write the template. Run again: they pass. Commit.
+- [x] Test `renders_this_repos_ci`: with the defaults, the script and `dependabot.yml` equal this repo's, and `test.yml` equals this repo's without the sudo step, ignoring `uses:` lines.
+- [x] Test `runs_on_the_chosen_oses`: for all eight combinations, the `os:` line lists exactly the chosen ones; none chosen gives no `test.yml`.
+- [x] Test `tool_versions_match_the_other_templates`: sccache in `test.yml` and `rust`, `uv` in `rust-ci` and `ai-coding`.
+- [x] Test `applies_with_the_other_templates`: `rust`, `ai-coding`, `path-guard`, `rust-ci` in one project have no conflicts, and `plan_update` then writes nothing.
+- [x] Test `an_existing_workflow_stays`: a project's own `test.yml` is not written, and a note says so.
+- [x] Run them: they fail, the template is unknown. Write the template. Run again: they pass. Commit.
 
 ### Task 3: bealslib uses it
 
-- [ ] `cargo run -p beals -- apply rust-ci --no-tui` here; only the lock may change. Commit.
-- [ ] `cargo nextest run -p beals --all-features`, `mise run lint`, then merge into `main`.
+- [x] `cargo run -p beals -- apply rust-ci --no-tui` here; only the lock may change. Commit.
+- [x] `cargo nextest run -p beals --all-features`, `mise run lint`, then merge into `main`.
