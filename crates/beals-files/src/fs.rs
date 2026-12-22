@@ -308,9 +308,17 @@ fn resolve_link(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// A rename can replace a read-only file on Windows, and so can a delete; the user marked it for
+/// Fails if the file at `path` is read-only, as [`RealFs`] does before it replaces or deletes one: for a
+/// program that checks several files before it writes the first. A missing file is fine.
+///
+/// It goes by the file's mode or attribute, not by what this user may do: a rename can replace a
+/// read-only file on Windows, and so can a delete, and root may write to any. The user marked it for
 /// a reason.
-fn refuse_read_only(path: &Path) -> io::Result<()> {
+///
+/// # Errors
+///
+/// `PermissionDenied` if it is read-only.
+pub fn refuse_read_only(path: &Path) -> io::Result<()> {
     match fs::metadata(path) {
         Ok(meta) if meta.permissions().readonly() => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

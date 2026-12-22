@@ -224,6 +224,35 @@ fn a_replaced_file_keeps_its_executable_bit() {
     assert_eq!(mode & 0o777, 0o755);
 }
 
+/// The check must refuse by the file's mode, as `RealFs` does, and not only by opening it: root may open
+/// a read-only file. The reason given tells the two apart for any user.
+#[test]
+fn a_read_only_file_is_refused_before_anything_is_written() {
+    let p = Proj::new();
+    p.write("a.txt", "a\n");
+    p.write("b.txt", "b\n");
+    p.git_init();
+    p.commit();
+    let file = p.path().join("b.txt");
+    let before = std::fs::metadata(&file).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&file, read_only).unwrap();
+    let plan = plan(p.path(), &["a.txt", "b.txt"]);
+    let real = execute(&DISK, p.path(), &plan);
+    let dry = execute(&DryRun::new(p.path()), p.path(), &plan);
+    // Windows cannot delete a read-only file, so put it back for the cleanup.
+    std::fs::set_permissions(&file, before).unwrap();
+    for result in [real, dry] {
+        let err = format!("{:#}", result.unwrap_err());
+        assert!(err.contains("b.txt: cannot be written"), "{err}");
+        assert!(err.contains("b.txt is read-only"), "{err}");
+    }
+    assert_eq!(p.read("a.txt"), "a\n");
+    assert_eq!(p.read("b.txt"), "b\n");
+    assert!(!p.path().join(LOCK_PATH).exists());
+}
+
 /// A rename needs a writable folder. A folder that isn't must stop the run before the first file is
 /// written, not half way through.
 #[cfg(unix)]

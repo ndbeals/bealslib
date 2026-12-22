@@ -595,6 +595,8 @@ fn dry_run_set_refuses_a_read_only_manifest() {
     std::fs::set_permissions(&file, before).unwrap();
     let err = format!("{:#}", result.unwrap_err());
     assert!(err.contains("writing"), "{err}");
+    // By its mode, as the real write does: root may open it.
+    assert!(err.contains("is read-only"), "{err}");
     assert_eq!(p.read("Cargo.toml"), WORKSPACE);
 }
 

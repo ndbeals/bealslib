@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 
 use beals_config::keep_endings;
-use beals_files::{Fs, RealFs, Replaced};
+use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
@@ -674,6 +674,8 @@ pub fn execute(fs: &impl Fs, dir: &Path, plan: &Plan) -> Result<()> {
 pub(crate) fn ensure_writable(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     folder_writable(path)?;
+    // `RealFs` refuses these even where opening one works, as it does for root.
+    refuse_read_only(path)?;
     match writable(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         done => done,

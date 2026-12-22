@@ -36,7 +36,7 @@ mod watch;
 pub use backup::{BackupFolder, BackupName, BackupRules, Backups};
 #[cfg(feature = "watch")]
 pub use file_watch::{FileChanges, FileWatch, file_changes, watch_files};
-pub use fs::{Fs, RealFs, Replaced, is_temp_name};
+pub use fs::{Fs, RealFs, Replaced, is_temp_name, refuse_read_only};
 #[cfg(feature = "history")]
 pub use history::{History, Step};
 #[cfg(feature = "testing")]

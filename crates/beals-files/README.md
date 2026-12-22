@@ -239,7 +239,7 @@ assert!(fs.replace(&path, None, Some(b"x"), false).is_ok());
 ## Known limits
 
 - Another program can change a file in the instant between the compare and the rename.
-- A read-only file is refused, on every OS.
+- A read-only file is refused, on every OS, for root too. `refuse_read_only` asks that before a write.
 - Windows: watching a folder whose path is over 260 characters fails.
 - The no-clobber move needs a file system that can rename without replacing, or on Unix one with hard
   links. On Unix systems other than Linux and macOS only hard links are tried (so not FAT or exFAT).
