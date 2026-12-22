@@ -194,6 +194,7 @@ impl<M: Kind> Values<Vec<String>> for AControl<M> {
             kind_key: None,
             fixed: false,
             shipped: None,
+            variants: None,
         }
     }
 

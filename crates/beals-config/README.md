@@ -259,6 +259,48 @@ assert_eq!(settings.patch(text).unwrap(), format!("{text}{added}"));
   made if its fields are another type's.
 - A hand-written `Shape::Tagged` says it with `TableShape::tag_after` on each variant.
 
+## An item that becomes another variant
+
+Changing `action = "switch"` to `action = "toggle-label"` makes another kind of item, so by default its block is
+deleted and written again, without its comments. An option on the list keeps the block:
+
+```rust
+use beals_config::{ConfigFile, FileType};
+
+#[derive(Clone, Debug, PartialEq, FileType)]
+#[file(tag = "action", tag_after = "keys", rename_all = "kebab-case")]
+pub enum Shortcut {
+    Switch { #[file(required)] keys: String, all: bool },
+    ToggleLabel { #[file(required)] keys: String, #[file(required)] label: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+pub struct Settings {
+    #[file(rename = "shortcut", match_by = "keys")]
+    pub shortcuts: Vec<Shortcut>,
+}
+
+impl ConfigFile for Settings {}
+
+let text = "# Work.\n[[shortcut]]\nkeys = \"Alt+L\" # left\naction = \"switch\" # for now\nall = true\n";
+let mut settings = Settings::read(text).unwrap().value;
+settings.shortcuts[0] = Shortcut::ToggleLabel { keys: "Alt+L".into(), label: "work".into() };
+let edited = "# Work.\n[[shortcut]]\nkeys = \"Alt+L\" # left\naction = \"toggle-label\" # for now\nlabel = \"work\"\n";
+assert_eq!(settings.patch(text).unwrap(), edited);
+```
+
+- **`match_by = "keys"`**: two items with the same `keys` are the same item, whatever their variant and place, if
+  no other old or new item has that value.
+- **`edit_variants`** alone, or an item that `match_by` doesn't find: by place, and only if exactly one old and one
+  new item are left between two matched ones.
+- The tag's value changes where it is. Fields that both variants have stay, with their comments and order. Those of
+  the old variant go, and the new one's are added in its order.
+- **It's off by default**, because a deleted item and an unrelated new one in its place look the same as a changed
+  one: the new one would get the old one's comments.
+- A block that can't be edited into the new variant (a part of it can't be read, say) is written again, as without the
+  option. One such block does that to every item that changes its variant in the same save.
+- A hand-written `Shape::List` says it with `variants: Some(VariantMatch { by: Some("keys") })`.
+
 ## A list where a missing item means "as shipped"
 
 A program can ship items of a list (presets, response curves) that the file only has once they're
@@ -277,6 +319,7 @@ let shape = Shape::List {
     kind_key: None,
     fixed: false,
     shipped: Some(|| vec![curve("linear", 1), curve("soft", 2)]),
+    variants: None,
 };
 let (base, draft) = (Value::List(vec![curve("soft", 9)]), Value::List(vec![]));
 let current = Value::List(vec![curve("soft", 9), curve("mine", 5)]);

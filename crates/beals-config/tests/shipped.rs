@@ -57,6 +57,7 @@ fn list(shipped: Option<fn() -> Vec<Value>>) -> Shape {
         kind_key: None,
         fixed: false,
         shipped,
+        variants: None,
     }
 }
 
@@ -316,6 +317,7 @@ fn wrong(id_key: Option<&'static str>, fixed: bool) -> Shape {
         kind_key: None,
         fixed,
         shipped: Some(shipped_values),
+        variants: None,
     }
 }
 

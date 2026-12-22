@@ -507,6 +507,7 @@ mod tests {
             kind_key: None,
             fixed: false,
             shipped: None,
+            variants: None,
         }
     }
 

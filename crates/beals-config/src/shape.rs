@@ -32,7 +32,7 @@ pub enum Shape {
         /// The key whose value identifies an item.
         id_key: Option<&'static str>,
         /// The key whose value says what kind of item it is. Items of different kinds never
-        /// match each other.
+        /// match each other, unless `variants` says how.
         kind_key: Option<&'static str>,
         /// Each item means something by its place, as in `[min, max]`: an edit that keeps the
         /// length never moves or matches items, it changes each one where it is.
@@ -45,6 +45,13 @@ pub enum Shape {
         /// reads, and leaves unchanged ones out when it writes. The list needs an `id_key`, and
         /// can't be `fixed`: using the shape panics otherwise.
         shipped: Option<fn() -> Vec<Value>>,
+        /// What a patch does with an item that becomes another kind of item. `None`: it is another
+        /// item, so the old one's text goes, with its comments, and the new one is written from
+        /// scratch. `Some`: it is edited where it is, if [it can be told](VariantMatch) which it was.
+        ///
+        /// Off unless asked for, because a deleted item and an unrelated new one in its place look the
+        /// same as a changed one: the new one then gets the old one's comments.
+        variants: Option<VariantMatch>,
     },
     Table(TableShape),
     /// A table whose keys aren't fixed.
@@ -66,6 +73,19 @@ pub enum Shape {
     /// Any TOML, for files without a type. Tables are merged and patched key by key, with any
     /// keys. A list is one value that has no ids, and its items are any TOML too.
     Any,
+}
+
+/// How a patch finds the old item of one that became another kind, in a [`Shape::List`] without an
+/// `id_key`. The fields that both kinds have stay, with their comments and in their order.
+///
+/// By the key `by`, if there is one: items with the same value there are the same item, whatever their
+/// kind and place, if only one old and one new item have that value. An item that isn't found that way
+/// is matched by its place, only if it's the one new item between two matched ones and there is also
+/// exactly one old item between those.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct VariantMatch {
+    /// The key whose value tells items apart. One that no item has finds nothing.
+    pub by: Option<&'static str>,
 }
 
 /// The text a string can hold.

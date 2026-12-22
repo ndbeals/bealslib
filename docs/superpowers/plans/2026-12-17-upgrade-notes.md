@@ -140,6 +140,7 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
 | struct | new field | as before |
 |---|---|---|
 | `beals_telemetry::Readable` | `level_adds` | `false` |
+| `beals_config::Shape::List` (a pattern without `..` too) | `variants` | `None` |
 
 **Behaves differently, with nothing to change:**
 
@@ -160,6 +161,8 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
 
 **New:**
 
+- `beals-config`: `#[file(edit_variants)]` and `#[file(match_by = "key")]` on a list, `VariantMatch` and `Shape::List`'s
+  `variants`: an item that becomes another variant is edited in its block, and keeps its comments.
 - `Readable::level_adds`: the variable's directives are added to `default_level`.
 - `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
 - `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is

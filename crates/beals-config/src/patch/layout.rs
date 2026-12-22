@@ -50,6 +50,7 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
             kind_key: None,
             fixed: false,
             shipped: None,
+            variants: None,
         },
         _ => {
             shape.check_shipped();
