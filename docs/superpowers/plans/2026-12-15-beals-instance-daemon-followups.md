@@ -53,7 +53,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 - **Linux:** kernels before 5.3 have no pidfd, so `force_stop` always refuses with `UnverifiedPid`. It also refuses where a lock doesn't show in `/proc/<pid>/fdinfo`; network file systems weren't checked.
 - **macOS:** the PID can be reused between the check and the kill in `force_stop`.
-- **Other Unix:** `Proof` is re-exported for every Unix but is only defined for Linux and macOS, so FreeBSD would not compile.
+- **Other Unix:** `force_stop` always refuses. It compiles there since 2026-12-22 (type-checked for FreeBSD, never run).
 - **Windows lock-file test** accepts Authenticated Users, Users, Everyone or the `LA` alias for the built-in Administrator. It proves the user is not locked out, not that the user has an explicit access entry.
 
 ### Test gaps and clean-up
@@ -74,7 +74,7 @@ Breaking changes so an app can keep its own messages; each has a test that pins 
 
 ### Shortcuts, deviations and what was not checked
 
-Code shortcuts (also marked `shortcut:` in the source): `beals-files/src/platform/unix.rs` (backup hard link plus remove needs a file system with hard links; not FAT or exFAT).
+Code shortcuts: none left (`beals-files`' hard link plus remove is only a fallback since 2026-12-22).
 
 Not tested or never run:
 - **`<PREFIX>_CONFIG_DIR` is ignored when acting for another user** (`Home::config_dir`): done (`98ff835`), a test feeds the environment in.
