@@ -32,9 +32,21 @@ behaviour is in [the CLI design](../specs/2026-12-12-beals-cli-template-design.m
 - **No test starts `delta`.** The viewer's tests pass it a stand-in, and the rest was checked by hand in tmux with
   0.25.0. That covers `delta_command`, `coloured` (also its colours without `delta`) and `delta()` in `main.rs`.
 - **Nobody but the author read the code.**
+- **Ctrl+C while `delta` runs** (`hold_ctrl_c`) has no automated test: it needs a real terminal. By hand on Linux:
+  `diff --mine --no-tui`, `semver set` with `--dry-run` and `--review`, and `try -n`. Not tried: `apply`,
+  `update`, `semver release` and `template upgrade-deps`, which print through the same `print_diff`.
+- **Ctrl+C on Windows**, to check there: the pager survives it, also when pressed twice quickly (Windows drops the
+  handler at each press until `signal-hook` sets it again), and at a `--review` question it still ends `beals`.
 
 ## Small limits
 
+- Only Ctrl+C is held back while the pager is open. Ctrl+\, SIGTERM or SIGHUP sent to `beals` still end it as
+  before; what the pager then does was not checked.
+- A `delta` that starts but fails is an error (exit 2), not a fall back to our own colours. Seen with `mise`'s
+  `delta` shim in a clone whose `mise.toml` is not trusted: `beals diff --no-tui` shows no diff there.
+  `NO_COLOR=1` gets round it.
+- `signal-hook` is held at 0.3, the version `crossterm` uses. If `crossterm` moves on, move ours too, or two
+  copies are built.
 - In the viewer `delta` writes to a pipe, and then it did not ask the terminal for its background colour. A light
   terminal probably gets the dark colours unless the git config has `light = true` under `[delta]`.
 - `coloured` turns side by side on and off with `GIT_CONFIG_PARAMETERS`, the variable behind `git -c`, because
