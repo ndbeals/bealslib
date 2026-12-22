@@ -308,6 +308,8 @@ struct Step {
     shape: Shape,
     layout: Layout,
     change: Change,
+    /// It becomes an empty list, which isn't the same as a missing one: `[[…]]` blocks can't say that.
+    is_empty_list: bool,
 }
 
 enum Change {
@@ -421,6 +423,10 @@ impl Patcher {
                 shape: field.shape.clone(),
                 layout: field.layout,
                 change,
+                is_empty_list: get(new, field.name).is_some_and(|new| {
+                    matches!(new, Value::List(items) if items.is_empty())
+                        && !layout::is_default(new, field)
+                }),
             });
         }
         // What only the old variant has. Last, so that no new key goes after one of these.
@@ -432,6 +438,7 @@ impl Patcher {
                 shape: Shape::Any,
                 layout: Layout::Auto,
                 change: Change::Remove,
+                is_empty_list: false,
             }));
         }
         Ok(steps)
@@ -497,6 +504,7 @@ impl Patcher {
                 shape,
                 layout: Layout::Auto,
                 change,
+                is_empty_list: false,
             });
         }
         Ok(steps)
@@ -681,8 +689,11 @@ impl Patcher {
                 let sections = entry.sections();
                 previous_section = self.doc.last_section(&sections).or(previous_section);
             }
-            let Change::Add(value) = &step.change else {
-                continue;
+            let value = match (&step.change, place.get(&step.key)) {
+                (Change::Add(value), _) => value,
+                // Its blocks go, and a line says that it's empty.
+                (Change::Edit(_, new), Some(Place::Blocks(_))) if step.is_empty_list => new,
+                _ => continue,
             };
             let draft = self.draft.as_ref();
             let found = draft.and_then(|draft| draft.find(&self.path, &step.key, value));
@@ -693,7 +704,12 @@ impl Patcher {
             if let Some(new) = new {
                 let own = section.and_then(|id| self.doc.section_index(id));
                 let first = || self.doc.first_section(&place.sections());
-                let after = previous_section.or(own).map(SectionPlace::After);
+                let last = if step.layout == Layout::Blocks {
+                    self.doc.last_section(&place.sections())
+                } else {
+                    None
+                };
+                let after = previous_section.max(last).or(own).map(SectionPlace::After);
                 let at = after.or_else(|| first().map(SectionPlace::Before));
                 let at = at.ok_or_else(|| self.refuse())?;
                 // The draft's headers are spelled like this file's only if their table's are.
@@ -708,6 +724,9 @@ impl Patcher {
                     _ => None,
                 };
                 previous_section = copied.or_else(|| self.doc.add_sections(at, new));
+                if layout::has_blocks(value, &step.shape, step.layout) {
+                    self.doc.keep_top();
+                }
                 continue;
             }
             let draft_line = match (draft, found) {

@@ -432,6 +432,10 @@ pub(super) struct Doc {
     /// The text after the last section.
     end: String,
     last_id: usize,
+    /// Whether the file had nothing but comments and blank lines. They are in `end`, so whatever is
+    /// added goes above them, unless [`Doc::keep_top`] was called.
+    is_bare: bool,
+    keeps_top: bool,
 }
 
 /// A header and everything up to what's before the next one. All its text is whole lines.
@@ -672,7 +676,26 @@ impl Doc {
             sections: vec![Section::new(ROOT, String::new(), String::new())],
             end: String::new(),
             last_id: 0,
+            is_bare: false,
+            keeps_top: false,
         }
+    }
+
+    /// Keeps the comments of a file that had nothing else above everything that is added.
+    pub fn keep_top(&mut self) {
+        self.keeps_top = self.is_bare;
+    }
+
+    /// Those comments, with a blank line at their end. Empty if there are none.
+    fn top(&self) -> String {
+        let mut top = self.end.clone();
+        if !top.is_empty() && !top.ends_with('\n') {
+            top.push('\n');
+        }
+        if without_last_blank_line(&top) == top && !top.is_empty() {
+            top.push('\n');
+        }
+        top
     }
 
     /// Splits up normalised text that has no byte order mark. `None` if it isn't TOML.
@@ -688,6 +711,7 @@ impl Doc {
 
         let mut doc = Doc::empty();
         doc.last_id = text.len();
+        doc.is_bare = found.is_empty();
         let line_end = |from: usize| {
             let line_break = text[from..].find('\n');
             line_break.map_or(text.len(), |at| from + at + 1)
@@ -722,12 +746,26 @@ impl Doc {
     pub fn render(&self) -> String {
         let mut out = String::new();
         let mut after_comment = false;
+        if self.keeps_top {
+            out = self.top();
+        }
+        let start = out.len();
         for section in &self.sections {
-            add_after(&mut out, &section.text(), after_comment);
+            let text = section.text();
+            // There's nothing or a blank line above the first text already.
+            let is_first = self.keeps_top && out.len() == start;
+            let text = if is_first {
+                text.trim_start_matches('\n')
+            } else {
+                &text
+            };
+            add_after(&mut out, text, after_comment);
             out.push_str(&section.ending);
             after_comment = !split_comments_above(&section.ending).1.is_empty();
         }
-        add_after(&mut out, &self.end, after_comment);
+        if !self.keeps_top {
+            add_after(&mut out, &self.end, after_comment);
+        }
         out
     }
 

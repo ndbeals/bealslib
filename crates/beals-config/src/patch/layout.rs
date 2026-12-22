@@ -433,14 +433,30 @@ pub(super) fn new_sections(
             }
             Some(sections)
         }
-        (Form::File, Value::List(items), Shape::List { item, .. })
-            if !items.is_empty() && is_record(&without_name(item)) =>
+        (_, Value::List(items), Shape::List { item, .. })
+            if !items.is_empty()
+                && match (form, layout) {
+                    (Form::File | Form::Block, Layout::Blocks) => items.iter().all(is_table),
+                    (Form::File, _) => is_record(&without_name(item)),
+                    _ => false,
+                } =>
         {
             let block = |value| new_block(name, value, item, inside.in_block());
             Some(items.iter().flat_map(block).collect())
         }
         _ => None,
     }
+}
+
+/// Whether new text for `value`, a field with this layout, has a list that asks for
+/// [blocks](Layout::Blocks).
+pub(super) fn has_blocks(value: &Value, shape: &Shape, layout: Layout) -> bool {
+    let shape = resolve(shape, value);
+    layout == Layout::Blocks
+        || matches!(value, Value::Table(entries) if entries.iter().any(|(key, entry)| {
+            entry_layout(&shape, value, key)
+                .is_some_and(|(shape, layout)| has_blocks(entry, &shape, layout))
+        }))
 }
 
 /// The sections for a new [minimal] table in a list of `[[…]]` blocks with this name. `form` is

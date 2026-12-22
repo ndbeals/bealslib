@@ -332,6 +332,11 @@ pub enum Layout {
     OwnSection,
     /// Always on one line, as in `set = { "bar.fill" = "$muted" }`, never a section.
     Inline,
+    /// For a list of tables: a list that the file doesn't have yet is written as `[[name]]` blocks,
+    /// after the other tables that the file has in the table it's in. (With [`Layout::Auto`] only a
+    /// list whose items have no kinds is, and it goes after the field before it.) A list that is
+    /// `name = [..]` in the file stays that, and an empty one is always written so.
+    Blocks,
 }
 
 /// What a UI or docs page shows for a field or table, besides its description.

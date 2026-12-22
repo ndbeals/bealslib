@@ -34,7 +34,7 @@ use syn::{
 /// hand, for a type from another crate with its marker), and the newtype's own attributes apply
 /// (`unknown`, the labels, `id_key`). Like a flattened field, it takes its default from the
 /// newtype's `Default`, or `default =`. `rename_all` is an error on it (there's no key to rename). Its
-/// field takes only the labels and `own_section` or `inline`: they go on its fields, as on a
+/// field takes only the labels and `own_section`, `inline` or `blocks`: they go on its fields, as on a
 /// flattened field. Any other attribute on it is an error.
 ///
 /// **On a field:**
@@ -51,7 +51,8 @@ use syn::{
 ///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
 /// - Options of the field's own shape: `fixed`, `edit_variants` and `match_by = "key"` (a list; an
 ///   item that becomes another variant is edited where it is, see `VariantMatch`),
-///   `missing_is_default`, `order = path`, `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
+///   `missing_is_default`, `order = path`, `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section`, `inline` or `blocks`
+///   (a list that the file doesn't have yet is written as `[[key]]` blocks, see `Layout::Blocks`).
 ///   Options that can't go together, or that don't fit a number, bool, text or `Vec` field, are
 ///   compile errors. The derive can't see the shape of any other type, so an option that doesn't fit
 ///   it (`fixed` on a map) panics, naming the type, the field and the option, when the shape is
@@ -191,6 +192,7 @@ struct FieldOpts {
     all_keys: Option<Path>,
     own_section: Flag,
     inline: Flag,
+    blocks: Flag,
     #[darling(flatten)]
     labels: LabelOpts,
 }
@@ -725,16 +727,20 @@ fn plan_field(
         }
     };
 
-    let layout = match (field.own_section.is_present(), field.inline.is_present()) {
-        (true, true) => {
-            let message = "use `own_section` or `inline`, not both";
-            errors.push(Error::custom(message).with_span(&field.inline.span()));
-            None
-        }
-        (true, false) => Some(quote!(::beals_config::Layout::OwnSection)),
-        (false, true) => Some(quote!(::beals_config::Layout::Inline)),
-        (false, false) => None,
-    };
+    let layouts = [
+        (
+            field.own_section,
+            quote!(::beals_config::Layout::OwnSection),
+        ),
+        (field.inline, quote!(::beals_config::Layout::Inline)),
+        (field.blocks, quote!(::beals_config::Layout::Blocks)),
+    ];
+    let mut layouts = layouts.into_iter().filter(|(flag, _)| flag.is_present());
+    let layout = layouts.next().map(|(_, layout)| layout);
+    if let Some((second, _)) = layouts.next() {
+        let message = "use only one of `own_section`, `inline` and `blocks`";
+        errors.push(Error::custom(message).with_span(&second.span()));
+    }
 
     errors.finish_with(FieldPlan {
         binding: format_ident!("__field{index}"),

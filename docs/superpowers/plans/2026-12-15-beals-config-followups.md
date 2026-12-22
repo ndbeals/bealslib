@@ -115,7 +115,7 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
     - Every variant needs the named field, so an enum with a variant without data can't use it. Letting such a variant put its tag first would be easy, if an app needs it.
     - Done (past v0.1.16, `match_by` and `edit_variants`): changing an item's variant (its tag's value) wrote the
       block again from scratch, so its comments were lost.
-    - Idea: a tagged list that the file doesn't have yet is written as `shortcut = [{ .. }]`. alt-tab writes `[[shortcut]]` blocks there; a field option could ask for them.
+    - Done (past v0.1.16, `#[file(blocks)]`): a tagged list that the file doesn't have yet was written as `shortcut = [{ .. }]`.
 - `all_keys` and files with a key that decides the rest (2026-12-22):
     - A reader on the bare `read_map` can allow a key that `all_keys` lacks, and nothing notices.
     - With a listed map, the schema's description is still the `KeyRule`'s text, which an editor shows for the map.
@@ -132,6 +132,12 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
       `PatchError::Layout`, as before.
     - Two variants with a table of the same name and value, but with other defaults inside: the kept text could
       read as something else, and the save is then `PatchError::Mismatch`. No such type is known.
+- `blocks` (2026-12-22):
+    - Without the option, a new table or line in a file with only comments still goes above them (`Doc::keep_top` is
+      only used for blocks), and a new table in an empty file starts with a blank line. Both are as before.
+    - Two new lists in one save aren't always in field order: each goes after the tables that the file had.
+    - `name = []` in the file counts as inline, so its first item is written inline.
+    - A map's entry that is a list in `[[…]]` blocks still can't become an empty list (`Mismatch`).
 - `shipped` items (2026-12-22):
     - Only the merge knows of them. `changed_paths` doesn't: a shipped item that one side leaves out is a change there. It
       doesn't honour `missing_is_default` either (the request took it that it did); both could be built together.

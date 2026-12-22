@@ -301,6 +301,44 @@ assert_eq!(settings.patch(text).unwrap(), edited);
   option. One such block does that to every item that changes its variant in the same save.
 - A hand-written `Shape::List` says it with `variants: Some(VariantMatch { by: Some("keys") })`.
 
+## A new list as `[[blocks]]`
+
+A list that the file doesn't have yet is written in one line if its items have a tag:
+`shortcut = [{ keys = "..", action = ".." }]`. With `#[file(blocks)]` on the field it is blocks:
+
+```rust
+use beals_config::{ConfigFile, FileType};
+
+#[derive(Clone, Debug, PartialEq, FileType)]
+#[file(tag = "action", tag_after = "keys")]
+pub enum Shortcut {
+    Switch { #[file(required)] keys: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+pub struct Settings {
+    pub enabled: bool,
+    #[file(rename = "shortcut", blocks)]
+    pub shortcuts: Vec<Shortcut>,
+}
+
+impl ConfigFile for Settings {}
+
+let text = "# Mine.\nenabled = true\n";
+let mut settings = Settings::read(text).unwrap().value;
+settings.shortcuts.push(Shortcut::Switch { keys: "Alt+Tab".into() });
+let added = "\n[[shortcut]]\nkeys = \"Alt+Tab\"\naction = \"switch\"\n";
+assert_eq!(settings.patch(text).unwrap(), format!("{text}{added}"));
+```
+
+- The first block goes after the other tables that the file has, and comments at the top stay there, also in a file
+  that has nothing else.
+- A list that is `shortcut = [..]` in the file stays inline, `shortcut = []` too.
+- An empty list is `shortcut = []` where that isn't the same as leaving it out (an `Option<Vec<..>>`, say).
+- Inside a map's entries and dotted keys, where nothing gets a header of its own, it does nothing (a map's field can
+  have `own_section`).
+- A hand-written `Field` says it with `layout: Layout::Blocks`.
+
 ## A list where a missing item means "as shipped"
 
 A program can ship items of a list (presets, response curves) that the file only has once they're

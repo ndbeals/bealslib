@@ -87,8 +87,9 @@ What alt-tab sets, and what to look at when it does:
   else: `level_adds: true` does that (past v0.1.16, as is skipping only the directives that aren't valid).
 - **Turning telemetry off deletes the spool** (`delivery: None`). alt-tab keeps it, unsent, until telemetry is
   on again.
-- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]`. The first item of a list that the file doesn't
-  have is written as `shortcut = [{ .. }]`, not `[[shortcut]]`, as every tagged list is.
+- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]` on the type, and past v0.1.16
+  `#[file(rename = "shortcut", blocks, match_by = "keys")]` on the list: the first item is a `[[shortcut]]` block, and
+  a shortcut whose action changes keeps its block.
 
 ## Past v0.1.14: five additions for a switch
 
@@ -142,6 +143,8 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
 | `beals_telemetry::Readable` | `level_adds` | `false` |
 | `beals_config::Shape::List` (a pattern without `..` too) | `variants` | `None` |
 
+Also a `match` on `beals_config::Layout` without a `_` arm: it has a new variant, `Blocks`.
+
 **Behaves differently, with nothing to change:**
 
 - **`<PREFIX>_TELEMETRY=off` leaves the spool alone when `Delivery::keep_unsent` is on.** It used to delete it. An app
@@ -158,11 +161,15 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   so on stderr. An app that called `start` again with `local_files: false` can drop that.
 - **One invalid directive in the level's variable no longer throws away the rest.** The valid ones count, and the
   invalid ones are named once on stderr. Spaces around a directive are fine now.
+- **The last `[[block]]` of a list can go where an empty list isn't the same as none** (an `Option<Vec<..>>`): the
+  file gets `name = []`. That save used to fail with `PatchError::Mismatch`.
 
 **New:**
 
 - `beals-config`: `#[file(edit_variants)]` and `#[file(match_by = "key")]` on a list, `VariantMatch` and `Shape::List`'s
   `variants`: an item that becomes another variant is edited in its block, and keeps its comments.
+- `beals-config`: `#[file(blocks)]` on a list and `Layout::Blocks`: a list that the file doesn't have yet is written as
+  `[[name]]` blocks.
 - `Readable::level_adds`: the variable's directives are added to `default_level`.
 - `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
 - `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
