@@ -10,8 +10,6 @@ pub mod project;
 pub mod semver;
 mod table;
 pub mod template;
-#[cfg(target_os = "linux")]
-pub mod trial;
 pub mod tui;
 pub mod upgrade_deps;
 pub mod vars;
