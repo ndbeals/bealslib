@@ -1,6 +1,6 @@
 # The PowerShell PATH hook in `beals`, and release binaries
 
-2026-12-22. A small change, so this is the short design. The owner picked the scope and how projects get
+2026-12-22. Done, this repo's own copy included. A small change, so this is the short design. The owner picked the scope and how projects get
 `beals`; what is marked "call" was decided while building.
 
 ## Why
