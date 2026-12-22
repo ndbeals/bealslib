@@ -12,7 +12,7 @@ use crate::deps::{Dep, Target, locate, pick, render};
 use crate::engine::{DISK, Engine, Text, execute, exists};
 use crate::lock::{LOCK_PATH, Lock};
 use crate::merge::NoteKind;
-use crate::semver::{Worktree, checked, ensure_clean, output, run};
+use crate::semver::{NO_HOOKS, Worktree, checked, ensure_clean, output, run};
 use crate::template::{Template, from_dir};
 
 /// Upgrades made in a throwaway worktree. Their commit is in the repository, but on no branch, so git
@@ -108,6 +108,25 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     done.diff = output(&tree, "git", &[&plain[..], &sides, &range].concat())?;
     done.commit = Some(commit);
     Ok(done)
+}
+
+/// Moves the checked out branch to the prepared commit.
+///
+/// # Errors
+///
+/// Fails if the project changed since `prepare`, or git cannot move the branch.
+pub fn land(dir: &Path, prepared: &Prepared) -> Result<()> {
+    let Some(commit) = &prepared.commit else {
+        return Ok(());
+    };
+    ensure_clean(dir)?;
+    ensure!(
+        run(dir, "git", &["rev-parse", "HEAD"])? == prepared.start,
+        "the branch moved while the upgrades were made; run it again"
+    );
+    // Its commit hooks ran when it was made.
+    let merge = ["merge", "-q", "--ff-only", commit];
+    run(dir, "git", &[&NO_HOOKS[..], &merge].concat()).map(drop)
 }
 
 /// Fails if an update would change the project before any upgrade: the commit would hold that too.

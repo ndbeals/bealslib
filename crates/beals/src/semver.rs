@@ -286,7 +286,7 @@ fn utf8(path: &Path) -> Result<&str> {
 }
 
 /// For git commands whose hooks a release does not run otherwise.
-const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+pub(crate) const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
 /// A release made in a throwaway worktree. Its commit is in the repository, but on no branch and
 /// without a tag, so git drops it in time unless [`land`] uses it.

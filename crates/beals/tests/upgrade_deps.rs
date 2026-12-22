@@ -2,7 +2,7 @@ use std::process::Command;
 
 use beals::engine::Engine;
 use beals::template::from_dir;
-use beals::upgrade_deps::{Prepared, prepare};
+use beals::upgrade_deps::{Prepared, land, prepare};
 
 mod common;
 use common::Proj;
@@ -272,4 +272,95 @@ fn crlf_files_keep_their_line_endings() {
         committed(&p, &done, PINS_PATH),
         crlf.replace("jq = \"1.0.0\"", "jq = \"1.1.0\"")
     );
+}
+
+fn cli(p: &Proj, flags: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        .args(["template", "upgrade-deps"])
+        .args(flags)
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn cli_commits_the_upgrade() {
+    let p = repo("");
+    p.commit();
+    let (code, stdout, stderr) = cli(&p, &[]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("jq: 1.0.0 -> 1.1.0"), "{stdout}");
+    assert!(stdout.contains("jq: 2.0.0 held back"), "{stdout}");
+    assert_eq!(
+        git(&p, &["log", "-1", "--format=%s"]),
+        "chore(templates): jq 1.1.0"
+    );
+    assert_eq!(git(&p, &["status", "--porcelain"]), "");
+    assert!(p.read(PINS_PATH).contains("jq = \"1.1.0\""));
+
+    let (code, stdout, _) = cli(&p, &[]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("nothing to upgrade"), "{stdout}");
+}
+
+#[test]
+fn cli_dry_run_changes_nothing() {
+    let p = repo("");
+    p.commit();
+    let start = git(&p, &["rev-parse", "HEAD"]);
+    let (code, stdout, stderr) = cli(&p, &["--dry-run"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("+jq = \"1.1.0\" # json"), "{stdout}");
+    assert!(stdout.contains("dry run, nothing changed"), "{stdout}");
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), start);
+    assert_eq!(git(&p, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn cli_exits_1_when_a_tool_is_left_out() {
+    let p = repo("");
+    p.write("versions/uv", "nightly\n");
+    p.commit();
+    let (code, _, stderr) = cli(&p, &[]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("left out uv"), "{stderr}");
+    assert_eq!(
+        git(&p, &["log", "-1", "--format=%s"]),
+        "chore(templates): jq 1.1.0"
+    );
+}
+
+#[test]
+fn cli_exits_2_when_it_stops() {
+    let p = repo("");
+    p.commit();
+    p.write("new", "");
+    let (code, _, stderr) = cli(&p, &[]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.starts_with("error: uncommitted changes"), "{stderr}");
+}
+
+#[test]
+fn land_refuses_a_moved_branch() {
+    let p = repo("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    p.write("new", "");
+    p.commit();
+    let head = git(&p, &["rev-parse", "HEAD"]);
+    let e = format!("{:#}", land(p.path(), &done).unwrap_err());
+    assert!(e.contains("moved"), "{e}");
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
+}
+
+#[test]
+fn land_refuses_a_dirty_tree() {
+    let p = repo("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    p.write(PINS_PATH, "mine");
+    assert!(land(p.path(), &done).is_err());
+    assert_eq!(p.read(PINS_PATH), "mine");
 }

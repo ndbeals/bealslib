@@ -14,6 +14,7 @@ use beals::merge::{Note, NoteKind};
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
+use beals::upgrade_deps;
 use ratatui::crossterm::queue;
 use ratatui::crossterm::style::{Color, Print, ResetColor, SetForegroundColor};
 use usage_rs::{Args, Cli, Subcommands};
@@ -52,6 +53,20 @@ enum Commands {
     Update(UpdateArgs),
     /// Version math and releases
     Semver(SemverArgs),
+    /// Work on the templates themselves, in the repository that holds them
+    Template(TemplateArgs),
+}
+
+#[derive(Args)]
+struct TemplateArgs {
+    #[usage(subcommand)]
+    command: TemplateCommands,
+}
+
+#[derive(Subcommands)]
+enum TemplateCommands {
+    /// Move the versions the templates pin to the newest their rules allow, as one local commit
+    UpgradeDeps(GetArgs),
 }
 
 #[derive(Args)]
@@ -188,6 +203,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
         Commands::Update(a) => update(a, mode),
         Commands::Semver(a) => run_semver(a.command, mode),
+        Commands::Template(a) => match a.command {
+            TemplateCommands::UpgradeDeps(a) => upgrade_deps(a, mode),
+        },
     }
 }
 
@@ -329,6 +347,40 @@ fn update(a: UpdateArgs, mode: Mode) -> Result<ExitCode> {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Exits 1 if a tool was left out, also when others were upgraded.
+fn upgrade_deps(a: GetArgs, mode: Mode) -> Result<ExitCode> {
+    let dir = a.dir.unwrap_or_else(here);
+    let prepared = upgrade_deps::prepare(&dir, env!("CARGO_PKG_VERSION"))?;
+    if mode != Mode::Write {
+        print_diff(&prepared.diff)?;
+    }
+    for up in &prepared.upgraded {
+        println!("{}: {} -> {}", up.tool, up.from, up.to);
+    }
+    for held in &prepared.held {
+        println!("{}: {} held back by its rule", held.tool, held.to);
+    }
+    for (tool, reason) in &prepared.failed {
+        eprintln!("left out {tool}: {reason}");
+    }
+    if prepared.commit.is_none() {
+        println!("nothing to upgrade");
+    } else if mode == Mode::DryRun {
+        println!("dry run, nothing changed");
+    } else {
+        if mode == Mode::Review {
+            approve("Commit these upgrades?")?;
+        }
+        upgrade_deps::land(&dir, &prepared)?;
+        println!("committed {}", prepared.subject);
+    }
+    Ok(if prepared.failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }
 
 fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
