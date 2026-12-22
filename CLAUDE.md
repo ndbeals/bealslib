@@ -39,9 +39,10 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 ## Running it safely
 
 What the code can do to the PC: take focus and hook window events (`beals-platform`), open named
-pipes and sockets (`beals-ipc`), spawn and force-stop processes and register autostart entries (`beals-daemon`), and send
-telemetry over the network (`beals-telemetry` `delivery`). Normal tests stay inside temp folders
-and their own processes.
+pipes and sockets (`beals-ipc`), spawn and force-stop processes and register autostart entries
+(`beals-daemon`), and send telemetry over the network (`beals-telemetry` `delivery`). Normal tests
+stay inside temp folders and their own processes; on Windows `beals-daemon`'s also make and remove a
+registry key of their own, and ask Task Scheduler for a task that isn't there.
 
 General rules for agents are in `.claude/rules/agent-safety.md`; here, in addition:
 

@@ -10,8 +10,8 @@ use std::time::SystemTime;
 use beals_platform::{Process, windows::io_error};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
-use super::windows_entry::{failure, run_line, split_run_line, task_found, task_xml, utf16_file};
-use crate::spawn::{Started, quiet_command, spawn_detached};
+use super::windows_entry::{failure, run_line, task_found, task_xml, utf16_file};
+use crate::Started;
 
 /// A process opened by PID. Its open handle pins the process object, so its PID can't be reused
 /// for another process until this is dropped.
@@ -82,32 +82,15 @@ pub(crate) fn entry_registered(name: &str) -> io::Result<bool> {
     Ok(run_value(RUN_KEY, name)?.is_some() || task_exists(name)?)
 }
 
+/// Runs the task. A `Run` value gives its program nothing that a spawn doesn't, and any program of the
+/// user can change it, so it is never run from here.
 pub(crate) fn start_entry(name: &str) -> io::Result<Started> {
-    start_entry_at(RUN_KEY, name)
-}
-
-fn start_entry_at(run_key: &str, name: &str) -> io::Result<Started> {
-    if task_exists(name)? {
-        schtasks("/run", &["/tn", name])?;
-        return Ok(Started::Elsewhere);
-    }
-    let Some(line) = run_value(run_key, name)? else {
-        let why = format!("there is no autostart entry {name:?}");
+    if !task_exists(name)? {
+        let why = format!("there is no elevated autostart entry {name:?}");
         return Err(io::Error::new(io::ErrorKind::NotFound, why));
-    };
-    if beals_platform::is_elevated().unwrap_or(true) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "an elevated process doesn't run a plain autostart entry: any program could have changed it",
-        ));
     }
-    let (program, args) = split_run_line(&line);
-    let mut cmd = quiet_command(Path::new(program));
-    cmd.raw_arg(args);
-    // Not with its own kind: `NotFound` would read as "no entry".
-    let child = spawn_detached(&mut cmd)
-        .map_err(|e| io::Error::other(format!("could not start {program}: {e}")))?;
-    Ok(Started::Child(child))
+    schtasks("/run", &["/tn", name])?;
+    Ok(Started::Elsewhere)
 }
 
 fn run_value(key: &str, name: &str) -> io::Result<Option<String>> {
@@ -256,29 +239,9 @@ mod tests {
     /// Asks the real Task Scheduler, which only reads.
     #[test]
     fn no_entry_is_not_a_failure() {
-        let key = ScratchKey::new("no-entry");
         assert!(!task_exists(NAME).unwrap());
-        let error = start_entry_at(&key.0, NAME).unwrap_err();
+        let error = start_entry(NAME).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
-    }
-
-    #[test]
-    fn a_plain_entry_starts_its_program_unless_elevated() {
-        let key = ScratchKey::new("start");
-        let exe = std::env::current_exe().unwrap();
-        // This test program, asked for its list of tests.
-        let line = run_line(exe.to_str().unwrap(), &["--list"]).unwrap();
-        set_run_value(&key.0, NAME, &line).unwrap();
-        match start_entry_at(&key.0, NAME) {
-            Ok(Started::Child(mut child)) => assert!(child.wait().unwrap().success()),
-            Err(e) if beals_platform::is_elevated().unwrap() => {
-                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-            }
-            other => panic!("{other:?}"),
-        }
-        set_run_value(&key.0, NAME, r#""X:\no\such.exe""#).unwrap(); // path-ok
-        let error = start_entry_at(&key.0, NAME).unwrap_err();
-        assert_ne!(error.kind(), io::ErrorKind::NotFound, "{error}");
     }
 
     /// Changes the user's real autostart entries, all under a name of its own. From an elevated

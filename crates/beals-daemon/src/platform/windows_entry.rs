@@ -21,17 +21,6 @@ pub(super) fn run_line(program: &str, args: &[&str]) -> io::Result<String> {
     Ok(line)
 }
 
-/// The program of a `Run` value, and its arguments as they stand.
-pub(super) fn split_run_line(line: &str) -> (&str, &str) {
-    let line = line.trim_start();
-    let (program, args) = match line.strip_prefix('"') {
-        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-        // Not one of ours, which are always quoted.
-        None => line.split_once(' ').unwrap_or((line, "")),
-    };
-    (program, args.trim_start())
-}
-
 /// `args` as the end of a command line.
 fn arguments(args: &[&str]) -> String {
     let quoted: Vec<_> = args.iter().map(|arg| quoted(arg)).collect();
@@ -111,13 +100,14 @@ pub(super) fn utf16_file(xml: &str) -> Vec<u8> {
     units.flat_map(u16::to_le_bytes).collect()
 }
 
-/// Whether there is a task, from the exit code of `schtasks /query /hresult`. Without `/hresult` it is
-/// 1 for every failure, and the text is in the user's language.
+/// Whether there is a task, from the exit code of `schtasks /query /hresult`; the text is in the user's
+/// language. A plain 1 is what a Windows that ignores `/hresult` gives for every failure: no task is by
+/// far the likeliest, and then an app spawns its daemon instead of failing.
 pub(super) fn task_found(code: Option<i32>, said: &[u8]) -> io::Result<bool> {
     match code.map(i32::cast_unsigned) {
         Some(0) => Ok(true),
         // No such file, no such folder.
-        Some(0x8007_0002 | 0x8007_0003) => Ok(false),
+        Some(0x8007_0002 | 0x8007_0003 | 1) => Ok(false),
         Some(0x8007_0005) => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "this user may not read the scheduled task",
@@ -158,16 +148,11 @@ mod tests {
     }
 
     #[test]
-    fn a_run_line_splits_back() {
+    fn a_run_line_quotes_the_program() {
         let line = run_line(EXE, &["--instance", "my work"]).unwrap();
         assert_eq!(line, format!(r#""{EXE}" --instance "my work""#));
-        assert_eq!(split_run_line(&line), (EXE, r#"--instance "my work""#));
         let bare = run_line(EXE, &[]).unwrap();
         assert_eq!(bare, format!("\"{EXE}\""));
-        assert_eq!(split_run_line(&bare), (EXE, ""));
-        // Another program's entry.
-        assert_eq!(split_run_line("app.exe -x -y"), ("app.exe", "-x -y"));
-        assert_eq!(split_run_line("app.exe"), ("app.exe", ""));
     }
 
     #[test]
@@ -205,9 +190,10 @@ mod tests {
         let code = |hresult: u32| Some(hresult.cast_signed());
         assert!(task_found(Some(0), b"").unwrap());
         assert!(!task_found(code(0x8007_0002), b"").unwrap());
+        assert!(!task_found(Some(1), b"").unwrap());
         let denied = task_found(code(0x8007_0005), b"").unwrap_err();
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);
-        for code in [Some(1), None] {
+        for code in [Some(2), None] {
             let error = task_found(code, b"ERROR: broken\r\n").unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Other);
             assert!(error.to_string().ends_with("ERROR: broken"), "{error}");

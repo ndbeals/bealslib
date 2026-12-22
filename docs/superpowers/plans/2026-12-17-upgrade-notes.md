@@ -147,9 +147,8 @@ Without a backend they return `Unsupported`, unless the table says otherwise.
 
 **Behaves differently:**
 
-- **`Autostart::start`** fails with `NotFound` when there is no entry (it was `Other`), and only then, so a
-  hook needs no check of its own first. It also runs a plain entry (a `Run` value), except from an elevated
-  process.
+- **`Autostart::start`** fails with `NotFound` when there is no elevated entry (it was `Other`), and only then,
+  so a hook needs no check of its own first. A plain entry (a `Run` value) counts as none.
 - **An `Autostart` name must be a file name** (no `\`, `/` or `*`), so a task in a Task Scheduler folder can't be
   named.
 

@@ -76,14 +76,14 @@ let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
 Without a hook the daemon is spawned detached. A hook gets the ready command line and returns
 `Started::Child(child)` or `Started::Elsewhere` (something else started it).
 
-lghub-rs: run the [autostart entry](#start-at-sign-in-autostart) when there is one, else spawn.
+lghub-rs: run the elevated [autostart entry](#start-at-sign-in-autostart) when there is one, else spawn.
 
 ```rust,no_run
 # use beals_daemon::{Started, spawn_detached};
 use std::io::ErrorKind::{NotFound, Unsupported};
 
 let hook = |mut cmd: std::process::Command| match beals_daemon::Autostart::new("lghub-rs").start() {
-    // No entry, or an OS that has none.
+    // No elevated entry, or an OS that has none.
     Err(e) if matches!(e.kind(), NotFound | Unsupported) => spawn_detached(&mut cmd).map(Started::Child),
     started => started,
 };
@@ -130,10 +130,11 @@ The API is the same on every OS. So far only Windows has a backend; elsewhere ev
 Scheduler task. A name has one entry: registering either kind replaces the other, and
 `is_registered` and `unregister` see both. Registering an elevated entry, and replacing or removing
 one, takes an elevated process: it fails with `PermissionDenied` in any other, and never prompts.
+**The program of an elevated entry must be where only administrators can write** (`Program Files`),
+or any program of the user can replace it and run with full rights.
 
-`start` runs the entry now. The OS starts an elevated one (`Started::Elsewhere`); a plain one is
-spawned like the daemon (`Started::Child`), but not from an elevated process, since any program of
-the user can change that entry. `NotFound` means there is no entry; any other error is a failure.
+`start` has the OS run an elevated entry now (`Started::Elsewhere`). `NotFound` means there is none;
+a plain entry counts as none, since spawning the daemon does the same. Any other error is a failure.
 
 ## Stop it: `stop_daemon`
 

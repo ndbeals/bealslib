@@ -7,6 +7,7 @@ use crate::{Unsupported, platform};
 /// What this process uses. `None` is a number the OS doesn't have or that couldn't be read: a 0
 /// would look like a reading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive] // another OS may have other numbers
 pub struct ProcessStats {
     /// Bytes of it in RAM now (the working set on Windows).
     pub memory: Option<u64>,

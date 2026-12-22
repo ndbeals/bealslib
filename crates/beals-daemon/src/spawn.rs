@@ -25,15 +25,11 @@ pub fn daemon_command(instance: &Instance, exe: &Path) -> Command {
     let absolute = (exe.components().count() > 1)
         .then(|| std::path::absolute(exe).ok())
         .flatten();
-    let mut cmd = quiet_command(absolute.as_deref().unwrap_or(exe));
-    cmd.arg("--instance").arg(instance.name());
-    cmd
-}
-
-/// `exe` with stdio to null, in its own folder.
-pub(crate) fn quiet_command(exe: &Path) -> Command {
+    let exe = absolute.as_deref().unwrap_or(exe);
     let mut cmd = Command::new(exe);
-    cmd.stdin(Stdio::null())
+    cmd.arg("--instance")
+        .arg(instance.name())
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     match exe.parent().filter(|dir| exe.is_absolute() && dir.is_dir()) {

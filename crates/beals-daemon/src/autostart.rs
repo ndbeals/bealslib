@@ -5,9 +5,8 @@ use std::path::Path;
 
 use crate::{Started, platform};
 
-/// An entry, registered with the OS, that starts a program when this user signs in. It can also be
-/// run at any other time, for a daemon that needs what the entry gives it (on Windows, to start
-/// elevated).
+/// An entry, registered with the OS, that starts a program when this user signs in. An elevated one can
+/// also be run at any other time, for a daemon that needs its rights.
 ///
 /// | OS | A plain entry | An elevated one |
 /// |---|---|---|
@@ -37,6 +36,10 @@ impl<'a> Autostart<'a> {
     /// takes an elevated process, and so does replacing an elevated entry by a plain one; nothing here
     /// asks for elevation. When another account's password was used to elevate, the entry is that
     /// account's.
+    ///
+    /// **`program` of an elevated entry must be where only administrators can write**, such as
+    /// `Program Files`: whoever can replace the file gets it run with full rights. Nothing here checks
+    /// that. On Windows, Task Scheduler can replace a `%NAME%` in an elevated entry's arguments.
     ///
     /// # Errors
     ///
@@ -89,21 +92,16 @@ impl<'a> Autostart<'a> {
         platform::entry_registered(self.name)
     }
 
-    /// Runs the entry now, without a console. For a [`StartOptions::hook`](crate::StartOptions::hook):
-    /// the command line the hook gets isn't used, the entry has its own.
-    ///
-    /// An elevated entry is run by the OS, elevated, also when this process isn't
-    /// (`Started::Elsewhere`). A plain one is spawned from here as
-    /// [`spawn_detached`](crate::spawn_detached) does (`Started::Child`), in the program's folder. An
-    /// elevated process refuses that: any program of the user can change a plain entry, and would
-    /// get its command run elevated.
+    /// Has the OS run an elevated entry now, also when this process isn't elevated
+    /// (`Started::Elsewhere`). For a [`StartOptions::hook`](crate::StartOptions::hook): the command line
+    /// the hook gets isn't used, the entry has its own.
     ///
     /// # Errors
     ///
-    /// - `NotFound`: there is no entry, and only then. The hook can spawn the daemon instead.
-    /// - `PermissionDenied`: a plain entry, and this process is elevated.
+    /// - `NotFound`: there is no elevated entry. A plain one counts as none: it gives the program
+    ///   nothing that [`spawn_detached`](crate::spawn_detached) doesn't, so the hook does that instead.
     /// - `Unsupported`: this OS has no backend; as for `NotFound`.
-    /// - Anything else: there is an entry, and running it failed.
+    /// - Anything else: there is an elevated entry, and running it failed.
     pub fn start(&self) -> io::Result<Started> {
         self.check_name()?;
         platform::start_entry(self.name)
