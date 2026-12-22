@@ -17,8 +17,8 @@ cmake = "4.5.1"
 {% endif %}
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
-# The PowerShell PATH hook (.claude/hooks/mise-path-pwsh.sh) parses its input with jq.
-jq = "1.8.2"
+# beals runs the PowerShell PATH hook in .claude/settings.json.
+"github:ndbeals/bealslib" = "0.3.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
