@@ -66,8 +66,9 @@ impl Delivery {
         let Ok(mut on) = self.on.try_borrow_mut() else {
             return true;
         };
-        // shortcut: while every call lets in another event, this doesn't return to the message
-        // loop; limit the events per call if an app's loop ever starves.
+        // Known limit: while every call lets in another event, this doesn't return to the message
+        // loop. Going on from a posted message instead could lose events: an app's own loop may
+        // drop it.
         loop {
             // A statement of its own, so the queue isn't borrowed while the callback runs.
             let next = self
