@@ -1,7 +1,9 @@
-//! Inspecting and killing a process by PID on Windows, for `force_stop`.
+//! Windows: inspecting and killing a process by PID, for `force_stop`, and running a scheduled task.
 
 use std::io;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use beals_platform::Process;
@@ -39,4 +41,21 @@ impl Proof {
             Err(io::Error::other("the process's program was renamed"))
         }
     }
+}
+
+/// Runs the scheduled task `name` (`schtasks /run`), without a console.
+pub(crate) fn start_entry(name: &str) -> io::Result<()> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let status = Command::new("schtasks")
+        .args(["/run", "/tn", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!(
+            "schtasks /run exited with {status}"
+        )));
+    }
+    Ok(())
 }

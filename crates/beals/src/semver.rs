@@ -9,6 +9,8 @@ use semver::{BuildMetadata, Prerelease, Version};
 use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
 
+use crate::engine::Text;
+
 /// Which part of a version `bump` increments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Part {
@@ -62,15 +64,17 @@ pub fn compare(a: &Version, b: &Version) -> Ordering {
 
 const KEY: &str = "[workspace.package] version";
 
-/// The text of `<dir>/Cargo.toml` and its parse.
-fn manifest(dir: &Path) -> Result<(DocumentMut, String)> {
-    let path = dir.join("Cargo.toml");
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+/// The parse of `<dir>/Cargo.toml`, its text and its path for messages.
+fn manifest(dir: &Path) -> Result<(DocumentMut, Text, String)> {
+    let file = dir.join("Cargo.toml");
+    let path = file.display().to_string();
+    let bytes = std::fs::read(&file).with_context(|| format!("reading {path}"))?;
+    let text = Text::decode(bytes).ok_or_else(|| anyhow!("{path} is not UTF-8"))?;
     let doc = text
+        .body
         .parse()
-        .with_context(|| format!("parsing {}", path.display()))?;
-    Ok((doc, path.display().to_string()))
+        .with_context(|| format!("parsing {path}"))?;
+    Ok((doc, text, path))
 }
 
 fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
@@ -86,7 +90,7 @@ fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
 /// # Errors
 /// If the file, the table or the key is missing, or the value is not a version.
 pub fn read_version(dir: &Path) -> Result<Version> {
-    let (mut doc, path) = manifest(dir)?;
+    let (mut doc, _, path) = manifest(dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     let text = item
         .as_str()
@@ -95,12 +99,13 @@ pub fn read_version(dir: &Path) -> Result<Version> {
     Version::parse(text).with_context(|| format!("{path}: {KEY} {text:?} is not a version"))
 }
 
-/// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments and layout.
+/// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments, layout and line
+/// endings.
 ///
 /// # Errors
 /// If the file, the table or the key is missing, or the file cannot be written.
 pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
-    let (mut doc, path) = manifest(dir)?;
+    let (mut doc, old, path) = manifest(dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     // Replacing the value would drop the comment after it, so carry its decor over.
     let decor = item
@@ -110,7 +115,8 @@ pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
-    std::fs::write(&path, doc.to_string()).with_context(|| format!("writing {path}"))
+    std::fs::write(dir.join("Cargo.toml"), old.encode(&doc.to_string()))
+        .with_context(|| format!("writing {path}"))
 }
 
 /// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.

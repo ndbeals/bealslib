@@ -11,6 +11,7 @@ this machine's user name and commit emails that aren't noreply addresses.
 - `sh .githooks/check-paths.sh staged`: check what is staged now.
 - `mise run check-paths`: check the commits not yet on `origin/main`.
 - `mise run hooks-test`: test the guard itself.
+- On Windows, run all but the first from Git Bash: they need `sh`.
 - CI runs it on every push and pull request (`.github/workflows/path-guard.yml`).
 
 A deliberate path goes in `.githooks/allow-paths`, or on a line that carries `path-ok`. Never skip

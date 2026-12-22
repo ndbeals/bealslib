@@ -16,6 +16,7 @@ Windows and sessions (`beals-platform`):
 
 Daemon and IPC:
 
+- `start_via_task(name)` (Windows only) is now `Autostart::new(name).start()`, on every OS (2026-12-22).
 - `StartOptions::new` takes only the `ExeSpec`.
 - `Daemon` has `type Info`, `info` and `protocol_of` instead of `protocol`, and `ensure_compatible` gives
   back the daemon's whole info.

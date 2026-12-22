@@ -29,7 +29,8 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// Windows: waits at most `timeout` for a free pipe instance, then gives [`ConnectError::Busy`].
 /// Unix: `timeout` is ignored. The connect to a live listener returns at once, except that this
 /// blocking one can wait on Linux while the listener's backlog is full; [`connect_async`] gives
-/// [`ConnectError::Busy`] then.
+/// [`ConnectError::Busy`] then. macOS and the BSDs refuse the connection instead, which looks the same as
+/// a dead listener: [`ConnectError::NotRunning`].
 ///
 /// Unix: the connection is closed again, with an `Io` error, when the process serving the
 /// endpoint is neither the endpoint's user nor root: whoever can write to the socket's folder can

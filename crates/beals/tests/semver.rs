@@ -129,12 +129,14 @@ fn get_reads_workspace_version() {
 #[test]
 fn set_keeps_comments() {
     let p = Proj::new();
-    p.write("Cargo.toml", WORKSPACE);
-    write_version(p.path(), &v("0.2.0")).unwrap();
-    assert_eq!(
-        p.read("Cargo.toml"),
-        WORKSPACE.replace("\"0.1.0\"", "\"0.2.0\"")
-    );
+    for manifest in [WORKSPACE.to_owned(), WORKSPACE.replace('\n', "\r\n")] {
+        p.write("Cargo.toml", &manifest);
+        write_version(p.path(), &v("0.2.0")).unwrap();
+        assert_eq!(
+            p.read("Cargo.toml"),
+            manifest.replace("\"0.1.0\"", "\"0.2.0\"")
+        );
+    }
 }
 
 #[test]

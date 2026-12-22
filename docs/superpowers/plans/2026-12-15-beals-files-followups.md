@@ -28,9 +28,9 @@ run `cargo publish --dry-run`. The README's git-tag dependency line then changes
 
 ## Shortcuts and known limits in the code
 
-- **Unix no-clobber move** is a hard link plus remove. It needs a file system with hard links (not
-  FAT or exFAT). If the remove fails after the link, the caller gets an error although the file is
-  in place. `renameat2` (Linux) and `renamex_np` (macOS) were not used.
+- **Unix no-clobber move** uses `renameat2` (Linux) and `renameatx_np` (macOS) since 2026-12-22, and
+  a hard link plus remove where those don't work. Only that fallback needs hard links (not FAT or
+  exFAT), and if its remove fails, the caller gets an error although the file is in place.
 - **Directory sync after a rename** ignores its own errors (the file is already in place). macOS
   relies on std's `sync_all` doing `F_FULLFSYNC`; no `libc` call.
 - **Compare-then-rename race:** another program can change a file in that instant. Documented; no

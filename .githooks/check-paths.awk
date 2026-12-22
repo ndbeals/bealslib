@@ -11,7 +11,7 @@ BEGIN {
     user = ENVIRON["PATH_GUARD_USER"]
     while (allow_file != "" && (getline entry < allow_file) > 0) {
         sub(/#.*/, "", entry)
-        gsub(/^[ \t]+|[ \t]+$/, "", entry)
+        gsub(/^[ \t]+|[ \t\r]+$/, "", entry) # \r: a checkout with CRLF
         if (entry != "") allowed[entry] = 1
     }
     n_rules = 0

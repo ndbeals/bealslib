@@ -124,6 +124,9 @@ minimum = 1
 fn walk(dir: &Path, prefix: &str, into: &mut BTreeMap<String, String>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
+        if path.ends_with(".DS_Store") {
+            continue;
+        }
         let key = format!("{prefix}{}", path.file_name().unwrap().to_str().unwrap());
         if path.is_dir() {
             walk(&path, &format!("{key}/"), into);
@@ -146,6 +149,9 @@ fn the_builtin_list_is_the_templates_folder() {
     let mut on_disk = BTreeMap::new();
     for dir in fs::read_dir(root).unwrap() {
         let dir = dir.unwrap().path();
+        if dir.ends_with(".DS_Store") {
+            continue;
+        }
         let mut files = BTreeMap::new();
         walk(&dir.join("files"), "", &mut files);
         on_disk.insert(dir.file_name().unwrap().to_str().unwrap().to_owned(), files);

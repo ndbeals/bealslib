@@ -14,5 +14,5 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use unix::{
     copy_mode, copy_owner, create_private_dir, create_private_file, is_root, rename_no_replace,
-    set_owner, sync_dir,
+    rename_no_replace_in, set_owner, sync_dir,
 };

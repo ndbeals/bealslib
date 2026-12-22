@@ -536,7 +536,9 @@ impl Kind {
 ///
 /// Fails if a path is planned as both a file and a directory, a target is not writable or git
 /// cannot restore it, a target changed since it was planned (it holds other bytes than `plan.seen`
-/// says) or since it was checked, or writing a file or creating a folder fails.
+/// says) or since it was checked, or writing a file or creating a folder fails. Only that last one
+/// can come after some files were written. On Windows a folder that forbids new files is found out
+/// only then.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
@@ -555,7 +557,10 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
                 "{parent} is planned as both a file and a directory"
             );
         }
-        if !exists(dir, path)? {
+        let there = exists(dir, path)?;
+        #[cfg(unix)]
+        folder_writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
+        if !there {
             if was.is_some() {
                 changed.push(path);
             }
@@ -622,6 +627,17 @@ fn writable(path: &Path) -> std::io::Result<()> {
     #[cfg(not(windows))]
     open.append(true);
     open.open(path).map(drop)
+}
+
+/// Checks that a file can be put at `path`, also by renaming one over it: on Unix that takes write
+/// access to the folder (the nearest one there is, if it must be made), not to the file.
+#[cfg(unix)]
+fn folder_writable(path: &Path) -> std::io::Result<()> {
+    use rustix::fs::{Access, access};
+    let folder = path.ancestors().skip(1).find(|folder| folder.exists());
+    folder.map_or(Ok(()), |folder| {
+        access(folder, Access::WRITE_OK | Access::EXEC_OK).map_err(Into::into)
+    })
 }
 
 /// True if a file is at `path`, false if nothing is. Errors on anything that must not be written
@@ -776,8 +792,8 @@ fn write(
 }
 
 /// A project file as merged: LF, no BOM, with what it takes to write it back the same way.
-struct Text {
-    body: String,
+pub(crate) struct Text {
+    pub(crate) body: String,
     bom: bool,
     /// The dominant ending (majority, tie LF), for lines the merge changed or added.
     crlf: bool,
@@ -786,7 +802,7 @@ struct Text {
 }
 
 impl Text {
-    fn decode(bytes: Vec<u8>) -> Option<Text> {
+    pub(crate) fn decode(bytes: Vec<u8>) -> Option<Text> {
         let text = String::from_utf8(bytes).ok()?;
         let (bom, text) = match text.strip_prefix('\u{feff}') {
             Some(rest) => (true, rest),
@@ -808,7 +824,7 @@ impl Text {
 
     /// Lines the merge kept (by a line diff) keep their own ending; new or changed
     /// lines take the dominant one.
-    fn encode(&self, body: &str) -> String {
+    pub(crate) fn encode(&self, body: &str) -> String {
         let old: Vec<&str> = self.body.split_inclusive('\n').collect();
         let new: Vec<&str> = body.split_inclusive('\n').collect();
         let matched = line_matches(&old, &new);

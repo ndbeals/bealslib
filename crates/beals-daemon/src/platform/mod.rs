@@ -4,6 +4,6 @@ pub(crate) mod unix;
 pub(crate) mod windows;
 
 #[cfg(unix)]
-pub(crate) use unix::Proof;
+pub(crate) use unix::{Proof, start_entry};
 #[cfg(windows)]
-pub(crate) use windows::Proof;
+pub(crate) use windows::{Proof, start_entry};

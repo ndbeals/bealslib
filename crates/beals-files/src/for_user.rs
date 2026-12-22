@@ -10,16 +10,16 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fd::OwnedFd;
+use rustix::fd::{AsFd, OwnedFd};
 use rustix::fs::{
-    AtFlags, Dir, FileType, Gid, Mode, OFlags, Uid, fchmod, fchown, fsync, linkat, renameat,
-    statat, unlinkat,
+    AtFlags, Dir, FileType, Gid, Mode, OFlags, Uid, fchmod, fchown, fsync, renameat, statat,
+    unlinkat,
 };
 use rustix::io::Errno;
 
 use crate::fs::{Replaced, temp_name};
-use crate::platform::is_root;
 use crate::platform::nofollow::{Create, open_dir, open_in, open_parent};
+use crate::platform::{is_root, rename_no_replace_in};
 
 /// The user root acts for.
 pub(crate) struct ForUser {
@@ -133,13 +133,13 @@ impl ForUser {
                 }
                 drop(file);
                 // Never replaces: a file that has just appeared stays.
-                match linkat(&dir, &temp.name, &dir, name, AtFlags::empty()) {
+                match rename_no_replace_in(dir.as_fd(), temp.name.as_os_str(), name) {
                     Ok(()) => {}
-                    Err(Errno::EXIST) => return Ok(Replaced::Changed),
-                    Err(e) => return Err(e.into()),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        return Ok(Replaced::Changed);
+                    }
+                    Err(e) => return Err(e),
                 }
-                // If this fails the caller gets `Err` although the file is in place, as by path.
-                unlinkat(&dir, &temp.name, AtFlags::empty())?;
             }
             Some(expected) => {
                 let Some(current) = open_existing(&dir, name, path, self.owner.0)? else {

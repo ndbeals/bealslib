@@ -125,6 +125,7 @@ dependencies = [
  "jsonschema",
  "minijinja",
  "ratatui",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
@@ -171,6 +172,7 @@ dependencies = [
  "beals-files",
  "beals-instance",
  "beals-platform",
+ "libc",
  "libproc",
  "rustix",
  "tempfile",
@@ -2395,6 +2397,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3639,6 +3650,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
+ "nu-ansi-term",
  "once_cell",
  "regex-automata",
  "sharded-slab",

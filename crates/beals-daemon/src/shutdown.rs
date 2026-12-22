@@ -93,8 +93,8 @@ macro_rules! recv_win {
     };
 }
 
-/// Requests shutdown with `reason` on the first OS stop signal: Ctrl+C and SIGTERM on Unix;
-/// Ctrl+C and console close on Windows. The handlers are installed before this returns (it needs a
+/// Requests shutdown with `reason` on the first OS stop signal: Ctrl+C, SIGTERM and a closed terminal
+/// (SIGHUP, unless it is ignored, as under `nohup`) on Unix; Ctrl+C and console close on Windows. The handlers are installed before this returns (it needs a
 /// Tokio runtime), so a signal sent right after is not lost. A signal that cannot be listened for is
 /// ignored.
 ///
@@ -114,10 +114,14 @@ pub fn on_os_signals<R: Clone + Send + Sync + 'static>(
         use tokio::signal::unix::{SignalKind, signal};
         let mut int = signal(SignalKind::interrupt()).ok();
         let mut term = signal(SignalKind::terminate()).ok();
+        let mut hangup = (!crate::platform::unix::hangup_ignored())
+            .then(|| signal(SignalKind::hangup()).ok())
+            .flatten();
         tokio::spawn(async move {
             tokio::select! {
                 () = recv_unix(&mut int) => {}
                 () = recv_unix(&mut term) => {}
+                () = recv_unix(&mut hangup) => {}
             }
             s.request(reason);
         })
@@ -224,14 +228,18 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn sigterm_requests_shutdown() {
-        let s = Shutdown::<&'static str>::default();
-        let _task = on_os_signals(&s, "signal");
-        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
-            .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), s.token().cancelled())
-            .await
-            .unwrap();
-        assert_eq!(s.reason(), Some("signal"));
+    async fn sigterm_and_sighup_request_shutdown() {
+        use rustix::process::{Signal, getpid, kill_process};
+        // Under `nohup` SIGHUP does nothing, here too.
+        let hangup = (!crate::platform::unix::hangup_ignored()).then_some(Signal::HUP);
+        for signal in [Some(Signal::TERM), hangup].into_iter().flatten() {
+            let s = Shutdown::<&'static str>::default();
+            let _task = on_os_signals(&s, "signal");
+            kill_process(getpid(), signal).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), s.token().cancelled())
+                .await
+                .unwrap();
+            assert_eq!(s.reason(), Some("signal"));
+        }
     }
 }

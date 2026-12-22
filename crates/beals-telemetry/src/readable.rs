@@ -1,7 +1,7 @@
 //! The readable log: a daily file and, if asked, stderr, each with its own filter. Telemetry gets
 //! its events through [`Telemetry::layer`], so the readable filters never decide what it records.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -413,7 +413,8 @@ where
             &mut levels,
             directives.as_deref(),
             console,
-            true,
+            // No colour codes in a file, a pipe or the system journal.
+            io::stderr().is_terminal(),
             not_metrics,
         )?);
     let resets = levels.resets;
@@ -484,7 +485,11 @@ mod tests {
         } else {
             String::new()
         };
-        (file, stderr.text())
+        let stderr = stderr.text();
+        if !io::stderr().is_terminal() {
+            assert!(!stderr.contains('\x1b'), "{stderr}");
+        }
+        (file, stderr)
     }
 
     /// One event each: for the file, for telemetry, for stderr only, for another crate, and for metrics.

@@ -10,7 +10,7 @@ use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::time::{Duration, SystemTime};
 
-use rustix::process::{Pid, Signal};
+use rustix::process::Pid;
 
 /// Makes the child a session leader, so a terminal hangup or the client's exit doesn't reach it.
 pub(crate) fn detach(cmd: &mut Command) {
@@ -70,7 +70,7 @@ impl Proof {
     }
 
     pub(crate) fn kill(self) -> io::Result<()> {
-        rustix::process::pidfd_send_signal(&self.fd, Signal::KILL)?;
+        rustix::process::pidfd_send_signal(&self.fd, rustix::process::Signal::KILL)?;
         Ok(())
     }
 }
@@ -86,10 +86,17 @@ impl Proof {
         rustix_pid(pid).map(Proof)
     }
 
+    /// The process's executable, or only its name when the file was replaced or deleted since: it has
+    /// no path then. The name is cut to 31 bytes, so a longer one isn't recognised.
     pub(crate) fn image(&self) -> io::Result<PathBuf> {
-        libproc::proc_pid::pidpath(self.0.as_raw_pid())
-            .map(PathBuf::from)
-            .map_err(io::Error::other)
+        use std::os::unix::ffi::OsStringExt;
+        if let Ok(path) = libproc::proc_pid::pidpath(self.0.as_raw_pid()) {
+            return Ok(path.into());
+        }
+        let info = self.info()?;
+        let name = info.pbi_name.iter().map(|c| c.to_ne_bytes()[0]);
+        let name = name.take_while(|&b| b != 0).collect();
+        Ok(std::ffi::OsString::from_vec(name).into())
     }
 
     fn info(&self) -> io::Result<libproc::bsd_info::BSDInfo> {
@@ -108,7 +115,47 @@ impl Proof {
     }
 
     pub(crate) fn kill(self) -> io::Result<()> {
-        rustix::process::kill_process(self.0, Signal::KILL)?;
+        rustix::process::kill_process(self.0, rustix::process::Signal::KILL)?;
         Ok(())
     }
+}
+
+/// Nothing here can prove which process holds the lock on other Unix systems, so `open` always
+/// refuses, and with it `force_stop`.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) struct Proof(std::convert::Infallible);
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl Proof {
+    pub(crate) fn open(pid: u32) -> io::Result<Proof> {
+        rustix_pid(pid)?;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn image(&self) -> io::Result<PathBuf> {
+        match self.0 {}
+    }
+
+    pub(crate) fn started(&self) -> io::Result<std::time::SystemTime> {
+        match self.0 {}
+    }
+
+    pub(crate) fn kill(self) -> io::Result<()> {
+        match self.0 {}
+    }
+}
+
+/// Whether SIGHUP is ignored, as `nohup` leaves it: listening for it would undo that.
+pub(crate) fn hangup_ignored() -> bool {
+    // SAFETY: `sigaction` is plain data (integers and a handler address); all-zero is a valid value.
+    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: with a null new action the call changes nothing and only fills `old`, a live local.
+    let rc = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut old) };
+    rc == 0 && old.sa_sigaction == libc::SIG_IGN
+}
+
+/// Runs the autostart entry `name`: no backend yet. A systemd user unit (`systemctl --user start`)
+/// and a launchd agent (`launchctl kickstart`) belong here.
+pub(crate) fn start_entry(_name: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }

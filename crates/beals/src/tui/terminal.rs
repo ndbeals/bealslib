@@ -37,7 +37,8 @@ impl Drop for Restore {
 }
 
 /// The key presses a pasted text stands for: its printable characters, with no line breaks, so a
-/// paste can type into a field but never confirm a screen.
+/// paste can type into a field but never confirm a screen. Not on Windows: crossterm reports no pastes
+/// there, so a pasted line break is an Enter like any other.
 #[must_use]
 pub fn paste_keys(text: &str) -> Vec<KeyEvent> {
     text.chars()
@@ -52,7 +53,7 @@ pub fn paste_keys(text: &str) -> Vec<KeyEvent> {
 /// restores them before the message prints). Where the terminal supports it, the kitty keyboard
 /// protocol's "disambiguate escape codes" is on, so Esc is immediate. Key releases and repeats
 /// (Windows reports releases without the protocol) never reach `key`; pasted text arrives as key
-/// presses without line breaks (see [`paste_keys`]).
+/// presses without line breaks, except on Windows (see [`paste_keys`]).
 ///
 /// # Errors
 ///
@@ -71,8 +72,8 @@ pub fn run<S, O>(
         keyboard: false,
         paste: false,
     };
-    execute!(stdout(), EnableBracketedPaste)?;
-    guard.paste = true;
+    // An old Windows console has none; the screen works without.
+    guard.paste = execute!(stdout(), EnableBracketedPaste).is_ok();
     if supports_keyboard_enhancement().unwrap_or(false) {
         execute!(
             stdout(),

@@ -80,6 +80,8 @@ fn sorted(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = fs::read_dir(dir)?
         .map(|e| Ok(e?.path()))
         .collect::<io::Result<Vec<_>>>()?;
+    // Finder leaves these in every folder it shows.
+    paths.retain(|path| !path.ends_with(".DS_Store"));
     paths.sort();
     Ok(paths)
 }

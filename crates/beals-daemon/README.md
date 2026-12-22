@@ -76,15 +76,16 @@ let client = connect_or_start(&my_daemon, &home, &instance, &opts).await?;
 Without a hook the daemon is spawned detached. A hook gets the ready command line and returns
 `Started::Child(child)` or `Started::Elsewhere` (something else started it).
 
-lghub-rs: run the scheduled task when it exists (Windows), else spawn.
+lghub-rs: run the autostart entry when there is one, else spawn. `Autostart` is the same on every OS;
+so far only Windows has a backend (a Task Scheduler task), and elsewhere `start` fails with
+`Unsupported`. The app registers the entry itself.
 
 ```rust,no_run
 # use beals_daemon::{Started, spawn_detached};
 # fn task_exists(_: &str) -> bool { false }
 let hook = |mut cmd: std::process::Command| {
-    #[cfg(windows)]
     if task_exists("lghub-rs") {
-        return beals_daemon::start_via_task("lghub-rs"); // schtasks /run, no console
+        return beals_daemon::Autostart::new("lghub-rs").start();
     }
     spawn_detached(&mut cmd).map(Started::Child)
 };
@@ -227,7 +228,7 @@ let why = shutdown.reason();
 # }
 ```
 
-The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Windows.
+The signals are Ctrl+C, SIGTERM and SIGHUP (a closed terminal; not under `nohup`) on Unix, and Ctrl+C and console close on Windows.
 
 ## Log-off and shutdown on Windows: `request_holding`
 

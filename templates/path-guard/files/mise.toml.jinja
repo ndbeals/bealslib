@@ -6,6 +6,8 @@ run = [
     "git config core.hooksPath .githooks",
     "chmod +x .githooks/pre-commit .githooks/pre-push",
 ]
+# Windows has no executable bit, and no chmod outside Git Bash.
+run_windows = "git config core.hooksPath .githooks"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"

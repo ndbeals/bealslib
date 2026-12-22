@@ -218,13 +218,41 @@ fn a_replaced_file_keeps_its_executable_bit() {
     assert_eq!(mode & 0o777, 0o755);
 }
 
+/// A rename needs a writable folder. A folder that isn't must stop the run before the first file is
+/// written, not half way through.
+#[cfg(unix)]
+#[test]
+fn a_read_only_folder_is_refused_before_anything_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let p = Proj::new();
+    p.write("a.txt", "a\n");
+    p.write("ro/b.txt", "b\n");
+    p.git_init();
+    p.commit();
+    let ro = p.path().join("ro");
+    let mode = |mode| std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    if std::fs::write(ro.join("probe"), "").is_ok() {
+        return; // root writes anywhere
+    }
+    refused(p.path(), &["a.txt", "ro/b.txt"], "ro/b.txt");
+    refused(p.path(), &["a.txt", "ro/new/c.txt"], "ro/new/c.txt");
+    mode(0o755);
+    assert_eq!(p.read("a.txt"), "a\n");
+    assert!(!p.path().join(LOCK_PATH).exists());
+}
+
 /// The disk opens `mise.toml` as `Mise.toml`, but git tracks the other spelling: committing first
 /// cannot help, so the refusal says what is wrong.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_target_tracked_under_another_case_is_refused_with_the_real_reason() {
     let p = Proj::new();
     p.write("Mise.toml", "a\n");
+    if !p.path().join("mise.toml").exists() {
+        return; // a case-sensitive volume, which macOS can have: two files
+    }
     p.git_init();
     p.commit();
     let err = format!(

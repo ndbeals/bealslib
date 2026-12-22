@@ -21,6 +21,9 @@ toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
 usage-rs = "7"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [build-dependencies]
 toml = "1"
 
