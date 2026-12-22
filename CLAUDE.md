@@ -11,7 +11,8 @@ bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) sha
 tool, used by those apps through git tags. Crates (each `Cargo.toml` `description` says more; most
 have a README):
 
-- `beals`: CLI that applies and updates project templates (`templates/`) and bumps and tags releases (`semver`)
+- `beals`: CLI that applies and updates project templates (`templates/`), upgrades the versions they pin
+  (`template upgrade-deps`) and bumps and tags releases (`semver`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
@@ -35,6 +36,14 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`; run `mise run install` once first so `beals` has `semver` |
 | `hooks` | turn on the path-guard git hooks (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
+
+## Upgrading what the templates pin
+
+`beals template upgrade-deps` moves the versions listed under `[[upgrade]]` in each `template.toml` to the
+newest their rules allow, in the templates and this repo's own copies, as one local commit
+(`--dry-run` shows it first). It exits 1 if it left a tool out. A new pin goes in a `tools` list; one with
+an unusual place or rule also gets an `[upgrade.override.<tool>]`. Not covered: mise's `min_version`,
+`rust-version` and the action pinned in the path-guard template.
 
 ## Running it safely
 

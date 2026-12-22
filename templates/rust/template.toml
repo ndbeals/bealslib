@@ -22,3 +22,29 @@ type = "string"
 description = "Rust edition"
 enum = ["2021", "2024"]
 default = "2024"
+
+# What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
+[[upgrade]]
+from = "mise"
+tools = [
+    "sccache",
+    "jq",
+    "cmake",
+    "aqua:nextest-rs/nextest/cargo-nextest",
+    "github:Canop/bacon",
+    "rust",
+]
+
+# CI's sccache action pins it too.
+[upgrade.override.sccache]
+also = [{ repo_file = ".github/workflows/test.yml", find = "version: v{{ version }} # the same as in mise.toml" }]
+
+# Its version is on a line of its own, under its own table.
+[upgrade.override."github:Canop/bacon"]
+find = """
+[tools."{{ tool }}"]
+version = "{{ version }}\""""
+
+[upgrade.override.rust]
+file = "rust-toolchain.toml"
+find = 'channel = "{{ version }}"'

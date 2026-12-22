@@ -1,4 +1,8 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
 use beals::deps::{Dep, Target, locate, parse_deps, pick, render};
+use beals::template::from_dir;
 use semver::Version;
 
 fn deps(entries: &str) -> anyhow::Result<Vec<Dep>> {
@@ -137,4 +141,31 @@ fn pick_never_goes_down() {
 fn pick_needs_a_version_and_a_rule() {
     assert!(pick("stable\n", &v("1.0.0"), "*").is_err());
     assert!(pick("1.0.0\n", &v("1.0.0"), "newest").is_err());
+}
+
+#[test]
+fn every_pinned_place_is_found() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut tools = Vec::new();
+    for t in from_dir(&repo.join("templates")).unwrap() {
+        for dep in &t.deps {
+            let versions: BTreeSet<Version> = dep
+                .places
+                .iter()
+                .map(|place| {
+                    let text = match &place.file {
+                        Target::Template(file) => t.files[file].clone(),
+                        Target::Repo(file) => std::fs::read_to_string(repo.join(file))
+                            .unwrap()
+                            .replace("\r\n", "\n"),
+                    };
+                    let found = locate(&text, &place.find, &dep.tool);
+                    found.unwrap_or_else(|e| panic!("{}: {e:#}", dep.tool)).1
+                })
+                .collect();
+            assert_eq!(versions.len(), 1, "{}: {versions:?}", dep.tool);
+            tools.push(dep.tool.clone());
+        }
+    }
+    assert!(!tools.is_empty());
 }
