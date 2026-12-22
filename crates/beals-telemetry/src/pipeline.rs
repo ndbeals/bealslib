@@ -1254,6 +1254,15 @@ mod tests {
         }
 
         #[test]
+        fn starting_does_not_list_the_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            crate::delivery::LISTED.take();
+            assert!(start_with(delivering(dir.path()), |_| None).unwrap().is_on());
+            assert_eq!(crate::delivery::LISTED.take(), Vec::<PathBuf>::new());
+        }
+
+        #[test]
         fn delivery_off_purges_the_spool() {
             let dir = tempfile::tempdir().unwrap();
             seeded(dir.path());

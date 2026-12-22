@@ -141,6 +141,8 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   that wants a user's opt-out to delete what is unsent passes `delivery: None`, as before.
 - **An empty `Options::data_dir` means no data folder.** Nothing is purged, spooled or sent, and `install_id` fails for
   it. It used to be the current folder.
+- **`start` no longer reads the spool.** What it holds is counted, and old `.tmp` files are deleted, when the first
+  batch is written, on an export thread. `spool.bytes` has no value before that.
 
 ## tavo
 

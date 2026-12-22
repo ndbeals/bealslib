@@ -17,6 +17,19 @@ pub(super) const KEEP_REJECTED: Duration = Duration::from_hours(336);
 /// How long the counted size is trusted: other processes add and remove files too.
 const RECOUNT: Duration = Duration::from_secs(60);
 
+#[cfg(test)]
+thread_local! {
+    /// The folders this thread has listed, for tests: that is the work that grows with the spool.
+    pub(crate) static LISTED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Every listing of the spool's folders goes through here.
+fn list(dir: &Path) -> io::Result<fs::ReadDir> {
+    #[cfg(test)]
+    LISTED.with(|listed| listed.borrow_mut().push(dir.to_owned()));
+    fs::read_dir(dir)
+}
+
 /// Process-wide, so two `Spool`s on one folder never pick the same name.
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -68,8 +81,9 @@ pub(crate) struct Spool {
     max_bytes: u64,
     /// How long `rejected/` keeps a file. `None`: for ever.
     keep_rejected: Option<Duration>,
-    /// The size of the pending files and `rejected/`, and when it was counted.
-    size: Mutex<(Instant, u64)>,
+    /// The size of the pending files and `rejected/`, and when it was counted. `None` until the first
+    /// `put` counts it: that takes long in a big spool, and `open` runs on the app's own thread.
+    size: Mutex<Option<(Instant, u64)>>,
     refused: AtomicU64,
     /// Test fault: this many of the next `done` calls fail.
     #[cfg(test)]
@@ -77,10 +91,23 @@ pub(crate) struct Spool {
 }
 
 impl Spool {
-    /// Creates `dir` and `dir/rejected`, and deletes the spool's own `.tmp` files a dead run left behind.
+    /// Creates `dir` and `dir/rejected`, and looks at nothing in them: the first `put` does.
     pub(crate) fn open(dir: PathBuf, max_bytes: u64) -> io::Result<Spool> {
         fs::create_dir_all(dir.join("rejected"))?;
-        for e in fs::read_dir(&dir)?.flatten() {
+        Ok(Spool {
+            size: Mutex::new(None),
+            dir,
+            max_bytes,
+            keep_rejected: Some(KEEP_REJECTED),
+            refused: AtomicU64::new(0),
+            #[cfg(test)]
+            fail_done: AtomicU32::new(0),
+        })
+    }
+
+    /// Deletes the spool's own `.tmp` files that a dead run left behind.
+    fn sweep_tmp(&self) {
+        for e in list(&self.dir).into_iter().flatten().flatten() {
             let path = e.path();
             let stale = is_ours(&path)
                 && path.extension().is_some_and(|x| x == "tmp")
@@ -91,17 +118,6 @@ impl Spool {
                 let _ = fs::remove_file(path);
             }
         }
-        let spool = Spool {
-            size: Mutex::new((Instant::now(), 0)),
-            dir,
-            max_bytes,
-            keep_rejected: Some(KEEP_REJECTED),
-            refused: AtomicU64::new(0),
-            #[cfg(test)]
-            fail_done: AtomicU32::new(0),
-        };
-        spool.size.lock().unwrap_or_else(PoisonError::into_inner).1 = spool.count();
-        Ok(spool)
     }
 
     pub(crate) fn keep_rejected(self, keep_rejected: Option<Duration>) -> Spool {
@@ -112,20 +128,22 @@ impl Spool {
     }
 
     /// Writes `body` as a new file named `<unix ms>-<pid>-<n>.<signal>.json`, unless that would pass
-    /// the cap. `pending` sorts by the numbers; the process id and counter keep names apart.
+    /// the cap. `pending` sorts by the numbers; the process id and counter keep names apart. The first
+    /// one also counts what the spool holds, and cleans up after dead runs.
     pub(crate) fn put(&self, signal: Signal, body: &[u8]) -> Result<(), PutError> {
         let len = body.len() as u64;
         {
             // Checked and reserved together, so threads can't each fit under the cap.
             let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
-            if size.0.elapsed() > RECOUNT {
-                *size = (Instant::now(), self.count());
+            if size.is_none() {
+                self.sweep_tmp();
             }
-            if size.1.saturating_add(len) > self.max_bytes {
+            let bytes = self.counted(&mut size)?;
+            if bytes.saturating_add(len) > self.max_bytes {
                 self.refused.fetch_add(1, Ordering::Relaxed);
                 return Err(PutError::Full);
             }
-            size.1 += len;
+            *bytes += len;
         }
         self.write(signal, body).map_err(|e| {
             self.shrink(len);
@@ -175,7 +193,7 @@ impl Spool {
     /// The `.json` files, oldest first.
     pub(crate) fn pending(&self) -> io::Result<Vec<Entry>> {
         let mut out = Vec::new();
-        for e in fs::read_dir(&self.dir)?.flatten() {
+        for e in list(&self.dir)?.flatten() {
             let path = e.path();
             let Some(key) = path
                 .file_name()
@@ -211,8 +229,17 @@ impl Spool {
             return Err(io::Error::other("test fault"));
         }
         let len = fs::metadata(&e.path).map_or(0, |m| m.len());
-        fs::remove_file(&e.path)?;
-        self.shrink(len);
+        self.remove(&e.path, len)
+    }
+
+    /// Deletes a counted file of `len` bytes. Under the lock, so that a count sees it either there or
+    /// already taken off.
+    fn remove(&self, path: &Path, len: u64) -> io::Result<()> {
+        let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
+        fs::remove_file(path)?;
+        if let Some((_, bytes)) = &mut *size {
+            *bytes = bytes.saturating_sub(len);
+        }
         Ok(())
     }
 
@@ -224,6 +251,8 @@ impl Spool {
             .ok_or_else(|| io::Error::other("entry has no name"))?;
         let rejected = self.dir.join("rejected");
         let target = rejected.join(name);
+        // So that a count doesn't miss the file, or see it in both folders.
+        let _counting = self.size.lock().unwrap_or_else(PoisonError::into_inner);
         match fs::rename(&e.path, &target) {
             // The folder was deleted: make it again, or the file stays pending and is sent again.
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -246,7 +275,7 @@ impl Spool {
         let Some(keep) = self.keep_rejected else {
             return;
         };
-        let Ok(files) = fs::read_dir(self.dir.join("rejected")) else {
+        let Ok(files) = list(&self.dir.join("rejected")) else {
             return;
         };
         for e in files.flatten() {
@@ -259,19 +288,27 @@ impl Spool {
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
                 .is_some_and(|age| age > keep);
-            if old && fs::remove_file(e.path()).is_ok() {
-                self.shrink(meta.len());
+            if old {
+                let _ = self.remove(&e.path(), meta.len());
             }
         }
     }
 
-    /// The size of the pending files and `rejected/`, counted at most once a minute.
-    pub(crate) fn bytes(&self) -> u64 {
+    /// The size of the pending files and `rejected/`, counted at most once a minute. `None` before the
+    /// first `put` has counted it.
+    pub(crate) fn bytes(&self) -> Option<u64> {
         let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
-        if size.0.elapsed() > RECOUNT {
-            *size = (Instant::now(), self.count());
+        size.as_ref()?;
+        self.counted(&mut size).ok().copied()
+    }
+
+    /// The size in `size`, counted again if there is none or it's old.
+    fn counted<'a>(&self, size: &'a mut Option<(Instant, u64)>) -> io::Result<&'a mut u64> {
+        if size.is_none_or(|(at, _)| at.elapsed() > RECOUNT) {
+            *size = Some((Instant::now(), self.count()?));
         }
-        size.1
+        let (_, bytes) = size.get_or_insert((Instant::now(), 0));
+        Ok(bytes)
     }
 
     /// How many batches `put` turned away because the spool was full.
@@ -281,27 +318,31 @@ impl Spool {
 
     fn shrink(&self, len: u64) {
         let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
-        size.1 = size.1.saturating_sub(len);
+        if let Some((_, bytes)) = &mut *size {
+            *bytes = bytes.saturating_sub(len);
+        }
     }
 
-    /// Adds up the pending files and `rejected/`, from disk.
-    fn count(&self) -> u64 {
-        let pending = self
-            .pending()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| e.path);
-        let rejected = fs::read_dir(self.dir.join("rejected"))
+    /// Adds up the pending files and `rejected/`, from disk. Fails if the pending ones can't be listed:
+    /// taking that for an empty spool would let it grow past its cap.
+    fn count(&self) -> io::Result<u64> {
+        let pending = match self.pending() {
+            // The folder was deleted: `write` makes it again.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            pending => pending?,
+        };
+        let pending = pending.into_iter().map(|e| e.path);
+        let rejected = list(&self.dir.join("rejected"))
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .filter(|p| is_ours(p));
-        pending
+        Ok(pending
             .chain(rejected)
             .filter_map(|p| fs::metadata(p).ok())
             .map(|m| m.len())
-            .sum()
+            .sum())
     }
 }
 
@@ -353,7 +394,7 @@ mod tests {
             bodies,
             [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()]
         );
-        assert_eq!(spool.bytes(), 11);
+        assert_eq!(spool.bytes(), Some(11));
         // <13 digit ms>-<pid>-<6 digit n>.traces.json
         let name = pending[0].path.file_name().unwrap().to_str().unwrap();
         let (ms, rest) = name.split_once('-').unwrap();
@@ -362,7 +403,7 @@ mod tests {
         assert_eq!((ms.len(), n.len(), tail), (13, 6, "traces.json"));
         assert_eq!(pid, std::process::id().to_string());
         spool.done(&pending[1]).unwrap();
-        assert_eq!(spool.bytes(), 8);
+        assert_eq!(spool.bytes(), Some(8));
         assert_eq!(spool.pending().unwrap().len(), 2);
     }
 
@@ -464,8 +505,70 @@ mod tests {
         assert_eq!(a.pending().unwrap().len(), 1000);
     }
 
+    fn listed() -> usize {
+        LISTED.with(|listed| listed.take().len())
+    }
+
+    /// Several exporters put their first batch at once: none gets past the count of the others.
     #[test]
-    fn open_sweeps_stale_tmp() {
+    fn first_puts_at_once_hold_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        open(&dir).put(Signal::Logs, &[b'x'; 600]).unwrap();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    barrier.wait();
+                    let _ = spool.put(Signal::Logs, &[b'x'; 300]);
+                });
+            }
+        });
+        assert_eq!((spool.bytes(), spool.refused()), (Some(900), 2));
+    }
+
+    /// A folder that can be written to but not listed isn't an empty one.
+    #[cfg(unix)]
+    #[test]
+    fn a_spool_that_cannot_be_counted_takes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let spool = open(&dir);
+        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o300);
+        if fs::read_dir(dir.path()).is_ok() {
+            return; // root can list anything
+        }
+        let put = spool.put(Signal::Logs, b"x");
+        mode(0o700);
+        assert!(matches!(put, Err(PutError::Io(_))), "{put:?}");
+        assert_eq!(spool.bytes(), None);
+        spool.put(Signal::Logs, b"x").unwrap();
+    }
+
+    /// The app's main thread opens the spool, and it can hold thousands of files.
+    #[test]
+    fn opening_lists_no_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        open(&dir).put(Signal::Logs, &[b'x'; 600]).unwrap();
+        listed();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        assert_eq!(listed(), 0);
+        // The first batch is only taken once the rest is counted.
+        assert!(matches!(
+            spool.put(Signal::Logs, &[b'x'; 600]),
+            Err(PutError::Full)
+        ));
+        assert!(listed() > 0);
+        spool.put(Signal::Logs, &[b'x'; 300]).unwrap();
+        listed();
+        // And once is enough.
+        spool.put(Signal::Logs, &[b'x'; 10]).unwrap();
+        assert_eq!(listed(), 0);
+    }
+
+    #[test]
+    fn the_first_put_sweeps_stale_tmp() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("0000000000001-1-000001.logs.tmp");
         let foreign = dir.path().join("other.tmp");
@@ -476,7 +579,7 @@ mod tests {
             f.set_modified(SystemTime::now() - Duration::from_mins(11))
                 .unwrap();
         }
-        open(&dir);
+        open(&dir).put(Signal::Logs, b"x").unwrap();
         assert!(!old.exists());
         assert!(foreign.exists(), "not named by the spool");
         assert!(fresh.exists());
@@ -518,18 +621,16 @@ mod tests {
         spool.put(Signal::Logs, &[b'x'; 600]).unwrap();
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
-        assert_eq!(spool.bytes(), 600);
+        assert_eq!(spool.bytes(), Some(600));
         assert!(matches!(
             spool.put(Signal::Logs, &[b'x'; 600]),
             Err(PutError::Full)
         ));
-        // A new spool on the folder counts it from disk.
-        assert_eq!(
-            Spool::open(dir.path().to_path_buf(), 1_000)
-                .unwrap()
-                .bytes(),
-            600
-        );
+        // A new spool on the folder counts it from disk, once something is put there.
+        let again = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        assert_eq!(again.bytes(), None);
+        again.put(Signal::Logs, b"x").unwrap();
+        assert_eq!(again.bytes(), Some(601));
     }
 
     #[test]
@@ -550,10 +651,10 @@ mod tests {
             .join(entry.path.file_name().unwrap());
         spool.prune_rejected(SystemTime::now() + 13 * day);
         assert!(moved.exists());
-        assert_eq!(spool.bytes(), 3);
+        assert_eq!(spool.bytes(), Some(3));
         spool.prune_rejected(SystemTime::now() + 15 * day);
         assert!(!moved.exists());
-        assert_eq!(spool.bytes(), 0);
+        assert_eq!(spool.bytes(), Some(0));
     }
 
     #[test]
@@ -569,7 +670,7 @@ mod tests {
             spool.put(Signal::Logs, b"bad").unwrap();
             spool.reject(&spool.pending().unwrap().remove(0)).unwrap();
             spool.prune_rejected(SystemTime::now() + after);
-            assert_eq!(spool.bytes() == 3, kept, "{keep:?} after {after:?}");
+            assert_eq!(spool.bytes() == Some(3), kept, "{keep:?} after {after:?}");
         }
     }
 
@@ -597,7 +698,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("rejected")).unwrap();
         fs::write(dir.path().join("rejected").join("notes.json"), b"xxxx").unwrap();
-        assert_eq!(open(&dir).bytes(), 0);
+        let spool = open(&dir);
+        spool.put(Signal::Logs, b"x").unwrap();
+        assert_eq!(spool.bytes(), Some(1));
     }
 
     #[test]

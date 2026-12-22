@@ -20,6 +20,8 @@ pub(crate) use drain::{Drain, HttpSender};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
 pub use install::{install_id, mark_notice_seen, notice_pending};
+#[cfg(test)]
+pub(crate) use spool::LISTED;
 pub(crate) use spool::{Entry, Signal, Spool, is_ours};
 
 /// Where this process sends its telemetry, and how.
@@ -225,7 +227,12 @@ impl Sending {
         let bytes = spool.clone();
         meter
             .u64_observable_gauge("spool.bytes")
-            .with_callback(move |o| o.observe(bytes.bytes(), &[]))
+            // Nothing before the first count, rather than a 0 that isn't true.
+            .with_callback(move |o| {
+                if let Some(bytes) = bytes.bytes() {
+                    o.observe(bytes, &[]);
+                }
+            })
             .build();
         let refused = spool.clone();
         meter
@@ -286,7 +293,7 @@ mod tests {
         spool.put(Signal::Logs, b"bad").unwrap();
         spool.reject(&spool.pending().unwrap().remove(0)).unwrap();
         spool.prune_rejected(std::time::SystemTime::now() + Duration::from_hours(24 * 1000));
-        assert_eq!(spool.bytes(), 3);
+        assert_eq!(spool.bytes(), Some(3));
     }
 
     #[test]
