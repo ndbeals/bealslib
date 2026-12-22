@@ -4,7 +4,7 @@ use interprocess::local_socket::Stream;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) struct Timed<'a> {
     socket: &'a UnixStream,
@@ -40,6 +40,8 @@ impl<'a> Timed<'a> {
             if left.is_zero() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
             }
+            // A day at most, then it looks again: macOS's `poll` refuses more than about 24 days.
+            let left = left.min(Duration::from_secs(24 * 60 * 60));
             let left = Timespec::try_from(left).map_err(io::Error::other)?;
             match poll(&mut [PollFd::new(self.socket, ready)], Some(&left)) {
                 Ok(0) | Err(rustix::io::Errno::INTR) => continue,
