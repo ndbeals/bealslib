@@ -19,6 +19,16 @@ fn value(text: &str) -> Value {
 /// The CLI's merge of the template's change from `base` to `new` into the project's `current`:
 /// the project's text, and the notes.
 fn m(base: &str, current: &str, new: &str) -> (String, Vec<MergeNote>) {
+    m_with(base, current, new, &|_, _, _| None)
+}
+
+/// [`m`] with a `merge_text`, which gets the base's, the project's and the template's text of a value.
+fn m_with(
+    base: &str,
+    current: &str,
+    new: &str,
+    merge_text: &dyn Fn(&str, &str, &str) -> Option<String>,
+) -> (String, Vec<MergeNote>) {
     let rules = MergeRules {
         conflicts: Conflicts::KeepCurrent,
         deletions: Deletions::Report,
@@ -41,7 +51,7 @@ fn m(base: &str, current: &str, new: &str) -> (String, Vec<MergeNote>) {
         &merged.value,
         base,
         new,
-        &|_, _, _| None,
+        merge_text,
     );
     (patched.expect("a patch"), merged.notes)
 }
@@ -255,6 +265,46 @@ fn by_default_the_drafts_deletions_happen() {
     );
     assert_eq!(merged.value, value("a = 1\n"));
     assert_eq!(merged.notes, [] as [beals_config::MergeNote; 0]);
+}
+
+/// A three-way merge of texts with the same number of lines: each line from the side that changed it, and
+/// `None` if both did.
+fn merge_lines(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    let lines = base
+        .split('\n')
+        .zip(ours.split('\n'))
+        .zip(theirs.split('\n'));
+    let merged: Option<Vec<&str>> = lines
+        .map(
+            |((base, ours), theirs)| match (ours == base, theirs == base) {
+                (true, _) => Some(theirs),
+                (_, true) => Some(ours),
+                _ => None,
+            },
+        )
+        .collect();
+    Some(merged?.join("\n"))
+}
+
+#[test]
+fn a_value_the_template_changed_is_merged_as_text() {
+    let base = "run = [\n    # one\n    \"a\",\n    # two\n    \"b\",\n]  # end\n";
+    let new = base.replace("# one", "# first").replace("\"a\"", "\"a x\"");
+
+    // Each side changed another comment in the array: both stay.
+    let current = base.replace("# two", "# mine");
+    let (text, notes) = m_with(base, &current, &new, &merge_lines);
+    assert_eq!(text, new.replace("# two", "# mine"));
+    assert_eq!(notes, [] as [beals_config::MergeNote; 0]);
+
+    // Both changed the same comment, so only the value is edited.
+    let current = base.replace("# one", "# mine");
+    let (text, _) = m_with(base, &current, &new, &merge_lines);
+    assert_eq!(text, current.replace("\"a\"", "\"a x\""));
+
+    // So it is if the merged text has another value.
+    let (text, _) = m_with(base, base, &new, &|_, _, _| Some("[]".to_owned()));
+    assert_eq!(text, base.replace("\"a\"", "\"a x\""));
 }
 
 // ---- Dates ----

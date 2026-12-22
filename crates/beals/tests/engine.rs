@@ -148,6 +148,8 @@ fn mixed_line_endings_survive_update() {
             ("CLAUDE.md", "one\ntwo\nthree\nfour\nfive\n"),
             (".gitignore", "a\nb\nc\nd\n"),
             ("NOTES.md", "A\n\nB\n\nC\n\nD\n"),
+            ("TIE.md", "one\ntwo\nthree\nfour\n"),
+            ("mise.toml", "[env]\nA = \"1\"\nB = \"1\"\nC = \"1\"\n"),
         ],
     )];
     let plan = Engine {
@@ -162,6 +164,9 @@ fn mixed_line_endings_survive_update() {
     p.write(".gitignore", "a\nb\r\nc\nd\n");
     // Repeated (blank) lines with different endings.
     p.write("NOTES.md", "A\r\n\r\nB\r\n\r\nC\n\nD\n");
+    // As many CRLF as LF lines, as text and as TOML. The line that changes is LF.
+    p.write("TIE.md", "one\r\ntwo\nthree\r\nfour\n");
+    p.write("mise.toml", "[env]\r\nA = \"1\"\nB = \"1\"\r\nC = \"1\"\n");
     p.git_init();
     p.commit();
 
@@ -171,6 +176,8 @@ fn mixed_line_endings_survive_update() {
             ("CLAUDE.md", "one\ntwo\nthree (template)\nfour\nfive\n"),
             (".gitignore", "a\nb\nc\nd\ne\n"),
             ("NOTES.md", "NEW\n\nA\n\nB\n\nC\n\nD\n"),
+            ("TIE.md", "one\ntwo (template)\nthree\nfour\n"),
+            ("mise.toml", "[env]\nA = \"2\"\nB = \"1\"\nC = \"1\"\n"),
         ],
     )];
     let plan = Engine {
@@ -192,6 +199,14 @@ fn mixed_line_endings_survive_update() {
     assert_eq!(
         plan.writes["NOTES.md"],
         "NEW\r\n\r\nA\r\n\r\nB\r\n\r\nC\n\nD\n"
+    );
+    assert_eq!(
+        plan.writes["TIE.md"],
+        "one\r\ntwo (template)\r\nthree\r\nfour\n"
+    );
+    assert_eq!(
+        plan.writes["mise.toml"],
+        "[env]\r\nA = \"2\"\r\nB = \"1\"\r\nC = \"1\"\n"
     );
 }
 
