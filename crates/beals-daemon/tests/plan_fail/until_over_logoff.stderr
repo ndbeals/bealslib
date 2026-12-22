@@ -1,0 +1,31 @@
+error[E0080]: evaluation panicked: shutdown stage devices may run until 5000 ms, limit is 4500 ms (the Windows logoff limit)
+ --> tests/plan_fail/until_over_logoff.rs:5:17
+  |
+5 |       let _plan = stop_plan! {
+  |  _________________^
+6 | |         limit: secs(10);
+7 | |         ipc     (ms(500))                             => async {},
+8 | |         devices (ms(500), until secs(5), after [ipc]) => async {},
+9 | |     };
+  | |_____^ evaluation of `main::_` failed inside this call
+  |
+note: inside `beals_daemon::plan::check::<2>`
+ --> src/plan/check.rs
+  |
+  |         refuse_until(&stages[i], cap, logoff);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::refuse_until`
+ --> src/plan/check.rs
+  |
+  |         panic_with(&buf, len);
+  |         ^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::panic_with`
+ --> $RUST/core/src/panic.rs
+  |
+  |         $crate::panicking::panic_display(&$arg);
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+  |
+ ::: src/plan/check.rs
+  |
+  |         Ok(s) => panic!("{}", s),
+  |                  --------------- in this macro invocation
