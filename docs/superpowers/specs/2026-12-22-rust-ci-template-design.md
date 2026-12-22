@@ -1,6 +1,6 @@
 # The `rust-ci` template
 
-Status: waiting for approval. Size: a small change (one template, no engine code), so this is the
+Status: approved and built 2026-12-22; its first runs on GitHub are still to pass. Size: a small change (one template, no engine code), so this is the
 short design.
 
 ## Why

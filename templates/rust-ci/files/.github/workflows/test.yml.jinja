@@ -1,0 +1,83 @@
+{% if windows or linux or macos %}
+{% raw %}
+name: Test
+
+# main's pushes, and pull requests. A same-repo branch would otherwise run twice per push, once
+# for push and once for pull_request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to a pull request cancels its older run. Runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+{% endraw %}
+        os: [{{ [windows and "windows-latest", linux and "ubuntu-latest", macos and "macos-latest"] | select | join(", ") }}]
+{% raw %}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # sccache (RUSTC_WRAPPER in mise.toml) keeps compiled crates in GitHub's cache service.
+      SCCACHE_GHA_ENABLED: "true"
+      # Only main writes, as for rust-cache below; other branches and pull requests read main's.
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
+      # cover the system libraries they link.
+      SCCACHE_CACHE_PROC_MACROS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml is the only place the Rust version is set.
+      - id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      # The runners have rustup and a stable Rust, but not the pinned one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          # The file's components are part of what the cache holds.
+          key: rustup-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          # mise.toml pins the tool versions.
+          cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
+          # Only main saves. Other branches and pull requests restore main's caches, and their own
+          # would only be visible to themselves.
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
+      - run: rustup toolchain install
+      # Hands sccache the cache service's token, and prints its hit rate when the job ends.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0 # the same as in mise.toml
+      # The cargo registry and target/, without the libraries the last step drops.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Built dependencies are still worth keeping when a test fails.
+          cache-on-failure: true
+      - run: mise run test
+      # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
+      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
+      # Windows can't change how the `--` arguments reach mise.
+      - shell: bash
+        run: mise run lint -- -- -D warnings
+      # Before rust-cache saves: sccache has these already.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: uv run --no-project .github/drop-sccache-libs.py target/debug
+{% endraw %}
+{% endif %}

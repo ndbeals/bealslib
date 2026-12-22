@@ -1,0 +1,16 @@
+description = "GitHub CI for a project on the rust template: tests and clippy, with caches"
+
+[vars.linux]
+type = "boolean"
+description = "Run on Linux"
+default = true
+
+[vars.windows]
+type = "boolean"
+description = "Run on Windows"
+default = true
+
+[vars.macos]
+type = "boolean"
+description = "Run on macOS"
+default = true
