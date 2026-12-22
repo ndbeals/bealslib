@@ -188,6 +188,17 @@ impl Engine<'_> {
             "{} is not in a git work tree; update needs one",
             dir.display()
         );
+        self.updated(dir, only, set, decisions)
+    }
+
+    /// The plan of [`Engine::plan_update_with`], for any folder: nothing here needs git.
+    fn updated(
+        &self,
+        dir: &Path,
+        only: Option<&str>,
+        set: &toml::Table,
+        decisions: &AllDecisions,
+    ) -> Result<Plan> {
         // Before the lock is parsed, so a lock changed in between is refused, not missed.
         let lock_bytes = on_disk(dir, LOCK_PATH)?;
         let (lock, names) = self.applied(dir, only)?;
@@ -248,7 +259,26 @@ impl Engine<'_> {
         Ok(set)
     }
 
-    /// How the project differs from the applied templates, as `git diff` text; empty if it does not.
+    /// What an update would change in the project's files, as `git diff` text (empty if nothing), and
+    /// what it would report. Conflicts look as they do with no decisions made.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::plan_update`] does, except that `dir` need not be in a git work tree.
+    pub fn diff_update(&self, dir: &Path, only: Option<&str>) -> Result<(String, Vec<Note>)> {
+        let plan = self
+            .updated(dir, only, &toml::Table::new(), &AllDecisions::new())
+            .map_err(for_diff)?;
+        let mut out = String::new();
+        for (path, new) in &plan.writes {
+            let old = plan.seen.get(path).and_then(Option::as_deref);
+            out += &git::diff(path, ("project", "updated"), old, Some(new.as_bytes()))?;
+        }
+        Ok((out, plan.notes))
+    }
+
+    /// How the project differs from the applied templates, as `git diff` text, each file under its
+    /// template's name; empty if it does not.
     ///
     /// # Errors
     ///
@@ -280,7 +310,7 @@ impl Engine<'_> {
                 if ours.as_deref() != Some(expected.as_bytes()) {
                     out += &git::diff(
                         &path,
-                        ("template", "project"),
+                        (&name, "project"),
                         Some(expected.as_bytes()),
                         ours.as_deref(),
                     )?;

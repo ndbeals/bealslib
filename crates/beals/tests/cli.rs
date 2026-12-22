@@ -162,11 +162,16 @@ fn diff_shows_project_edit() {
     )
     .unwrap();
 
+    // An update would leave the edit alone.
     let out = beals(dir.path(), &["diff"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+
+    let out = beals(dir.path(), &["diff", "--mine"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let diff = String::from_utf8(out.stdout).unwrap();
     assert!(
-        diff.starts_with("diff --git template/LICENSE project/LICENSE\n"),
+        diff.starts_with("diff --git rust/LICENSE project/LICENSE\n"),
         "{diff}"
     );
     assert!(

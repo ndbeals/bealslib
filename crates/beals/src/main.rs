@@ -10,7 +10,7 @@ use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
 use beals::git;
 use beals::list::table;
 use beals::lock::LOCK_PATH;
-use beals::merge::NoteKind;
+use beals::merge::{Note, NoteKind};
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
@@ -33,8 +33,9 @@ struct Cli {
 enum Commands {
     /// Add a template to a project, never changing what is already there
     Apply(ApplyArgs),
-    /// Show how the project differs from its templates (through `delta`, if it is installed)
-    Diff(ProjectArgs),
+    /// Show what `update` would change, or your own changes with `--mine` (through `delta`, if it is
+    /// installed)
+    Diff(DiffArgs),
     /// Merge template changes into the project
     Update(UpdateArgs),
     /// Version math and releases
@@ -142,12 +143,15 @@ struct UpdateArgs {
 }
 
 #[derive(Args)]
-struct ProjectArgs {
+struct DiffArgs {
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
     /// Only this applied template
     #[usage(long)]
     template: Option<String>,
+    /// Show how the project differs from its templates instead
+    #[usage(long)]
+    mine: bool,
 }
 
 fn main() -> ExitCode {
@@ -198,10 +202,27 @@ fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-fn diff(a: ProjectArgs) -> Result<()> {
+fn diff(a: DiffArgs) -> Result<()> {
     let templates = builtin()?;
+    let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
-    print_diff(&engine(&templates).diff(&dir, a.template.as_deref())?)
+    let only = a.template.as_deref();
+    if a.mine {
+        return print_diff(&engine.diff(&dir, only)?);
+    }
+    let (diff, notes) = engine.diff_update(&dir, only)?;
+    print_diff(&diff)?;
+    // A skipped file is reported on every update, also when there is nothing to do.
+    for note in notes.iter().filter(|n| n.kind != NoteKind::Skipped) {
+        // Not on stdout, so a piped diff stays a plain patch.
+        eprintln!("{}", describe(note));
+    }
+    Ok(())
+}
+
+fn describe(note: &Note) -> String {
+    let kind = format!("{:?}", note.kind).to_lowercase();
+    format!("{kind} {}: {}", note.path, note.detail)
 }
 
 /// Prints a patch: on a terminal through `delta` or else coloured, piped as it is.
@@ -407,8 +428,7 @@ fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
         }
     }
     for note in &plan.notes {
-        let kind = format!("{:?}", note.kind).to_lowercase();
-        println!("{kind} {}: {}", note.path, note.detail);
+        println!("{}", describe(note));
     }
     if dry_run {
         println!("dry run, nothing changed");
