@@ -1,12 +1,14 @@
-//! Writes what is pending and stops recording, within one deadline.
+//! Writes what is pending, within one deadline: at the end, which also stops recording, or after a
+//! panic, which doesn't.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pipeline::{PROVIDERS, Providers};
-use crate::readable::GUARDS;
+use crate::readable::{GUARDS, Mark, OffThread};
 
 /// What [`flush`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +45,7 @@ pub fn flush(limit: Duration) -> FlushReport {
     let spawned = thread::Builder::new()
         .name("telemetry-flush".into())
         .spawn(move || {
+            EXPORTING.set(true);
             shut_down(providers, started, limit);
             let _ = done.send(());
         });
@@ -77,6 +80,89 @@ fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
         // warnings, the drain's) no longer reaches the readable file.
         // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
         let _ = providers.meters.shutdown();
+    }
+}
+
+thread_local! {
+    /// Whether this thread is one that [`flush`] or [`export`] started, so that a panic on it
+    /// doesn't start another.
+    static EXPORTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many [`export`]s can be under way. More than that many panics at once means that the
+/// exporters are stuck, and another thread waiting for them would do nothing.
+const MOST_EXPORTS: usize = 16;
+
+/// Counts an [`export`] until it's dropped.
+struct Export;
+
+impl Export {
+    fn start() -> Option<Export> {
+        let export = UNDER_WAY.fetch_add(1, Ordering::SeqCst);
+        // Made even when it's refused, so that its drop takes the count back.
+        let started = Export;
+        (export < MOST_EXPORTS).then_some(started)
+    }
+}
+
+impl Drop for Export {
+    fn drop(&mut self) {
+        UNDER_WAY.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
+
+/// Writes what's pending, and goes on recording: logs, spans, the readable log's off-thread
+/// writers, then metrics. Returns within `limit` whatever they do. For the panic hook: what it
+/// can't write stays pending, and nothing it does can panic on this thread or wait for this thread.
+pub(crate) fn export(limit: Duration) {
+    if EXPORTING.get() {
+        return;
+    }
+    let Some(under_way) = Export::start() else {
+        return;
+    };
+    // The SDK's export threads are the ones that suppress telemetry. They can't answer a flush
+    // while they wait here.
+    let is_exporter = opentelemetry::Context::is_current_telemetry_suppressed();
+    let providers = PROVIDERS.get().filter(|_| !is_exporter);
+    let started = Instant::now();
+    let (done, finished) = mpsc::channel();
+    // Without a thread, everything stays pending: calling the SDK here could wait for ever.
+    let spawned = thread::Builder::new()
+        .name("telemetry-export".into())
+        .spawn(move || {
+            EXPORTING.set(true);
+            let _under_way = under_way;
+            force_out(providers, started, limit);
+            let _ = done.send(());
+        });
+    if spawned.is_ok() {
+        // On a timeout the thread is left running, as in `flush`.
+        let _ = finished.recv_timeout(limit.saturating_sub(started.elapsed()));
+    }
+}
+
+/// SDK 0.33.1 gives a flush of spans or logs 5 s, and one of metrics no limit, which is why this
+/// runs on a helper thread.
+fn force_out(providers: Option<&Providers>, started: Instant, limit: Duration) {
+    // First, so that the readable log is written while the exporters are waited for.
+    let marks: Vec<Mark> = GUARDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(OffThread::mark)
+        .collect();
+    if let Some(providers) = providers {
+        let _ = providers.logger.force_flush();
+        let _ = providers.tracer.force_flush();
+    }
+    for mark in marks {
+        mark.wait(limit.saturating_sub(started.elapsed()));
+    }
+    if let Some(providers) = providers {
+        let _ = providers.meters.force_flush();
     }
 }
 
@@ -134,6 +220,36 @@ mod tests {
         assert_eq!(text.lines().count(), 100, "{text}");
         // The writers were already stopped, though the metrics shutdown is still stalled.
         assert!(GUARDS.lock().unwrap().is_empty());
+    }
+
+    /// Makes a flush of the metrics call their exporter, which it doesn't without any.
+    fn start_with_a_metric(dir: &Path) {
+        start(dir);
+        crate::meter().u64_counter("some").build().add(1, &[]);
+    }
+
+    /// A panic on a thread that exports must not start another, and so on for ever.
+    #[test]
+    fn an_exporting_thread_starts_no_export() {
+        let dir = tempfile::tempdir().unwrap();
+        SLOW_METRICS.store(true, Ordering::SeqCst);
+        start_with_a_metric(dir.path());
+        EXPORTING.set(true);
+        let started = Instant::now();
+        export(Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn stuck_exports_do_not_pile_up() {
+        let dir = tempfile::tempdir().unwrap();
+        SLOW_METRICS.store(true, Ordering::SeqCst);
+        start_with_a_metric(dir.path());
+        for _ in 0..MOST_EXPORTS + 4 {
+            export(Duration::from_millis(10));
+            assert!(UNDER_WAY.load(Ordering::SeqCst) <= MOST_EXPORTS);
+        }
+        assert_eq!(UNDER_WAY.load(Ordering::SeqCst), MOST_EXPORTS);
     }
 
     #[test]

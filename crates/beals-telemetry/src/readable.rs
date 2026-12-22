@@ -3,10 +3,12 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::Duration;
 
 use tracing::{Metadata, Subscriber};
-use tracing_appender::non_blocking::{ErrorCounter, NonBlockingBuilder, WorkerGuard};
+use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
 use tracing_subscriber::filter::{EnvFilter, FilterExt as _, ParseError, filter_fn};
 use tracing_subscriber::fmt::{self, writer::BoxMakeWriter};
@@ -96,8 +98,76 @@ pub enum LogError {
     Init(#[from] TryInitError),
 }
 
-/// The off-thread writers' guards. Dropping them writes what is queued.
-pub(crate) static GUARDS: Mutex<Vec<WorkerGuard>> = Mutex::new(Vec::new());
+/// The off-thread writers. Dropping them writes what is queued and stops them.
+pub(crate) static GUARDS: Mutex<Vec<OffThread>> = Mutex::new(Vec::new());
+
+/// A writer on a thread of its own.
+pub(crate) struct OffThread {
+    _guard: WorkerGuard,
+    queue: NonBlocking,
+    answered: Arc<Answered>,
+}
+
+/// The start of a queued line that asks for an answer instead of being written; its number
+/// follows. No log line is like it: those end with a line break.
+const MARK: &[u8] = b"\0beals-telemetry drain ";
+
+/// The highest mark a writer's thread has reached.
+#[derive(Default)]
+struct Answered(Mutex<u64>, Condvar);
+
+/// A mark sent by [`OffThread::mark`].
+pub(crate) struct Mark(u64, Arc<Answered>);
+
+impl OffThread {
+    /// Puts a mark behind what is queued. `tracing-appender` can only drain by dropping the guard,
+    /// which ends the log, so the writer it calls answers these (see [`Answering`]).
+    pub(crate) fn mark(&self) -> Mark {
+        // A higher number is only taken after the lines before a lower one were queued, so an answer
+        // to it holds for the lower one too.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT.fetch_add(1, Ordering::SeqCst);
+        // shortcut: a full queue drops it, as it does a line, and the wait then lasts its whole
+        // limit. That is time for the thread to write; send it again if that turns out too slow.
+        let _ = (self.queue.clone()).write_all(&[MARK, &number.to_le_bytes()].concat());
+        Mark(number, Arc::clone(&self.answered))
+    }
+}
+
+impl Mark {
+    /// Waits until everything queued before the mark is written, or `limit` has passed.
+    pub(crate) fn wait(&self, limit: Duration) {
+        let Mark(number, answered) = self;
+        let reached = answered.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = answered
+            .1
+            .wait_timeout_while(reached, limit, |reached| *reached < *number);
+    }
+}
+
+/// Passes lines on to `writer`, and answers marks. The thread gives it each queued line whole.
+struct Answering<W> {
+    writer: W,
+    answered: Arc<Answered>,
+}
+
+impl<W: Write> Write for Answering<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let number = buf.strip_prefix(MARK).and_then(|n| n.try_into().ok());
+        let Some(number) = number.map(u64::from_le_bytes) else {
+            return self.writer.write(buf);
+        };
+        let flushed = self.writer.flush();
+        let mut reached = (self.answered.0.lock()).unwrap_or_else(PoisonError::into_inner);
+        *reached = number.max(*reached);
+        self.answered.1.notify_all();
+        flushed.map(|()| buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
 
 /// Installs the global subscriber: the readable file in the telemetry's log folder, or its run's
 /// folder (created if missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
@@ -122,7 +192,7 @@ pub fn init_logging(
 /// What the subscriber needs kept alive or reported once it is installed.
 pub(crate) struct Parts {
     set_level: Option<SetLevel>,
-    guards: Vec<WorkerGuard>,
+    guards: Vec<OffThread>,
     dropped: Vec<ErrorCounter>,
     /// Why there is no file.
     lost: Option<LogError>,
@@ -220,10 +290,19 @@ where
 
 /// A writer on a thread of its own, counting what it drops.
 fn off_thread(writer: impl Write + Send + 'static, parts: &mut Parts) -> BoxMakeWriter {
-    let (writer, guard) = NonBlockingBuilder::default().lossy(true).finish(writer);
-    parts.dropped.push(writer.error_counter());
-    parts.guards.push(guard);
-    BoxMakeWriter::new(writer)
+    let answered = Arc::new(Answered::default());
+    let writer = Answering {
+        writer,
+        answered: Arc::clone(&answered),
+    };
+    let (queue, guard) = NonBlockingBuilder::default().lossy(true).finish(writer);
+    parts.dropped.push(queue.error_counter());
+    parts.guards.push(OffThread {
+        _guard: guard,
+        queue: queue.clone(),
+        answered,
+    });
+    BoxMakeWriter::new(queue)
 }
 
 /// The readable file in `dir`, or in the run's folder there, on a thread of its own if asked.
@@ -346,8 +425,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use tracing::Level;
 
     use super::*;

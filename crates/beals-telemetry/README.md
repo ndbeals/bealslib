@@ -5,7 +5,8 @@ and (with the `delivery` feature) a durable spool that one process per PC sends 
 What the owner's apps share.
 
 Start it once, early, then set up logging with the result. `flush` on the way out writes what is
-pending and stops recording.
+pending and stops recording. `install_panic_hook` logs panics and writes what is pending, and goes on
+recording ([below](#panics)).
 
 ## A daemon
 
@@ -157,6 +158,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+## Panics
+
+`install_panic_hook` logs each panic and then writes what is pending, in at most the time it's given. It
+shuts nothing down: a daemon that catches a panic keeps its telemetry and its readable log, and the
+final `flush` works as ever.
+
+```no_run
+use std::time::Duration;
+
+use beals_telemetry::{PanicMessages, install_panic_hook, withhold_panic_messages};
+
+install_panic_hook(PanicMessages::Full, Duration::from_secs(1));
+
+// This parser's panics could quote the file, which has passwords in it: only where they happened is
+// logged, though the hook shows messages in full.
+let settings = withhold_panic_messages(|| "volume = 3".to_owned());
+# drop(settings);
+```
+
+- `withhold_panic_messages` covers its closure on the current thread. A thread or task started in it, or a
+  future that it makes and something else polls, needs a call of its own.
+- When the panic ends the process, what is recorded after the hook is lost: by `Drop`s during the
+  unwinding, by other threads, and spans that are still open. A `flush` after a `catch_unwind` around
+  `main`'s work keeps them.
+- With `Readable::off_thread`, the hook also waits until the lines queued so far are in the file. A queue
+  that is full (its lines are being dropped) or a disk that is slow can take longer than the hook waits.
 
 ## Good to know
 
