@@ -23,6 +23,8 @@ have a README):
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
+- `beals-overlay`: an overlay over a real folder (its engine is swappable: `Engine`), mounted with FUSE
+  so any program can run on it (Linux only so far)
 
 ## Tasks
 
