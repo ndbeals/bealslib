@@ -84,8 +84,7 @@ What alt-tab sets, and what to look at when it does:
 - **`Files::PerRun` deletes old run folders**, those alt-tab made before the switch too, since their names are
   the same. It never deleted any: `keep_days: None` keeps that.
 - **`ALT_TAB_LOG=alt_tab=debug`** shows only alt-tab's own messages here. alt-tab adds `info` for everything
-  else, and skips a directive it can't read; here one such directive makes the whole value count as invalid,
-  and the default level is used.
+  else: `level_adds: true` does that (past v0.1.16, as is skipping only the directives that aren't valid).
 - **Turning telemetry off deletes the spool** (`delivery: None`). alt-tab keeps it, unsent, until telemetry is
   on again.
 - **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]`. The first item of a list that the file doesn't
@@ -135,6 +134,13 @@ still compile. If it builds a `MapOptions` or `Shape::List` by hand, the table a
 
 Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-design.md).
 
+**Stops compiling:** only a struct literal that lists every field. Add the field, or end the literal with
+`..X::new(..)`:
+
+| struct | new field | as before |
+|---|---|---|
+| `beals_telemetry::Readable` | `level_adds` | `false` |
+
 **Behaves differently, with nothing to change:**
 
 - **`<PREFIX>_TELEMETRY=off` leaves the spool alone when `Delivery::keep_unsent` is on.** It used to delete it. An app
@@ -149,9 +155,12 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   dependency, `foo/src/a.rs` for a crate in `crates/`. It was `src/lib.rs`. Look for alerts that match the text.
 - **`start` no longer fails for an unusable log folder when it can send.** It goes on without the OTLP files, and says
   so on stderr. An app that called `start` again with `local_files: false` can drop that.
+- **One invalid directive in the level's variable no longer throws away the rest.** The valid ones count, and the
+  invalid ones are named once on stderr. Spaces around a directive are fine now.
 
 **New:**
 
+- `Readable::level_adds`: the variable's directives are added to `default_level`.
 - `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
 - `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
   still what this PC turned away because the spool was full.

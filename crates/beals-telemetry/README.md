@@ -228,5 +228,8 @@ files, the readable log and stderr show it.
   With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
   `Files::PerRun` uses the local date for all of them.
+- In the level's variable (`RUST_LOG`, or `Readable::level_var`) the directives that are valid count, and the
+  others are named once on stderr. `Readable::level_adds` adds them to `default_level`: `app=debug` then
+  keeps `info` for everything else, and a bare `warn` still takes `info`'s place.
 - `Telemetry::off` logs as `Files::Daily` does.
 - The `delivery` feature is off by default; the examples above need it (`--all-features`).

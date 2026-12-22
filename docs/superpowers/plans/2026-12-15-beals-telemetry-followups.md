@@ -38,8 +38,8 @@ looked at and left as they are.
 - With `keep_days: None`, nothing limits how much the log folder grows.
 - After `start` fails, an app that goes on with `Telemetry::off` logs as `Files::Daily` does, in `log_dir`.
 - The tests start a file at local midnight with a made-up clock; no run was left going past a real one.
-- An invalid value in the level's variable is ignored silently, as with `RUST_LOG` before. Saying so on stderr
-  would help.
+- Done (past v0.1.16): an invalid value in the level's variable was ignored silently. Its valid directives count now,
+  and stderr names the others.
 
 ## After a panic (2026-12-22)
 
