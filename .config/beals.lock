@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.2.1"
+beals = "0.2.2"
 skipped = []
 
 [template.ai-coding.vars]
@@ -223,7 +223,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.2.1"
+beals = "0.2.2"
 skipped = []
 
 [template.path-guard.vars]
@@ -573,7 +573,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.2.1"
+beals = "0.2.2"
 skipped = []
 
 [template.rust.vars]
@@ -1048,7 +1048,7 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.2.1"
+beals = "0.2.2"
 skipped = []
 
 [template.rust-ci.vars]
