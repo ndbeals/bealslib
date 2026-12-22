@@ -38,3 +38,4 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 
 - [x] A hook for `EnterWorktree`. Not needed: `CwdChanged` fires on entering a worktree. A `WorktreeCreate` hook was also tested against the MSYS2 git problem and doesn't help: Claude Code checks every worktree with its own git afterwards.
 - [ ] Adopting the template in alt-tab, PCPanel-rs and lghub-rs (a separate request; they were read-only here).
+- [ ] `beals diff` viewer (`crates/beals/src/tui/diff.rs`): folding, and picking individual changes to accept (wanted, not now; 2026-12-22). `delta` only gives finished text and is no library, so this is when to replace it in the viewer with our own hunks, coloured by `syntect` (plus `two-face`: syntect has no TOML by default). `engine::Decisions` settles conflicts only, so accepting part of a clean change needs a new kind of decision, and the lock must remember what was turned down or the next update never offers it again.
