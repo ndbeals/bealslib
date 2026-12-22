@@ -15,6 +15,12 @@ PATH_GUARD_EMAIL_RE=$(cat "$here/allowed-emails")
 export PATH_GUARD_EMAIL_RE
 # The user name check is for this machine; CI's runner name would only cause false hits.
 if [ -z "${CI:-}" ]; then export PATH_GUARD_USER=${USERNAME:-${USER:-}}; else export PATH_GUARD_USER=; fi
+# Nor does a stock account name say who the user is, and it is a word that files need.
+case "$PATH_GUARD_USER" in
+root | user | admin | Administrator | ubuntu | debian | runner | vscode) PATH_GUARD_USER= ;;
+esac
+# Bytes, not characters: macOS's awk stops at text that isn't valid in the locale's encoding.
+export LC_ALL=C
 
 status=0
 case "$mode" in

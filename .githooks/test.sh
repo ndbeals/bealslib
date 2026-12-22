@@ -56,6 +56,17 @@ expect_staged 0 "the path-ok marker skips a line" a.md "see $drive path-ok"
 expect_staged 0 "an allowed file is skipped" allowed.md "see $drive"
 expect_staged 1 "a file that is not allowed is not" other.md "see $drive"
 
+printf 'allowed.md\r\n' > allow
+expect_staged 0 "an allow list with CRLF line ends works" allowed.md "see $drive"
+echo "allowed.md" > allow
+expect_staged 1 "a path after a byte that isn't UTF-8 fails" a.md "$(printf 'caf\351 ')$drive"
+
+# The user name rule, which CI turns off.
+stage a.md "zaphodb runs as root"
+expect 1 "the user's name fails" env CI= USERNAME=zaphodb sh "$guard" staged
+expect 0 "a stock account name is only a word" env CI= USERNAME=root sh "$guard" staged
+unstage a.md
+
 # Only added lines count: a removed path, or one already committed, is not a new problem.
 stage old.md "see $drive"
 GIT_AUTHOR_EMAIL=1+t@users.noreply.github.com git commit -q --no-verify -m seed
