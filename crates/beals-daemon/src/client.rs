@@ -114,7 +114,9 @@ fn show_duration(d: Duration) -> String {
 /// `IgnoredWhileElevated` stays its own error.
 fn exe_error<E>(e: ExeError) -> StartError<E> {
     match e {
-        ExeError::NotFound { .. } => StartError::Spawn(io::Error::new(io::ErrorKind::NotFound, e)),
+        ExeError::NotFound { .. } | ExeError::NotAtVariable { .. } => {
+            StartError::Spawn(io::Error::new(io::ErrorKind::NotFound, e))
+        }
         e @ ExeError::IgnoredWhileElevated { .. } => StartError::Exe(e),
     }
 }
@@ -582,6 +584,18 @@ mod tests {
         assert_eq!(
             StartError::<io::Error>::Spawn(e).to_string(),
             "could not start the daemon: daemon executable not found; tried a b"
+        );
+        let mistyped = ExeError::NotAtVariable {
+            var: "MYAPPD_PATH",
+            path: "/typo/myappd".into(),
+        };
+        let StartError::<io::Error>::Spawn(e) = exe_error(mistyped) else {
+            panic!("a mistyped path must be a spawn error");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            StartError::<io::Error>::Spawn(e).to_string(),
+            "could not start the daemon: MYAPPD_PATH names /typo/myappd, which isn't a file"
         );
         let elevated = ExeError::IgnoredWhileElevated { var: "MYAPPD_PATH" };
         assert!(matches!(

@@ -101,9 +101,13 @@ let hook = |mut cmd: std::process::Command| {
 ```
 
 The executable is found by `daemon_exe(&spec, explicit)`: the explicit path, the `env_var`, next
-to the current executable, then `PATH`. When elevated, the variable and `PATH` are ignored,
+to the current executable, then `PATH`. A variable that's set and not empty is the only place
+looked in: if it doesn't name a file, that's an error ("MYAPP_DAEMON_PATH names …, which isn't a
+file"; `StartError::Spawn` with kind `NotFound`), so a mistyped path never starts another daemon.
+When elevated, the variable and `PATH` are ignored,
 since a user can write both, so the daemon must sit next to an elevated client, or the app must
-pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` is the same lookup without the error. After connecting,
+pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` looks
+in the variable or next to the current executable only, and gives `None` instead of an error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
 change breaks) and gives back the daemon's whole `Info`; `protocol_compatible` is the bare check.
 
