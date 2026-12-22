@@ -169,13 +169,9 @@ impl Flash {
     }
 }
 
-/// Calls `on` with the app whose taskbar button flashes, on thread `beals-flash`, until the
-/// `Watch` is dropped. It uses Explorer's shell hook, so it needs Explorer running.
-///
-/// # Errors
-/// `Unsupported` when the hidden window, the shell hook or the thread can't be created, such as
-/// when Explorer isn't running.
-pub fn watch_flash(mut on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
+pub(crate) fn watch_attention(
+    mut on: impl FnMut(App) + Send + 'static,
+) -> Result<Watch, Unsupported> {
     let failed = |e: io::Error| Unsupported {
         tried: vec![("shellhook", e.to_string())],
     };
@@ -285,7 +281,7 @@ mod tests {
     #[test]
     #[ignore = "live: registers a shell hook window with Explorer"]
     fn live_flash_watch_starts_and_stops() {
-        let watch = watch_flash(|_| {}).unwrap();
+        let watch = watch_attention(|_| {}).unwrap();
         assert_eq!(watch.backend(), "shellhook");
         let (done, dropped) = mpsc::channel();
         std::thread::spawn(move || {

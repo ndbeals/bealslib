@@ -1,4 +1,4 @@
-//! Off Windows the neutral calls return `Unsupported`.
+//! Off Windows the neutral calls return `Unsupported`, unless there is nothing to do.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::SystemTime;
 
-#[cfg(feature = "session")]
-use crate::SessionEvent;
 #[cfg(any(feature = "session", feature = "windows-list"))]
 use crate::Watch;
+#[cfg(feature = "session")]
+use crate::{App, SessionEvent};
 #[cfg(feature = "focus")]
 use crate::{FocusFilter, Focused};
 #[cfg(feature = "processes")]
-use crate::{ProcessEntry, Unsupported};
+use crate::{ProcessEntry, ProcessStats, Unsupported};
 #[cfg(feature = "windows-list")]
 use crate::{Window, WindowEvent};
 
@@ -46,6 +46,14 @@ impl Process {
     }
 }
 
+/// Output reaches the terminal here without it.
+pub(crate) fn attach_parent_console() {}
+
+#[cfg(feature = "processes")]
+pub(crate) fn process_stats() -> Result<ProcessStats, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
 #[cfg(feature = "processes")]
 pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
     Err(Unsupported { tried: vec![] })
@@ -55,6 +63,11 @@ pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
 pub(crate) fn watch_session(
     _on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "session")]
+pub(crate) fn watch_attention(_on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
@@ -111,6 +124,11 @@ mod tests {
         );
         assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
+        assert_eq!(crate::process_stats().unwrap_err().to_string(), HERE);
+        assert_eq!(
+            crate::watch_attention(|_| {}).err().unwrap().to_string(),
+            HERE
+        );
         assert!(crate::user_id().is_ok());
         assert!(crate::is_elevated().is_ok());
     }

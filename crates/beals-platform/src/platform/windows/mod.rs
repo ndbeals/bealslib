@@ -18,15 +18,17 @@ pub(crate) mod priority;
 mod process;
 #[cfg(feature = "session")]
 mod session;
+#[cfg(feature = "processes")]
+mod stats;
 mod user;
 
 use std::io;
 
 use crate::WindowId;
 
-pub use console::attach_parent_console;
+pub(crate) use console::attach_parent_console;
 #[cfg(feature = "session")]
-pub use flash::watch_flash;
+pub(crate) use flash::watch_attention;
 #[cfg(feature = "focus")]
 pub(crate) use focus::{focused, watch_focus};
 #[cfg(feature = "windows-list")]
@@ -46,6 +48,8 @@ pub(crate) use process::Process;
 pub(crate) use process::entries;
 #[cfg(feature = "session")]
 pub(crate) use session::watch_session;
+#[cfg(feature = "processes")]
+pub(crate) use stats::process_stats;
 pub(crate) use user::{is_elevated, user_id};
 
 /// The raw window handle of `id`, for the app's own `windows` crate version's `HWND`.

@@ -1,7 +1,7 @@
 //! OS-neutral focus, window lists, session events, processes, user and priority.
 //!
 //! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
-//! [`user_id`] and [`is_elevated`]. No `windows`-crate type appears in a documented signature.
+//! [`user_id`], [`is_elevated`] and [`attach_parent_console`]. No `windows`-crate type appears in a documented signature.
 //!
 //! The README below is checked as doc tests when every feature is on (`mise run test`).
 #![cfg_attr(
@@ -15,7 +15,10 @@
     doc = include_str!("../README.md")
 )]
 
+#[cfg(feature = "session")]
+mod attention;
 mod backend;
+mod console;
 #[cfg(feature = "focus")]
 mod focus;
 #[cfg(feature = "session")]
@@ -28,13 +31,18 @@ mod priority;
 mod process;
 #[cfg(feature = "session")]
 mod session;
+#[cfg(feature = "processes")]
+mod stats;
 mod types;
 mod user;
 mod watch;
 #[cfg(feature = "windows-list")]
 mod windows_list;
 
+#[cfg(feature = "session")]
+pub use attention::watch_attention;
 pub use backend::{Backends, backends};
+pub use console::attach_parent_console;
 #[cfg(feature = "focus")]
 pub use focus::{FocusFilter, Focused, focused, watch_focus};
 #[cfg(feature = "session")]
@@ -48,6 +56,8 @@ pub use process::processes;
 pub use process::{Process, ProcessEntry, exe_of_pid};
 #[cfg(feature = "session")]
 pub use session::{SessionEvent, watch_session};
+#[cfg(feature = "processes")]
+pub use stats::{ProcessStats, process_stats};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
 pub use user::{is_elevated, user_id};
 pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};

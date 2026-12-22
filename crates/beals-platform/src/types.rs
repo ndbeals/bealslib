@@ -52,7 +52,7 @@ pub enum EventKind {
     Sleep,
     Display,
     Ending,
-    Flash,
+    Attention,
     WindowChanges,
 }
 
