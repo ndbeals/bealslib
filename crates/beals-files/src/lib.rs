@@ -17,6 +17,8 @@
 
 #[cfg(feature = "backup")]
 mod backup;
+#[cfg(feature = "watch")]
+mod file_watch;
 #[cfg(unix)]
 mod for_user;
 mod fs;
@@ -32,10 +34,12 @@ mod watch;
 
 #[cfg(feature = "backup")]
 pub use backup::{BackupFolder, BackupName, BackupRules, Backups};
+#[cfg(feature = "watch")]
+pub use file_watch::{FileChanges, FileWatch, file_changes, watch_files};
 pub use fs::{Fs, RealFs, Replaced, is_temp_name};
 #[cfg(feature = "history")]
 pub use history::{History, Step};
 #[cfg(feature = "testing")]
 pub use testing::{Op, TestFs};
 #[cfg(feature = "watch")]
-pub use watch::{Hints, LONGEST, Places, QUIET, Quiet, RESCAN_EVERY, Watching};
+pub use watch::{Hints, LONGEST, Places, QUIET, Quiet, RESCAN_EVERY, Timing, Watching};

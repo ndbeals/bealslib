@@ -185,6 +185,7 @@ name = "beals-files"
 version = "0.1.13"
 dependencies = [
  "beals-platform",
+ "futures-lite",
  "jiff",
  "notify",
  "rustix",

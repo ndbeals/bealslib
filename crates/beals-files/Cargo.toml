@@ -36,6 +36,7 @@ windows = { workspace = true, features = [
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
+futures-lite.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tempfile.workspace = true
 

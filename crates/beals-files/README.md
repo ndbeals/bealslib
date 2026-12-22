@@ -96,10 +96,47 @@ assert!(backups.rolling(&fs, "secrets.toml", b"x", SystemTime::now(), false).is_
 # }
 ```
 
-## Watching: `Places`
+## Watching files
 
-`Places` lists the files that matter by name and the folders whose files all matter. The watcher
-treats events as hints only and rescans every 30 seconds; the app looks at the files themselves
+`Places` lists the files that matter by name and the folders whose files all matter. Pick one:
+
+| | for |
+|---|---|
+| `watch_files` | an app without async, or with its own message queue: a callback on the watch's thread |
+| `file_changes` | an async app on any engine: `changed().await` |
+| `Watching` with `Hints` | an app that runs the loop itself, with tokio's timers |
+
+The first two report a change only when a listed file has a new size or modified time, appeared or
+went, once per burst. `Timing` sets how long the files must be quiet first, and the longest a steady
+stream can put that off (`None`: no limit). The default is `QUIET` and `LONGEST`.
+
+```rust,no_run
+# #[cfg(feature = "watch")]
+# async fn example() -> std::io::Result<()> {
+use std::path::PathBuf;
+use std::time::Duration;
+use beals_files::{Places, Timing, file_changes, watch_files};
+
+let places = Places { app: "myapp", files: vec![PathBuf::from("config/settings.toml")], folders: vec![] };
+let timing = Timing { quiet: Duration::from_millis(200), longest: None };
+
+let (queue, messages) = std::sync::mpsc::channel();
+let watch = watch_files(places.clone(), timing, move || { let _ = queue.send("reload"); })?;
+drop(watch); // stops it; no call starts after this
+# let _ = messages;
+
+let mut changes = file_changes(places, timing)?;
+while changes.changed().await.is_some() { /* a listed file changed */ }
+# Ok(())
+# }
+```
+
+Dropping either stops the thread and waits for it, which can take a moment. Don't drop it while you
+hold a lock the callback needs. Dropping it inside the callback is fine.
+
+### Your own loop: `Watching`
+
+The watcher treats events as hints only and rescans every 30 seconds; the app looks at the files themselves
 when `Hints::arrived` fires and the files have been quiet for `QUIET` (see `Quiet`). Call
 `Watching::refresh` after each hint so a folder that has just appeared gets its own watch.
 

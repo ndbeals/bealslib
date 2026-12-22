@@ -20,7 +20,7 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use notify::event::{EventKind, ModifyKind};
@@ -43,15 +43,44 @@ const RESET_GAP: Duration = Duration::from_secs(10);
 
 // ---- When to look ----
 
-/// Waits for the events to stop: a look is due [`QUIET`] after the last event, but never more than
-/// [`LONGEST`] after the first one that hasn't been looked at.
+/// How long to wait for the events to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// How long the files must be quiet after an event before they're looked at.
+    pub quiet: Duration,
+    /// The longest a steady stream of events can put a look off. `None`: for as long as it lasts.
+    pub longest: Option<Duration>,
+}
+
+/// [`QUIET`] and [`LONGEST`].
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            quiet: QUIET,
+            longest: Some(LONGEST),
+        }
+    }
+}
+
+/// Waits for the events to stop: a look is due [`Timing::quiet`] after the last event, but never more
+/// than [`Timing::longest`] after the first one that hasn't been looked at. The default is [`QUIET`]
+/// and [`LONGEST`].
 #[derive(Debug, Default)]
 pub struct Quiet {
+    timing: Timing,
     first: Option<Instant>,
     last: Option<Instant>,
 }
 
 impl Quiet {
+    #[must_use]
+    pub fn new(timing: Timing) -> Quiet {
+        Quiet {
+            timing,
+            ..Quiet::default()
+        }
+    }
+
     /// An event arrived at `now`.
     pub fn note(&mut self, now: Instant) {
         self.first.get_or_insert(now);
@@ -62,7 +91,10 @@ impl Quiet {
     #[must_use]
     pub fn due_at(&self) -> Option<Instant> {
         let (first, last) = (self.first?, self.last?);
-        Some((last + QUIET).min(first + LONGEST))
+        // A wait too long for the clock never ends.
+        let quiet = last.checked_add(self.timing.quiet);
+        let longest = self.timing.longest.and_then(|wait| first.checked_add(wait));
+        quiet.into_iter().chain(longest).min()
     }
 
     /// Whether the look is due at `now`. If it is, the events are used up: the next event starts a
@@ -70,7 +102,7 @@ impl Quiet {
     pub fn take_if_due(&mut self, now: Instant) -> bool {
         let due = self.due_at().is_some_and(|due| due <= now);
         if due {
-            *self = Quiet::default();
+            *self = Quiet::new(self.timing);
         }
         due
     }
@@ -82,17 +114,34 @@ impl Quiet {
 pub struct Hints {
     wake: Notify,
     reset: AtomicBool,
+    /// The same as `wake`, for a thread that waits without async (see [`Hints::wait_until`]).
+    woken: Mutex<bool>,
+    waiting: Condvar,
 }
 
 impl Hints {
-    fn hint(&self) {
+    pub(crate) fn hint(&self) {
         self.wake.notify_one();
+        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.waiting.notify_all();
     }
 
     /// Events were lost, or a watched folder is gone or failed: look, and watch again.
-    fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.reset.store(true, Ordering::Relaxed);
-        self.wake.notify_one();
+        self.hint();
+    }
+
+    /// Blocks this thread until a hint has arrived since the last call, or until `until`. Says
+    /// whether one had.
+    pub(crate) fn wait_until(&self, until: Instant) -> bool {
+        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let left = until.saturating_duration_since(Instant::now());
+        let (mut woken, _) = self
+            .waiting
+            .wait_timeout_while(woken, left, |woken| !*woken)
+            .unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *woken)
     }
 
     /// Resolves once an event has arrived since the last time.
@@ -361,6 +410,9 @@ pub struct Watching {
     resets: ResetGate,
     /// What has been logged and not got better since, so each problem is logged once.
     complained: BTreeSet<String>,
+    /// Test fault: the OS watcher never starts.
+    #[cfg(test)]
+    pub(crate) broken: bool,
 }
 
 impl Watching {
@@ -375,6 +427,8 @@ impl Watching {
             watched: BTreeSet::new(),
             resets: ResetGate::default(),
             complained: BTreeSet::new(),
+            #[cfg(test)]
+            broken: false,
         }
     }
 
@@ -451,6 +505,10 @@ impl Watching {
     }
 
     fn start_watcher(&mut self) -> Option<RecommendedWatcher> {
+        #[cfg(test)]
+        if self.broken {
+            return None;
+        }
         let filter = Arc::clone(&self.filter);
         let hints = Arc::clone(&self.hints);
         let handler = move |result: notify::Result<notify::Event>| match result {
@@ -525,6 +583,30 @@ mod tests {
         assert_eq!(quiet.due_at(), Some(after(start, 2000)));
         assert!(quiet.take_if_due(after(start, 2500)));
         assert_eq!(quiet.due_at(), None);
+    }
+
+    #[test]
+    fn the_waits_can_be_chosen() {
+        let start = Instant::now();
+        let mut quiet = Quiet::new(Timing {
+            quiet: Duration::from_millis(200),
+            longest: None,
+        });
+        // No longest wait: an endless stream puts the look off for as long as it lasts. The choice
+        // holds for the next wait too.
+        for from in [0, 60_000] {
+            for ms in (from..=from + 30_000).step_by(100) {
+                quiet.note(after(start, ms));
+            }
+            assert_eq!(quiet.due_at(), Some(after(start, from + 30_200)));
+            assert!(quiet.take_if_due(after(start, from + 30_200)));
+        }
+        let mut quiet = Quiet::new(Timing {
+            quiet: Duration::MAX,
+            longest: Some(Duration::from_secs(5)),
+        });
+        quiet.note(start);
+        assert_eq!(quiet.due_at(), Some(after(start, 5_000)));
     }
 
     /// A reset asked for too soon after the last isn't lost, and can't be made more than once
