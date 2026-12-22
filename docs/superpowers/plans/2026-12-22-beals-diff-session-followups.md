@@ -6,11 +6,14 @@ behaviour is in [the CLI design](../specs/2026-12-12-beals-cli-template-design.m
 
 ## Bug
 
-- [ ] **Ctrl+C in `delta`'s pager leaves the pager behind.** With `beals diff --no-tui` on a terminal and a diff
+- [x] **Ctrl+C in `delta`'s pager leaves the pager behind.** With `beals diff --no-tui` on a terminal and a diff
   longer than the screen, Ctrl+C ends `beals` but not `less`: the shell's prompt appears over a pager that still
   holds the terminal. Seen in tmux on Linux. `q` works, and the viewer is not affected. `delta()` in
   `crates/beals/src/main.rs` only waits for its child; it should outlive Ctrl+C until the pager is closed, as git
   does. `--dry-run` and `--review` print through the same function.
+  Fixed on 2026-12-22 in `print_diff`: Ctrl+C does nothing to `beals` while `delta` runs, and ends it again
+  afterwards, also at the `--review` question. Checked by hand in tmux on Linux; the Windows code passes clippy
+  but never ran.
 
 ## Deferred
 

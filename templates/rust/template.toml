@@ -28,7 +28,7 @@ default = "2024"
 from = "mise"
 tools = [
     "sccache",
-    "jq",
+    "github:ndbeals/bealslib",
     "cmake",
     "aqua:nextest-rs/nextest/cargo-nextest",
     "github:Canop/bacon",

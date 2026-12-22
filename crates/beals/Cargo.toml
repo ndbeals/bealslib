@@ -19,6 +19,7 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+signal-hook = { version = "0.3", default-features = false }
 tempfile.workspace = true
 toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
