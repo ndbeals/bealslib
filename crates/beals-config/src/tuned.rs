@@ -1,9 +1,9 @@
 //! What the derive's map, list and choice options use. Not part of the API.
 
 use crate::file_type::unknown_key;
-use crate::{Node, NodeKind, ReadCx, Seg, Shape, Values};
+use crate::{Node, NodeKind, ReadCx, Seg, Shape, Values, VariantMatch};
 
-/// The derive's `fixed`, `missing_is_default`, `order`, `exactly_one`, `all_keys` and `ignore_case`:
+/// The derive's `fixed`, `edit_variants`, `match_by`, `missing_is_default`, `order`, `exactly_one`, `all_keys` and `ignore_case`:
 /// a field's values with these set in its own copy of their shape. Reading checks `exactly_one` and
 /// `all_keys`, and takes a choice in any ASCII case with `ignore_case`. Not part of the API.
 #[allow(
@@ -15,6 +15,7 @@ pub struct Tuned<V> {
     pub field: &'static str,
     pub values: V,
     pub fixed: bool,
+    pub variants: Option<VariantMatch>,
     pub missing_is_default: bool,
     pub order: Option<fn(&str) -> Option<u64>>,
     pub exactly_one: bool,
@@ -38,6 +39,11 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
         };
         let options = [
             ("fixed", self.fixed, "a list"),
+            (
+                "edit_variants` or `match_by",
+                self.variants.is_some(),
+                "a list",
+            ),
             ("missing_is_default", self.missing_is_default, "a map"),
             ("order", self.order.is_some(), "a map"),
             ("exactly_one", self.exactly_one, "a map"),
@@ -52,7 +58,12 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
             );
         }
         match &mut shape {
-            Shape::List { fixed, .. } => *fixed |= self.fixed,
+            Shape::List {
+                fixed, variants, ..
+            } => {
+                *fixed |= self.fixed;
+                *variants = self.variants.or(*variants);
+            }
             Shape::Map { options, .. } => {
                 options.missing_is_default |= self.missing_is_default;
                 options.order = self.order.or(options.order);

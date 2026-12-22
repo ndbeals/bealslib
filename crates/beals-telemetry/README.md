@@ -188,20 +188,48 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 - With `Readable::off_thread`, the hook also waits until the lines queued so far are in the file. A queue
   that is full (its lines are being dropped) or a disk that is slow can take longer than the hook waits.
 
+## What the spool reports
+
+With delivery on, these go out with the app's own metrics:
+
+| metric | what it is |
+|---|---|
+| `spool.bytes` (`By`) | the size of the spool, `rejected/` included; no value until the first batch is written |
+| `spool.refused` | batches **this PC turned away** because the spool was full: they are lost |
+| `spool.rejected` | batches **the server refused** for good (a 400, say), now in `rejected/` |
+| `spool.auth_failures` | requests answered with 401 or 403: the server refused the token, and the batches wait |
+
+The last two come from the process that sends (`Delivery::drain`). They count from that process's start,
+like every counter here. While the token is refused nothing gets through, `spool.auth_failures` included:
+it reaches the server only once a token works again, in the batches that waited. Until then only the local
+files, the readable log and stderr show it.
+
 ## Good to know
 
-- Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.
-- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included,
-  and deletes what is waiting in the spool, as turning delivery off does.
-- Turning delivery off (no `Options::delivery`, or an endpoint that isn't `https://`) deletes what
-  is waiting in the spool. `Delivery::keep_unsent` changes that for the endpoint only: the spool is
-  then left as it is, with nothing sent, added or deleted.
+- Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it, nor it
+  on them: when the log folder can't be written to, `start` goes on without the files, says so once on
+  stderr, and `Telemetry::lost_files` gives the error. It fails only when there is no way to send either.
+- `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
+- A run that doesn't send deletes what is waiting in the spool:
+
+  | | `keep_unsent: false` | `keep_unsent: true` |
+  |---|---|---|
+  | `Options::delivery` is `None` (the user opted out for good) | deleted | (no `Delivery`) |
+  | `<ENV_PREFIX>_TELEMETRY=off` | deleted | left as it is |
+  | the endpoint isn't `https://` | deleted | left as it is |
+
+  "Left as it is" means nothing is sent, added or deleted.
 - Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
-  days). They count toward `max_bytes`: kept for ever (`None`), they can fill it, and then new
-  batches are turned away.
+  days; `None` is until the space is needed). When a new batch doesn't fit in `max_bytes`, the oldest
+  of them are deleted to make room. Only batches that wait to be sent can fill the spool. A warning on
+  stderr and in the readable log says when it passes half of `max_bytes` (once per process) and when it
+  starts to turn batches away.
 - Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
   With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
   `Files::PerRun` uses the local date for all of them.
+- In the level's variable (`RUST_LOG`, or `Readable::level_var`) the directives that are valid count, and the
+  others are named once on stderr. `Readable::level_adds` adds them to `default_level`: `app=debug` then
+  keeps `info` for everything else, and a bare `warn` still takes `info`'s place.
 - `Telemetry::off` logs as `Files::Daily` does.
 - The `delivery` feature is off by default; the examples above need it (`--all-features`).

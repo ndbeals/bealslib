@@ -9,6 +9,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
   `<role>.sock`, mode 0600, peers checked by user id).
 - **Binding and connecting**, sync (`bind`, `connect`) and, with `tokio`, async (`bind_async`,
   `connect_async`).
+- **One request and one answer** (`ask`, `answer`): a message each way within a time limit, without tokio.
 - **JSON-RPC** (feature `rpc`): a server (`rpc::serve`) and a client (`rpc::connect`), one message
   per `\n`-terminated line.
 - **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
@@ -209,6 +210,45 @@ server.join().unwrap()?;
 # Ok(())
 # }
 ```
+
+## One request, one answer: `ask` and `answer`
+
+For an app that needs no JSON-RPC: the request and the answer are each a `u32` length (little-endian) and that many
+bytes. No tokio, and no thread of its own.
+
+```rust,no_run
+use beals_ipc::{AskError, ConnectError, Endpoint, answer, ask, bind};
+use std::time::Duration;
+
+# fn run(endpoint: Endpoint) -> Result<(), Box<dyn std::error::Error>> {
+// The server: a thread per connection, so a client that stops talking holds up nobody else.
+let listener = bind(&endpoint, None)?;
+std::thread::spawn(move || {
+    while let Ok(stream) = listener.accept() {
+        std::thread::spawn(move || {
+            // Requests up to 4 KiB, and a second each to read one and to send its answer.
+            answer(stream, 4 << 10, Duration::from_secs(1), |request| Ok(request))
+        });
+    }
+});
+
+// The client: answers up to 64 MiB, and two seconds for all of it.
+match ask(&endpoint, b"ping", 64 << 20, Duration::from_secs(2)) {
+    Ok(answer) => println!("{} bytes", answer.len()),
+    Err(AskError::Connect(ConnectError::NotRunning)) => println!("not running"),
+    Err(e) => return Err(e.into()),
+}
+# Ok(())
+# }
+```
+
+- **The limit is for the whole request**: connecting (on Unix too, unlike `connect`), writing and reading. A server that
+  sends one byte at a time gets no more of it.
+- **After a timeout the connection is closed**, and nothing is left behind. The server isn't told to stop: its write
+  fails, but what the request asked for may still happen. `AskError::Connect` means that it never got the request.
+- **A message over the limit is refused by its length**, before any memory is taken for it.
+- `answer` doesn't limit the time its closure takes. If the closure gives an error, the connection is closed and the
+  client gets `AskError::Io`. On Windows `answer` returns once the client has read the answer and closed its end.
 
 ## Tests: `testing`
 

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -50,6 +50,7 @@ pub(crate) struct HttpSender {
     /// The whole header value, `Bearer <token>`.
     auth: String,
     warned_token: AtomicBool,
+    auth_failures: Arc<AtomicU64>,
 }
 
 impl HttpSender {
@@ -67,7 +68,13 @@ impl HttpSender {
             endpoint: endpoint.trim_end_matches('/').to_owned(),
             auth: format!("Bearer {token}"),
             warned_token: AtomicBool::new(false),
+            auth_failures: Arc::default(),
         }
+    }
+
+    /// How many answers were 401 or 403, for a counter that outlives this sender's thread.
+    pub(crate) fn auth_failures(&self) -> Arc<AtomicU64> {
+        self.auth_failures.clone()
     }
 }
 
@@ -94,8 +101,11 @@ impl Sender for HttpSender {
         // Read to the end, so ureq can reuse the connection. The global timeout bounds it.
         let _ = io::copy(&mut response.body_mut().as_reader(), &mut io::sink());
         let status = response.status().as_u16();
-        if matches!(status, 401 | 403) && !self.warned_token.swap(true, Ordering::Relaxed) {
-            warn("the server refused the token; the spool keeps the files and retries");
+        if matches!(status, 401 | 403) {
+            self.auth_failures.fetch_add(1, Ordering::Relaxed);
+            if !self.warned_token.swap(true, Ordering::Relaxed) {
+                warn("the server refused the token; the spool keeps the files and retries");
+            }
         }
         classify(status)
     }
@@ -515,6 +525,7 @@ mod tests {
         });
         assert!(spool.pending().unwrap().is_empty());
         assert_eq!((rejected(dir.path()), warnings), (3, 1));
+        assert_eq!((spool.rejected(), spool.refused()), (3, 0));
     }
 
     /// Remembers when each post arrived.
@@ -670,6 +681,55 @@ mod tests {
         });
         server.join().unwrap();
         assert_eq!(warnings, 1);
+        assert_eq!(sender.auth_failures().load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn only_401_and_403_are_auth_failures() {
+        let (url, server) = serve(&[
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let sender = HttpSender::new(&url, "t");
+        let outcomes = [(); 3].map(|()| sender.post(Signal::Traces, b"{}"));
+        server.join().unwrap();
+        assert_eq!(outcomes, [Outcome::Sent, Outcome::Reject, Outcome::Retry]);
+        assert_eq!(sender.auth_failures().load(Ordering::Relaxed), 0);
+    }
+
+    /// Sends an empty batch to a real server: a person runs it with `BEALS_LIVE_OTLP_ENDPOINT` (the
+    /// `https://` base URL) and `BEALS_LIVE_OTLP_TOKEN` set. Neither may be printed, so nothing here
+    /// shows a value it compares.
+    #[test]
+    #[ignore = "live: posts to a real server (needs BEALS_LIVE_OTLP_ENDPOINT and _TOKEN)"]
+    fn live_server_accepts_a_batch() {
+        let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let (Some(endpoint), Some(token)) = (
+            var("BEALS_LIVE_OTLP_ENDPOINT"),
+            var("BEALS_LIVE_OTLP_TOKEN"),
+        ) else {
+            eprintln!(
+                "skipped: BEALS_LIVE_OTLP_ENDPOINT and BEALS_LIVE_OTLP_TOKEN are not both set"
+            );
+            return;
+        };
+        assert!(
+            endpoint.to_ascii_lowercase().starts_with("https://"),
+            "the endpoint must be https://, or the token could be read on the way"
+        );
+        let post = |token: &str| {
+            let sender = HttpSender::new(&endpoint, token);
+            let outcome = sender.post(Signal::Traces, br#"{"resourceSpans":[]}"#);
+            (outcome, sender.auth_failures().load(Ordering::Relaxed))
+        };
+        assert_eq!(post(&token), (Outcome::Sent, 0), "with the token");
+        // The control: a 401 or 403, not a server that takes anything.
+        assert_eq!(
+            post("not-the-token"),
+            (Outcome::Retry, 1),
+            "with a wrong token"
+        );
     }
 
     #[test]

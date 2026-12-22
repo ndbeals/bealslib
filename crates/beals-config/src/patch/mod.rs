@@ -79,21 +79,26 @@ pub(crate) fn patch_around(
         return Err(PatchError::Layout { line });
     }
 
-    let (doc, root) = Doc::parse(body).ok_or(PatchError::Mismatch)?;
-    let mut patcher = Patcher {
-        doc,
-        path: KeyPath::default(),
-        opaque: opaque.to_vec(),
-        draft: new_text.and_then(Draft::parse),
+    let attempt = |edits_variants: bool| -> Result<(Patcher, Patched), PatchError> {
+        let (doc, root) = Doc::parse(body).ok_or(PatchError::Mismatch)?;
+        let mut patcher = Patcher {
+            doc,
+            path: KeyPath::default(),
+            opaque: opaque.to_vec(),
+            draft: new_text.and_then(Draft::parse),
+            edits_variants,
+            new_variant: None,
+        };
+        let shape = resolve(shape, new);
+        let outcome = patcher.table(&root, old, new, &shape, Form::File, Layout::Auto);
+        Ok((patcher, outcome))
     };
-    let outcome = patcher.table(
-        &root,
-        old,
-        new,
-        &resolve(shape, new),
-        Form::File,
-        Layout::Auto,
-    );
+    let (mut patcher, mut outcome) = attempt(true)?;
+    if outcome.is_err() && patcher.new_variant.is_some() {
+        // An item that can't be edited into another variant is written from scratch, as without
+        // the option.
+        (patcher, outcome) = attempt(false)?;
+    }
     match outcome {
         Ok(()) => {
             let rendered = format!("{mark}{}", patcher.doc.render());
@@ -259,6 +264,10 @@ struct Patcher {
     opaque: Vec<KeyPath>,
     /// What new keys are copied from, as [`patch_from`] says.
     draft: Option<Draft>,
+    /// Whether lists may edit an item into another variant, as their [`VariantMatch`] says.
+    edits_variants: bool,
+    /// The last list item that was edited into another variant.
+    new_variant: Option<KeyPath>,
 }
 
 /// The `new_text` of [`patch_from`].
@@ -299,6 +308,8 @@ struct Step {
     shape: Shape,
     layout: Layout,
     change: Change,
+    /// It becomes an empty list, which isn't the same as a missing one: `[[…]]` blocks can't say that.
+    is_empty_list: bool,
 }
 
 enum Change {
@@ -343,6 +354,12 @@ impl Patcher {
             .any(|opaque| path.0.starts_with(&opaque.0))
     }
 
+    /// Whether the table being patched is in a list item that becomes another variant.
+    fn in_new_variant(&self) -> bool {
+        let item = self.new_variant.as_ref();
+        item.is_some_and(|item| self.path.0.starts_with(&item.0))
+    }
+
     fn within_key<T>(
         &mut self,
         key: &str,
@@ -369,11 +386,13 @@ impl Patcher {
             Shape::Any => return self.map_steps(old, new, shape, MapOptions::default(), in_file),
             _ => {}
         }
+        let in_new_variant = self.in_new_variant();
         if let Shape::Tagged { tag, .. } = shape
             && in_file.contains(tag)
             && get(old, tag) != get(new, tag)
+            && !in_new_variant
         {
-            // Lists never match items of different kinds, so nothing should ask for this.
+            // Lists only match items of different kinds if they say so, so nothing should ask for this.
             return Err(self.refuse());
         }
         let fields = layout::fields(shape, new).ok_or_else(|| self.refuse())?;
@@ -382,7 +401,10 @@ impl Patcher {
             let in_file = in_file.contains(&field.name);
             let change = match (get(old, field.name), get(new, field.name)) {
                 _ if self.is_opaque(field.name) => Change::Keep,
-                (Some(old), Some(new)) if old == new => Change::Keep,
+                // The default of a key that isn't in the file can be another one in a new variant.
+                (Some(old), Some(new)) if old == new && (in_file || !in_new_variant) => {
+                    Change::Keep
+                }
                 (_, None) if in_file => Change::Remove,
                 (_, None) => Change::Keep,
                 (Some(old), Some(new)) if in_file => Change::Edit(old.clone(), new.clone()),
@@ -401,7 +423,23 @@ impl Patcher {
                 shape: field.shape.clone(),
                 layout: field.layout,
                 change,
+                is_empty_list: get(new, field.name).is_some_and(|new| {
+                    matches!(new, Value::List(items) if items.is_empty())
+                        && !layout::is_default(new, field)
+                }),
             });
+        }
+        // What only the old variant has. Last, so that no new key goes after one of these.
+        if let (true, Value::Table(entries)) = (in_new_variant, old) {
+            let gone = |key: &str| in_file.contains(&key) && !fields.iter().any(|f| f.name == key);
+            let gone = entries.iter().filter(|(key, _)| gone(key));
+            steps.extend(gone.map(|(key, _)| Step {
+                key: key.clone(),
+                shape: Shape::Any,
+                layout: Layout::Auto,
+                change: Change::Remove,
+                is_empty_list: false,
+            }));
         }
         Ok(steps)
     }
@@ -466,6 +504,7 @@ impl Patcher {
                 shape,
                 layout: Layout::Auto,
                 change,
+                is_empty_list: false,
             });
         }
         Ok(steps)
@@ -485,6 +524,7 @@ impl Patcher {
             id_key,
             kind_key,
             fixed,
+            variants,
             ..
         } = shape
         else {
@@ -498,15 +538,41 @@ impl Patcher {
         let plan = if *fixed && old.len() == new.len() {
             (0..new.len()).map(Some).collect()
         } else {
-            let is_opaque = |index| {
+            let item = |index| {
                 let mut path = self.path.clone();
                 path.0.push(Seg::Index(index));
-                self.opaque.contains(&path)
+                path
             };
-            let opaque: Vec<bool> = (0..old.len()).map(is_opaque).collect();
-            list::plan(old, new, *id_key, *kind_key, &opaque)
+            let inside = |path: KeyPath| self.opaque.iter().any(|o| o.0.starts_with(&path.0));
+            let opaque: Vec<bool> = (0..old.len())
+                .map(|index| self.opaque.contains(&item(index)))
+                .collect();
+            let partly_opaque: Vec<bool> = (0..old.len()).map(|i| inside(item(i))).collect();
+            let rules = list::Rules {
+                id_key: *id_key,
+                kind_key: *kind_key,
+                variants: variants.filter(|_| self.edits_variants),
+                opaque: &opaque,
+                partly_opaque: &partly_opaque,
+            };
+            list::plan(old, new, &rules)
         };
         Ok((plan, &**item))
+    }
+
+    /// Notes that the item at the current path becomes another variant, if it does and the `list` it's
+    /// in allows that.
+    fn note_variant(&mut self, old: &Value, new: &Value, list: &Shape) {
+        if let Shape::List {
+            kind_key: Some(kind),
+            variants: Some(_),
+            ..
+        } = list
+            && self.edits_variants
+            && get(old, kind) != get(new, kind)
+        {
+            self.new_variant = Some(self.path.clone());
+        }
     }
 
     // ---- Lines and sections ----
@@ -623,8 +689,11 @@ impl Patcher {
                 let sections = entry.sections();
                 previous_section = self.doc.last_section(&sections).or(previous_section);
             }
-            let Change::Add(value) = &step.change else {
-                continue;
+            let value = match (&step.change, place.get(&step.key)) {
+                (Change::Add(value), _) => value,
+                // Its blocks go, and a line says that it's empty.
+                (Change::Edit(_, new), Some(Place::Blocks(_))) if step.is_empty_list => new,
+                _ => continue,
             };
             let draft = self.draft.as_ref();
             let found = draft.and_then(|draft| draft.find(&self.path, &step.key, value));
@@ -635,7 +704,12 @@ impl Patcher {
             if let Some(new) = new {
                 let own = section.and_then(|id| self.doc.section_index(id));
                 let first = || self.doc.first_section(&place.sections());
-                let after = previous_section.or(own).map(SectionPlace::After);
+                let last = if step.layout == Layout::Blocks {
+                    self.doc.last_section(&place.sections())
+                } else {
+                    None
+                };
+                let after = previous_section.max(last).or(own).map(SectionPlace::After);
                 let at = after.or_else(|| first().map(SectionPlace::Before));
                 let at = at.ok_or_else(|| self.refuse())?;
                 // The draft's headers are spelled like this file's only if their table's are.
@@ -650,6 +724,9 @@ impl Patcher {
                     _ => None,
                 };
                 previous_section = copied.or_else(|| self.doc.add_sections(at, new));
+                if layout::has_blocks(value, &step.shape, step.layout) {
+                    self.doc.keep_top();
+                }
                 continue;
             }
             let draft_line = match (draft, found) {
@@ -726,7 +803,8 @@ impl Patcher {
         shape: &Shape,
         form: Form,
     ) -> Patched {
-        let (plan, item) = self.plan(old, new, shape, blocks.len())?;
+        let list = shape;
+        let (plan, item) = self.plan(old, new, list, blocks.len())?;
         let form = form.in_block();
         let is_table = |value: &Value| matches!(value, Value::Table(_));
         let (Some(name), true) = (
@@ -767,6 +845,7 @@ impl Patcher {
             {
                 let shape = resolve(item, value);
                 self.within(Seg::Index(from), |patcher| {
+                    patcher.note_variant(&old[from], value, list);
                     patcher.table(&blocks[from], &old[from], value, &shape, form, Layout::Auto)
                 })?;
             }
@@ -901,6 +980,7 @@ impl Patcher {
                 let value = array.get_mut(from).ok_or(refused)?;
                 let spot = spot_inside(spot, &texts, from, "", value);
                 self.within(Seg::Index(from), |patcher| {
+                    patcher.note_variant(&old[from], new, shape);
                     patcher.value(value, &old[from], new, item, &spot)
                 })?;
             }

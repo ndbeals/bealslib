@@ -10,7 +10,7 @@ use std::time::Duration;
 use tracing::{Metadata, Subscriber};
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
-use tracing_subscriber::filter::{EnvFilter, FilterExt as _, ParseError, filter_fn};
+use tracing_subscriber::filter::{Directive, EnvFilter, FilterExt as _, ParseError, filter_fn};
 use tracing_subscriber::fmt::{self, writer::BoxMakeWriter};
 use tracing_subscriber::layer::{Filter as LayerFilter, Identity, Layer, SubscriberExt as _};
 use tracing_subscriber::registry::LookupSpan;
@@ -34,10 +34,15 @@ pub struct Readable {
     /// The level, as `level_var` would say it. `None`: `level_var`, else `default_level`.
     pub level: Option<String>,
     /// The environment variable that gives the level, in `RUST_LOG` syntax. An empty value counts
-    /// as not set. Only this one is read: with another name here, `RUST_LOG` does nothing.
+    /// as not set. Only this one is read: with another name here, `RUST_LOG` does nothing. Directives
+    /// that aren't valid are left out, and named once on stderr.
     pub level_var: &'static str,
-    /// Used when neither `level` nor `level_var` is given.
+    /// Used when neither `level` nor `level_var` is given, or `level_var` has no valid directive.
     pub default_level: &'static str,
+    /// Whether the directives in `level_var` are added to `default_level` instead of replacing it: with
+    /// `info` as the default, `app=debug` then keeps `info` for everything else. A bare level such as
+    /// `warn` takes the place of the default's bare level either way.
+    pub level_adds: bool,
     /// The file takes only targets that start with the app's target prefix. Other crates' messages
     /// can include paths.
     pub file_own_only: bool,
@@ -59,6 +64,7 @@ impl Readable {
             level: None,
             level_var: EnvFilter::DEFAULT_ENV,
             default_level: "info",
+            level_adds: false,
             file_own_only: false,
             stderr: Stderr::Off,
             off_thread: false,
@@ -229,9 +235,49 @@ fn is_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
+/// The directives in `value` that are valid, and those that aren't.
+fn directives(value: &str) -> (Vec<&str>, Vec<&str>) {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|directive| !directive.is_empty())
+        .partition(|directive| directive.parse::<Directive>().is_ok())
+}
+
+/// The filter that the level's variable asks for, or `None` if it isn't set, `level` is given or
+/// nothing in it is valid. Names what isn't on `stderr`.
+fn from_variable<W: Write>(readable: &Readable, stderr: impl Fn() -> W) -> Option<String> {
+    let name = readable.level_var;
+    if readable.level.is_some() || !is_set(name) {
+        return None;
+    }
+    let value = std::env::var_os(name)?.to_string_lossy().into_owned();
+    let (valid, invalid) = directives(&value);
+    if !invalid.is_empty() {
+        let invalid = invalid.join("`, `");
+        // Not eprintln!, which panics when stderr is closed.
+        let _ = writeln!(
+            stderr(),
+            "log filter: {name}: not valid, left out: `{invalid}`"
+        );
+    }
+    if valid.is_empty() {
+        return None;
+    }
+    let valid = valid.join(",");
+    Some(if readable.level_adds {
+        // Of two directives for the same thing, the last one counts.
+        format!("{},{valid}", readable.default_level)
+    } else {
+        valid
+    })
+}
+
 /// Makes the level filters, and the reload handles when the level may change later.
 struct Levels {
     readable: Readable,
+    /// See [`from_variable`].
+    from_variable: Option<String>,
     reloadable: bool,
     resets: Vec<SetLevel>,
 }
@@ -241,13 +287,10 @@ impl Levels {
     where
         S: Subscriber + for<'a> LookupSpan<'a>,
     {
-        let env = match &self.readable.level {
-            Some(level) => EnvFilter::try_new(level)?,
-            None if is_set(self.readable.level_var) => EnvFilter::builder()
-                .with_env_var(self.readable.level_var)
-                .try_from_env()
-                .unwrap_or_else(|_| EnvFilter::new(self.readable.default_level)),
-            None => EnvFilter::new(self.readable.default_level),
+        let env = match (&self.readable.level, &self.from_variable) {
+            (Some(level), _) => EnvFilter::try_new(level)?,
+            (None, Some(directives)) => EnvFilter::new(directives),
+            (None, None) => EnvFilter::new(self.readable.default_level),
         };
         if !self.reloadable {
             return Ok(Box::new(env));
@@ -374,6 +417,7 @@ where
             parts.lost = Some(lost);
             None
         });
+    let from_variable = from_variable(&readable, &stderr);
     let console = match readable.stderr {
         Stderr::Off => None,
         _ if readable.off_thread => Some(off_thread(stderr(), &mut parts)),
@@ -400,6 +444,7 @@ where
 
     let chosen = readable.level.is_some() || is_set(readable.level_var);
     let mut levels = Levels {
+        from_variable,
         readable,
         reloadable: !chosen,
         resets: Vec::new(),
@@ -736,6 +781,59 @@ mod tests {
         assert_eq!(with(Some(""), Some("debug")), (false, true, true));
         // Set but invalid: the default, as with `RUST_LOG`.
         assert_eq!(with(Some("a=b=c"), None), (false, true, false));
+    }
+
+    /// What reaches the file with `value` in `APP_LOG` and `info` as the default, of the app's debug
+    /// lines and another crate's info and warnings, and what stderr says.
+    fn levels(value: &str, level_adds: bool) -> ([bool; 3], String) {
+        let dir = tempfile::tempdir().unwrap();
+        let readable = Readable {
+            level_var: "APP_LOG",
+            level_adds,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (file, shown) = temp_env::with_var("APP_LOG", Some(value), || {
+            run(&off(dir.path()), dir.path(), readable, || {
+                tracing::debug!(target: "app::x", "app-debug");
+                tracing::info!(target: "other", "other-info");
+                tracing::warn!(target: "other", "other-warn");
+            })
+        });
+        let has = ["app-debug", "other-info", "other-warn"].map(|line| file.contains(line));
+        (has, shown)
+    }
+
+    #[test]
+    fn valid_directives_count_beside_an_invalid_one() {
+        for value in [
+            "app=debug,other=warn,a=b=c",
+            "a=b=c, app=debug , other=warn,",
+        ] {
+            let (has, shown) = levels(value, false);
+            assert_eq!(has, [true, false, true], "{value}");
+            // Once, though the file and stderr both use the level.
+            assert_eq!(shown.matches("a=b=c").count(), 1, "{shown}");
+            assert!(shown.contains("APP_LOG"), "{shown}");
+        }
+        let (_, shown) = levels("app=debug", false);
+        assert!(!shown.contains("APP_LOG"), "{shown}");
+        // None left: the default level.
+        for (value, named) in [("a=b=c,app=loud", true), (",", false), (" ", false)] {
+            let (has, shown) = levels(value, false);
+            assert_eq!(has, [false, true, true], "{value}");
+            assert_eq!(shown.contains("APP_LOG"), named, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_level_variable_can_add_to_the_default() {
+        assert_eq!(levels("app=debug", false).0, [true, false, false]);
+        assert_eq!(levels("app=debug", true).0, [true, true, true]);
+        // A bare level takes the default's place.
+        assert_eq!(levels("warn", true).0, [false, false, true]);
+        assert_eq!(levels("warn,app=debug", true).0, [true, false, true]);
+        assert_eq!(levels("a=b=c", true).0, [false, true, true]);
     }
 
     #[test]

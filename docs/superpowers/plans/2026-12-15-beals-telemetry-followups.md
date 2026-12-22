@@ -26,7 +26,7 @@ looked at and left as they are.
 - **Decided: kept as designed. A body the server keeps failing is re-posted every round, with no backoff of its own.** Retry is the spec's rule for 5xx and 401, and `Reject` takes the answers that never change; good files beside it still go out. The `Drainer` doc says so.
 - **Decided: kept as designed. `LogError::Dir` and `LogError::File` are never returned.** A lost log folder keeps stderr on purpose (the spec says so); the variants are planned public API, and their docs say what happens instead.
 - **Decided: kept as designed. A 3xx answer is classified `Reject`.** The agent doesn't follow redirects (`max_redirects(0)`, so the token can't go elsewhere), so a redirect won't change on a retry; `classify` says so.
-- **Decided: kept as designed. Real TLS delivery is untested.** Tests use a plain-HTTP local server; it needs a collector with a certificate, which only the apps' first release can give.
+- **Real TLS delivery is tested by hand only.** The other tests use a plain-HTTP local server. `live_server_accepts_a_batch` (ignored; past v0.2.0) posts to a real server that the owner names in `BEALS_LIVE_OTLP_ENDPOINT` and `BEALS_LIVE_OTLP_TOKEN`: `cargo nextest run -p beals-telemetry --features delivery --run-ignored only live_server`. Nobody has run it yet.
 - **`install_id` can still replace a valid id in one race.** A process that stalls between its last read of a stuck file and the removal can delete an id another process wrote in that gap; plain files can't close it, and it needs a file stuck for 200 ms and a stalled reader at once.
 - **A test is still named after an app:** `put_names_match_alt_tab` in `delivery/spool.rs`. The
   2026-12-17 renames covered only beals-config's tests; give it a neutral name in a later pass.
@@ -38,8 +38,8 @@ looked at and left as they are.
 - With `keep_days: None`, nothing limits how much the log folder grows.
 - After `start` fails, an app that goes on with `Telemetry::off` logs as `Files::Daily` does, in `log_dir`.
 - The tests start a file at local midnight with a made-up clock; no run was left going past a real one.
-- An invalid value in the level's variable is ignored silently, as with `RUST_LOG` before. Saying so on stderr
-  would help.
+- Done (past v0.2.0): an invalid value in the level's variable was ignored silently. Its valid directives count now,
+  and stderr names the others.
 
 ## After a panic (2026-12-22)
 

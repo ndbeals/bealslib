@@ -34,7 +34,7 @@ use syn::{
 /// hand, for a type from another crate with its marker), and the newtype's own attributes apply
 /// (`unknown`, the labels, `id_key`). Like a flattened field, it takes its default from the
 /// newtype's `Default`, or `default =`. `rename_all` is an error on it (there's no key to rename). Its
-/// field takes only the labels and `own_section` or `inline`: they go on its fields, as on a
+/// field takes only the labels and `own_section`, `inline` or `blocks`: they go on its fields, as on a
 /// flattened field. Any other attribute on it is an error.
 ///
 /// **On a field:**
@@ -49,8 +49,10 @@ use syn::{
 ///   what it allows.
 /// - `default = expr` (an error on a struct's flattened field, which has its own type's defaults; a
 ///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
-/// - Options of the field's own shape: `fixed` (a list), `missing_is_default`, `order = path`,
-///   `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
+/// - Options of the field's own shape: `fixed`, `edit_variants` and `match_by = "key"` (a list; an
+///   item that becomes another variant is edited where it is, see `VariantMatch`),
+///   `missing_is_default`, `order = path`, `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section`, `inline` or `blocks`
+///   (a list that the file doesn't have yet is written as `[[key]]` blocks, see `Layout::Blocks`).
 ///   Options that can't go together, or that don't fit a number, bool, text or `Vec` field, are
 ///   compile errors. The derive can't see the shape of any other type, so an option that doesn't fit
 ///   it (`fixed` on a map) panics, naming the type, the field and the option, when the shape is
@@ -182,12 +184,15 @@ struct FieldOpts {
     ignore_case: Flag,
     default: Option<Code>,
     fixed: Flag,
+    edit_variants: Flag,
+    match_by: Option<LitStr>,
     missing_is_default: Flag,
     order: Option<Path>,
     exactly_one: Flag,
     all_keys: Option<Path>,
     own_section: Flag,
     inline: Flag,
+    blocks: Flag,
     #[darling(flatten)]
     labels: LabelOpts,
 }
@@ -610,6 +615,8 @@ fn plan_field(
         quote!(::beals_config::AnyValue)
     };
     let tuned = field.fixed.is_present()
+        || field.edit_variants.is_present()
+        || field.match_by.is_some()
         || field.missing_is_default.is_present()
         || field.order.is_some()
         || field.exactly_one.is_present()
@@ -621,6 +628,13 @@ fn plan_field(
         }
         let site = format!("{owner}.{}", ident.unraw());
         let fixed = flag(field.fixed);
+        let variants = match &field.match_by {
+            Some(by) => Some(quote!(::core::option::Option::Some(#by))),
+            None => {
+                (field.edit_variants.is_present()).then(|| quote!(::core::option::Option::None))
+            }
+        };
+        let variants = option(variants.map(|by| quote!(::beals_config::VariantMatch { by: #by })));
         let missing_is_default = flag(field.missing_is_default);
         let order = option(field.order.as_ref().map(|order| quote!(#order)));
         let exactly_one = flag(field.exactly_one);
@@ -630,6 +644,7 @@ fn plan_field(
             field: #site,
             values: #values,
             fixed: #fixed,
+            variants: #variants,
             missing_is_default: #missing_is_default,
             order: #order,
             exactly_one: #exactly_one,
@@ -712,16 +727,20 @@ fn plan_field(
         }
     };
 
-    let layout = match (field.own_section.is_present(), field.inline.is_present()) {
-        (true, true) => {
-            let message = "use `own_section` or `inline`, not both";
-            errors.push(Error::custom(message).with_span(&field.inline.span()));
-            None
-        }
-        (true, false) => Some(quote!(::beals_config::Layout::OwnSection)),
-        (false, true) => Some(quote!(::beals_config::Layout::Inline)),
-        (false, false) => None,
-    };
+    let layouts = [
+        (
+            field.own_section,
+            quote!(::beals_config::Layout::OwnSection),
+        ),
+        (field.inline, quote!(::beals_config::Layout::Inline)),
+        (field.blocks, quote!(::beals_config::Layout::Blocks)),
+    ];
+    let mut layouts = layouts.into_iter().filter(|(flag, _)| flag.is_present());
+    let layout = layouts.next().map(|(_, layout)| layout);
+    if let Some((second, _)) = layouts.next() {
+        let message = "use only one of `own_section`, `inline` and `blocks`";
+        errors.push(Error::custom(message).with_span(&second.span()));
+    }
 
     errors.finish_with(FieldPlan {
         binding: format_ident!("__field{index}"),
@@ -747,6 +766,16 @@ fn check_options(field: &FieldOpts, ty: &Type, errors: &mut darling::error::Accu
             "fixed",
             0,
             field.fixed.is_present().then(|| field.fixed.span()),
+        ),
+        (
+            "edit_variants",
+            0,
+            (field.edit_variants.is_present()).then(|| field.edit_variants.span()),
+        ),
+        (
+            "match_by",
+            0,
+            field.match_by.as_ref().map(syn::spanned::Spanned::span),
         ),
         (
             "missing_is_default",
@@ -791,8 +820,9 @@ fn check_options(field: &FieldOpts, ty: &Type, errors: &mut darling::error::Accu
     for &(name, kind, span) in &set {
         let message = if kind != set[0].1 {
             format!(
-                "`{name}` can't go with `{}`: `fixed` is for a list, `missing_is_default`, `order`, \
-                 `exactly_one` and `all_keys` for a map, and `ignore_case` for a choice",
+                "`{name}` can't go with `{}`: `fixed`, `edit_variants` and `match_by` are for a list, \
+                 `missing_is_default`, `order`, `exactly_one` and `all_keys` for a map, and \
+                 `ignore_case` for a choice",
                 set[0].0
             )
         } else if let Some(known) = known
@@ -1591,6 +1621,15 @@ mod tests {
                 "ignore_case",
             ),
             ("struct S { #[file(fixed)] a: u8 }", "fixed"),
+            (
+                "struct S { #[file(edit_variants)] a: String }",
+                "edit_variants",
+            ),
+            ("struct S { #[file(match_by = \"k\")] a: bool }", "\"k\""),
+            (
+                "struct S { #[file(match_by = \"k\", exactly_one)] a: T }",
+                "exactly_one",
+            ),
             (
                 "struct S { #[file(ignore_case)] a: Option<String> }",
                 "ignore_case",

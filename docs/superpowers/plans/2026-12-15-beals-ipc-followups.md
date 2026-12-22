@@ -12,7 +12,13 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
 - **Switching the apps to the crate.** tavo uses it (tag `v0.1.9`); each other switch is a separate request:
   - PCPanel-rs: `pcpanel-ipc`'s transport (listener, client, server, framing), its schema generator and its test helpers.
   - lghub-rs: `lghub-ipc`'s transport, including the `-gui` role endpoint, and its `Peer`.
-  - alt-tab: the endpoint layer alone (`Endpoint::raw`, sync `bind` and `connect`).
+  - alt-tab: the endpoint layer alone (`Endpoint::raw`, sync `bind`, and `ask` and `answer` past v0.2.0).
+- **`ask` and `answer` (2026-12-22):**
+  - `platform/timed_windows.rs` was only type-checked, on Linux. Run `cargo nextest run -p beals-ipc message` on Windows.
+  - It declares five kernel32 functions by hand, because the job allowed no new dependencies. The `windows` crate is in
+    this crate's tree already (through beals-platform): using it directly would drop the declarations.
+  - The sync `connect` still ignores its timeout on Unix. `connect_by`, which `ask` uses, doesn't.
+  - Linux: while the listener's queue is full, `ask` tries again every 5 ms.
 
 ## Found while building it (2026-12-16)
 

@@ -9,7 +9,30 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 - ~~**beals-files uses beals-instance's user SID**~~ Done: both use `beals-platform` (candidate #8).
 - **alt-tab switches** from its `Local\\` mutexes to the file lock, with one stem per role: switcher and settings.
   - Its folders (`%APPDATA%\\alt-tab`, `%LOCALAPPDATA%\\alt-tab`) are not the `directories` layout (`...\\alt-tab\\config`, `...\\data`). Done (2026-12-22): it keeps them with `WindowsLayout::Flat`, so nothing moves.
-  - It treats an admin-held mutex as running. Check that the file lock gives the same result.
+  - It treats an admin-held mutex as running. The file lock should give the same result (past v0.2.0; read and tested
+    without elevating, not yet checked on a real elevated process):
+    - Windows keeps the lock with the file, whoever holds it, and `probe` only needs to read the file. In
+      `%LOCALAPPDATA%` and `%TEMP%` what an elevated process creates inherits full access for the user, and a file
+      without an integrity label counts as medium, so a normal process may write to it too.
+    - Where the file can only be read, `acquire` now asks `probe` and says `AlreadyRunning` with the PID. It used to be a
+      `PermissionDenied` error.
+    - Where it can't even be opened, both give a `PermissionDenied` error, never "free". An app must not start then.
+    - **To check by hand on Windows** (from the repo's root, about a minute):
+      1. In a normal PowerShell: `cargo build -p beals-instance --example lock_check`, then
+         `Remove-Item -Recurse "$env:TEMP\beals-lock-check" -ErrorAction SilentlyContinue`, so that the elevated process
+         makes the folder and the file.
+      2. In a PowerShell run as administrator, as the same user: `.\target\debug\examples\lock_check.exe hold`. It says
+         `probe: Ok(Free)`, `acquire: Ok("taken")`. Leave it open.
+      3. In the normal one: `.\target\debug\examples\lock_check.exe`. Right is `probe: Ok(Held { pid: Some(..) })` and
+         `acquire: Err(AlreadyRunning { .. })`, with the elevated process's PID. `Ok(Free)` or `Ok("taken")` is a bug.
+      4. Press Enter in the elevated one and repeat step 3. Right is `Ok(Free)` and `Ok("taken")`: the file that the
+         elevated process left doesn't keep the user out. If `acquire` says `PermissionDenied`, look at
+         `icacls "$env:TEMP\beals-lock-check\*"`.
+      5. Repeat 1 to 4 with `$env:TEMP` set to a folder in `%LOCALAPPDATA%` in both windows, if the app keeps its lock
+         there. Remove `beals-lock-check` afterwards.
+      If the administrator is another account, it has its own folders and so its own lock: that is another user, not
+      this case.
+- **`beals_telemetry::mark_notice_seen("")`** still writes to the current folder; `install_id` and the spool no longer do. Seen while fixing those (2026-12-22).
 - **Plan durations at runtime** (from config), if an app ever needs them. It would be a runtime-checked builder next to the macro.
 
 ## Found while building it (2026-12-16)

@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -20,6 +21,8 @@ pub(crate) use drain::{Drain, HttpSender};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
 pub use install::{install_id, mark_notice_seen, notice_pending};
+#[cfg(test)]
+pub(crate) use spool::LISTED;
 pub(crate) use spool::{Entry, Signal, Spool, is_ours};
 
 /// Where this process sends its telemetry, and how.
@@ -32,16 +35,19 @@ pub struct Delivery {
     pub drain: bool,
     /// The time between two requests.
     pub pace: Duration,
-    /// Where the spool stops taking new batches: pending files and `rejected/` together.
+    /// The most the spool holds: waiting batches and `rejected/` together. When a new batch doesn't
+    /// fit, refused ones are deleted to make room, the oldest first. Without enough of those it's
+    /// turned away. Waiting batches are never deleted for it.
     pub max_bytes: u64,
-    /// How long a batch the server refused for good stays in `rejected/`, or `None` to keep them
-    /// all. They count toward `max_bytes`, so kept for ever they can fill it, and then no new batch
-    /// is taken.
+    /// How long a batch the server refused for good stays in `rejected/`. Whatever this says, it goes
+    /// earlier when a new batch needs its space (see `max_bytes`), so `None` is "until the space is
+    /// needed".
     pub keep_rejected: Option<Duration>,
-    /// What to do with the spool when `endpoint` isn't `https://`, so this build can't send. Off:
-    /// what it holds is deleted. On: it is left alone, with nothing added or deleted, for another
-    /// build that shares the data folder. [`Options::delivery`](crate::Options::delivery) `None` and
-    /// `<ENV_PREFIX>_TELEMETRY=off` delete it either way: that is how a user turns telemetry off.
+    /// What to do with the spool in a run that doesn't send: `endpoint` isn't `https://`, or
+    /// `<ENV_PREFIX>_TELEMETRY=off` turns telemetry off for the run. Off: what it holds is deleted.
+    /// On: it is left alone, with nothing added, sent or deleted, for a later run or another build
+    /// that shares the data folder. [`Options::delivery`](crate::Options::delivery) `None` deletes it
+    /// either way: that is how an app honours a user who turns telemetry off for good.
     pub keep_unsent: bool,
     /// The resource attribute that carries the install ID, if the app wants one.
     pub install_id_key: Option<&'static str>,
@@ -74,11 +80,19 @@ impl fmt::Debug for Delivery {
     }
 }
 
+/// Whether the app has no data folder: an empty path would be the current folder, whatever that is.
+fn is_nowhere(data_dir: &Path) -> bool {
+    data_dir.as_os_str().is_empty()
+}
+
 /// Deletes what the spool holds unsent: its own `.json` and `.tmp` files in `spool/` and
 /// `spool/rejected/`, and `rejected/` itself if that leaves it empty. Keeps `install-id` and any
-/// file the spool didn't name. A missing folder is fine, and so is one under a file: there is no
+/// file the spool didn't name. An empty `data_dir` has no spool. A missing folder is fine, and so is one under a file: there is no
 /// spool.
 pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
+    if is_nowhere(data_dir) {
+        return Ok(());
+    }
     let dir = data_dir.join("spool");
     let rejected = dir.join("rejected");
     // Each step runs even after a failure, so one stuck file doesn't keep the rest.
@@ -148,8 +162,13 @@ pub(crate) struct Sending {
 
 impl Sending {
     /// Opens the spool in `data_dir` and reads the install ID when the app wants one. If either
-    /// fails it warns and returns `None`: the app goes on with local files only.
+    /// fails, or `data_dir` is empty, it warns and returns `None`: the app goes on with local files
+    /// only.
     pub(crate) fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
+        if is_nowhere(data_dir) {
+            warn("there is no data folder, so nothing is sent");
+            return None;
+        }
         let spool = match Spool::open(data_dir.join("spool"), delivery.max_bytes) {
             Ok(spool) => Arc::new(spool.keep_rejected(delivery.keep_rejected)),
             Err(e) => {
@@ -199,7 +218,7 @@ impl Sending {
         ))
     }
 
-    /// Registers the spool's gauges, and starts the drain if this process sends.
+    /// Registers the spool's metrics, and starts the drain if this process sends.
     ///
     /// The drain thread is detached, and a static keeps one `wake` sender alive, so the thread
     /// outlives the sinks that `flush` drops. It goes on sending what the spool holds until the
@@ -211,7 +230,13 @@ impl Sending {
         let bytes = spool.clone();
         meter
             .u64_observable_gauge("spool.bytes")
-            .with_callback(move |o| o.observe(bytes.bytes(), &[]))
+            .with_unit("By")
+            // Nothing before the first count, rather than a 0 that isn't true.
+            .with_callback(move |o| {
+                if let Some(bytes) = bytes.bytes() {
+                    o.observe(bytes, &[]);
+                }
+            })
             .build();
         let refused = spool.clone();
         meter
@@ -227,6 +252,16 @@ impl Sending {
         #[cfg(test)]
         DRAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
+        let rejected = spool.clone();
+        meter
+            .u64_observable_counter("spool.rejected")
+            .with_callback(move |o| o.observe(rejected.rejected(), &[]))
+            .build();
+        let auth_failures = sender.auth_failures();
+        meter
+            .u64_observable_counter("spool.auth_failures")
+            .with_callback(move |o| o.observe(auth_failures.load(Ordering::Relaxed), &[]))
+            .build();
         if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
             warn(&format!(
                 "cannot start the drain, so nothing is sent by this process: {e}"
@@ -272,7 +307,7 @@ mod tests {
         spool.put(Signal::Logs, b"bad").unwrap();
         spool.reject(&spool.pending().unwrap().remove(0)).unwrap();
         spool.prune_rejected(std::time::SystemTime::now() + Duration::from_hours(24 * 1000));
-        assert_eq!(spool.bytes(), 3);
+        assert_eq!(spool.bytes(), Some(3));
     }
 
     #[test]

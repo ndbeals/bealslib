@@ -41,6 +41,9 @@ let running = probe(&paths, "lghubd")?;             // is anyone holding it? (ne
 - A non-default instance keeps its config inside its own folder and refuses a `--config-dir` that
   is, or contains a protected folder of, the real config.
 
+- A lock that an elevated process of the same user holds is held for a normal one too, also when the elevated one made
+  the file and its folder. Any error from `acquire` or `probe` means "don't start": `PermissionDenied` can well be an
+  elevated process's (or root's) file that this user may not open.
 - For one lock per login session, put the session ID in the stem: `acquire(&paths, &format!("appd-{session}"))`.
 
 ## Folders on Windows

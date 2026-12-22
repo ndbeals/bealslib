@@ -84,12 +84,14 @@ What alt-tab sets, and what to look at when it does:
 - **`Files::PerRun` deletes old run folders**, those alt-tab made before the switch too, since their names are
   the same. It never deleted any: `keep_days: None` keeps that.
 - **`ALT_TAB_LOG=alt_tab=debug`** shows only alt-tab's own messages here. alt-tab adds `info` for everything
-  else, and skips a directive it can't read; here one such directive makes the whole value count as invalid,
-  and the default level is used.
+  else: `level_adds: true` does that (past v0.2.0, as is skipping only the directives that aren't valid).
 - **Turning telemetry off deletes the spool** (`delivery: None`). alt-tab keeps it, unsent, until telemetry is
   on again.
-- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]`. The first item of a list that the file doesn't
-  have is written as `shortcut = [{ .. }]`, not `[[shortcut]]`, as every tagged list is.
+- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]` on the type, and past v0.2.0
+  `#[file(rename = "shortcut", blocks, match_by = "keys")]` on the list: the first item is a `[[shortcut]]` block, and
+  a shortcut whose action changes keeps its block.
+- **Requests to the running app** (past v0.2.0): `ask_at`, `send` and `receive` become `beals_ipc::ask`, and the server's
+  `answer` becomes `beals_ipc::answer`, with the same bytes on the pipe. The app keeps its accept loop.
 
 ## Past v0.1.14: five additions for a switch
 
@@ -164,6 +166,55 @@ Without a backend they return `Unsupported`, unless the table says otherwise.
 
 `beals-telemetry` reads its process gauges from there: names, units and values are the same, and an app needs
 to change nothing.
+
+## Past v0.2.0: fixes from the first switch
+
+Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-design.md).
+
+**Stops compiling:** only a struct literal that lists every field. Add the field, or end the literal with
+`..X::new(..)`:
+
+| struct | new field | as before |
+|---|---|---|
+| `beals_telemetry::Readable` | `level_adds` | `false` |
+| `beals_config::Shape::List` (a pattern without `..` too) | `variants` | `None` |
+
+Also a `match` on `beals_config::Layout` without a `_` arm: it has a new variant, `Blocks`.
+
+**Behaves differently, with nothing to change:**
+
+- **`<PREFIX>_TELEMETRY=off` leaves the spool alone when `Delivery::keep_unsent` is on.** It used to delete it. An app
+  that wants a user's opt-out to delete what is unsent passes `delivery: None`, as before.
+- **An empty `Options::data_dir` means no data folder.** Nothing is purged, spooled or sent, and `install_id` fails for
+  it. It used to be the current folder.
+- **`start` no longer reads the spool.** What it holds is counted, and old `.tmp` files are deleted, when the first
+  batch is written, on an export thread. `spool.bytes` has no value before that.
+- **Batches the server refused are deleted when a new one needs their space**, the oldest first. They could fill the
+  spool, and then every new batch was turned away. `keep_rejected: None` now means "until the space is needed".
+- **A panic's location says which crate it was in** (`PanicMessages::LocationOnly`): `foo-1.0/src/lib.rs` for a
+  dependency, `foo/src/a.rs` for a crate in `crates/`. It was `src/lib.rs`. Look for alerts that match the text.
+- **`start` no longer fails for an unusable log folder when it can send.** It goes on without the OTLP files, and says
+  so on stderr. An app that called `start` again with `local_files: false` can drop that.
+- **One invalid directive in the level's variable no longer throws away the rest.** The valid ones count, and the
+  invalid ones are named once on stderr. Spaces around a directive are fine now.
+- **The last `[[block]]` of a list can go where an empty list isn't the same as none** (an `Option<Vec<..>>`): the
+  file gets `name = []`. That save used to fail with `PatchError::Mismatch`.
+- **`beals_instance::acquire` says `AlreadyRunning` for a held lock whose file this user may only read**, as an elevated
+  process can leave one. It used to be `LockError::Io` with `PermissionDenied`. Still don't start on any error.
+
+**New:**
+
+- `beals-ipc`: `ask(&endpoint, request, max_answer, timeout)`, `answer(stream, max_request, timeout, reply)` and
+  `AskError`: one length-prefixed message each way, with one time limit for the client, no tokio and no extra thread.
+- `beals-config`: `#[file(edit_variants)]` and `#[file(match_by = "key")]` on a list, `VariantMatch` and `Shape::List`'s
+  `variants`: an item that becomes another variant is edited in its block, and keeps its comments.
+- `beals-config`: `#[file(blocks)]` on a list and `Layout::Blocks`: a list that the file doesn't have yet is written as
+  `[[name]]` blocks.
+- `Readable::level_adds`: the variable's directives are added to `default_level`.
+- `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
+- `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
+  still what this PC turned away because the spool was full.
+- `spool.bytes` has the unit `By`. A backend that puts units in names (Prometheus) renames it.
 
 ## tavo
 

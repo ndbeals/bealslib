@@ -129,7 +129,9 @@ impl Folder {
     }
 }
 
-/// Why the lock could not be acquired.
+/// Why the lock could not be acquired. Whichever it is, don't start: with [`LockError::Io`] it isn't
+/// known whether another process holds the lock. Kind `PermissionDenied` there can well mean that an
+/// elevated one does (see [`acquire`]).
 #[derive(Debug)]
 pub enum LockError {
     /// `what` is the noun the caller gave [`acquire_as`] (`instance` for [`acquire`]).
@@ -220,6 +222,13 @@ const ACQUIRE_RETRY: Duration = Duration::from_millis(250);
 /// an instant) is retried for up to [`ACQUIRE_RETRY`]. Retrying a holder's lock instead would
 /// let a losing process of a start race take over as soon as the winner is stopped.
 ///
+/// An elevated process of the same user counts like any other holder: the OS keeps the lock with the
+/// file, whoever took it. On Windows that holds in the user's own folders, whichever process made them:
+/// what is made there inherits full access for the user. Elsewhere, and on Unix, where an app started
+/// with `sudo` leaves files and folders of root's, this user may not be allowed to open the file. If
+/// they can read it, the holder is still seen. If not, it's an error of kind `PermissionDenied`, never
+/// a free lock: don't start then.
+///
 /// # Errors
 ///
 /// [`LockError::AlreadyRunning`] if another process holds the lock; [`LockError::Io`] if the lock
@@ -252,7 +261,17 @@ fn acquire_within(
 ) -> Result<InstanceLock, LockError> {
     let folder = Folder::new(paths)?;
     let pid_name = pid_name(stem);
-    let file = folder.open(&lock_name(stem), Access::Lock)?;
+    let file = match folder.open(&lock_name(stem), Access::Lock) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            // An elevated holder's file can be one that this user may only read, which is enough to
+            // see the lock.
+            return Err(match probe(paths, stem) {
+                Ok(LockState::Held { pid }) => LockError::AlreadyRunning { pid, what },
+                _ => e.into(),
+            });
+        }
+        file => file?,
+    };
     let deadline = Instant::now() + retry;
     loop {
         match file.try_lock() {
@@ -309,7 +328,8 @@ pub fn open_lock_file(paths: &Paths, stem: &str) -> io::Result<File> {
 /// # Errors
 ///
 /// Returns the I/O error if the lock file exists but can't be opened or locked (a missing file is
-/// not an error).
+/// not an error). It says nothing about whether the lock is held: take it as "may be running". An
+/// elevated holder can be behind a `PermissionDenied`, as [`acquire`] says.
 pub fn probe(paths: &Paths, stem: &str) -> io::Result<LockState> {
     let file = match open_lock_file(paths, stem) {
         Ok(f) => f,
@@ -748,6 +768,54 @@ mod tests {
         let state = probe(&paths, "appd");
         set_readonly(&path, false);
         assert!(matches!(state.unwrap(), LockState::Held { pid: Some(_) }));
+    }
+
+    /// A lock file that this user can't write to, as one that an elevated process made can be: the
+    /// lock on it is seen, and without one the file still isn't free to take.
+    #[test]
+    fn acquire_sees_the_holder_of_a_lock_file_it_cannot_write() {
+        if cfg!(unix) && crate::is_elevated() {
+            return; // root can write to any file
+        }
+        let (_t, paths) = temp_dir();
+        let held = acquire(&paths, "appd").unwrap();
+        let path = lock_file(&paths, "appd");
+        set_readonly(&path, true);
+        let running = acquire_as(&paths, "appd", "daemon");
+        drop(held);
+        let free = acquire(&paths, "appd");
+        set_readonly(&path, false);
+        let pid = Some(std::process::id());
+        assert!(
+            matches!(running, Err(LockError::AlreadyRunning { pid: found, what: "daemon" }) if found == pid),
+            "{running:?}"
+        );
+        assert!(
+            matches!(&free, Err(LockError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{free:?}"
+        );
+    }
+
+    /// A folder that this user can't open, as root can leave one: whether the lock is held isn't
+    /// known, and that is an error and never "free".
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_it_cannot_open_is_an_error_not_free() {
+        use std::os::unix::fs::PermissionsExt;
+        if crate::is_elevated() {
+            return; // root can open any folder
+        }
+        let (t, paths) = temp_dir();
+        let _held = acquire(&paths, "appd").unwrap();
+        let mode = |mode| std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(mode));
+        mode(0o000).unwrap();
+        let (state, lock) = (probe(&paths, "appd"), acquire(&paths, "appd"));
+        mode(0o700).unwrap();
+        assert_eq!(state.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(
+            matches!(&lock, Err(LockError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "{lock:?}"
+        );
     }
 
     fn set_readonly(path: &Path, readonly: bool) {

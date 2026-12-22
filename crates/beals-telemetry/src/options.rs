@@ -35,7 +35,8 @@ pub struct Options {
     /// can be the user's own). It follows their symlinks, so it could write to, empty, delete or
     /// send files it must not, and it leaves files of root's there.
     pub log_dir: PathBuf,
-    /// Where the app keeps its data.
+    /// Where the app keeps its data. An empty path means that it has no data folder: then no spool is
+    /// opened, purged or sent, and no install ID is written. (It is never the current folder.)
     pub data_dir: PathBuf,
     /// Resource attributes added to every signal.
     pub attributes: Vec<opentelemetry::KeyValue>,
@@ -49,7 +50,8 @@ pub struct Options {
     /// the OS doesn't give isn't recorded; only Windows gives any so far (`beals_platform::process_stats`).
     pub process_gauges: bool,
     /// Whether to write the OTLP `.jsonl` files to `log_dir`. The readable log is set up by
-    /// [`init_logging`](crate::init_logging) and is not covered.
+    /// [`init_logging`](crate::init_logging) and is not covered. If `log_dir` can't be written to,
+    /// telemetry is still sent: see [`Telemetry::lost_files`](crate::Telemetry::lost_files).
     pub local_files: bool,
     /// One set of files a day, or a folder for each run. Holds for the readable log too.
     pub files: Files,

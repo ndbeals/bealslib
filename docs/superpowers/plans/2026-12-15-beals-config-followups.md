@@ -113,16 +113,31 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - `tag_after` (2026-12-22):
     - In an item whose tag comes first in the file, a new key goes right after the tag, before `keys`: the nearest key before it in the new order. Without the option, the same happens in an item that has `keys` first.
     - Every variant needs the named field, so an enum with a variant without data can't use it. Letting such a variant put its tag first would be easy, if an app needs it.
-    - Needs the owner's decision before alt-tab moves to beals-config: changing an item's variant (its tag's
-      value) writes the block again from scratch, so its comments are lost. alt-tab edits the block in place
-      today. Older than `tag_after`: `patch/list.rs` matches items by kind.
-    - Idea: a tagged list that the file doesn't have yet is written as `shortcut = [{ .. }]`. alt-tab writes `[[shortcut]]` blocks there; a field option could ask for them.
+    - Done (past v0.2.0, `match_by` and `edit_variants`): changing an item's variant (its tag's value) wrote the
+      block again from scratch, so its comments were lost.
+    - Done (past v0.2.0, `#[file(blocks)]`): a tagged list that the file doesn't have yet was written as `shortcut = [{ .. }]`.
 - `all_keys` and files with a key that decides the rest (2026-12-22):
     - A reader on the bare `read_map` can allow a key that `all_keys` lacks, and nothing notices.
     - With a listed map, the schema's description is still the `KeyRule`'s text, which an editor shows for the map.
     - `#[derive(FileType)]` can't write the generic part: it bounds type parameters with the `()` marker. Types that
       are described once for each model are by hand, about 40 lines each. If an app has many, a macro for
       `impl<M: Trait> FileType<On<M>>` would pay off.
+- `match_by` and `edit_variants` (2026-12-22):
+    - One changed item that can't be edited in place makes the whole patch start over without the option, so the
+      other items that change their variant in the same save lose their comments too.
+    - The derive doesn't check that an item has the `match_by` key: a misspelled one finds nothing, and items are
+      matched by place. Looking at the items' shape while making the list's would never end for a type that holds
+      itself.
+    - A tagged value that isn't in such a list (`action = { type = ".." }`) still can't change its variant in a file:
+      `PatchError::Layout`, as before.
+    - Two variants with a table of the same name and value, but with other defaults inside: the kept text could
+      read as something else, and the save is then `PatchError::Mismatch`. No such type is known.
+- `blocks` (2026-12-22):
+    - Without the option, a new table or line in a file with only comments still goes above them (`Doc::keep_top` is
+      only used for blocks), and a new table in an empty file starts with a blank line. Both are as before.
+    - Two new lists in one save aren't always in field order: each goes after the tables that the file had.
+    - `name = []` in the file counts as inline, so its first item is written inline.
+    - A map's entry that is a list in `[[…]]` blocks still can't become an empty list (`Mismatch`).
 - `shipped` items (2026-12-22):
     - Only the merge knows of them. `changed_paths` doesn't: a shipped item that one side leaves out is a change there. It
       doesn't honour `missing_is_default` either (the request took it that it did); both could be built together.

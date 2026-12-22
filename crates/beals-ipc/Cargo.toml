@@ -27,7 +27,7 @@ tokio-util = { workspace = true, optional = true, features = ["rt"] }
 tracing = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["event", "process"] }
 # bind.rs logs refused peers; on Unix only (Windows relies on the pipe's DACL).
 tracing.workspace = true
 
@@ -40,6 +40,10 @@ beals-golden = { path = "../beals-golden" }
 jsonrpsee = { workspace = true, features = ["macros"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+# A listener with a queue of one, to test a connect that has to wait.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

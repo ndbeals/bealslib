@@ -1105,6 +1105,7 @@ impl<C, T: FileType<C>> FileType<C> for Vec<T> {
             kind_key: T::KIND_KEY,
             fixed: false,
             shipped: None,
+            variants: None,
         }
     }
 
