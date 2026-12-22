@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{Metadata, Subscriber};
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
@@ -123,7 +123,14 @@ const MARK: &[u8] = b"\0beals-telemetry drain ";
 struct Answered(Mutex<u64>, Condvar);
 
 /// A mark sent by [`OffThread::mark`].
-pub(crate) struct Mark(u64, Arc<Answered>);
+pub(crate) struct Mark {
+    number: u64,
+    queue: NonBlocking,
+    answered: Arc<Answered>,
+}
+
+/// How long a mark waits for its answer before it is sent again.
+const RESEND: Duration = Duration::from_millis(50);
 
 impl OffThread {
     /// Puts a mark behind what is queued. `tracing-appender` can only drain by dropping the guard,
@@ -133,21 +140,38 @@ impl OffThread {
         // to it holds for the lower one too.
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let number = NEXT.fetch_add(1, Ordering::SeqCst);
-        // shortcut: a full queue drops it, as it does a line, and the wait then lasts its whole
-        // limit. That is time for the thread to write; send it again if that turns out too slow.
-        let _ = (self.queue.clone()).write_all(&[MARK, &number.to_le_bytes()].concat());
-        Mark(number, Arc::clone(&self.answered))
+        let mark = Mark {
+            number,
+            queue: self.queue.clone(),
+            answered: Arc::clone(&self.answered),
+        };
+        mark.send();
+        mark
     }
 }
 
 impl Mark {
+    /// A full queue drops it, as it does a line (and counts it as one).
+    fn send(&self) {
+        let _ = (self.queue.clone()).write_all(&[MARK, &self.number.to_le_bytes()].concat());
+    }
+
     /// Waits until everything queued before the mark is written, or `limit` has passed.
     pub(crate) fn wait(&self, limit: Duration) {
-        let Mark(number, answered) = self;
-        let reached = answered.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = answered
-            .1
-            .wait_timeout_while(reached, limit, |reached| *reached < *number);
+        let start = Instant::now();
+        loop {
+            let left = limit.saturating_sub(start.elapsed());
+            let reached = (self.answered.0.lock()).unwrap_or_else(PoisonError::into_inner);
+            let (reached, _) = (self.answered.1)
+                .wait_timeout_while(reached, left.min(RESEND), |reached| *reached < self.number)
+                .unwrap_or_else(PoisonError::into_inner);
+            if *reached >= self.number || left <= RESEND {
+                return;
+            }
+            drop(reached);
+            // The queue may have been full. A second answer to the same mark does no harm.
+            self.send();
+        }
     }
 }
 
@@ -966,6 +990,46 @@ mod tests {
         let file = file_text(dir.path(), "app.log");
         assert_eq!(file.lines().count(), 100, "{file}");
         assert!(file.contains("line 99"), "{file}");
+    }
+
+    #[test]
+    fn a_mark_a_full_queue_dropped_is_sent_again() {
+        /// Takes a line each time the test lets it.
+        struct Gate(std::sync::mpsc::Receiver<()>);
+        impl Write for Gate {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let _ = self.0.recv();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (open, gate) = std::sync::mpsc::channel();
+        let answered = Arc::new(Answered::default());
+        let writer = Answering {
+            writer: Gate(gate),
+            answered: Arc::clone(&answered),
+        };
+        let (mut queue, guard) = NonBlockingBuilder::default()
+            .buffered_lines_limit(1)
+            .finish(writer);
+        let dropped = queue.error_counter();
+        let off_thread = OffThread {
+            _guard: guard,
+            queue: queue.clone(),
+            answered,
+        };
+        while dropped.dropped_lines() == 0 {
+            queue.write_all(b"line\n").unwrap();
+        }
+        let before = dropped.dropped_lines();
+        let mark = off_thread.mark();
+        assert!(dropped.dropped_lines() > before, "the queue had room");
+        drop(open);
+        let start = Instant::now();
+        mark.wait(Duration::from_secs(30));
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
