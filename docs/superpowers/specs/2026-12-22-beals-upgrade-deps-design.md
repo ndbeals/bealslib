@@ -1,6 +1,6 @@
 # Upgrading the versions templates pin: `beals template upgrade-deps`
 
-Status: waiting for approval. Size: a small feature in one crate, so this is the short design.
+Status: approved 2026-12-22. Size: a small feature in one crate, so this is the short design.
 
 ## Why
 
@@ -86,8 +86,11 @@ renders the templates. They see `tool`; all but `find` see `current`; `find` and
 6. If the block has tests, apply the template with its default variables in a temporary folder and run
    them there. If one fails, undo that tool and go on with the rest.
 7. Update this repo's copies and lock through the engine `beals update` uses, with the templates from
-   step 2. A conflict stops the run and puts everything back.
+   step 2. A conflict stops the run.
 8. Commit, hooks included: `chore(templates): sccache 0.23.0, jq 1.9.0`. Nothing new means no commit.
+
+All of it happens in a throwaway worktree, as `beals semver release --review` does. The branch moves to
+the finished commit at the end, so a run that stops leaves the checkout as it was.
 
 `--dry-run` and `--review` work as for the other commands. Exit codes: 0 for done or nothing to do, 1 if a
 tool was left out because its lookup or test failed, 2 if the run stopped.
