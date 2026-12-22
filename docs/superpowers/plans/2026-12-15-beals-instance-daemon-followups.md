@@ -98,3 +98,5 @@ Process shortcuts taken (lighter review, as asked):
 - Four small fixes skipped a scoped re-review: the Task 2 symlink tests, the Task 8 `Clone` bound, and the two CI-only fixes (Windows lock test, loud live test).
 - Task 11 had no per-task review; the whole-branch review covered it.
 - **`WindowsLayout::Flat` (2026-12-22)** was type-checked for Windows on Linux and tested with made-up base folders, not run on Windows.
+- **`until` and the daemon variable (2026-12-22)** ran on Linux only. `until` has no cut-off of its own at the plan's
+  limit: the compile-time check keeps it within that, as for fixed times.

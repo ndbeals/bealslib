@@ -114,3 +114,16 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
     - In an item whose tag comes first in the file, a new key goes right after the tag, before `keys`: the nearest key before it in the new order. Without the option, the same happens in an item that has `keys` first.
     - Every variant needs the named field, so an enum with a variant without data can't use it. Letting such a variant put its tag first would be easy, if an app needs it.
     - Idea: a tagged list that the file doesn't have yet is written as `shortcut = [{ .. }]`. alt-tab writes `[[shortcut]]` blocks there; a field option could ask for them.
+- `all_keys` and files with a key that decides the rest (2026-12-22):
+    - A reader on the bare `read_map` can allow a key that `all_keys` lacks, and nothing notices.
+    - With a listed map, the schema's description is still the `KeyRule`'s text, which an editor shows for the map.
+    - `#[derive(FileType)]` can't write the generic part: it bounds type parameters with the `()` marker. Types that
+      are described once for each model are by hand, about 40 lines each. If an app has many, a macro for
+      `impl<M: Trait> FileType<On<M>>` would pay off.
+- `shipped` items (2026-12-22):
+    - Only the merge knows of them. `changed_paths` doesn't: a shipped item that one side leaves out is a change there. It
+      doesn't honour `missing_is_default` either (the request took it that it did); both could be built together.
+    - An app that lets users list unchanged shipped items overrides `ConfigFile::values_to_patch`, about 20 lines
+      (`tests/shipped.rs`). A helper that keeps the items the file has would do for all of them.
+    - New unshipped items from both sides: the draft's come first, since the shipped ones before them count as the item
+      they follow. Without the option, the file's would.

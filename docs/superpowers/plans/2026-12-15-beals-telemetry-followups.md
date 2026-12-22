@@ -40,3 +40,14 @@ looked at and left as they are.
 - The tests start a file at local midnight with a made-up clock; no run was left going past a real one.
 - An invalid value in the level's variable is ignored silently, as with `RUST_LOG` before. Saying so on stderr
   would help.
+
+## After a panic (2026-12-22)
+
+- The off-thread log is drained with a marked line that the writer answers. That relies on `tracing-appender` (0.2.6)
+  giving its writer each queued line whole; `everything_is_still_recorded_after_a_caught_panic` fails if that changes.
+- With a full queue the mark is dropped, and counted in `log.dropped` like a line.
+- A panic on an SDK export thread ends that thread, so its signal isn't exported again in this process. The SDK can't
+  restart it.
+- Without a thread to spare, the hook exports nothing and the pending records wait for the next batch.
+- Not tested: a real process that ends by a panic, and more than 16 panics at once on a healthy pipeline (the ones past
+  that aren't waited for).

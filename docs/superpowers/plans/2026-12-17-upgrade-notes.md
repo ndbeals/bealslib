@@ -90,6 +90,46 @@ What alt-tab sets, and what to look at when it does:
 - **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]`. The first item of a list that the file doesn't
   have is written as `shortcut = [{ .. }]`, not `[[shortcut]]`, as every tagged list is.
 
+## Past v0.1.14: five additions for a switch
+
+Design and plan: [five additions an app needs to switch](2026-12-22-app-switch-additions.md).
+
+**Stops compiling:**
+
+| what | where | fix |
+|---|---|---|
+| a `MapOptions` literal with every field | `beals-config` | `all_keys: None`, or end it with `..MapOptions::default()` (not in a `const`) |
+| a `Shape::List` literal, or a pattern without `..` | `beals-config` | `shipped: None` |
+| a `match` on `ExeError` without a `_` arm | `beals-daemon` | an arm for `NotAtVariable { var, path }` |
+
+`KeyRule` is as it was.
+
+**Behaves differently, with nothing to change:**
+
+- **A daemon variable that names a missing file** (`MYAPP_DAEMON_PATH`) is an error. It used to start the
+  daemon next to the client, or one on `PATH`. Look for a stale value in service files and dev shells.
+- **`install_panic_hook` no longer ends telemetry.** It writes what is pending and goes on, so a process that
+  catches a panic keeps recording and needs its final `flush`, which reports `Flushed`. Each panic now waits for
+  the exporters, up to the limit (only the first did): a loop that panics often is slowed by that.
+- **A whole file that is a `Shape::Tagged` and has a `VERSION`** has `version` in each variant of its schema, and
+  can be written as a new file (that was `PatchError::Mismatch`).
+
+**New:** `until` in `stop_plan!`, `beals_telemetry::withhold_panic_messages`, `MapOptions::all_keys` and
+`#[file(all_keys = path)]`, `Shape::List`'s `shipped`.
+
+What PCPanel-rs can drop or use:
+
+- `quiet_panics`: `withhold_panic_messages`. Inside `spawn_blocking`'s closure, as now.
+- the hand-kept shared deadline of its shutdown: `until secs(2)` on HID, overlay and audio.
+- `with_built_ins`: `shipped` in the `describe` of the curves' field kind. Its file type needs
+  `ConfigFile::values_to_patch` for a built-in that a user lists unchanged.
+- the model as a parameter of its reader: a marker for each model, as in `crates/beals-config/tests/file_key.rs`.
+  When `rebase` gives a note with an empty path, the model was changed by hand: refuse the save.
+
+tavo wasn't on the PC this was written on, so only what the task said about it is known: its `KeyRule` literals
+still compile. If it builds a `MapOptions` or `Shape::List` by hand, the table applies; search it for
+`exactly_one:` and `kind_key:`.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
