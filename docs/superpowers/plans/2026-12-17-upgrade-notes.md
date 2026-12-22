@@ -90,6 +90,8 @@ What alt-tab sets, and what to look at when it does:
 - **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]` on the type, and past v0.1.16
   `#[file(rename = "shortcut", blocks, match_by = "keys")]` on the list: the first item is a `[[shortcut]]` block, and
   a shortcut whose action changes keeps its block.
+- **Requests to the running app** (past v0.1.16): `ask_at`, `send` and `receive` become `beals_ipc::ask`, and the server's
+  `answer` becomes `beals_ipc::answer`, with the same bytes on the pipe. The app keeps its accept loop.
 
 ## Past v0.1.14: five additions for a switch
 
@@ -163,12 +165,13 @@ Also a `match` on `beals_config::Layout` without a `_` arm: it has a new variant
   invalid ones are named once on stderr. Spaces around a directive are fine now.
 - **The last `[[block]]` of a list can go where an empty list isn't the same as none** (an `Option<Vec<..>>`): the
   file gets `name = []`. That save used to fail with `PatchError::Mismatch`.
-
 - **`beals_instance::acquire` says `AlreadyRunning` for a held lock whose file this user may only read**, as an elevated
   process can leave one. It used to be `LockError::Io` with `PermissionDenied`. Still don't start on any error.
 
 **New:**
 
+- `beals-ipc`: `ask(&endpoint, request, max_answer, timeout)`, `answer(stream, max_request, timeout, reply)` and
+  `AskError`: one length-prefixed message each way, with one time limit for the client, no tokio and no extra thread.
 - `beals-config`: `#[file(edit_variants)]` and `#[file(match_by = "key")]` on a list, `VariantMatch` and `Shape::List`'s
   `variants`: an item that becomes another variant is edited in its block, and keeps its comments.
 - `beals-config`: `#[file(blocks)]` on a list and `Layout::Blocks`: a list that the file doesn't have yet is written as

@@ -7,6 +7,7 @@
 mod bind;
 mod connect;
 mod endpoint;
+mod message;
 mod platform;
 #[cfg(feature = "rpc")]
 pub mod rpc;
@@ -22,3 +23,4 @@ pub use bind::{Listener, bind};
 pub use connect::{AsyncStream, connect_async};
 pub use connect::{CONNECT_TIMEOUT, Stream, connect};
 pub use endpoint::{ConnectError, Endpoint};
+pub use message::{AskError, answer, ask};

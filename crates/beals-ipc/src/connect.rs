@@ -2,7 +2,7 @@
 
 use crate::{ConnectError, Endpoint};
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A timeout for [`connect`]: how long it waits for a listener with no free slot (Windows).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -48,6 +48,42 @@ pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, Connect
     #[cfg(unix)]
     check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
     Ok(stream)
+}
+
+/// [`connect`] that gives [`ConnectError::Busy`] at `deadline` on every system.
+#[cfg(windows)]
+pub(crate) fn connect_by(endpoint: &Endpoint, deadline: Instant) -> Result<Stream, ConnectError> {
+    connect(endpoint, deadline.saturating_duration_since(Instant::now()))
+}
+
+/// [`connect`] that gives [`ConnectError::Busy`] at `deadline` on every system.
+#[cfg(unix)]
+pub(crate) fn connect_by(endpoint: &Endpoint, deadline: Instant) -> Result<Stream, ConnectError> {
+    use interprocess::ConnectWaitMode;
+    use interprocess::local_socket::{ConnectOptions, GenericFilePath, ToFsName};
+    let address = endpoint.address.as_path();
+    let name = address.to_fs_name::<GenericFilePath>().map_err(map_error)?;
+    let options = ConnectOptions::new()
+        .name(name)
+        .wait_mode(ConnectWaitMode::Timeout(Duration::ZERO))
+        .nonblocking_stream(true);
+    loop {
+        let stream = options.connect_sync().map_err(map_error)?;
+        // On Linux, a full queue refuses a connect that may not wait. interprocess takes that for one
+        // that is on its way and gives a socket that never connects.
+        let Stream::UdSocket(socket) = &stream;
+        let refused =
+            matches!(socket.inner().peer_addr(), Err(e) if e.kind() == io::ErrorKind::NotConnected);
+        if !(cfg!(target_os = "linux") && refused) {
+            check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+            return Ok(stream);
+        }
+        if Instant::now() >= deadline {
+            return Err(ConnectError::Busy);
+        }
+        // Nothing tells when there's room.
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// [`connect`] for tokio.
@@ -126,13 +162,13 @@ fn map_error(error: io::Error) -> ConnectError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::bind;
     use std::io::{Read, Write};
 
     /// A fresh raw endpoint: a socket in a temporary folder (Unix) or a unique pipe (Windows).
-    struct Place {
+    pub(crate) struct Place {
         #[cfg(unix)]
         dir: tempfile::TempDir,
         #[cfg(windows)]
@@ -140,7 +176,7 @@ mod tests {
     }
 
     impl Place {
-        fn new() -> Place {
+        pub(crate) fn new() -> Place {
             #[cfg(unix)]
             return Place {
                 dir: tempfile::tempdir().unwrap(),
@@ -154,7 +190,7 @@ mod tests {
             }
         }
 
-        fn endpoint(&self, name: &str) -> Endpoint {
+        pub(crate) fn endpoint(&self, name: &str) -> Endpoint {
             #[cfg(unix)]
             return Endpoint::raw(self.dir.path().join(format!("{name}.sock"))).unwrap();
             #[cfg(windows)]
