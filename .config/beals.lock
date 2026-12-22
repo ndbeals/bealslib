@@ -1046,3 +1046,156 @@ channel = "1.100.1"
 # The default profile includes clippy and rustfmt (used by `mise run lint` / `mise run fmt`).
 profile = "default"
 """
+
+[template.rust-ci]
+beals = "0.2.1"
+skipped = []
+
+[template.rust-ci.vars]
+linux = true
+macos = true
+windows = true
+
+[template.rust-ci.files]
+".github/dependabot.yml" = """
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+"""
+".github/drop-sccache-libs.py" = '''
+"""Deletes from a target/ profile folder the compiled libraries sccache can give back, so that
+rust-cache doesn't store them a second time. Usage: drop-sccache-libs.py target/debug
+
+Cargo rebuilds everything that depends on a library that comes back. So the libraries that proc macros
+and build scripts use stay: sccache can't cache build scripts, or proc macros on Windows, and all other
+crates depend on them. `cargo check` output (.rmeta with no .rlib) stays too: it is small, and quicker
+to restore in one piece.
+
+Reads cargo's build-dir layout v2: build/<crate>/<hash>/{fingerprint,out}.
+"""
+
+import json
+import shutil
+import sys
+from pathlib import Path
+
+libs = {}  # fingerprint: folder
+deps = {}  # fingerprint: fingerprints of what it was built from
+keep = []  # fingerprints still to follow
+for info in Path(sys.argv[1], "build").glob("*/*/fingerprint/*.json"):
+    # Cargo writes a unit's own fingerprint as little-endian hex, and its dependencies' as numbers.
+    unit = int.from_bytes(bytes.fromhex(info.with_suffix("").read_text()), "little")
+    deps[unit] = [dep[3] for dep in json.loads(info.read_text())["deps"]]
+    folder = info.parent.parent
+    kinds = {file.suffix for file in folder.glob("out/*")}
+    if info.name.startswith("build-script-") or kinds & {".so", ".dylib", ".dll"}:
+        keep.append(unit)
+    elif ".rlib" in kinds:
+        libs[unit] = folder
+
+if not deps:
+    sys.exit("nothing built was found: has cargo's build-dir layout changed?")
+
+found = len(libs)
+while keep:
+    unit = keep.pop()
+    libs.pop(unit, None)
+    keep += deps.pop(unit, [])
+
+size = 0
+for folder in libs.values():
+    size += sum(file.stat().st_size for file in folder.rglob("*") if file.is_file())
+    shutil.rmtree(folder)
+print(f"dropped {len(libs)} of {found} compiled libraries, {size / 1e6:.0f} MB")
+'''
+".github/workflows/test.yml" = '''
+name: Test
+
+# main's pushes, and pull requests. A same-repo branch would otherwise run twice per push, once
+# for push and once for pull_request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to a pull request cancels its older run. Runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # sccache (RUSTC_WRAPPER in mise.toml) keeps compiled crates in GitHub's cache service.
+      SCCACHE_GHA_ENABLED: "true"
+      # Only main writes, as for rust-cache below; other branches and pull requests read main's.
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
+      # cover the system libraries they link.
+      SCCACHE_CACHE_PROC_MACROS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml is the only place the Rust version is set.
+      - id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      # The runners have rustup and a stable Rust, but not the pinned one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          # The file's components are part of what the cache holds.
+          key: rustup-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          # mise.toml pins the tool versions.
+          cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
+          # Only main saves. Other branches and pull requests restore main's caches, and their own
+          # would only be visible to themselves.
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
+      - run: rustup toolchain install
+      # Hands sccache the cache service's token, and prints its hit rate when the job ends.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0 # the same as in mise.toml
+      # The cargo registry and target/, without the libraries the last step drops.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Built dependencies are still worth keeping when a test fails.
+          cache-on-failure: true
+      - run: mise run test
+      # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
+      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
+      # Windows can't change how the `--` arguments reach mise.
+      - shell: bash
+        run: mise run lint -- -- -D warnings
+      # Before rust-cache saves: sccache has these already.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: uv run --no-project .github/drop-sccache-libs.py target/debug
+'''
+"mise.toml" = """
+[tools]
+# Runs .github/drop-sccache-libs.py in CI.
+uv = "0.9.25"
+"""
