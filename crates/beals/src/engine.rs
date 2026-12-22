@@ -11,10 +11,11 @@ use beals_config::keep_endings;
 use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
 use crate::git;
-use crate::lock::{Applied, LOCK_PATH, Lock};
+use crate::lock::{Applied, LOCK_PATH, Lock, Project};
 use crate::merge::{
     Choice, Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
 };
+use crate::project::{self, NAME_VAR};
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
 
@@ -74,54 +75,145 @@ pub struct TemplateConflict {
     pub conflict: Conflict,
 }
 
+/// Templates to apply, by name and in order, with the values for each.
+pub type Answers = Vec<(String, toml::Table)>;
+
 /// Template name to its decisions.
 pub type AllDecisions = BTreeMap<String, Decisions>;
 
 impl Engine<'_> {
-    /// Plans applying `template` to `dir`, with the `name=value` pairs in `set` over its defaults.
+    /// The templates `list` names, separated by commas, in that order.
     ///
     /// # Errors
     ///
-    /// Fails if `dir` exists but is not a directory, the template is unknown or already applied,
+    /// Fails if a name is empty, unknown or there twice.
+    pub fn selected(&self, list: &str) -> Result<Vec<&Template>> {
+        let mut selected: Vec<&Template> = Vec::new();
+        for name in list.split(',') {
+            ensure!(
+                !name.is_empty(),
+                "{list:?} has an empty template name; separate the names with only a comma"
+            );
+            let t = self.find(name)?;
+            ensure!(
+                selected.iter().all(|other| other.name != name),
+                "{name} is listed twice"
+            );
+            selected.push(t);
+        }
+        Ok(selected)
+    }
+
+    /// Plans applying the templates in `list` (see [`Engine::selected`]) to `dir`, with the
+    /// `name=value` pairs in `set` over the starting values. The project's name is the one in `set`,
+    /// in the lock or else the folder's, if that is a valid one.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` exists but is not a directory, `list` is invalid or has an applied template,
     /// the lock is unreadable or from a newer beals, a `set` pair is invalid, a variable has no value
     /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
-    pub fn plan_apply(&self, dir: &Path, template: &str, set: &[String]) -> Result<Plan> {
-        let (t, lock, lock_bytes) = self.start_apply(dir, template)?;
-        let vars = propose(t, dir, set)?;
-        self.apply_planned(dir, t, lock, lock_bytes, vars)
+    pub fn plan_apply(&self, dir: &Path, list: &str, set: &[String]) -> Result<Plan> {
+        let mut answers = Answers::new();
+        for t in self.selected(list)? {
+            let vars = self.proposed_vars(dir, list, set, &answers)?;
+            answers.push((t.name.clone(), vars));
+        }
+        let name = match project::given_name(set) {
+            Some(name) => Some(project::checked_name(name)?),
+            None if self.stored_name(dir)?.is_some() => None,
+            None => project::folder_name(dir).filter(|name| project::checked_name(name).is_ok()),
+        };
+        self.plan_apply_vars(dir, name, answers)
     }
 
-    /// The values an apply form starts from: the defaults, overlaid by `set`. Not validated, so a
-    /// form can show what is wrong.
+    /// The project's name in the lock of `dir`.
     ///
     /// # Errors
     ///
-    /// Fails as [`Engine::plan_apply`] does before planning, or if a `set` pair is malformed or not
-    /// of its variable's type.
-    pub fn proposed_vars(&self, dir: &Path, template: &str, set: &[String]) -> Result<toml::Table> {
-        let (t, ..) = self.start_apply(dir, template)?;
-        propose(t, dir, set)
+    /// Fails if the lock is unreadable or from a newer beals.
+    pub fn stored_name(&self, dir: &Path) -> Result<Option<String>> {
+        let project = self.load(dir)?.and_then(|lock| lock.project);
+        Ok(project.map(|project| project.name))
     }
 
-    /// Plans applying `template` to `dir` with exactly these values.
+    /// The values an apply form starts from, for the first template in `list` that `answered` does not
+    /// have: `set`, else what another template answered, else the default. Those in `set` are not
+    /// validated, so a form can show what is wrong.
     ///
     /// # Errors
     ///
-    /// Fails as [`Engine::plan_apply`] does, with [`NeedsVars`] if `vars` has a problem.
-    pub fn plan_apply_vars(&self, dir: &Path, template: &str, vars: toml::Table) -> Result<Plan> {
-        let (t, lock, lock_bytes) = self.start_apply(dir, template)?;
-        self.apply_planned(dir, t, lock, lock_bytes, vars)
-    }
-
-    fn apply_planned(
+    /// Fails as [`Engine::plan_apply`] does before planning, or if a `set` pair is malformed, not of
+    /// its variable's type, or for a variable that no template in `list` declares.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `answered` has every template.
+    pub fn proposed_vars(
         &self,
         dir: &Path,
-        t: &Template,
-        lock: Lock,
-        lock_bytes: Option<Vec<u8>>,
-        vars: toml::Table,
+        list: &str,
+        set: &[String],
+        answered: &Answers,
+    ) -> Result<toml::Table> {
+        let selected = self.selected(list)?;
+        let (lock, _) = self.start_apply(dir, &selected)?;
+        let known = || selected.iter().flat_map(|t| &t.vars);
+        let mut own = Vec::new();
+        let t = selected[answered.len()];
+        for pair in set {
+            let key = pair.split_once('=').map(|(key, _)| key);
+            if key == Some(NAME_VAR) {
+                continue;
+            }
+            // A value of the wrong type for a later template fails now, not after the first forms.
+            for other in &selected {
+                if other.vars.iter().any(|v| Some(v.name.as_str()) == key) {
+                    read_set(&other.vars, std::slice::from_ref(pair))?;
+                }
+            }
+            if let Some(key) = key
+                && !t.vars.iter().any(|v| v.name == key)
+            {
+                ensure!(
+                    known().any(|v| v.name == key),
+                    "unknown variable {key} (known: {})",
+                    known()
+                        .map(|v| v.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                continue;
+            }
+            own.push(pair.clone());
+        }
+        let mut vars = vars::defaults(&t.vars, dir)?;
+        let earlier = answered.iter().rev().map(|(_, vars)| vars);
+        vars.extend(shared(t, earlier.chain(stored(&lock))));
+        vars.extend(read_set(&t.vars, &own)?);
+        Ok(vars)
+    }
+
+    /// Plans applying the templates in `answers` to `dir`, in that order and with exactly these
+    /// values; `name` replaces the project's name.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::plan_apply`] does, with [`NeedsVars`] if a template's values have a problem.
+    pub fn plan_apply_vars(
+        &self,
+        dir: &Path,
+        name: Option<String>,
+        answers: Answers,
     ) -> Result<Plan> {
-        ensure_valid(t, &vars, dir)?;
+        let templates = answers
+            .iter()
+            .map(|(name, _)| self.find(name))
+            .collect::<Result<Vec<_>>>()?;
+        let (mut lock, lock_bytes) = self.start_apply(dir, &templates)?;
+        if let Some(name) = name {
+            lock.project = Some(Project { name });
+        }
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
@@ -130,29 +222,30 @@ impl Engine<'_> {
             seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
         };
         let none = Decisions::new();
-        self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
+        // Each template sees the writes planned by those before it.
+        for (t, (_, vars)) in templates.into_iter().zip(answers) {
+            ensure_valid(t, &vars, dir)?;
+            self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
+        }
         Ok(plan)
     }
 
-    /// The template and the project's lock, if `template` can be applied to `dir`, with the lock's bytes
-    /// (read first, so a lock changed in between is refused, not missed).
-    fn start_apply(
-        &self,
-        dir: &Path,
-        template: &str,
-    ) -> Result<(&Template, Lock, Option<Vec<u8>>)> {
+    /// The project's lock, if `templates` can be applied to `dir`, with its bytes (read first, so a
+    /// lock changed in between is refused, not missed).
+    fn start_apply(&self, dir: &Path, templates: &[&Template]) -> Result<(Lock, Option<Vec<u8>>)> {
         ensure!(
             !dir.exists() || dir.is_dir(),
             "{} is not a directory",
             dir.display()
         );
-        let t = self.find(template)?;
         let lock_bytes = on_disk(dir, LOCK_PATH)?;
         let lock = self.load(dir)?.unwrap_or_default();
-        if lock.templates.contains_key(template) {
-            bail!("{template} is already applied; use update");
+        for t in templates {
+            if lock.templates.contains_key(&t.name) {
+                bail!("{} is already applied; use update", t.name);
+            }
         }
-        Ok((t, lock, lock_bytes))
+        Ok((lock, lock_bytes))
     }
 
     /// Plans bringing the applied templates (or just `only`) up to this beals's version.
@@ -204,7 +297,12 @@ impl Engine<'_> {
     ) -> Result<Plan> {
         // Before the lock is parsed, so a lock changed in between is refused, not missed.
         let lock_bytes = on_disk(dir, LOCK_PATH)?;
-        let (lock, names) = self.applied(dir, only)?;
+        let (mut lock, names) = self.applied(dir, only)?;
+        if let Some(name) = set.get(NAME_VAR).and_then(toml::Value::as_str) {
+            lock.project = Some(Project {
+                name: name.to_owned(),
+            });
+        }
         let mut plan = Plan {
             writes: BTreeMap::new(),
             notes: Vec::new(),
@@ -216,7 +314,7 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let old = plan.lock.templates.remove(&name).expect("listed above");
-            let vars = stored_vars(t, old.vars, set, dir)?;
+            let vars = stored_vars(t, old.vars, set, dir, &plan.lock)?;
             let own = decisions.get(&name).cloned().unwrap_or_default();
             self.plan_template(dir, t, vars, &old.files, &old.skipped, &own, &mut plan)?;
         }
@@ -224,7 +322,7 @@ impl Engine<'_> {
     }
 
     /// Types and checks `name=value` pairs for `update`: each by the first selected applied template
-    /// that declares the name.
+    /// that declares the name. The project's name is always one of them.
     ///
     /// # Errors
     ///
@@ -249,6 +347,10 @@ impl Engine<'_> {
             let (key, raw) = pair
                 .split_once('=')
                 .with_context(|| format!("--set {pair}: expected name=value"))?;
+            if key == NAME_VAR {
+                set.insert(key.to_owned(), project::checked_name(raw)?.into());
+                continue;
+            }
             let Some(var) = declared.iter().find(|v| v.name == key) else {
                 let mut known: Vec<&str> = declared.iter().map(|v| v.name.as_str()).collect();
                 known.dedup();
@@ -293,9 +395,9 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(&name)?;
             let applied = &lock.templates[&name];
-            let vars =
-                stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir).map_err(for_diff)?;
-            for (path, new) in t.render(&vars)? {
+            let vars = stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir, &lock)
+                .map_err(for_diff)?;
+            for (path, new) in rendered(t, &vars, &lock).map_err(for_diff)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -385,7 +487,7 @@ impl Engine<'_> {
         decisions: &Decisions,
         plan: &mut Plan,
     ) -> Result<()> {
-        let rendered = t.render(&vars)?;
+        let rendered = rendered(t, &vars, &plan.lock)?;
         let mut files = BTreeMap::new();
         let mut skipped = Vec::new();
         let note = |plan: &mut Plan, kind, path: &str, detail: String| {
@@ -737,15 +839,17 @@ pub(crate) fn exists(dir: &Path, path: &str) -> Result<bool> {
 }
 
 /// The values to render `t` with for an applied template: those stored that it still declares, the
-/// defaults for declared variables the lock lacks, and `set` over both.
+/// starting values for declared variables the lock lacks, and `set` over both.
 fn stored_vars(
     t: &Template,
     stored: toml::Table,
     set: &toml::Table,
     dir: &Path,
+    lock: &Lock,
 ) -> Result<toml::Table> {
     let declared = |name: &String| t.vars.iter().any(|v| &v.name == name);
     let mut vars = vars::defaults(&t.vars, dir)?;
+    vars.extend(shared(t, self::stored(lock)));
     vars.extend(stored.into_iter().filter(|(k, _)| declared(k)));
     vars.extend(
         set.iter()
@@ -764,11 +868,41 @@ fn for_diff(e: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// The defaults of `t`'s variables, overlaid by `set` read as each variable's type.
-fn propose(t: &Template, dir: &Path, set: &[String]) -> Result<toml::Table> {
-    let mut vars = vars::defaults(&t.vars, dir)?;
-    vars.extend(read_set(&t.vars, set)?);
-    Ok(vars)
+/// The values of each applied template, by its name in alphabetical order.
+fn stored(lock: &Lock) -> impl Iterator<Item = &toml::Table> {
+    lock.templates.values().map(|applied| &applied.vars)
+}
+
+/// For each variable of `t` the first of `answers` that has its name and a value valid for it.
+fn shared<'a>(t: &Template, answers: impl Iterator<Item = &'a toml::Table>) -> toml::Table {
+    let answers: Vec<&toml::Table> = answers.collect();
+    t.vars
+        .iter()
+        .filter_map(|var| {
+            let mut values = answers.iter().filter_map(|vars| vars.get(&var.name));
+            let value = values.find(|value| var.check(value).is_ok())?;
+            Some((var.name.clone(), value.clone()))
+        })
+        .collect()
+}
+
+/// Renders `t` with `vars` and the project's name; [`NeedsVars`] if it reads that and there is none.
+fn rendered(t: &Template, vars: &toml::Table, lock: &Lock) -> Result<BTreeMap<String, String>> {
+    let mut all = vars.clone();
+    if let Some(project) = &lock.project {
+        all.insert(NAME_VAR.to_owned(), project.name.clone().into());
+    } else if t.reads_name()? {
+        return Err(NeedsVars {
+            template: t.name.clone(),
+            vars: vars.clone(),
+            problems: vec![Problem {
+                name: NAME_VAR.to_owned(),
+                message: "is required".to_owned(),
+            }],
+        }
+        .into());
+    }
+    t.render(&all)
 }
 
 /// Fails with [`NeedsVars`] if `vars` has any problem.

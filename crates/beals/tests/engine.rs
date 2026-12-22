@@ -1,6 +1,6 @@
 mod common;
 
-use beals::engine::{AllDecisions, Engine, NeedsVars};
+use beals::engine::{AllDecisions, Answers, Engine, NeedsVars};
 use beals::lock::{LOCK_PATH, Lock};
 use beals::merge::{Choice, NoteKind};
 use beals::template::{Template, builtin};
@@ -411,15 +411,17 @@ fn proposed_vars_are_defaults_over_set_without_validation() {
         .unwrap_err();
     assert!(format!("{err:#}").contains("name"), "{err:#}");
     let vars = engine
-        .proposed_vars(p.path(), "a", &["name=".to_owned()])
+        .proposed_vars(p.path(), "a", &["name=".to_owned()], &Answers::new())
         .unwrap();
     assert_eq!(vars["name"].as_str(), Some(""));
     let vars = engine
-        .proposed_vars(p.path(), "a", &["gui=true".to_owned()])
+        .proposed_vars(p.path(), "a", &["gui=true".to_owned()], &Answers::new())
         .unwrap();
     assert_eq!(vars["gui"].as_bool(), Some(true));
     assert!(!vars.contains_key("name"));
-    let err = engine.plan_apply_vars(p.path(), "a", vars).unwrap_err();
+    let err = engine
+        .plan_apply_vars(p.path(), None, vec![("a".to_owned(), vars)])
+        .unwrap_err();
     assert!(err.downcast_ref::<NeedsVars>().is_some());
 }
 

@@ -13,8 +13,17 @@ const VERSION: u32 = 1;
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Lock {
     pub version: u32,
+    /// Absent in a lock from before projects had names, or if no name was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Project>,
     #[serde(rename = "template", default)]
     pub templates: BTreeMap<String, Applied>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    /// Can differ from the folder's name.
+    pub name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,6 +38,7 @@ impl Default for Lock {
     fn default() -> Lock {
         Lock {
             version: VERSION,
+            project: None,
             templates: BTreeMap::new(),
         }
     }

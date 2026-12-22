@@ -308,7 +308,7 @@ fn guard(site: &Site, template: &str, dep: &Dep, from: &Version, to: &Version) -
         version: site.beals,
     };
     let project = tempfile::tempdir().context("making a temporary folder")?;
-    let plan = engine.plan_apply(project.path(), template, &[])?;
+    let plan = engine.plan_apply(project.path(), template, &["project_name=demo".to_owned()])?;
     execute(&DISK, project.path(), &plan)?;
     for test in &dep.test {
         let test = render(test, &dep.tool, Some(from), Some(&to.to_string()))?;

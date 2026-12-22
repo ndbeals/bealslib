@@ -1,6 +1,6 @@
 # beals project name, shared answers and several templates at once: design
 
-2026-12-22. Status: draft, waiting for the owner's approval. Piece 2 of the template work; crate lists (piece 3) come after it.
+2026-12-22. Status: the owner picked the approach and confirmed the rules, then said to go on. Piece 2 of the template work; crate lists (piece 3) come after it.
 Notes it settles: [project name and crate lists](2026-12-22-project-name-and-crate-lists-notes.md).
 
 ## Intent
@@ -31,7 +31,7 @@ Goal: start a project with one command, and answer each question once.
 
 - Anything written before the last question is answered. Cancelling any form writes nothing.
 - Overwriting something git cannot restore. That check stays as it is.
-- A second project created inside an existing one because `apply` misread the folder.
+- A folder made somewhere the user did not see coming: the name form says where the project goes.
 
 ## Decided by the owner
 
@@ -68,6 +68,7 @@ In this order. "Has" means directly in that folder, not in a parent.
 | Anything else, on a terminal | `./<name>` | none, it must be typed |
 | Anything else, without a terminal or with `--no-tui` | error: pass a folder, `.` for this one | – |
 
+- A subfolder of a project gets no special treatment: only the folder itself is looked at, and the form shows the path.
 - `./<name>` may exist if it is empty. Otherwise it is an error that says to pass the folder.
 - "The folder's name" is that of its absolute path, so `.` works.
 - When `apply` makes `./<name>`, it says so first, because the written paths are listed relative to it.
@@ -119,8 +120,11 @@ A variable's starting value is the first of these that exists:
    the templates answered earlier in this run, latest first, then the applied ones in alphabetical order.
 4. The variable's own default.
 
-On a terminal the form shows it and it can be changed. Without one it is used silently. Changing it in one template does
-not change the others. `update` uses this for variables a template added since it was applied.
+Every stored value counts as an answer, also one that was only a default: the lock does not record the difference.
+
+In `apply`, the form shows it and it can be changed, for that template only. Without a terminal it is used silently.
+`update` uses this for variables a template added since it was applied. As today, it only asks when a value is missing or
+invalid, and what is typed there, like `--set`, goes to every updated template that declares the name.
 
 ## Several templates
 
@@ -144,7 +148,7 @@ not change the others. `update` uses this for variables a template added since i
 - Several: `rust,rust-ci,ai-coding,path-guard` in an uncommitted new folder, then `update` changes nothing; each bad list
   writes nothing.
 - `upgrade-deps` tests a template in a temporary project, so it must pass a name there.
-- Existing CLI tests that apply in a non-empty folder which is no project now pass `.`.
+- A non-empty folder that is no project: refused without a terminal, and used with `.`.
 
 ## Room for crate lists
 

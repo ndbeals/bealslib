@@ -5,6 +5,8 @@ follow the `rust-ci` template (piece 1).
 
 ## Piece 2: project name and shared answers
 
+Confirmed and built: see [the design](2026-12-22-beals-project-name-design.md).
+
 Decided by the owner:
 
 - A project has a name, and it can differ from its folder's: this folder is `bealslib`, the project is

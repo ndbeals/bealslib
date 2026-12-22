@@ -8,12 +8,13 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
-use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
+use beals::engine::{AllDecisions, Answers, DISK, Engine, NeedsVars, Plan, execute};
 use beals::git;
 use beals::hooks::{self, AiHook};
 use beals::list::table;
 use beals::lock::LOCK_PATH;
 use beals::merge::{Note, NoteKind};
+use beals::project::{self, NAME_VAR, Place};
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
@@ -188,11 +189,12 @@ struct SetArgs {
 #[derive(Args)]
 #[usage(after_help = include_str!(concat!(env!("OUT_DIR"), "/apply-help.txt")))]
 struct ApplyArgs {
-    /// Template to apply; without one (or as `list`) print the templates
+    /// Template to apply, or several as `a,b`; without one (or as `list`) print the templates
     template: Option<String>,
-    /// Project directory, created if needed (default: `.`)
+    /// Project directory, created if needed (default: `.` if it is empty or a project, else a new
+    /// folder with the project's name)
     dir: Option<PathBuf>,
-    /// Set a template variable, as name=value; repeatable
+    /// Set a template variable, or the `project_name`, as name=value; repeatable
     #[usage(long)]
     set: Vec<String>,
     /// Never ask questions on a terminal; use the defaults and `--set`
@@ -207,8 +209,8 @@ struct UpdateArgs {
     /// Only this applied template
     #[usage(long)]
     template: Option<String>,
-    /// Set a template variable the update needs, as name=value; repeatable. It overrides a stored
-    /// value in every selected template that declares the name
+    /// Set a template variable the update needs, or the `project_name`, as name=value; repeatable. It
+    /// overrides a stored value in every selected template that declares the name
     #[usage(long)]
     set: Vec<String>,
     /// Never ask questions on a terminal; list conflicts as markers and notes
@@ -296,19 +298,74 @@ fn apply(a: ApplyArgs, mode: Mode) -> Result<()> {
     let engine = engine(&templates);
     match a.template.as_deref() {
         None | Some("list") => print!("{}", table(&templates)),
-        Some(template) => {
-            let dir = a.dir.unwrap_or_else(here);
-            let plan = if is_interactive() && !a.no_tui {
-                let values = engine.proposed_vars(&dir, template, &a.set)?;
-                let t = find(&templates, template)?;
-                engine.plan_apply_vars(&dir, template, tui::fill(t, values, &dir)?)?
-            } else {
-                engine.plan_apply(&dir, template, &a.set)?
-            };
+        Some(list) => {
+            let selected = engine.selected(list)?;
+            let ask = is_interactive() && !a.no_tui;
+            let place = project::place(a.dir, &here())?;
+            if !ask {
+                let Place::Here(dir) = place else {
+                    bail!(
+                        "this folder is not empty and is no project; pass a folder, `.` for this one"
+                    );
+                };
+                return carry_out(&dir, &engine.plan_apply(&dir, list, &a.set)?, mode);
+            }
+            let new = matches!(place, Place::NewIn(_));
+            let (dir, name) = ask_place(&engine, list, place, &a.set)?;
+            let mut answers = Answers::new();
+            for t in selected {
+                let values = engine.proposed_vars(&dir, list, &a.set, &answers)?;
+                answers.push((t.name.clone(), tui::fill(t, values, &dir)?));
+            }
+            let plan = engine.plan_apply_vars(&dir, name, answers)?;
+            if new {
+                // The paths listed next are relative to it.
+                println!("project folder: {}", full(&dir));
+            }
             carry_out(&dir, &plan, mode)?;
         }
     }
     Ok(())
+}
+
+/// The folder to apply to, and the project's name if it is new: asked for, unless the lock has one.
+fn ask_place(
+    engine: &Engine,
+    list: &str,
+    place: Place,
+    set: &[String],
+) -> Result<(PathBuf, Option<String>)> {
+    let given = project::given_name(set);
+    let title = format!("{list}: project");
+    match place {
+        Place::Here(dir) => {
+            // What would fail after the questions fails before them.
+            engine.proposed_vars(&dir, list, set, &Answers::new())?;
+            if engine.stored_name(&dir)?.is_some() {
+                return Ok((dir, given.map(project::checked_name).transpose()?));
+            }
+            let about = format!("The project's name. It goes in {}", full(&dir));
+            let folder = project::folder_name(&dir);
+            let name = tui::ask_name(&title, &about, given.or(folder.as_deref()))?;
+            Ok((dir, Some(name)))
+        }
+        Place::NewIn(parent) => {
+            engine.proposed_vars(&parent, list, set, &Answers::new())?;
+            let about = format!(
+                "The project's name. It gets a new folder with this name in {}",
+                full(&parent)
+            );
+            let name = tui::ask_name(&title, &about, given)?;
+            let dir = project::new_folder(&parent, &name)?;
+            Ok((dir, Some(name)))
+        }
+    }
+}
+
+/// `dir` as an absolute path, to show.
+fn full(dir: &Path) -> String {
+    let path = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
+    path.display().to_string()
 }
 
 fn diff(a: DiffArgs) -> Result<()> {
@@ -585,6 +642,13 @@ fn plan_update(
         match engine.plan_update_with(dir, only, set, &AllDecisions::new()) {
             Err(e) if ask => {
                 let needs = e.downcast::<NeedsVars>()?;
+                if needs.problems.iter().any(|p| p.name == NAME_VAR) {
+                    let folder = project::folder_name(dir);
+                    let about = format!("The project's name, which {} now uses", needs.template);
+                    let name = tui::ask_name("project", &about, folder.as_deref())?;
+                    set.insert(NAME_VAR.to_owned(), name.into());
+                    continue;
+                }
                 tui::check_clash(&answered, &needs.template, &needs.problems)?;
                 let t = find(templates, &needs.template)?;
                 let filled = tui::fill(t, needs.vars.clone(), dir)?;

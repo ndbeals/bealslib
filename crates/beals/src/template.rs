@@ -10,6 +10,7 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
 use crate::deps::{Dep, parse_deps};
+use crate::project::NAME_VAR;
 use crate::vars::{Var, parse_vars};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -54,6 +55,10 @@ impl Template {
         let Some(Value::Table(vars)) = manifest.remove("vars") else {
             bail!("{name}: template.toml has no [vars] table");
         };
+        ensure!(
+            !vars.contains_key(NAME_VAR),
+            "{name}: variable {NAME_VAR} is reserved: it is the project's name"
+        );
         let vars = parse_vars(name, vars)?;
         let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;
         let deps = parse_deps(name, manifest.remove("upgrade"))?;
@@ -83,25 +88,32 @@ impl Template {
         self.json_tags.get(path).unwrap_or(&self.json_tag)
     }
 
+    /// Whether a file reads the project's name, also in a branch that is not taken.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a file has a syntax error.
+    pub fn reads_name(&self) -> Result<bool> {
+        let env = environment()?;
+        for (path, source) in &self.files {
+            let read = env
+                .template_from_named_str(path, source)
+                .with_context(|| format!("{}: reading {path}", self.name))?
+                .undeclared_variables(false);
+            if read.contains(NAME_VAR) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Renders every file with `vars`, leaving out those that come out blank.
     ///
     /// # Errors
     ///
     /// Fails if a file does not render: a syntax error, or a variable `vars` does not define.
     pub fn render(&self, vars: &toml::Table) -> Result<BTreeMap<String, String>> {
-        let mut env = Environment::new();
-        env.set_undefined_behavior(UndefinedBehavior::Strict);
-        env.set_debug(true);
-        // The output is config files: never HTML-escape, whatever the extension.
-        env.set_auto_escape_callback(|_| AutoEscape::None);
-        env.set_syntax(
-            SyntaxConfig::builder()
-                .keep_trailing_newline(true)
-                .trim_blocks(true)
-                .lstrip_blocks(true)
-                .build()?,
-        );
-
+        let env = environment()?;
         let mut rendered = BTreeMap::new();
         for (path, source) in &self.files {
             let text = env
@@ -113,6 +125,22 @@ impl Template {
         }
         Ok(rendered)
     }
+}
+
+fn environment() -> Result<Environment<'static>> {
+    let mut env = Environment::new();
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    env.set_debug(true);
+    // The output is config files: never HTML-escape, whatever the extension.
+    env.set_auto_escape_callback(|_| AutoEscape::None);
+    env.set_syntax(
+        SyntaxConfig::builder()
+            .keep_trailing_newline(true)
+            .trim_blocks(true)
+            .lstrip_blocks(true)
+            .build()?,
+    );
+    Ok(env)
 }
 
 /// Reads the optional `[json]` table of a manifest: `tag` and a `[json.files]` table of overrides.
