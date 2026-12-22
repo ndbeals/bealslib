@@ -1,6 +1,7 @@
 //! Templates and their rendering.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 use minijinja::syntax::SyntaxConfig;
@@ -154,6 +155,60 @@ pub fn builtin() -> Result<Vec<Template>> {
         .iter()
         .map(|(name, manifest, sources)| Template::new(name, manifest, sources))
         .collect()
+}
+
+/// The templates in the folder `root`, as they are on disk now.
+///
+/// # Errors
+///
+/// Fails if a file cannot be read as text, or a template is invalid.
+pub fn from_dir(root: &Path) -> Result<Vec<Template>> {
+    let mut templates = Vec::new();
+    for (name, dir) in entries(root)? {
+        let manifest = dir.join("template.toml");
+        let manifest = std::fs::read_to_string(&manifest)
+            .with_context(|| format!("reading {}", manifest.display()))?;
+        let mut files = Vec::new();
+        read_files(&dir.join("files"), "", &mut files)?;
+        let sources: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        templates.push(Template::new(&name, &manifest, &sources)?);
+    }
+    Ok(templates)
+}
+
+/// Adds every file below `dir`, as its '/' separated path after `prefix` and its text.
+fn read_files(dir: &Path, prefix: &str, into: &mut Vec<(String, String)>) -> Result<()> {
+    for (name, path) in entries(dir)? {
+        if path.is_dir() {
+            read_files(&path, &format!("{prefix}{name}/"), into)?;
+        } else {
+            let text = std::fs::read_to_string(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+            into.push((format!("{prefix}{name}"), text));
+        }
+    }
+    Ok(())
+}
+
+/// The names and paths in `dir`, sorted.
+fn entries(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .with_context(|| format!("{}: the name is not valid Unicode", path.display()))?;
+        // Finder leaves these in every folder it shows.
+        if name != ".DS_Store" {
+            found.push((name.to_owned(), path));
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Parses `name=value` pairs, each as its variable's type; the schema is not checked (see

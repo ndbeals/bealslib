@@ -1,0 +1,275 @@
+use std::process::Command;
+
+use beals::engine::Engine;
+use beals::template::from_dir;
+use beals::upgrade_deps::{Prepared, prepare};
+
+mod common;
+use common::Proj;
+
+const BEALS: &str = "0.2.1";
+
+/// Two tools, whose versions are listed in the repository's own `versions/<tool>`.
+const MANIFEST: &str = r#"
+[vars]
+gui = false
+
+[[upgrade]]
+from = "custom"
+versions = "git show HEAD:versions/{{ tool }}"
+tools = ["jq", "uv"]
+file = "tool.toml"
+find = '{{ tool }} = "{{ version }}"'
+"#;
+
+const PINS: &str = "# pins
+[tools]
+jq = \"1.0.0\" # json
+{% if gui %}
+cmake = \"1.0.0\"
+{% endif %}
+uv = \"1.0.0\"
+";
+
+const PINS_PATH: &str = "templates/demo/files/tool.toml.jinja";
+
+/// A repository with the `demo` template; `more` ends its manifest. Not committed yet.
+fn repo(more: &str) -> Proj {
+    let p = Proj::new();
+    p.git_init();
+    p.write("templates/demo/template.toml", &format!("{MANIFEST}{more}"));
+    p.write(PINS_PATH, PINS);
+    p.write("versions/jq", "2.0.0\n1.1.0\n1.0.0\n");
+    p.write("versions/uv", "1.0.0\n");
+    p
+}
+
+/// Applies the template to the repository itself.
+fn apply(p: &Proj) {
+    let templates = from_dir(&p.path().join("templates")).unwrap();
+    let engine = Engine {
+        templates: &templates,
+        version: BEALS,
+    };
+    p.put(&engine.plan_apply(p.path(), "demo", &[]).unwrap());
+}
+
+fn git(p: &Proj, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Prepares, and checks that the checkout, its branch and its worktrees are as before.
+fn prepared(p: &Proj) -> anyhow::Result<Prepared> {
+    let state = || {
+        (
+            git(p, &["rev-parse", "HEAD"]),
+            git(p, &["status", "--porcelain"]),
+            git(p, &["worktree", "list"]),
+        )
+    };
+    let before = state();
+    let done = prepare(p.path(), BEALS);
+    assert_eq!(state(), before);
+    done
+}
+
+/// The file at `path` in the prepared commit.
+fn committed(p: &Proj, done: &Prepared, path: &str) -> String {
+    let commit = done.commit.as_ref().expect("a commit");
+    let out = Command::new("git")
+        .args(["show", &format!("{commit}:{path}")])
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn error(p: &Proj) -> String {
+    format!("{:#}", prepared(p).unwrap_err())
+}
+
+#[test]
+fn upgrades_every_place_in_one_commit() {
+    let p = repo(
+        "[upgrade.override.jq]
+also = [{ repo_file = 'ci.yml', find = 'jq: v{{ version }} # same' }]",
+    );
+    p.write("ci.yml", "a: 1.0.0\njq: v1.0.0 # same\n");
+    p.commit();
+    let start = git(&p, &["rev-parse", "HEAD"]);
+    let done = prepared(&p).unwrap();
+    assert_eq!(done.subject, "chore(templates): jq 1.1.0");
+    let commit = done.commit.clone().unwrap();
+    assert_eq!(
+        git(&p, &["log", "-1", "--format=%s", &commit]),
+        done.subject
+    );
+    assert_eq!(git(&p, &["rev-parse", &format!("{commit}^")]), start);
+    assert_eq!(
+        committed(&p, &done, PINS_PATH),
+        PINS.replace("jq = \"1.0.0\"", "jq = \"1.1.0\"")
+    );
+    assert_eq!(
+        committed(&p, &done, "ci.yml"),
+        "a: 1.0.0\njq: v1.1.0 # same\n"
+    );
+    assert!(done.diff.contains("+jq: v1.1.0 # same"), "{}", done.diff);
+}
+
+#[test]
+fn updates_the_projects_own_copy_and_lock() {
+    let p = repo("");
+    apply(&p);
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(committed(&p, &done, "tool.toml").contains("jq = \"1.1.0\" # json"));
+    assert!(committed(&p, &done, ".config/beals.lock").contains("jq = \"1.1.0\""));
+    assert!(done.diff.contains("tool.toml"));
+    assert!(!done.diff.contains("beals.lock"));
+}
+
+#[test]
+fn a_held_back_version_is_reported() {
+    let p = repo("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(done.held.len(), 1);
+    assert_eq!(done.held[0].tool, "jq");
+    assert_eq!(done.held[0].from.to_string(), "1.0.0");
+    assert_eq!(done.held[0].to.to_string(), "2.0.0");
+}
+
+#[test]
+fn nothing_new_makes_no_commit() {
+    let p = repo("");
+    p.write("versions/jq", "0.9.0\n1.0.0\n");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(done.upgraded.is_empty() && done.failed.is_empty());
+    assert_eq!(done.commit, None);
+    assert_eq!(done.diff, "");
+}
+
+#[test]
+fn places_that_disagree_stop_the_run() {
+    let p = repo(
+        "[upgrade.override.jq]
+also = [{ repo_file = 'ci.yml', find = 'jq: {{ version }}' }]",
+    );
+    p.write("ci.yml", "jq: 1.0.1\n");
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("ci.yml") && e.contains("1.0.1"), "{e}");
+}
+
+#[test]
+fn a_place_without_a_version_stops_the_run() {
+    let p = repo("");
+    p.write(
+        PINS_PATH,
+        &PINS.replace("jq = \"1.0.0\"", "jq = \"latest\""),
+    );
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("jq") && e.contains(PINS_PATH), "{e}");
+}
+
+#[test]
+fn a_dirty_tree_is_refused() {
+    let p = repo("");
+    p.commit();
+    p.write("new", "");
+    assert!(error(&p).contains("uncommitted changes"));
+}
+
+#[test]
+fn a_project_behind_its_templates_is_refused() {
+    let p = repo("");
+    apply(&p);
+    p.write(PINS_PATH, &PINS.replace("# pins", "# versions"));
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("behind") && e.contains("demo"), "{e}");
+}
+
+#[test]
+fn a_conflict_stops_the_run() {
+    let p = repo("");
+    apply(&p);
+    p.write(
+        "tool.toml",
+        &p.read("tool.toml")
+            .replace("jq = \"1.0.0\"", "jq = \"0.5.0\""),
+    );
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("tool.toml") && e.contains("conflict"), "{e}");
+}
+
+#[test]
+fn a_folder_without_templates_is_refused() {
+    let p = Proj::new();
+    p.git_init();
+    p.write("a", "");
+    p.commit();
+    assert!(error(&p).contains("templates"));
+}
+
+#[test]
+fn a_failed_lookup_leaves_out_only_its_tool() {
+    let p = repo("");
+    p.write("versions/uv", "nightly\n");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(done.failed.len(), 1);
+    assert_eq!(done.failed[0].0, "uv");
+    assert_eq!(done.upgraded.len(), 1);
+
+    git(&p, &["rm", "-q", "versions/uv"]);
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(done.failed.len(), 1);
+    assert!(
+        done.failed[0].1.contains("versions/uv"),
+        "{:?}",
+        done.failed
+    );
+    assert_eq!(done.subject, "chore(templates): jq 1.1.0");
+}
+
+#[test]
+fn a_failing_test_undoes_only_its_tool() {
+    let p = repo(
+        "test = ['git grep --no-index -q \"{{ tool }} = .{{ version }}\" tool.toml']
+[upgrade.override.uv]
+test = ['git no-such-command']",
+    );
+    p.write("versions/uv", "1.3.0\n");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
+    assert_eq!(done.failed[0].0, "uv");
+    assert_eq!(
+        committed(&p, &done, PINS_PATH),
+        PINS.replace("jq = \"1.0.0\"", "jq = \"1.1.0\"")
+    );
+}
+
+#[test]
+fn crlf_files_keep_their_line_endings() {
+    let p = repo("");
+    let crlf = PINS.replace('\n', "\r\n");
+    p.write(PINS_PATH, &crlf);
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(
+        committed(&p, &done, PINS_PATH),
+        crlf.replace("jq = \"1.0.0\"", "jq = \"1.1.0\"")
+    );
+}

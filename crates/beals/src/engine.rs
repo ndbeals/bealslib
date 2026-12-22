@@ -709,7 +709,7 @@ fn folder_writable(path: &Path) -> std::io::Result<()> {
 
 /// True if a file is at `path`, false if nothing is. Errors on anything that must not be written
 /// to or through: a link, a directory at `path`, a file where a parent directory goes.
-fn exists(dir: &Path, path: &str) -> Result<bool> {
+pub(crate) fn exists(dir: &Path, path: &str) -> Result<bool> {
     let mut at = dir.to_path_buf();
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {

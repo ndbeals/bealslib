@@ -1,0 +1,313 @@
+//! `beals template upgrade-deps`: moves the versions a repository's templates pin to the newest ones
+//! their rules allow, as one commit.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use semver::Version;
+
+use crate::deps::{Dep, Target, locate, pick, render};
+use crate::engine::{DISK, Engine, Text, execute, exists};
+use crate::lock::{LOCK_PATH, Lock};
+use crate::merge::NoteKind;
+use crate::semver::{Worktree, checked, ensure_clean, output, run};
+use crate::template::{Template, from_dir};
+
+/// Upgrades made in a throwaway worktree. Their commit is in the repository, but on no branch, so git
+/// drops it in time unless it is landed.
+#[derive(Debug)]
+pub struct Prepared {
+    pub upgraded: Vec<Upgraded>,
+    /// The newest versions, where a rule does not allow them.
+    pub held: Vec<Upgraded>,
+    /// The tools left out, each with the reason.
+    pub failed: Vec<(String, String)>,
+    /// What the commit changes, as a patch without the lock.
+    pub diff: String,
+    pub subject: String,
+    /// HEAD before the upgrades.
+    pub start: String,
+    /// `None` if there is nothing to upgrade.
+    pub commit: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Upgraded {
+    pub tool: String,
+    pub from: Version,
+    pub to: Version,
+}
+
+/// Upgrades what the templates in `<dir>/templates` pin, and the project's own copies, for the beals
+/// version `beals`. No file or branch of the project changes.
+///
+/// # Errors
+///
+/// Fails on uncommitted changes, invalid templates, a project behind its own templates, a pinned
+/// version that is not found or differs between its places, a merge conflict, or a failing commit.
+/// A tool whose versions cannot be listed or whose test fails is only left out.
+pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
+    ensure_clean(dir)?;
+    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let worktree = Worktree::add(dir)?;
+    // `dir` can be a folder inside the repository.
+    let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
+    let tree = worktree.path().join(prefix);
+    let root = tree.join("templates");
+    ensure!(
+        root.is_dir(),
+        "{} has no templates folder in git",
+        dir.display()
+    );
+    let templates = from_dir(&root)?;
+    let applied = Lock::load(&tree)?;
+    if let Some(lock) = &applied {
+        ensure_current(&tree, &templates, lock, beals)?;
+    }
+
+    let mut done = Prepared {
+        upgraded: Vec::new(),
+        held: Vec::new(),
+        failed: Vec::new(),
+        diff: String::new(),
+        subject: String::new(),
+        start,
+        commit: None,
+    };
+    for t in &templates {
+        for dep in &t.deps {
+            upgrade(dir, &tree, &t.name, dep, beals, &mut done)
+                .with_context(|| format!("{}: {}", t.name, dep.tool))?;
+        }
+    }
+    if done.upgraded.is_empty() {
+        return Ok(done);
+    }
+    if applied.is_some() {
+        update(&tree, beals)?;
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    for up in &done.upgraded {
+        let short = up.tool.rsplit(['/', ':']).next().unwrap_or(&up.tool);
+        let name = format!("{short} {}", up.to);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    done.subject = format!("chore(templates): {}", names.join(", "));
+    run(&tree, "git", &["add", "-A"])?;
+    run(&tree, "git", &["commit", "-q", "-m", &done.subject])?;
+    let commit = run(&tree, "git", &["rev-parse", "HEAD"])?;
+    let no_lock = format!(":(exclude){LOCK_PATH}");
+    let plain = ["diff", "--no-color", "--no-ext-diff"];
+    let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
+    let range = [done.start.as_str(), &commit, "--", ".", &no_lock];
+    done.diff = output(&tree, "git", &[&plain[..], &sides, &range].concat())?;
+    done.commit = Some(commit);
+    Ok(done)
+}
+
+/// Fails if an update would change the project before any upgrade: the commit would hold that too.
+fn ensure_current(tree: &Path, templates: &[Template], lock: &Lock, beals: &str) -> Result<()> {
+    let engine = Engine {
+        templates,
+        version: beals,
+    };
+    let plan = engine.plan_update(tree, None)?;
+    let behind: Vec<&str> = lock
+        .templates
+        .iter()
+        .filter(|(name, old)| {
+            let new = plan.lock.templates.get(*name);
+            new.is_none_or(|new| new.files != old.files)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    ensure!(
+        behind.is_empty() && plan.writes.is_empty(),
+        "the project is behind its own templates ({}); run `beals update` with a beals built from them and commit first",
+        behind.join(", ")
+    );
+    Ok(())
+}
+
+/// Brings the project's own copies up to the changed templates.
+fn update(tree: &Path, beals: &str) -> Result<()> {
+    let templates = from_dir(&tree.join("templates"))?;
+    let engine = Engine {
+        templates: &templates,
+        version: beals,
+    };
+    let plan = engine.plan_update(tree, None)?;
+    if let Some(note) = plan.notes.iter().find(|n| n.kind == NoteKind::Conflict) {
+        bail!(
+            "updating the project's own copy: conflict in {}: {}",
+            note.path,
+            note.detail
+        );
+    }
+    execute(&DISK, tree, &plan)
+}
+
+/// Upgrades one tool in all its places, or notes why it stays.
+fn upgrade(
+    dir: &Path,
+    tree: &Path,
+    template: &str,
+    dep: &Dep,
+    beals: &str,
+    done: &mut Prepared,
+) -> Result<()> {
+    let from = pinned(tree, template, dep)?;
+    let picked = list(dir, dep, &from).and_then(|list| {
+        let allow = render(&dep.allow, &dep.tool, Some(&from), None)?;
+        pick(&list, &from, &allow)
+    });
+    let picked = match picked {
+        Ok(picked) => picked,
+        Err(e) => {
+            done.failed.push((dep.tool.clone(), format!("{e:#}")));
+            return Ok(());
+        }
+    };
+    let entry = |to| Upgraded {
+        tool: dep.tool.clone(),
+        from: from.clone(),
+        to,
+    };
+    done.held.extend(picked.held.map(entry));
+    let Some(to) = picked.to else {
+        return Ok(());
+    };
+    let before = replace(tree, template, dep, &to)?;
+    if let Err(e) = guard(tree, template, dep, &from, &to, beals) {
+        // Backwards, so a file with two places ends as it began.
+        for (path, bytes) in before.iter().rev() {
+            std::fs::write(tree.join(path), bytes).with_context(|| format!("restoring {path}"))?;
+        }
+        done.failed.push((dep.tool.clone(), format!("{to}: {e:#}")));
+        return Ok(());
+    }
+    done.upgraded.push(entry(to));
+    Ok(())
+}
+
+/// The file of a place, relative to the project.
+fn path_of(template: &str, file: &Target) -> String {
+    match file {
+        Target::Template(file) => format!("templates/{template}/files/{file}.jinja"),
+        Target::Repo(file) => file.clone(),
+    }
+}
+
+/// The bytes and text of the file at `path` in the project.
+fn read(tree: &Path, path: &str) -> Result<(Vec<u8>, Text)> {
+    // Also refuses a link, which could lead out of the worktree.
+    ensure!(exists(tree, path)?, "{path} does not exist");
+    let bytes = std::fs::read(tree.join(path)).with_context(|| format!("reading {path}"))?;
+    let text = Text::decode(bytes.clone()).with_context(|| format!("{path} is not UTF-8"))?;
+    Ok((bytes, text))
+}
+
+/// The version `dep` is pinned to, the same in all its places.
+fn pinned(tree: &Path, template: &str, dep: &Dep) -> Result<Version> {
+    let mut pinned: Option<(String, Version)> = None;
+    for place in &dep.places {
+        let path = path_of(template, &place.file);
+        let (_, text) = read(tree, &path)?;
+        let (_, version) =
+            locate(&text.body, &place.find, &dep.tool).with_context(|| path.clone())?;
+        match &pinned {
+            Some((first, other)) => ensure!(
+                *other == version,
+                "{first} pins {other}, but {path} pins {version}"
+            ),
+            None => pinned = Some((path, version)),
+        }
+    }
+    Ok(pinned.context("no places")?.1)
+}
+
+/// Writes `to` in every place; returns what each file held before, in order.
+fn replace(tree: &Path, template: &str, dep: &Dep, to: &Version) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut before = Vec::new();
+    for place in &dep.places {
+        let path = path_of(template, &place.file);
+        let (bytes, text) = read(tree, &path)?;
+        let (range, _) = locate(&text.body, &place.find, &dep.tool)?;
+        let mut body = text.body.clone();
+        body.replace_range(range, &to.to_string());
+        std::fs::write(tree.join(&path), text.encode(&body))
+            .with_context(|| format!("writing {path}"))?;
+        before.push((path, bytes));
+    }
+    Ok(before)
+}
+
+/// The versions of a tool, one per line.
+fn list(dir: &Path, dep: &Dep, current: &Version) -> Result<String> {
+    match &dep.versions {
+        None => output(dir, "mise", &["ls-remote", &dep.tool]),
+        Some(command) => {
+            let command = render(command, &dep.tool, Some(current), None)?;
+            checked(shell(&command).current_dir(dir), &command)
+        }
+    }
+}
+
+/// Runs the tests of `dep` in a new project made from the changed template.
+fn guard(
+    tree: &Path,
+    template: &str,
+    dep: &Dep,
+    from: &Version,
+    to: &Version,
+    beals: &str,
+) -> Result<()> {
+    if dep.test.is_empty() {
+        return Ok(());
+    }
+    let templates = from_dir(&tree.join("templates"))?;
+    let engine = Engine {
+        templates: &templates,
+        version: beals,
+    };
+    let project = tempfile::tempdir().context("making a temporary folder")?;
+    let plan = engine.plan_apply(project.path(), template, &[])?;
+    execute(&DISK, project.path(), &plan)?;
+    for test in &dep.test {
+        let test = render(test, &dep.tool, Some(from), Some(&to.to_string()))?;
+        let mut command = shell(&test);
+        command
+            .current_dir(project.path())
+            // mise refuses the config of a folder nobody trusted.
+            .env("MISE_TRUSTED_CONFIG_PATHS", project.path());
+        checked(&mut command, &test).map_err(|e| anyhow!("test failed: {e:#}"))?;
+    }
+    Ok(())
+}
+
+/// `line` in the system's shell.
+fn shell(line: impl AsRef<OsStr>) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("cmd");
+        // Raw: cmd does not read the escapes Rust would add. /S takes off just the outer quotes.
+        command
+            .args(["/D", "/S", "/C"])
+            .raw_arg("\"")
+            .raw_arg(line)
+            .raw_arg("\"");
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(line);
+        command
+    }
+}

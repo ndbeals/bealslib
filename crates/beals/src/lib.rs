@@ -9,4 +9,5 @@ pub mod semver;
 mod table;
 pub mod template;
 pub mod tui;
+pub mod upgrade_deps;
 pub mod vars;
