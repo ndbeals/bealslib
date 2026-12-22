@@ -1291,9 +1291,19 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let mut options = delivering(dir.path());
             options.delivery.as_mut().unwrap().drain = true;
-            start_with(options, |_| None).unwrap();
-            shutdown();
+            let telemetry = start_with(options, |_| None).unwrap();
+            // The first batch, so that `spool.bytes` has a value.
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            crate::flush(Duration::from_secs(5)); // The metrics last.
             let metrics = only_line(dir.path(), "-metrics-");
+            let spool: serde_json::Value = serde_json::from_str(&metrics).unwrap();
+            let scopes = &spool["resourceMetrics"][0]["scopeMetrics"];
+            let all = scopes.as_array().unwrap().iter();
+            let mut all = all.flat_map(|scope| scope["metrics"].as_array().unwrap());
+            let bytes = all.find(|metric| metric["name"] == "spool.bytes");
+            assert_eq!(bytes.expect("spool.bytes")["unit"], "By");
             for name in ["spool.refused", "spool.rejected", "spool.auth_failures"] {
                 assert!(
                     metrics.contains(&format!("\"{name}\"")),

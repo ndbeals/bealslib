@@ -698,6 +698,40 @@ mod tests {
         assert_eq!(sender.auth_failures().load(Ordering::Relaxed), 0);
     }
 
+    /// Sends an empty batch to a real server: a person runs it with `BEALS_LIVE_OTLP_ENDPOINT` (the
+    /// `https://` base URL) and `BEALS_LIVE_OTLP_TOKEN` set. Neither may be printed, so nothing here
+    /// shows a value it compares.
+    #[test]
+    #[ignore = "live: posts to a real server (needs BEALS_LIVE_OTLP_ENDPOINT and _TOKEN)"]
+    fn live_server_accepts_a_batch() {
+        let var = |name| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let (Some(endpoint), Some(token)) = (
+            var("BEALS_LIVE_OTLP_ENDPOINT"),
+            var("BEALS_LIVE_OTLP_TOKEN"),
+        ) else {
+            eprintln!(
+                "skipped: BEALS_LIVE_OTLP_ENDPOINT and BEALS_LIVE_OTLP_TOKEN are not both set"
+            );
+            return;
+        };
+        assert!(
+            endpoint.to_ascii_lowercase().starts_with("https://"),
+            "the endpoint must be https://, or the token could be read on the way"
+        );
+        let post = |token: &str| {
+            let sender = HttpSender::new(&endpoint, token);
+            let outcome = sender.post(Signal::Traces, br#"{"resourceSpans":[]}"#);
+            (outcome, sender.auth_failures().load(Ordering::Relaxed))
+        };
+        assert_eq!(post(&token), (Outcome::Sent, 0), "with the token");
+        // The control: a 401 or 403, not a server that takes anything.
+        assert_eq!(
+            post("not-the-token"),
+            (Outcome::Retry, 1),
+            "with a wrong token"
+        );
+    }
+
     #[test]
     fn http_sender_treats_a_closed_port_as_retry() {
         let port = TcpListener::bind("127.0.0.1:0")

@@ -56,7 +56,8 @@ General rules for agents are in `.claude/rules/agent-safety.md`; here, in additi
 ## Testing
 
 The opt-in environment variables for `live_*` tests (agents never set them) are
-`BEALS_LIVE_FOCUS` and `BEALS_SUDO_TESTS`.
+`BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, and `BEALS_LIVE_OTLP_ENDPOINT` with `BEALS_LIVE_OTLP_TOKEN` (a real
+telemetry server; the token is a secret, so never print either).
 
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for

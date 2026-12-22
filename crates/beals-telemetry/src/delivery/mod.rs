@@ -230,6 +230,7 @@ impl Sending {
         let bytes = spool.clone();
         meter
             .u64_observable_gauge("spool.bytes")
+            .with_unit("By")
             // Nothing before the first count, rather than a 0 that isn't true.
             .with_callback(move |o| {
                 if let Some(bytes) = bytes.bytes() {

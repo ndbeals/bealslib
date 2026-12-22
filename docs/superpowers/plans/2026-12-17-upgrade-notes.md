@@ -164,6 +164,7 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
 - `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
 - `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
   still what this PC turned away because the spool was full.
+- `spool.bytes` has the unit `By`. A backend that puts units in names (Prometheus) renames it.
 
 ## tavo
 

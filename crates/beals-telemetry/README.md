@@ -194,7 +194,7 @@ With delivery on, these go out with the app's own metrics:
 
 | metric | what it is |
 |---|---|
-| `spool.bytes` | the size of the spool, `rejected/` included; no value until the first batch is written |
+| `spool.bytes` (`By`) | the size of the spool, `rejected/` included; no value until the first batch is written |
 | `spool.refused` | batches **this PC turned away** because the spool was full: they are lost |
 | `spool.rejected` | batches **the server refused** for good (a 400, say), now in `rejected/` |
 | `spool.auth_failures` | requests answered with 401 or 403: the server refused the token, and the batches wait |
