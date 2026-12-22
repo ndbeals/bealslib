@@ -143,6 +143,8 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   it. It used to be the current folder.
 - **`start` no longer reads the spool.** What it holds is counted, and old `.tmp` files are deleted, when the first
   batch is written, on an export thread. `spool.bytes` has no value before that.
+- **Batches the server refused are deleted when a new one needs their space**, the oldest first. They could fill the
+  spool, and then every new batch was turned away. `keep_rejected: None` now means "until the space is needed".
 
 ## tavo
 

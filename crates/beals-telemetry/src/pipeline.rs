@@ -1258,7 +1258,11 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             seeded(dir.path());
             crate::delivery::LISTED.take();
-            assert!(start_with(delivering(dir.path()), |_| None).unwrap().is_on());
+            assert!(
+                start_with(delivering(dir.path()), |_| None)
+                    .unwrap()
+                    .is_on()
+            );
             assert_eq!(crate::delivery::LISTED.take(), Vec::<PathBuf>::new());
         }
 

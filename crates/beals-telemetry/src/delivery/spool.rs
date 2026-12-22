@@ -79,7 +79,7 @@ pub(crate) enum PutError {
 pub(crate) struct Spool {
     dir: PathBuf,
     max_bytes: u64,
-    /// How long `rejected/` keeps a file. `None`: for ever.
+    /// How long `rejected/` keeps a file, unless its space is needed. `None`: until it is.
     keep_rejected: Option<Duration>,
     /// The size of the pending files and `rejected/`, and when it was counted. `None` until the first
     /// `put` counts it: that takes long in a big spool, and `open` runs on the app's own thread.
@@ -128,7 +128,7 @@ impl Spool {
     }
 
     /// Writes `body` as a new file named `<unix ms>-<pid>-<n>.<signal>.json`, unless that would pass
-    /// the cap. `pending` sorts by the numbers; the process id and counter keep names apart. The first
+    /// the cap even without the refused files, the oldest of which make room for it. `pending` sorts by the numbers; the process id and counter keep names apart. The first
     /// one also counts what the spool holds, and cleans up after dead runs.
     pub(crate) fn put(&self, signal: Signal, body: &[u8]) -> Result<(), PutError> {
         let len = body.len() as u64;
@@ -139,6 +139,10 @@ impl Spool {
                 self.sweep_tmp();
             }
             let bytes = self.counted(&mut size)?;
+            let over = bytes.saturating_add(len).saturating_sub(self.max_bytes);
+            if over > 0 {
+                *bytes = bytes.saturating_sub(self.make_room(over));
+            }
             if bytes.saturating_add(len) > self.max_bytes {
                 self.refused.fetch_add(1, Ordering::Relaxed);
                 return Err(PutError::Full);
@@ -292,6 +296,33 @@ impl Spool {
                 let _ = self.remove(&e.path(), meta.len());
             }
         }
+    }
+
+    /// Deletes the files in `rejected/` that were refused first until `needed` bytes are free, and gives
+    /// how many are. If all of them wouldn't be enough, it deletes none. For `put`, which holds the
+    /// lock and takes them off the size.
+    fn make_room(&self, needed: u64) -> u64 {
+        let files = list(&self.dir.join("rejected")).into_iter().flatten();
+        let mut files: Vec<_> = files
+            .flatten()
+            .filter(|e| is_ours(&e.path()))
+            .filter_map(|e| Some((e.metadata().ok()?, e.path())))
+            .map(|(meta, path)| (meta.modified().ok(), path, meta.len()))
+            .collect();
+        if files.iter().map(|(_, _, len)| len).sum::<u64>() < needed {
+            return 0;
+        }
+        files.sort();
+        let mut freed = 0;
+        for (_, path, len) in files {
+            if freed >= needed {
+                break;
+            }
+            if fs::remove_file(path).is_ok() {
+                freed += len;
+            }
+        }
+        freed
     }
 
     /// The size of the pending files and `rejected/`, counted at most once a minute. `None` before the
@@ -534,7 +565,8 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let spool = open(&dir);
-        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        let mode =
+            |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
         mode(0o300);
         if fs::read_dir(dir.path()).is_ok() {
             return; // root can list anything
@@ -622,15 +654,83 @@ mod tests {
         let entry = spool.pending().unwrap().remove(0);
         spool.reject(&entry).unwrap();
         assert_eq!(spool.bytes(), Some(600));
-        assert!(matches!(
-            spool.put(Signal::Logs, &[b'x'; 600]),
-            Err(PutError::Full)
-        ));
         // A new spool on the folder counts it from disk, once something is put there.
         let again = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
         assert_eq!(again.bytes(), None);
         again.put(Signal::Logs, b"x").unwrap();
         assert_eq!(again.bytes(), Some(601));
+    }
+
+    /// A spool of at most 1,000 bytes with these files in `rejected/`, the first one refused first.
+    fn refused_files(dir: &tempfile::TempDir, sizes: &[usize]) -> (Spool, Vec<PathBuf>) {
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        let mut refused = Vec::new();
+        for (i, &size) in sizes.iter().enumerate() {
+            spool.put(Signal::Logs, &vec![b'x'; size]).unwrap();
+            let entry = spool.pending().unwrap().remove(0);
+            spool.reject(&entry).unwrap();
+            let path = dir
+                .path()
+                .join("rejected")
+                .join(entry.path.file_name().unwrap());
+            // Refused a minute apart, long ago.
+            let at = SystemTime::now() - Duration::from_mins(60 - i as u64);
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(at).unwrap();
+            refused.push(path);
+        }
+        (spool, refused)
+    }
+
+    fn exist(paths: &[PathBuf]) -> Vec<bool> {
+        paths.iter().map(|p| p.exists()).collect()
+    }
+
+    #[test]
+    fn refused_files_make_room_for_new_ones() {
+        for keep in [None, Some(KEEP_REJECTED), Some(Duration::MAX)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (spool, refused) = refused_files(&dir, &[300, 300, 300]);
+            let spool = spool.keep_rejected(keep);
+            // It fits: nothing goes, and `rejected/` isn't even listed.
+            listed();
+            spool.put(Signal::Logs, &[b'x'; 100]).unwrap();
+            assert_eq!((listed(), exist(&refused)), (0, vec![true; 3]));
+            // The oldest goes, and only as many as it takes.
+            spool.put(Signal::Logs, &[b'x'; 300]).unwrap();
+            assert_eq!(exist(&refused), [false, true, true], "{keep:?}");
+            spool.put(Signal::Logs, &[b'x'; 500]).unwrap();
+            assert_eq!(exist(&refused), [false; 3]);
+            assert_eq!((spool.refused(), spool.bytes()), (0, Some(900)));
+            // Waiting files never go.
+            assert!(matches!(
+                spool.put(Signal::Logs, &[b'x'; 200]),
+                Err(PutError::Full)
+            ));
+            assert_eq!((spool.refused(), spool.pending().unwrap().len()), (1, 3));
+        }
+    }
+
+    /// Deleting them wouldn't make the batch fit, so they stay for a look.
+    #[test]
+    fn refused_files_stay_when_they_cannot_make_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spool, refused) = refused_files(&dir, &[200]);
+        let notes = dir.path().join("rejected").join("notes.json");
+        fs::write(&notes, [b'x'; 900]).unwrap();
+        for too_big in [1_001, usize::from(u16::MAX)] {
+            let put = spool.put(Signal::Logs, &vec![b'x'; too_big]);
+            assert!(matches!(put, Err(PutError::Full)));
+        }
+        spool.put(Signal::Logs, &[b'x'; 700]).unwrap();
+        assert!(matches!(
+            spool.put(Signal::Logs, &[b'x'; 400]),
+            Err(PutError::Full)
+        ));
+        assert_eq!(exist(&refused), [true]);
+        spool.put(Signal::Logs, &[b'x'; 200]).unwrap();
+        assert_eq!(exist(&refused), [false]);
+        assert!(notes.exists(), "not the spool's");
     }
 
     #[test]

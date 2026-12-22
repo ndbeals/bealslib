@@ -202,8 +202,8 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 
   "Left as it is" means nothing is sent, added or deleted.
 - Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
-  days). They count toward `max_bytes`: kept for ever (`None`), they can fill it, and then new
-  batches are turned away.
+  days; `None` is until the space is needed). When a new batch doesn't fit in `max_bytes`, the oldest
+  of them are deleted to make room. Only batches that wait to be sent can fill the spool.
 - Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
   With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;

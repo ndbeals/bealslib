@@ -34,11 +34,13 @@ pub struct Delivery {
     pub drain: bool,
     /// The time between two requests.
     pub pace: Duration,
-    /// Where the spool stops taking new batches: pending files and `rejected/` together.
+    /// The most the spool holds: waiting batches and `rejected/` together. When a new batch doesn't
+    /// fit, refused ones are deleted to make room, the oldest first. Without enough of those it's
+    /// turned away. Waiting batches are never deleted for it.
     pub max_bytes: u64,
-    /// How long a batch the server refused for good stays in `rejected/`, or `None` to keep them
-    /// all. They count toward `max_bytes`, so kept for ever they can fill it, and then no new batch
-    /// is taken.
+    /// How long a batch the server refused for good stays in `rejected/`. Whatever this says, it goes
+    /// earlier when a new batch needs its space (see `max_bytes`), so `None` is "until the space is
+    /// needed".
     pub keep_rejected: Option<Duration>,
     /// What to do with the spool in a run that doesn't send: `endpoint` isn't `https://`, or
     /// `<ENV_PREFIX>_TELEMETRY=off` turns telemetry off for the run. Off: what it holds is deleted.
