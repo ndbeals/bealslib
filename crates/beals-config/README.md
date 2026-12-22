@@ -93,6 +93,42 @@ assert_eq!(parsed.value, SettingsFile { icon: Icon::Lucide, dpi: Dpi { shift: 7 
   `JsonSchema`, and every type, field and variant has a doc comment (`file_struct!` and
   `file_enum!` panic when the schema is built if one doesn't).
 
+## Where a tagged item's tag goes
+
+An enum with `#[file(tag = "..")]` writes its tag first. `tag_after` writes it right after another key:
+
+```rust
+use beals_config::{ConfigFile, FileType};
+
+#[derive(Clone, Debug, PartialEq, FileType)]
+#[file(tag = "action", tag_after = "keys", rename_all = "kebab-case")]
+pub enum Shortcut {
+    Switch { #[file(required)] keys: String },
+    ToggleLabel { #[file(required)] keys: String, #[file(required)] label: String },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+pub struct Settings {
+    #[file(rename = "shortcut")]
+    pub shortcuts: Vec<Shortcut>,
+}
+
+impl ConfigFile for Settings {}
+
+let text = "[[shortcut]]\nkeys = \"Alt+Tab\"\naction = \"switch\"\n";
+let mut settings = Settings::read(text).unwrap().value;
+settings.shortcuts.push(Shortcut::ToggleLabel { keys: "Alt+L".into(), label: "work".into() });
+let added = "\n[[shortcut]]\nkeys = \"Alt+L\"\naction = \"toggle-label\"\nlabel = \"work\"\n";
+assert_eq!(settings.patch(text).unwrap(), format!("{text}{added}"));
+```
+
+- It holds for new items, and for where a key added to an existing item goes: after the nearest key
+  that comes before it in this order. Nothing already in a file moves. Reading takes the tag anywhere.
+- If the named field isn't written (it has its default), the tag goes where it would have been.
+- Every variant needs that field. One without it is a compile error, or a panic when the shape is first
+  made if its fields are another type's.
+- A hand-written `Shape::Tagged` says it with `TableShape::tag_after` on each variant.
+
 ## Reading, strictly and leniently
 
 `ConfigFile::read` is strict: any error fails the read, and every problem comes back with its line

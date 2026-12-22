@@ -81,6 +81,32 @@ pub(crate) fn fields<'a>(shape: &'a Shape, value: &Value) -> Option<&'a [Field]>
     }
 }
 
+/// The entries of `value` in the order for new text: as they are, except for a tag that its variant
+/// doesn't put [first](TableShape::tag_after). That goes after the last field that comes before it
+/// in the shape. `shape` must be [resolved](resolve).
+fn ordered<'a>(
+    entries: &'a [(String, Value)],
+    shape: &Shape,
+    value: &Value,
+) -> Vec<&'a (String, Value)> {
+    let mut ordered: Vec<_> = entries.iter().collect();
+    let (Shape::Tagged { tag, .. }, Some(fields)) = (shape, fields(shape, value)) else {
+        return ordered;
+    };
+    let place = |key: &str| fields.iter().position(|field| field.name == key);
+    let tag_place = place(tag).unwrap_or(0);
+    if tag_place == 0 {
+        return ordered;
+    }
+    if let Some(at) = ordered.iter().position(|(key, _)| key == tag) {
+        let entry = ordered.remove(at);
+        let before = |(key, _): &&(String, Value)| place(key).is_some_and(|i| i < tag_place);
+        let after = ordered.iter().rposition(before).map_or(0, |i| i + 1);
+        ordered.insert(after, entry);
+    }
+    ordered
+}
+
 /// The shape of `key` in `value`. `shape` must be [resolved](resolve).
 fn entry_shape(shape: &Shape, value: &Value, key: &str) -> Option<Shape> {
     entry_layout(shape, value, key).map(|(shape, _)| shape)
@@ -250,7 +276,10 @@ impl Tree {
                     (key_text(key), tree)
                 };
                 Tree::Table {
-                    entries: entries.iter().map(entry).collect(),
+                    entries: ordered(entries, &shape, value)
+                        .into_iter()
+                        .map(entry)
+                        .collect(),
                     is_short_form: matches!(&shape, Shape::Table(table) if table.short_form.is_some()),
                 }
             }
@@ -444,7 +473,7 @@ fn table_sections(
     let mut inner = Vec::new();
     let inside = form.in_entries(shape, layout);
     if let Value::Table(entries) = value {
-        for (key, entry) in entries {
+        for (key, entry) in ordered(entries, shape, value) {
             let found = entry_layout(shape, value, key);
             let (entry_shape, entry_layout) = found.unwrap_or((Shape::Bool, Layout::Auto));
             let key = key_text(key);

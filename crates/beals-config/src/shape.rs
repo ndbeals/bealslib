@@ -47,7 +47,7 @@ pub enum Shape {
     },
     /// A table whose `tag` key says which variant it is. Make the variants with
     /// [`TableShape::variant`], so that each one's fields start with the tag, which holds the
-    /// variant's description.
+    /// variant's description. [`TableShape::tag_after`] writes the tag after another field.
     Tagged {
         tag: &'static str,
         variants: Vec<(&'static str, TableShape)>,
@@ -405,6 +405,26 @@ impl TableShape {
             ..TableShape::default()
         };
         (name, table)
+    }
+
+    /// For a table that [`TableShape::variant`] made: puts the tag after the field with the key
+    /// `field`, instead of first. A new item is written that way, with the tag where `field` would
+    /// have been if it isn't written, and a key that's added to an item in a file goes after the
+    /// nearest one before it in this order. Nothing already in a file moves, and reading takes the
+    /// tag anywhere.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such field. The message starts with `owner`, the type and variant.
+    #[track_caller]
+    #[must_use]
+    pub fn tag_after(mut self, owner: &str, field: &str) -> TableShape {
+        let after = self.fields.iter().skip(1).position(|f| f.name == field);
+        let Some(after) = after else {
+            panic!("{owner}: `tag_after` names the field `{field}`, which it doesn't have")
+        };
+        self.fields[..=after + 1].rotate_left(1);
+        self
     }
 }
 

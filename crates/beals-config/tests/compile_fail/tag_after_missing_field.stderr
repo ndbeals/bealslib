@@ -1,0 +1,11 @@
+error: `tag_after = "keys"` names a field this variant doesn't have
+  --> tests/compile_fail/tag_after_missing_field.rs:11:5
+   |
+11 |     Close {
+   |     ^^^^^
+
+error: `tag_after = "keys"` names a field this variant doesn't have
+  --> tests/compile_fail/tag_after_missing_field.rs:14:5
+   |
+14 |     Quit,
+   |     ^^^^

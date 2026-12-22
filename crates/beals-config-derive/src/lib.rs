@@ -61,6 +61,13 @@ use syn::{
 /// `tag = ".."`, which is also its `KIND_KEY`, and takes `unknown`; a variant has named fields
 /// (with the field attributes, and defaults from their types' `Default`), or one field whose own
 /// fields go in the table, or none.
+///
+/// The tag is written first, or with `tag_after = "key"` right after the field with that key (where
+/// that field would have been, if it isn't written). This is for new items and for the place of a
+/// key that's added to an item: nothing already in a file moves, and the tag is read anywhere. Every
+/// variant needs the field. One that the derive can see is without it is a compile error; where the
+/// fields are another type's (`flatten`, `with` or a variant that holds a type), the shape panics
+/// when it's first made, naming the variant and the key.
 #[proc_macro_derive(FileType, attributes(file))]
 pub fn derive_file_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
@@ -137,6 +144,7 @@ struct TypeOpts {
     #[darling(default)]
     ignored: Ignored,
     tag: Option<LitStr>,
+    tag_after: Option<LitStr>,
     ignore_case: Flag,
     #[darling(flatten)]
     labels: LabelOpts,
@@ -941,6 +949,7 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
         let message = "`tag` is for an enum with data";
         errors.push(Error::custom(message).with_span(tag));
     }
+    no_tag_after(opts, &mut errors);
     if opts.ignore_case.is_present() {
         let message = "`ignore_case` on a type is for an enum without data";
         errors.push(Error::custom(message).with_span(&opts.ignore_case.span()));
@@ -1124,6 +1133,30 @@ fn expand_struct(opts: &TypeOpts, fields: &Fields<FieldOpts>) -> Result<TokenStr
     })
 }
 
+/// Reports a `tag_after` on a type that has no tag.
+fn no_tag_after(opts: &TypeOpts, errors: &mut darling::error::Accumulator) {
+    if let Some(after) = &opts.tag_after {
+        let message = "`tag_after` is for an enum with `tag = \"..\"`";
+        errors.push(Error::custom(message).with_span(after));
+    }
+}
+
+/// Reports a `tag_after` that names a field `variant` doesn't have. `plans` are its named fields.
+/// The fields of another type can't be seen here, so `TableShape::tag_after` checks those.
+fn check_tag_after(
+    after: &LitStr,
+    variant: &VariantOpts,
+    plans: &[FieldPlan],
+    errors: &mut darling::error::Accumulator,
+) {
+    let hidden = |field: &FieldOpts| field.flatten.is_present() || field.with.is_some();
+    let after = after.value();
+    if !variant.fields.iter().any(hidden) && !plans.iter().any(|plan| plan.key == after) {
+        let message = format!("`tag_after = \"{after}\"` names a field this variant doesn't have");
+        errors.push(Error::custom(message).with_span(&variant.ident));
+    }
+}
+
 /// Reports each attribute that `what` (a kind of enum) doesn't take.
 fn not_for_enum(opts: &TypeOpts, what: &str, errors: &mut darling::error::Accumulator) {
     let mut refuse = |name: &str, span: Option<proc_macro2::Span>| {
@@ -1187,6 +1220,7 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
     let Some(tag) = &opts.tag else {
         // A choice.
         not_for_enum(opts, "an enum without data", &mut errors);
+        no_tag_after(opts, &mut errors);
         if let Some(unknown) = &opts.unknown {
             let message = "`unknown` is for a struct or an enum with data";
             errors.push(Error::custom(message).with_span(&unknown.span()));
@@ -1261,12 +1295,18 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
             ::std::string::String::from(#tag),
             ::beals_config::Value::Str(::std::string::String::from(#name)),
         )););
+        let owner = format!("{ident}::{variant_ident}");
         let (fields, write, read) = match variant.fields.style {
-            Style::Unit => (
-                quote!(::std::vec::Vec::new()),
-                quote!(Self::#variant_ident => { #push_tag }),
-                quote!(::std::option::Option::Some(Self::#variant_ident)),
-            ),
+            Style::Unit => {
+                if let Some(after) = &opts.tag_after {
+                    check_tag_after(after, variant, &[], &mut errors);
+                }
+                (
+                    quote!(::std::vec::Vec::new()),
+                    quote!(Self::#variant_ident => { #push_tag }),
+                    quote!(::std::option::Option::Some(Self::#variant_ident)),
+                )
+            }
             Style::Tuple if variant.fields.len() == 1 => {
                 // Its fields go directly in the table.
                 let ty = &variant.fields.fields[0].ty;
@@ -1287,7 +1327,6 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                 continue;
             }
             Style::Struct => {
-                let owner = format!("{ident}::{variant_ident}");
                 let plans = plan_fields(
                     &variant.fields,
                     None,
@@ -1295,6 +1334,12 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                     &owner,
                     &mut errors,
                 );
+                // A field with an error of its own has no plan.
+                if let Some(after) = &opts.tag_after
+                    && plans.len() == variant.fields.len()
+                {
+                    check_tag_after(after, variant, &plans, &mut errors);
+                }
                 let idents: Vec<_> = plans.iter().map(|plan| &plan.ident).collect();
                 let bindings: Vec<_> = plans.iter().map(|plan| &plan.binding).collect();
                 let (describe, write, read) = (describe(&plans), write(&plans), read(&plans));
@@ -1311,8 +1356,13 @@ fn expand_enum(opts: &TypeOpts, variants: &[VariantOpts]) -> Result<TokenStream>
                 )
             }
         };
+        let tag_after = opts
+            .tag_after
+            .as_ref()
+            .map(|after| quote!(__table = __table.tag_after(#owner, #after);));
         shapes.push(quote!({
             let (__name, mut __table) = ::beals_config::TableShape::variant(#tag, #name, #doc, #fields);
+            #tag_after
             __table.unknown = #unknown;
             (__name, __table)
         }));
@@ -1453,6 +1503,37 @@ mod tests {
         let input =
             "#[file(tag = \"t\")] enum E { A { #[file(flatten, default = T::new())] a: T } }";
         assert!(expand(&syn::parse_str(input).expect("valid Rust")).is_ok());
+    }
+
+    #[test]
+    fn tag_after_names_a_field_of_each_variant() {
+        let input = |variants| {
+            let input =
+                format!("#[file(tag = \"t\", tag_after = \"some-key\")] enum E {{ {variants} }}");
+            syn::parse_str::<DeriveInput>(&input).expect("valid Rust")
+        };
+        // By its key, or in a type that can't be seen here.
+        for fine in [
+            "A { #[file(rename = \"some-key\")] a: u8 }",
+            "A(T)",
+            "A { #[file(flatten)] a: T }",
+            "A { #[file(with = K)] a: T }",
+        ] {
+            assert!(expand(&input(fine)).is_ok(), "{fine}");
+        }
+        for wrong in ["A { some_key: u8 }", "A", "A {}"] {
+            let input = "#[file(tag = \"t\", tag_after = \"some-key\")] enum E { ".to_owned()
+                + wrong
+                + " }";
+            let (message, at) = one_error(&input);
+            let expected = "`tag_after = \"some-key\"` names a field this variant doesn't have";
+            assert_eq!((message.as_str(), at.as_str()), (expected, "A"), "{wrong}");
+        }
+        for untagged in ["enum E { A }", "struct S { a: u8 }"] {
+            let (message, at) = one_error(&format!("#[file(tag_after = \"a\")] {untagged}"));
+            assert!(message.starts_with("`tag_after` is for"), "{message}");
+            assert_eq!(at, "\"a\"");
+        }
     }
 
     #[test]
