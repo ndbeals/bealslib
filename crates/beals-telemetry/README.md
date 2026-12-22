@@ -170,7 +170,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   days). They count toward `max_bytes`: kept for ever (`None`), they can fill it, and then new
   batches are turned away.
 - Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
-  With `Files::PerRun` a run's folder goes when its newest file is older than that.
+  With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
   `Files::PerRun` uses the local date for all of them.
 - `Telemetry::off` logs as `Files::Daily` does.
