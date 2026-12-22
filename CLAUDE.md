@@ -12,7 +12,8 @@ tool, used by those apps through git tags. Crates (each `Cargo.toml` `descriptio
 have a README):
 
 - `beals`: CLI that applies and updates project templates (`templates/`), upgrades the versions they pin
-  (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
+  (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`);
+  `try -- <command>` previews any command on an overlay before its changes are made real (Linux only)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon

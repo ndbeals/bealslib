@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use beals_overlay::{Change, ChangeKind, Engine, Kind, SandfsEngine};
+use beals_overlay::{Change, ChangeKind, Engine, SandfsEngine};
 use tempfile::TempDir;
 
 fn engine(root: &Path) -> impl Engine {
@@ -226,7 +226,7 @@ fn the_executable_bit_survives_edits_and_moves() {
 fn links_are_kept_as_links() {
     let real = real();
     let e = engine(real.path());
-    assert_eq!(e.stat("/link").unwrap().kind, Kind::Link);
+    assert_eq!(e.stat("/link").unwrap().kind, beals_overlay::Kind::Link);
     assert_eq!(e.read_link("/link").unwrap(), "a.txt");
     assert_eq!(e.read_link("/gone").unwrap(), "nowhere");
     e.rename("/link", "/sub/link").unwrap();

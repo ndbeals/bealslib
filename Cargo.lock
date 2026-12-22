@@ -141,6 +141,7 @@ dependencies = [
  "anyhow",
  "beals-config",
  "beals-files",
+ "beals-overlay",
  "gix",
  "gix-merge",
  "jiff",

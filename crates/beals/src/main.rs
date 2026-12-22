@@ -3,8 +3,8 @@
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
@@ -60,6 +60,17 @@ enum Commands {
     Template(TemplateArgs),
     /// Hooks for other tools to run
     Hooks(HooksArgs),
+    /// Run any command on a copy-on-write view of the project, show what it changed, then ask before
+    /// making that real (Linux only so far). Files git ignores are left out. It is no sandbox: what
+    /// the command does outside the project is real
+    Try(TryArgs),
+}
+
+#[derive(Args)]
+struct TryArgs {
+    /// The command and its arguments, after a `--`
+    #[usage(double_dash = "required")]
+    command: Vec<String>,
 }
 
 #[derive(Args)]
@@ -240,6 +251,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Update(a) => update(a, mode),
         Commands::Semver(a) => run_semver(a.command, mode),
         Commands::Hooks(a) => Ok(run_hooks(a.command)),
+        Commands::Try(a) => try_command(&a.command, mode),
         Commands::Template(a) => match a.command {
             TemplateCommands::UpgradeDeps(a) => upgrade_deps(a, mode),
         },
@@ -363,11 +375,15 @@ fn print_diff(diff: &str) -> Result<()> {
 
 /// Makes Ctrl+C do nothing here until the returned flag is set, so that `delta`'s pager, which
 /// outlives Ctrl+C, is not left behind. Programs we start still get it.
-// shortcut: works once per process, as an earlier call's handler ends us; share the flag if a
-// command ever shows two diffs.
 fn hold_ctrl_c() -> Result<Arc<AtomicBool>> {
     use signal_hook::{consts::SIGINT, flag};
-    let released = Arc::new(AtomicBool::new(false));
+    // One for the whole process: an earlier call's handler stays, and would end us.
+    static RELEASED: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    if let Some(released) = RELEASED.get() {
+        released.store(false, Ordering::SeqCst);
+        return Ok(released.clone());
+    }
+    let released = RELEASED.get_or_init(Arc::default).clone();
     #[cfg(not(windows))]
     flag::register_conditional_default(SIGINT, released.clone())?;
     // The default there would be `abort`; this is the exit code Windows gives (STATUS_CONTROL_C_EXIT).
@@ -624,7 +640,7 @@ fn print_notes(plan: &Plan) {
 fn approve(question: &str) -> Result<()> {
     ensure!(
         is_interactive(),
-        "--review needs a terminal to ask on; nothing written"
+        "this asks before it writes, so it needs a terminal; nothing written"
     );
     print!("{question} [y/N] ");
     std::io::stdout().flush()?;
@@ -634,6 +650,96 @@ fn approve(question: &str) -> Result<()> {
         matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"),
         "not approved; nothing written"
     );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_command(_: &[String], _: Mode) -> Result<ExitCode> {
+    bail!("beals try works only on Linux so far")
+}
+
+/// Exits like the command did, unless its changes were to be written and could not be.
+#[cfg(target_os = "linux")]
+fn try_command(command: &[String], mode: Mode) -> Result<ExitCode> {
+    use std::os::unix::process::ExitStatusExt;
+    // Said before a long command runs, not after.
+    ensure!(
+        mode == Mode::DryRun || is_interactive(),
+        "beals try asks before it writes, so it needs a terminal; -n only shows the changes"
+    );
+    // Ctrl+C is for the command; we still have to unmount.
+    let ctrl_c_ends_us = hold_ctrl_c()?;
+    let trial = beals::trial::Trial::run(Path::new("."), command);
+    ctrl_c_ends_us.store(true, Ordering::SeqCst);
+    let trial = trial?;
+    if let Some(signal) = trial.status.signal() {
+        bail!("the command was stopped by signal {signal}; nothing written");
+    }
+    show_trial(&trial)?;
+    let code = trial.status.code().unwrap_or(1);
+    if code != 0 {
+        println!("the command failed with exit code {code}");
+    }
+    if mode == Mode::DryRun {
+        println!("dry run, nothing changed");
+    } else if trial.changes.is_empty() {
+        println!("nothing to change");
+    } else {
+        approve("Make these changes real?")?;
+        trial.apply()?;
+        println!("written");
+    }
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+#[cfg(target_os = "linux")]
+fn show_trial(trial: &beals::trial::Trial) -> Result<()> {
+    let mut diff = String::new();
+    let mut lines = Vec::new();
+    let mut git_files = 0;
+    for c in &trial.changes {
+        let bytes = [&c.before, &c.after].map(|file| file.as_ref().map(|f| f.bytes.as_slice()));
+        let executable =
+            [&c.before, &c.after].map(|file| file.as_ref().is_some_and(|f| f.executable));
+        // Of git's own files only the branches and tags say something.
+        if c.in_git() && !c.path.contains(".git/refs/") {
+            git_files += 1;
+            continue;
+        }
+        if !c.in_git() && bytes[0] != bytes[1] {
+            diff += &git::diff(&c.path, ("a", "b"), bytes[0], bytes[1])?;
+        }
+        lines.push(match (bytes, executable) {
+            ([_, None], _) => format!("would delete {}", c.path),
+            ([old, new], [false, true]) if old == new => {
+                format!("would make {} executable", c.path)
+            }
+            ([old, new], [true, false]) if old == new => {
+                format!("would make {} not executable", c.path)
+            }
+            _ => format!("would write {}", c.path),
+        });
+    }
+    print_diff(&diff)?;
+    for line in lines {
+        println!("{line}");
+    }
+    let files = |n: usize| {
+        if n == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{n} files")
+        }
+    };
+    if git_files > 0 {
+        println!("would change {} of git's own", files(git_files));
+    }
+    if trial.ignored > 0 {
+        println!("left out: {} that git ignores", files(trial.ignored));
+    }
+    if trial.still_used {
+        println!("a program it started still runs; what that does from now on is lost");
+    }
     Ok(())
 }
 
