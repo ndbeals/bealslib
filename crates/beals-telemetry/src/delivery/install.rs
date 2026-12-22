@@ -26,7 +26,9 @@ const WAITS: u32 = 20;
 /// # Errors
 ///
 /// Fails if the folder can't be created, or the file can't be written, read or replaced, and with
-/// `InvalidInput` if `dir` is empty (that would be the current folder).
+/// `InvalidInput` if `dir` is empty (that would be the current folder). For a root process on Unix,
+/// with `PermissionDenied` if someone else can change `dir`: see
+/// [`Options::log_dir`](crate::Options::log_dir).
 pub fn install_id(dir: &Path) -> io::Result<String> {
     install_id_with(dir, WAITS, WAIT, || {})
 }
@@ -43,7 +45,7 @@ fn install_id_with(
         let message = "there is no data folder for the install ID";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     }
-    fs::create_dir_all(dir)?;
+    crate::folder::create(dir)?;
     let path = dir.join(FILE);
     let mut waited = 0;
     loop {
@@ -95,9 +97,10 @@ pub fn notice_pending(dir: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Fails if the folder can't be created or the marker file can't be written.
+/// Fails if the folder can't be created or the marker file can't be written, and for a root process
+/// on Unix if someone else can change `dir`.
 pub fn mark_notice_seen(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+    crate::folder::create(dir)?;
     fs::write(dir.join(NOTICE), "")
 }
 
@@ -178,5 +181,18 @@ mod tests {
         });
         assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
         assert!(Uuid::parse_str(&ids[0]).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_writes_nothing_where_someone_else_can_change_it() {
+        let dir = tempfile::tempdir().unwrap();
+        if !crate::folder::unix::pass_for_root() {
+            return;
+        }
+        let refused = io::ErrorKind::PermissionDenied;
+        assert_eq!(install_id(dir.path()).unwrap_err().kind(), refused);
+        assert_eq!(mark_notice_seen(dir.path()).unwrap_err().kind(), refused);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

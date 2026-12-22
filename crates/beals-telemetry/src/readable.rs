@@ -202,7 +202,9 @@ impl<W: Write> Write for Answering<W> {
 /// Installs the global subscriber: the readable file in the telemetry's log folder, or its run's
 /// folder (created if missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
 /// the rest goes on, and the loss is a warning on stderr. Returns how to change the level later,
-/// but only when `level` and `level_var`'s variable were both absent.
+/// but only when `level` and `level_var`'s variable were both absent. For a root process on Unix, a
+/// folder that someone else can change counts as one that can't be written: see
+/// [`Options::log_dir`](crate::Options::log_dir).
 ///
 /// # Errors
 ///
@@ -386,7 +388,7 @@ fn open(
     };
     match telemetry.files() {
         Files::Daily => {
-            std::fs::create_dir_all(dir).map_err(|e| lost(dir, e))?;
+            crate::folder::create(dir).map_err(|e| lost(dir, e))?;
             let mut file = RollingFileAppender::builder()
                 .rotation(Rotation::DAILY)
                 .filename_prefix(prefix);
@@ -1055,5 +1057,23 @@ mod tests {
         let _ = providers.meters.shutdown();
         let metrics = file_text(dir.path(), "appd-metrics-");
         assert!(metrics.contains("log.dropped"), "{metrics}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_has_no_readable_file_where_someone_else_can_change_it() {
+        let dir = tempfile::tempdir().unwrap();
+        if !crate::folder::unix::pass_for_root() {
+            return;
+        }
+        let (_, parts) = subscriber(
+            &off(dir.path()),
+            Readable::new("app.log"),
+            dir.path(),
+            io::sink,
+        )
+        .unwrap();
+        assert!(matches!(parts.lost, Some(LogError::Dir { .. })));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

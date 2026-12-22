@@ -96,7 +96,7 @@ pub(crate) struct Spool {
 impl Spool {
     /// Creates `dir` and `dir/rejected`, and looks at nothing in them: the first `put` does.
     pub(crate) fn open(dir: PathBuf, max_bytes: u64) -> io::Result<Spool> {
-        fs::create_dir_all(dir.join("rejected"))?;
+        crate::folder::create(&dir.join("rejected"))?;
         Ok(Spool {
             size: Mutex::new(None),
             dir,

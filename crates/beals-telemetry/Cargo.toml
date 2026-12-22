@@ -43,6 +43,9 @@ tracing-subscriber = { workspace = true, features = ["ansi"] }
 name = "take_traceparent"
 harness = false
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
 

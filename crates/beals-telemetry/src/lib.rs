@@ -6,6 +6,7 @@ mod daily;
 #[cfg(feature = "delivery")]
 mod delivery;
 mod flush;
+mod folder;
 mod options;
 mod panic;
 mod parent;

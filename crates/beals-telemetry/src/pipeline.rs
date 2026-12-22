@@ -229,7 +229,8 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 ///
 /// Fails if an exporter can't be started, or if the log folder can't be written to and there is no
 /// usable `options.delivery` either. With one, it goes on without the local files, warns once, and
-/// [`Telemetry::lost_files`] says why.
+/// [`Telemetry::lost_files`] says why. For a root process on Unix, a log folder that someone else can
+/// change can't be written to: see [`Options::log_dir`].
 pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
     start_with(options, |name| std::env::var(name).ok())
 }
@@ -257,7 +258,10 @@ pub(crate) fn start_with(
     if let (true, Files::Daily, Some(days)) =
         (options.local_files, options.files, options.keep_days)
     {
-        prune(&options.log_dir, options.service, local_date(), days);
+        // A refused folder is an error further down.
+        if crate::folder::check(&options.log_dir).is_ok() {
+            prune(&options.log_dir, options.service, local_date(), days);
+        }
     }
     if let Some(providers) = PROVIDERS.get() {
         return Ok(Telemetry::with(Some(providers.clone()), &options));
@@ -386,7 +390,7 @@ impl LocalFiles {
         let keep = options.keep_days;
         let run = match options.files {
             Files::Daily => {
-                std::fs::create_dir_all(&options.log_dir)?;
+                crate::folder::create(&options.log_dir)?;
                 None
             }
             Files::PerRun => Some(run::folder(&options.log_dir, keep)?),
@@ -1644,6 +1648,27 @@ mod tests {
             options.delivery = Some(Delivery::new("http://collector.example", "token", true));
             assert!(start_with(options, |_| None).unwrap().is_on());
             assert_eq!(files(dir.path()), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_does_not_start_where_someone_else_can_change_the_log_folder() {
+        for files in [Files::Daily, Files::PerRun] {
+            let dir = tempfile::tempdir().unwrap();
+            let old = dir.path().join("appd-logs-2020-01-01.jsonl");
+            std::fs::write(&old, "").unwrap();
+            if !crate::folder::unix::pass_for_root() {
+                return;
+            }
+            let options = Options {
+                files,
+                ..options(dir.path())
+            };
+            let started = start_with(options, |_| None);
+            assert!(matches!(started, Err(TelemetryError::Dir(_))));
+            assert!(old.exists());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
     }
 }

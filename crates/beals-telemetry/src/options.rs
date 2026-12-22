@@ -30,10 +30,13 @@ pub struct Options {
     pub env_prefix: &'static str,
     /// `service.version`.
     pub version: &'static str,
-    /// Where the readable log and the OTLP files go. Reached by plain path, as `data_dir` is: a
-    /// root process must not point either at a folder another user can change (with `sudo`, that
-    /// can be the user's own). It follows their symlinks, so it could write to, empty, delete or
-    /// send files it must not, and it leaves files of root's there.
+    /// Where the readable log and the OTLP files go. Reached by plain path, as `data_dir` is,
+    /// so a root process on Unix uses either only if nobody else can change it or a folder on the way
+    /// (with `sudo`, it can be the user's own): it would follow symlinks they planted. For a log
+    /// folder it refuses, [`start`](crate::start) fails or goes on without the files, and there is no
+    /// readable log file; for a data folder, nothing is sent or deleted. A folder its group can write
+    /// to is refused too, and on macOS one with any ACL entry that allows something. What was in a
+    /// folder before it became root's alone isn't checked.
     pub log_dir: PathBuf,
     /// Where the app keeps its data. An empty path means that it has no data folder: then no spool is
     /// opened, purged or sent, and no install ID is written. (It is never the current folder.)

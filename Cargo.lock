@@ -280,6 +280,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry_sdk",
+ "rustix",
  "serde_json",
  "temp-env",
  "tempfile",

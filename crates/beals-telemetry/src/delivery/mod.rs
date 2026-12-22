@@ -95,6 +95,10 @@ pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
     }
     let dir = data_dir.join("spool");
     let rejected = dir.join("rejected");
+    match fs::metadata(&dir) {
+        Err(e) if missing(&e) => return Ok(()),
+        _ => crate::folder::check(&rejected)?,
+    }
     // Each step runs even after a failure, so one stuck file doesn't keep the rest.
     let result = remove_ours(&dir).and(remove_ours(&rejected));
     // Nothing of ours is left in it, or `result` says so: a folder that stays is no failure.
@@ -382,5 +386,28 @@ mod tests {
         let file = data.path().join("data");
         fs::write(&file, "").unwrap();
         purge(&file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_neither_opens_nor_purges_someone_elses_spool() {
+        let data = tempfile::tempdir().unwrap();
+        if !crate::folder::unix::pass_for_root() {
+            return;
+        }
+        // No spool: nothing to refuse, so no warning for an app that doesn't send.
+        purge(data.path()).unwrap();
+        WARNED.take();
+        let delivery = Delivery::new("https://e.example", "tok", false);
+        assert!(Sending::open(&delivery, data.path()).is_none());
+        assert_eq!(WARNED.take().len(), 1);
+        assert!(!data.path().join("spool").exists());
+
+        let waiting = data.path().join("spool/0000000000001-1-000001.logs.json");
+        fs::create_dir(data.path().join("spool")).unwrap();
+        fs::write(&waiting, "x").unwrap();
+        let refused = purge(data.path()).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        assert!(waiting.exists());
     }
 }

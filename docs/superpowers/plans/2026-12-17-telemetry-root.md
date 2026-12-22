@@ -1,8 +1,11 @@
 # beals-telemetry: a root process writes no telemetry where someone else can interfere
 
-**Status: draft, waits for the owner's answer. Don't build it before that.** The question: when beals-telemetry runs as root and others can
+**Status: built on 2026-12-22, with macOS ACLs (the owner's choice).** The code is
+`crates/beals-telemetry/src/folder.rs`, and it wins over the sketch below: `LocalFiles::open` and `run.rs` came after this
+plan and use it too, `purge` checks before it lists anything, and any ACL entry on macOS that isn't a denial
+refuses the folder. The question was: when beals-telemetry runs as root and others can
 change its log or data folder, should it refuse the folder (this plan), get an owner option, or stay as documented? Until
-then the limit is written down at `Options::log_dir` and in
+then the limit was written down at `Options::log_dir` and in
 [2026-12-15-beals-telemetry-followups.md](2026-12-15-beals-telemetry-followups.md).
 
 **Recommendation: refuse, don't add an owner setting.** One small module and six call sites. No new option, no copy of
@@ -104,7 +107,6 @@ pub(crate) mod unix {
     }
 
     /// `path` must be absolute. `trust` is a uid that counts as root (0 outside tests).
-    // shortcut: macOS ACLs aren't looked at, read them too if root ever logs to a folder that has one.
     pub(super) fn only_root_changes(path: &Path, trust: u32) -> io::Result<()> {
         if walk(path, trust, 0)? {
             return Err(refused(path));

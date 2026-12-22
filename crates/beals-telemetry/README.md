@@ -209,6 +209,9 @@ files, the readable log and stderr show it.
 - Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it, nor it
   on them: when the log folder can't be written to, `start` goes on without the files, says so once on
   stderr, and `Telemetry::lost_files` gives the error. It fails only when there is no way to send either.
+- A root process on Linux or macOS writes nothing in a folder that someone else can change, such as the
+  user's own under `sudo`: it would follow symlinks they planted. The log folder then counts as one that
+  can't be written to, and nothing is sent from such a data folder. `Options::log_dir` has the rules.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
 - A run that doesn't send deletes what is waiting in the spool:
 

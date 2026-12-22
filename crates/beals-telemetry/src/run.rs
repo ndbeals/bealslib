@@ -43,7 +43,7 @@ pub(crate) fn folder(log_dir: &Path, keep_days: Option<u32>) -> io::Result<PathB
 /// Creates `<log_dir>/<start>_<pid>`. If there is one already (the clock went back, and the process
 /// ID was used again), it takes the next free second: a run never writes into another's folder.
 fn create(log_dir: &Path, start: DateTime, pid: u32) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(log_dir)?;
+    crate::folder::create(log_dir)?;
     let mut taken = io::Error::from(ErrorKind::AlreadyExists);
     for later in 0..60 {
         let start = start.saturating_add(jiff::Span::new().seconds(later));
