@@ -709,7 +709,7 @@ fn folder_writable(path: &Path) -> std::io::Result<()> {
 
 /// True if a file is at `path`, false if nothing is. Errors on anything that must not be written
 /// to or through: a link, a directory at `path`, a file where a parent directory goes.
-fn exists(dir: &Path, path: &str) -> Result<bool> {
+pub(crate) fn exists(dir: &Path, path: &str) -> Result<bool> {
     let mut at = dir.to_path_buf();
     let mut parts = path.split('/').peekable();
     while let Some(part) = parts.next() {
@@ -812,7 +812,7 @@ impl std::fmt::Display for NeedsVars {
 impl std::error::Error for NeedsVars {}
 
 /// A relative '/'-separated path that stays inside the project and is not the lock file.
-fn check_path(path: &str) -> Result<()> {
+pub(crate) fn check_path(path: &str) -> Result<()> {
     let plain = path.split('/').all(|part| {
         !matches!(part, "" | "." | "..")
             && !part.contains(['\\', ':'])

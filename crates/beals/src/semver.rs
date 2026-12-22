@@ -138,23 +138,40 @@ pub fn write_version(fs: &impl Fs, dir: &Path, version: &Version) -> Result<()> 
 }
 
 /// [`output`] without the space around it.
-fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     Ok(output(dir, program, args)?.trim().to_owned())
 }
 
 /// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.
-fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
-    let out = Command::new(program)
-        .args(args)
-        .current_dir(dir)
+pub(crate) fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(dir);
+    checked(&mut command, &format!("{program} {}", args.join(" ")))
+}
+
+/// Makes a command go by its folder alone. Git sets these for an alias or a `rebase -x` in a linked
+/// worktree, and they would lead the git commands of another worktree back to that one.
+fn ignore_git_env(command: &mut Command) -> &mut Command {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Runs `command`, named `shown` in messages; a non-zero exit becomes an error carrying its stderr.
+pub(crate) fn checked(command: &mut Command, shown: &str) -> Result<String> {
+    let out = ignore_git_env(command)
         .output()
-        .with_context(|| format!("running {program}"))?;
+        .with_context(|| format!("running {}", command.get_program().to_string_lossy()))?;
     if !out.status.success() {
-        bail!(
-            "{program} {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        bail!("{shown}: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -164,7 +181,7 @@ const LOCK: &str = "Cargo.lock";
 /// Stages the manifest and, unless git ignores it, the lockfile: nothing else.
 fn stage(dir: &Path) -> Result<()> {
     run(dir, "git", &["add", "--", "Cargo.toml"])?;
-    let check = Command::new("git")
+    let check = ignore_git_env(&mut Command::new("git"))
         .args(["check-ignore", "-q", LOCK])
         .current_dir(dir)
         .output()
@@ -242,12 +259,18 @@ pub fn release(dir: &Path, part: Part) -> Result<Version> {
     }
 }
 
-/// Fails unless the tree is clean, on `main`, and without the tag of `version`.
-fn ensure_ready(dir: &Path, version: &Version) -> Result<()> {
-    let tag = format!("v{version}");
+/// Fails if anything is uncommitted.
+pub(crate) fn ensure_clean(dir: &Path) -> Result<()> {
     if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
         bail!("uncommitted changes (untracked files count); commit or remove them first");
     }
+    Ok(())
+}
+
+/// Fails unless the tree is clean, on `main`, and without the tag of `version`.
+fn ensure_ready(dir: &Path, version: &Version) -> Result<()> {
+    let tag = format!("v{version}");
+    ensure_clean(dir)?;
     let branch = run(dir, "git", &["branch", "--show-current"])?;
     if branch != "main" {
         bail!("on branch {branch:?}, not main");
@@ -279,7 +302,7 @@ fn utf8(path: &Path) -> Result<&str> {
 }
 
 /// For git commands whose hooks a release does not run otherwise.
-const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+pub(crate) const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 
 /// A release made in a throwaway worktree. Its commit is in the repository, but on no branch and
 /// without a tag, so git drops it in time unless [`land`] uses it.
@@ -295,13 +318,13 @@ pub struct Rehearsal {
 }
 
 /// A detached worktree of the repository at `dir` in a temporary folder, removed when dropped.
-struct Worktree<'a> {
+pub(crate) struct Worktree<'a> {
     dir: &'a Path,
     temp: TempDir,
 }
 
 impl Worktree<'_> {
-    fn add(dir: &Path) -> Result<Worktree<'_>> {
+    pub(crate) fn add(dir: &Path) -> Result<Worktree<'_>> {
         let temp = tempfile::tempdir().context("making a temporary folder")?;
         // Made first, so a half-made worktree is removed too.
         let tree = Worktree { dir, temp };
@@ -309,6 +332,10 @@ impl Worktree<'_> {
         let path = utf8(tree.temp.path())?;
         run(dir, "git", &[&NO_HOOKS[..], &add, &[path, "HEAD"]].concat())?;
         Ok(tree)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.temp.path()
     }
 }
 
@@ -334,7 +361,7 @@ pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
     let worktree = Worktree::add(dir)?;
     // `dir` can be a folder inside the repository.
     let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
-    let tree = worktree.temp.path().join(prefix);
+    let tree = worktree.path().join(prefix);
     // An ignored lockfile is not checked out; without it cargo would pick every version anew.
     if dir.join(LOCK).exists() && !tree.join(LOCK).exists() {
         std::fs::copy(dir.join(LOCK), tree.join(LOCK)).context("copying Cargo.lock")?;
@@ -360,7 +387,7 @@ pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
 /// Checks that the release tag can be made, by preparing it and then calling it off. Worktrees share
 /// their tags, so really making it, even for a moment, would show in the project.
 fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
-    let mut git = Command::new("git")
+    let mut git = ignore_git_env(&mut Command::new("git"))
         .args(NO_HOOKS)
         .args(["update-ref", "--stdin"])
         .current_dir(dir)

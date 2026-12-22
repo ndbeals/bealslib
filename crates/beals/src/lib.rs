@@ -1,3 +1,4 @@
+pub mod deps;
 pub mod dry_run;
 pub mod engine;
 pub mod git;
@@ -8,4 +9,5 @@ pub mod semver;
 mod table;
 pub mod template;
 pub mod tui;
+pub mod upgrade_deps;
 pub mod vars;
