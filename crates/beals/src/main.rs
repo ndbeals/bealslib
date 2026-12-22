@@ -3,6 +3,8 @@
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
@@ -332,7 +334,10 @@ fn print_diff(diff: &str) -> Result<()> {
         out.write_all(diff.as_bytes())?;
         return Ok(());
     }
-    if delta(diff)? {
+    let ctrl_c_ends_us = hold_ctrl_c()?;
+    let shown = delta(diff);
+    ctrl_c_ends_us.store(true, Ordering::SeqCst);
+    if shown? {
         return Ok(());
     }
     for line in diff.lines() {
@@ -354,6 +359,21 @@ fn print_diff(diff: &str) -> Result<()> {
     }
     out.flush()?;
     Ok(())
+}
+
+/// Makes Ctrl+C do nothing here until the returned flag is set, so that `delta`'s pager, which
+/// outlives Ctrl+C, is not left behind. Programs we start still get it.
+// shortcut: works once per process, as an earlier call's handler ends us; share the flag if a
+// command ever shows two diffs.
+fn hold_ctrl_c() -> Result<Arc<AtomicBool>> {
+    use signal_hook::{consts::SIGINT, flag};
+    let released = Arc::new(AtomicBool::new(false));
+    #[cfg(not(windows))]
+    flag::register_conditional_default(SIGINT, released.clone())?;
+    // The default there would be `abort`; this is the exit code Windows gives (STATUS_CONTROL_C_EXIT).
+    #[cfg(windows)]
+    flag::register_conditional_shutdown(SIGINT, 0xC000_013A_u32 as i32, released.clone())?;
+    Ok(released)
 }
 
 /// Shows `diff` through `delta`; false if it is not installed or `NO_COLOR` is set.
