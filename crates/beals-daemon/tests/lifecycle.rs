@@ -335,6 +335,18 @@ async fn stop_when_not_running_is_not_running() {
     assert_eq!(outcome, StopOutcome::NotRunning);
 }
 
+/// As a daemon that hangs with its queue full looks on macOS.
+#[tokio::test]
+async fn stop_never_calls_a_daemon_that_holds_its_lock_not_running() {
+    let t = TestInstance::new();
+    let lock = acquire(&t.paths(), STEM).unwrap();
+    let mut stop = StopOptions::new(STEM);
+    stop.timeout = Duration::from_millis(300);
+    let error = stop_daemon(&t.daemon, &home(), &t.instance, &stop).await;
+    assert!(matches!(error, Err(StopError::Timeout)), "{error:?}");
+    drop(lock);
+}
+
 #[tokio::test]
 async fn wait_stopped_returns_once_the_daemon_has_exited() {
     let t = TestInstance::new();

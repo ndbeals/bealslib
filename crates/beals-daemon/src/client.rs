@@ -437,6 +437,9 @@ pub async fn wait_stopped(
 /// Asks the daemon to shut down and waits until it releases its lock, then gives the tray (when
 /// `opts.tray` names one) time to close. A tray that stays open doesn't fail the stop.
 ///
+/// A daemon that holds its lock but can't be reached is still starting, on its way out, or stuck (macOS
+/// and the BSDs refuse a connection when too many wait). It is tried again until `opts.timeout`.
+///
 /// # Errors
 ///
 /// Fails when connecting to the daemon or asking it to shut down fails, when the instance paths
@@ -447,14 +450,24 @@ pub async fn stop_daemon<D: Daemon>(
     instance: &Instance,
     opts: &StopOptions,
 ) -> Result<StopOutcome, StopError<D::Error>> {
-    let client = match d.connect(instance).await {
-        Ok(c) => c,
-        Err(Connect::NotRunning) => return Ok(StopOutcome::NotRunning),
-        Err(Connect::Failed(e)) => return Err(StopError::Connect(e)),
+    let paths = home.paths(instance)?;
+    let deadline = Instant::now() + opts.timeout;
+    let client = loop {
+        match d.connect(instance).await {
+            Ok(c) => break c,
+            Err(Connect::Failed(e)) => return Err(StopError::Connect(e)),
+            Err(Connect::NotRunning) => {}
+        }
+        if probe(&paths, opts.lock_stem)? == LockState::Free {
+            return Ok(StopOutcome::NotRunning);
+        }
+        if Instant::now() >= deadline {
+            return Err(StopError::Timeout);
+        }
+        tokio::time::sleep(POLL).await;
     };
     d.shutdown(&client).await.map_err(StopError::Shutdown)?;
     drop(client);
-    let paths = home.paths(instance)?;
     wait_free(&paths, opts.lock_stem, opts.timeout).await?;
     match opts.tray {
         Some((stem, limit)) => match wait_free::<D::Error>(&paths, stem, limit).await {
