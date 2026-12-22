@@ -113,4 +113,7 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 - `tag_after` (2026-12-22):
     - In an item whose tag comes first in the file, a new key goes right after the tag, before `keys`: the nearest key before it in the new order. Without the option, the same happens in an item that has `keys` first.
     - Every variant needs the named field, so an enum with a variant without data can't use it. Letting such a variant put its tag first would be easy, if an app needs it.
+    - Needs the owner's decision before alt-tab moves to beals-config: changing an item's variant (its tag's
+      value) writes the block again from scratch, so its comments are lost. alt-tab edits the block in place
+      today. Older than `tag_after`: `patch/list.rs` matches items by kind.
     - Idea: a tagged list that the file doesn't have yet is written as `shortcut = [{ .. }]`. alt-tab writes `[[shortcut]]` blocks there; a field option could ask for them.

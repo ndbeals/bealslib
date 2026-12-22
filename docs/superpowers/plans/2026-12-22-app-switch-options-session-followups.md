@@ -33,6 +33,7 @@ What was left on 2026-12-22, after the work in [the plan](2026-12-22-app-switch-
   because `Daily` picks the day per line.
 - `Files::PerRun`: if the readable file can't be opened, the warning says "could not create the log directory"
   (`LogError::Dir` is reused, so that no public variant was added).
-- `Files::PerRun`: if someone deletes the folder of a running process, its later files can't be opened and those
-  lines are lost.
+- `Files::PerRun`: if the folder of a running process is deleted (by hand, or by another process because this one
+  logged nothing for longer than `keep_days`), the files in it are lost, and so are lines written to a file that
+  is still open. The next file it opens, at the latest on the next day it logs, makes the folder again.
 - `watch_files` reads the listed folders again after each wake-up. Nobody measured that with a very large folder.
