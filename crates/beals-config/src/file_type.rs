@@ -958,15 +958,33 @@ pub fn read_map<'a, T>(
 /// The error for a map with [`MapOptions::exactly_one`] that hasn't one entry.
 pub(crate) const NOT_EXACTLY_ONE: &str = "must have exactly one entry";
 
+/// The error for a key that isn't in `all`, a map's [`MapOptions::all_keys`].
+pub(crate) fn unknown_key(key: &str, all: &[String]) -> String {
+    match closest_name(key, all.iter().map(String::as_str)) {
+        Some(name) => format!("unknown key; did you mean `{name}`?"),
+        None => format!("unknown key; use one of `{}`", all.join("`, `")),
+    }
+}
+
 /// Like [`read_map`], for a map with these [`MapOptions`]: with `exactly_one`, a map without
-/// exactly one entry is an error.
+/// exactly one entry is an error, and with `all_keys`, so is a key that isn't one of them, which
+/// `read` doesn't get.
 pub fn read_map_with<'a, T>(
     node: &'a Node,
     cx: &mut ReadCx,
     options: MapOptions,
-    read: impl FnMut(&'a NodeKey, &'a Node, &mut ReadCx) -> Option<T>,
+    mut read: impl FnMut(&'a NodeKey, &'a Node, &mut ReadCx) -> Option<T>,
 ) -> Option<Vec<T>> {
-    let entries = read_map(node, cx, read)?;
+    let all_keys = options.all_keys.map(|all| all());
+    let entries = read_map(node, cx, |key, value, cx| {
+        if let Some(all) = &all_keys
+            && !all.contains(&key.name)
+        {
+            cx.error(&key.span, unknown_key(&key.name, all));
+            return None;
+        }
+        read(key, value, cx)
+    })?;
     if options.exactly_one && entries.len() != 1 {
         cx.error(&node.span, NOT_EXACTLY_ONE);
         return None;

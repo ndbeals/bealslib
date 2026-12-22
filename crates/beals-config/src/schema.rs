@@ -299,8 +299,24 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
             options,
         } => {
             schema.insert("type".into(), json!("object"));
-            let value = node(generator, value);
-            schema.insert("additionalProperties".into(), Json::Object(value));
+            if let Some(all_keys) = options.all_keys {
+                let mut properties = Map::new();
+                for key in all_keys() {
+                    let Some(shape) = (keys.value_for)(&key, value) else {
+                        panic!(
+                            "`all_keys` lists `{key}`, which the map's own rule refuses: {}",
+                            keys.rule
+                        )
+                    };
+                    let property = node(generator, &shape);
+                    properties.insert(key, Json::Object(property));
+                }
+                schema.insert("properties".into(), Json::Object(properties));
+                schema.insert("additionalProperties".into(), Json::Bool(false));
+            } else {
+                let value = node(generator, value);
+                schema.insert("additionalProperties".into(), Json::Object(value));
+            }
             let mut text = vec![keys.rule];
             if options.exactly_one {
                 // What `read_map_with` checks. Whether the map may be missing is its field's

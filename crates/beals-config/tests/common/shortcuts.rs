@@ -236,6 +236,7 @@ pub const RULE: MapOptions = MapOptions {
     missing_is_default: false,
     order: None,
     exactly_one: true,
+    all_keys: None,
 };
 
 impl FileType for Rule {

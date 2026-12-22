@@ -237,6 +237,15 @@ pub struct MapOptions {
     pub order: Option<fn(&str) -> Option<u64>>,
     /// The map must have exactly one entry.
     pub exactly_one: bool,
+    /// Every key the map allows, for a JSON Schema that lists them, each with the shape that
+    /// [`KeyRule::value_for`] gives it, and allows no other. `value_for` must allow each of them:
+    /// making the schema panics if it doesn't.
+    ///
+    /// A key that isn't listed is refused, whatever `value_for` says, by everything that sees the
+    /// shape or these options: [`Shape::map_value`], [`read_map_with`](crate::read_map_with) and the
+    /// derive. A reader that uses the bare [`read_map`](crate::read_map) checks keys itself, and
+    /// nothing can tell that it allows one that isn't here.
+    pub all_keys: Option<fn() -> Vec<String>>,
 }
 
 /// What [`StrCheck::ID`] and [`KeyRule::ID`] allow.
@@ -365,12 +374,21 @@ impl Shape {
 
 impl Shape {
     /// For a [`Shape::Map`]: the shape of the entry under `key`, or `None` if the key isn't spelled
-    /// like one of the map's keys (or this isn't a map). It sees through [`Shape::Named`], and
+    /// like one of the map's keys or isn't in its [`MapOptions::all_keys`] (or this isn't a map). It sees through [`Shape::Named`], and
     /// [`Shape::Any`] has any key.
     #[must_use]
     pub fn map_value(&self, key: &str) -> Option<Shape> {
         match self {
-            Shape::Map { keys, value, .. } => (keys.value_for)(key, value),
+            Shape::Map {
+                keys,
+                value,
+                options,
+            } => {
+                let listed = options
+                    .all_keys
+                    .is_none_or(|all| all().iter().any(|k| k == key));
+                listed.then(|| (keys.value_for)(key, value)).flatten()
+            }
             Shape::Named(_, shape) => shape().map_value(key),
             Shape::Any => Some(Shape::Any),
             _ => None,

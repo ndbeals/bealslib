@@ -49,8 +49,8 @@ use syn::{
 ///   what it allows.
 /// - `default = expr` (an error on a struct's flattened field, which has its own type's defaults; a
 ///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
-/// - Options of the field's own shape: `fixed` (a list), `missing_is_default`, `order = path` and
-///   `exactly_one` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
+/// - Options of the field's own shape: `fixed` (a list), `missing_is_default`, `order = path`,
+///   `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section` or `inline`.
 ///   Options that can't go together, or that don't fit a number, bool, text or `Vec` field, are
 ///   compile errors. The derive can't see the shape of any other type, so an option that doesn't fit
 ///   it (`fixed` on a map) panics, naming the type, the field and the option, when the shape is
@@ -185,6 +185,7 @@ struct FieldOpts {
     missing_is_default: Flag,
     order: Option<Path>,
     exactly_one: Flag,
+    all_keys: Option<Path>,
     own_section: Flag,
     inline: Flag,
     #[darling(flatten)]
@@ -612,6 +613,7 @@ fn plan_field(
         || field.missing_is_default.is_present()
         || field.order.is_some()
         || field.exactly_one.is_present()
+        || field.all_keys.is_some()
         || field.ignore_case.is_present();
     if tuned {
         if !(flatten || field.secret.is_some() || field.with.is_some()) {
@@ -622,6 +624,7 @@ fn plan_field(
         let missing_is_default = flag(field.missing_is_default);
         let order = option(field.order.as_ref().map(|order| quote!(#order)));
         let exactly_one = flag(field.exactly_one);
+        let all_keys = option(field.all_keys.as_ref().map(|all| quote!(#all)));
         let ignore_case = flag(field.ignore_case);
         values = quote!(::beals_config::__private::Tuned {
             field: #site,
@@ -630,6 +633,7 @@ fn plan_field(
             missing_is_default: #missing_is_default,
             order: #order,
             exactly_one: #exactly_one,
+            all_keys: #all_keys,
             ignore_case: #ignore_case,
         });
     }
@@ -766,6 +770,11 @@ fn check_options(field: &FieldOpts, ty: &Type, errors: &mut darling::error::Accu
                 .then(|| field.exactly_one.span()),
         ),
         (
+            "all_keys",
+            1,
+            field.all_keys.as_ref().map(syn::spanned::Spanned::span),
+        ),
+        (
             "ignore_case",
             2,
             field
@@ -782,8 +791,8 @@ fn check_options(field: &FieldOpts, ty: &Type, errors: &mut darling::error::Accu
     for &(name, kind, span) in &set {
         let message = if kind != set[0].1 {
             format!(
-                "`{name}` can't go with `{}`: `fixed` is for a list, `missing_is_default`, `order` \
-                 and `exactly_one` for a map, and `ignore_case` for a choice",
+                "`{name}` can't go with `{}`: `fixed` is for a list, `missing_is_default`, `order`, \
+                 `exactly_one` and `all_keys` for a map, and `ignore_case` for a choice",
                 set[0].0
             )
         } else if let Some(known) = known
@@ -1590,6 +1599,8 @@ mod tests {
                 "struct S { #[file(exactly_one)] a: Vec<u8> }",
                 "exactly_one",
             ),
+            ("struct S { #[file(all_keys = f)] a: Vec<u8> }", "f"),
+            ("struct S { #[file(fixed, all_keys = f)] a: T }", "f"),
             (
                 "#[file(tag = \"t\")] enum E { A { #[file(order = f)] a: bool } }",
                 "f",

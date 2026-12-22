@@ -1,10 +1,11 @@
 //! What the derive's map, list and choice options use. Not part of the API.
 
-use crate::{Node, NodeKind, ReadCx, Shape, Values};
+use crate::file_type::unknown_key;
+use crate::{Node, NodeKind, ReadCx, Seg, Shape, Values};
 
-/// The derive's `fixed`, `missing_is_default`, `order`, `exactly_one` and `ignore_case`: a
-/// field's values with these set in its own copy of their shape. Reading checks `exactly_one`,
-/// and takes a choice in any ASCII case with `ignore_case`. Not part of the API.
+/// The derive's `fixed`, `missing_is_default`, `order`, `exactly_one`, `all_keys` and `ignore_case`:
+/// a field's values with these set in its own copy of their shape. Reading checks `exactly_one` and
+/// `all_keys`, and takes a choice in any ASCII case with `ignore_case`. Not part of the API.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "one bool per derive attribute, built field by field by the derive"
@@ -17,6 +18,7 @@ pub struct Tuned<V> {
     pub missing_is_default: bool,
     pub order: Option<fn(&str) -> Option<u64>>,
     pub exactly_one: bool,
+    pub all_keys: Option<fn() -> Vec<String>>,
     pub ignore_case: bool,
 }
 
@@ -39,6 +41,7 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
             ("missing_is_default", self.missing_is_default, "a map"),
             ("order", self.order.is_some(), "a map"),
             ("exactly_one", self.exactly_one, "a map"),
+            ("all_keys", self.all_keys.is_some(), "a map"),
             ("ignore_case", self.ignore_case, "a choice"),
         ];
         for (name, set, fits) in options {
@@ -54,6 +57,7 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
                 options.missing_is_default |= self.missing_is_default;
                 options.order = self.order.or(options.order);
                 options.exactly_one |= self.exactly_one;
+                options.all_keys = self.all_keys.or(options.all_keys);
             }
             Shape::Choice { ignore_case, .. } => *ignore_case |= self.ignore_case,
             _ => {}
@@ -79,7 +83,8 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
             };
             node = &canonical;
         }
-        let value = self.values.read(node, cx)?;
+        let listed = self.all_listed(node, cx);
+        let value = self.values.read(node, cx).filter(|_| listed)?;
         if self.exactly_one
             && let NodeKind::Table(entries) = &node.kind
             && entries.len() != 1
@@ -88,5 +93,29 @@ impl<T, C, V: Values<T, C>> Values<T, C> for Tuned<V> {
             return None;
         }
         Some(value)
+    }
+}
+
+impl<V> Tuned<V> {
+    /// Whether each key of the map is in `all_keys`, after reporting those that aren't. The values'
+    /// own reader reports the ones that their own rule refuses.
+    fn all_listed<T, C>(&self, node: &Node, cx: &mut ReadCx) -> bool
+    where
+        V: Values<T, C>,
+    {
+        let (Some(all), NodeKind::Table(entries)) = (self.all_keys, &node.kind) else {
+            return true;
+        };
+        let (all, shape) = (all(), self.values.shape());
+        let mut listed = true;
+        for (key, _) in entries {
+            if !all.contains(&key.name) && shape.map_value(&key.name).is_some() {
+                cx.within(Seg::Key(key.name.clone()), |cx| {
+                    cx.error(&key.span, unknown_key(&key.name, &all));
+                });
+                listed = false;
+            }
+        }
+        listed
     }
 }
