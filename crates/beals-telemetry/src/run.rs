@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 
-use crate::daily::{Clock, Daily, local_date, oldest_kept, on_new_day};
+use crate::daily::{Clock, Daily, local_date, oldest_kept, on_new_day, prune_files};
 
 /// The start of a run folder's name. Names sort by time, and Windows forbids `:`.
 const STAMP: &str = "%Y-%m-%d_%H-%M-%S";
@@ -86,26 +86,11 @@ fn writer_at(
     Daily::with_ext(dir, stem.to_owned(), ext, today)
 }
 
-/// Deletes the files `<stem>-<day>.<ext>` in `dir` dated more than `keep_days` before `today`.
-fn prune_files(dir: &Path, stem: &str, ext: &str, today: Date, keep_days: u32) {
-    let oldest = oldest_kept(today, keep_days);
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let day = name.to_str().and_then(|name| {
-            let day = name.strip_prefix(stem)?.strip_prefix('-')?;
-            let day = day.strip_suffix(ext)?.strip_suffix('.')?;
-            day.parse::<Date>().ok()
-        });
-        if day.is_some_and(|day| day < oldest) {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-}
-
-/// Deletes the run folders in `log_dir` last written to more than `keep_days` before `today`, except
-/// `own`. Nothing else there is touched, links included. One that can't be read stays.
+/// Deletes the run folders in `log_dir` last written to more than `keep_days` (at least 1) before
+/// `today`, except `own`. Nothing else there is touched, links included. One that can't be read stays.
 fn prune(log_dir: &Path, own: &Path, today: Date, keep_days: u32) {
-    let oldest = oldest_kept(today, keep_days);
+    // With 0, a live run last written just before midnight would be old just after it.
+    let oldest = oldest_kept(today, keep_days.max(1));
     for entry in std::fs::read_dir(log_dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path == own || !entry.file_name().to_str().is_some_and(is_run) {
@@ -298,6 +283,31 @@ mod tests {
         assert_eq!(names, [&days[..], &["other-2026-12-01.log"]].concat());
         assert_eq!(fs::read_to_string(dir.join(days[2])).unwrap(), "5\n");
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_run_written_just_before_midnight_is_not_old_just_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let running = run_written(tmp.path(), "2026-12-01_10-00-00_2", 0);
+        let last = date(2026, 12, 1).at(23, 59, 58, 0);
+        let last = TimeZone::system().to_timestamp(last).unwrap().as_second();
+        let last = SystemTime::UNIX_EPOCH + Duration::from_secs(last.unsigned_abs());
+        let file = running.join("logs-2020-01-01.jsonl");
+        let file = File::options().write(true).open(file).unwrap();
+        file.set_modified(last).unwrap();
+
+        let own = tmp.path().join("2026-12-01_10-00-00_1");
+        fs::create_dir(&own).unwrap();
+        // Opening, setting up the day change, then a line on each of two days.
+        let mut days = [1, 1, 2].into_iter();
+        let today = Box::new(move || date(2026, 12, days.next().unwrap_or(3)));
+        let mut file = writer_at(&own, "app", "log", Some(0), today).unwrap();
+        file.write_all(b"2\n").unwrap();
+        assert!(running.exists());
+        // The limit for its own files is still 0 days.
+        assert!(!own.join("app-2026-12-01.log").exists());
+        file.write_all(b"3\n").unwrap();
+        assert!(!running.exists());
     }
 
     #[test]

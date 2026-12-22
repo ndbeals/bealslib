@@ -54,7 +54,7 @@ pub(crate) struct Daily {
 }
 
 impl Daily {
-    /// Opens today's file in `dir`, which must exist.
+    /// Opens today's file in `dir`, which is made if missing.
     #[cfg(test)]
     pub(crate) fn new(dir: &Path, stem: String) -> io::Result<Daily> {
         Self::with_clock(dir, stem, Box::new(|| jiff::ZonedDateTime::now().date()))
@@ -140,7 +140,15 @@ impl Drop for Daily {
 /// processes doing that at once can leave an empty line, so readers skip those.
 fn open(dir: &Path, stem: &str, ext: &str, day: Date) -> io::Result<File> {
     let path = dir.join(format!("{stem}-{day}.{ext}"));
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let append = || OpenOptions::new().create(true).append(true).open(&path);
+    let mut file = append().or_else(|e| {
+        // Another process may have deleted the folder of a run that was idle for long.
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+        std::fs::create_dir_all(dir)?;
+        append()
+    })?;
     if file.metadata()?.len() > 0 {
         // An append handle can't read.
         let mut read = File::open(&path)?;
@@ -154,31 +162,36 @@ fn open(dir: &Path, stem: &str, ext: &str, day: Date) -> io::Result<File> {
     Ok(file)
 }
 
-/// Deletes `service`'s telemetry files dated more than `keep_days` before `today`. Failures are
-/// ignored: the next prune tries again.
+/// Deletes `service`'s telemetry files dated more than `keep_days` before `today`.
 pub(crate) fn prune(dir: &Path, service: &str, today: Date, keep_days: impl Into<i64>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    let keep_days = keep_days.into();
+    for signal in ["traces", "metrics", "logs"] {
+        let stem = format!("{service}-{signal}");
+        prune_files(dir, &stem, "jsonl", today, keep_days);
+    }
+}
+
+/// Deletes the files `<stem>-<day>.<ext>` in `dir` dated more than `keep_days` before `today`.
+/// Failures are ignored: the next prune tries again.
+pub(crate) fn prune_files(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    today: Date,
+    keep_days: impl Into<i64>,
+) {
     let oldest = oldest_kept(today, keep_days);
-    for entry in entries.flatten() {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let day = name.to_str().and_then(|name| file_day(name, service));
+        let day = name.to_str().and_then(|name| {
+            let day = name.strip_prefix(stem)?.strip_prefix('-')?;
+            let day = day.strip_suffix(ext)?.strip_suffix('.')?;
+            day.parse::<Date>().ok()
+        });
         if day.is_some_and(|day| day < oldest) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-/// The day in `<service>-<signal>-<day>.jsonl`.
-fn file_day(name: &str, service: &str) -> Option<Date> {
-    let rest = name.strip_prefix(service)?.strip_prefix('-')?;
-    let rest = rest.strip_suffix(".jsonl")?;
-    ["traces-", "metrics-", "logs-"]
-        .iter()
-        .find_map(|signal| rest.strip_prefix(signal))?
-        .parse()
-        .ok()
 }
 
 #[cfg(test)]
@@ -293,6 +306,19 @@ mod tests {
         file.write_all(b"four\n").unwrap();
         assert_eq!(read(dir.path(), "2026-12-05"), "five\n");
         assert_eq!(read(dir.path(), "2026-12-04"), "old\nfour\n");
+    }
+
+    #[test]
+    fn a_deleted_folder_is_made_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run");
+        std::fs::create_dir(&dir).unwrap();
+        let (mut file, day) = daily(&dir, date(2026, 12, 1));
+        file.write_all(b"one\n").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        *day.lock().unwrap() = date(2026, 12, 20);
+        file.write_all(b"two\n").unwrap();
+        assert_eq!(read(&dir, "2026-12-20"), "two\n");
     }
 
     #[test]

@@ -54,8 +54,8 @@ pub struct Options {
     pub files: Files,
     /// How many days of files to keep besides today's, or `None` to keep them all. Holds for the
     /// readable log too. With [`Files::PerRun`] a run's folder goes once its newest file is older
-    /// than that. Only folders directly in `log_dir` whose names are exactly a run's are deleted,
-    /// never a link or this process's own.
+    /// than that, and than 1 day if this is 0. Only folders directly in `log_dir` whose names are
+    /// exactly a run's are deleted, never a link or this process's own.
     pub keep_days: Option<u32>,
     /// Where to send telemetry, or `None` to send none.
     #[cfg(feature = "delivery")]
