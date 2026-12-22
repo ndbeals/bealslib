@@ -27,8 +27,9 @@ rest, and points at the checks that wait for the owner.
 
 ## Cut corners
 
-- **No separate review.** Only the author read the diff. The new unsafe code in `platform/timed_windows.rs` (overlapped
-  I/O, `CancelIoEx`) is worth an unsafe review before the tag.
+- **No separate review** of the rest: only the author read the diff. The unsafe code in `platform/timed_windows.rs`
+  (overlapped I/O, `CancelIoEx`) has had an unsafe review since (2026-12-22). Its two findings are fixed and the fixes
+  reviewed: see [the ipc follow-ups](2026-12-15-beals-ipc-followups.md). The fixes have not been run on Windows.
 - **Item 5's test** (`spool.rejected`, `spool.auth_failures`) was first seen to fail as a compile error, not as a wrong
   value.
 

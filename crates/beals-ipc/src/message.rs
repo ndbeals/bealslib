@@ -302,6 +302,34 @@ mod tests {
         assert_eq!(kind(result), io::ErrorKind::UnexpectedEof);
     }
 
+    /// A copy of a handle that tokio made stays with tokio's completion port, and tokio takes
+    /// whatever turns up there for a result of its own. So `answer` must send nothing there.
+    #[cfg(all(windows, feature = "tokio"))]
+    #[tokio::test]
+    async fn a_pipe_from_tokio_is_answered_behind_its_back() {
+        use interprocess::local_socket::tokio::Stream as AsyncServerStream;
+        use interprocess::os::windows::named_pipe::{DuplexPipeStream, pipe_mode::Bytes};
+        use std::os::windows::io::AsHandle;
+        let place = Place::new();
+        let endpoint = place.endpoint("ipc");
+        let listener = crate::bind_async(&endpoint, None).unwrap();
+        // It says nothing yet: tokio reads ahead for as long as it has the pipe.
+        let mut client = connect(&endpoint, LONG).unwrap();
+        let AsyncServerStream::NamedPipe(accepted) = listener.accept().await.unwrap();
+        let copy = accepted.as_handle().try_clone_to_owned().unwrap();
+        drop(accepted);
+        let pipe = DuplexPipeStream::<Bytes>::try_from(copy).unwrap();
+        let stream = ServerStream::NamedPipe(pipe.into());
+        let server = tokio::task::spawn_blocking(move || answer(stream, MAX, LONG, Ok));
+        let client = tokio::task::spawn_blocking(move || {
+            send(&mut client, b"ping")?;
+            receive(&mut client, MAX)
+        });
+        // Meanwhile this thread waits on tokio's port, where a result of `answer` would arrive.
+        assert_eq!(client.await.unwrap().unwrap(), b"ping");
+        server.await.unwrap().unwrap();
+    }
+
     /// Linux makes a connect wait while the listener's queue is full.
     #[cfg(target_os = "linux")]
     #[test]
