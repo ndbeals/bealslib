@@ -129,11 +129,12 @@ use beals_platform::{WindowEvent, app_windows};
 // that thread's message loop, and the callback gets no more events. An app whose loop must go on
 // catches panics inside the callback.
 #[cfg(windows)]
-let _hook = beals_platform::windows::WindowEventHook::install(|event| match event {
+let mut reader = beals_platform::windows::FactsReader::new();
+#[cfg(windows)]
+let _hook = beals_platform::windows::WindowEventHook::install(move |event| match event {
     WindowEvent::Appeared(id) | WindowEvent::DetailsChanged(id) => {
         // `listed` takes the facts read for this window, as alt-tab's list does.
-        let facts = beals_platform::windows::facts(id);
-        let _ = beals_platform::windows::listed(&facts);
+        let _ = beals_platform::windows::listed(&reader.facts(id));
     }
     _ => {}
 });
@@ -145,3 +146,8 @@ eprintln!("{:?}", report.warnings);
 #[cfg(windows)]
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
 ```
+
+`windows::facts(id)` reads one window. `windows::FactsReader` reads the same for many: it keeps the
+virtual desktop object, and the COM initialisation it needs, for as long as it lives, and makes the
+object again when Explorer restarts. It stays on the thread that made it. On a thread without COM it
+joins the multithreaded apartment, so initialise COM first if the thread must be single-threaded.

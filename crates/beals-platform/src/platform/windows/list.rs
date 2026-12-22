@@ -5,14 +5,15 @@
 use std::cell::OnceCell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::{
     APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA,
-    CLSCTX_ALL, CoCreateInstance, CoGetApartmentType,
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
+    CoGetApartmentType,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -22,8 +23,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
+use super::hook::Com;
 use super::process::{Process, app_of};
 use super::{size_u32, window_id};
+use crate::kept::Kept;
 use crate::{App, ProcessEntry, Unsupported, Window, WindowId};
 
 const WS_EX_TOOLWINDOW: u32 = 0x80;
@@ -62,17 +65,81 @@ pub fn listed(facts: &Facts) -> bool {
 /// apartment of another thread isn't enough.
 #[must_use]
 pub fn facts(window: WindowId) -> Facts {
-    facts_on(window, own_com().and_then(Desktops::new).as_ref())
+    let desktops = own_com().and_then(Desktops::new);
+    facts_on(window, |hwnd| desktops.as_ref()?.on_current(hwnd).ok())
 }
 
 /// The desktop is only read for visible windows, since the rule never lists the others and it
 /// costs a call to another process.
-fn facts_on(window: WindowId, desktops: Option<&Desktops>) -> Facts {
+fn facts_on(window: WindowId, desktop: impl FnOnce(HWND) -> Option<bool>) -> Facts {
     let mut facts = facts_but_desktop(window);
     if facts.visible {
-        facts.desktop_current = desktops.and_then(|d| d.on_current(raw(window)));
+        facts.desktop_current = desktop(raw(window));
     }
     facts
+}
+
+/// Reads the same as [`facts`] and keeps the virtual desktop object between calls, for a thread that
+/// reads many windows. If Explorer restarts, the object is made again. While virtual desktops
+/// aren't available the desktop is `None` and the rest is still read; they are tried again every 2 s
+/// at most.
+///
+/// It initialises COM on the thread that makes it and ends that when it's dropped, so unlike
+/// `facts` it reads the desktop on a thread that hasn't. It takes the apartment the thread has, or
+/// the multithreaded one: initialise COM first on a thread that must be single-threaded. It stays on
+/// its thread. Don't keep it in a `thread_local!`: COM must not end while the thread is torn down.
+///
+/// ```no_run
+/// use beals_platform::windows::{FactsReader, listed};
+///
+/// let mut reader = FactsReader::new();
+/// for window in beals_platform::app_windows().unwrap() {
+///     assert!(listed(&reader.facts(window.id)));
+/// }
+/// ```
+pub struct FactsReader {
+    // Before `com`: fields drop in this order, and the object must go first.
+    desktops: Kept<Desktops>,
+    /// `None` if COM couldn't be initialised; then there is no object either.
+    com: Option<Com>,
+}
+
+impl FactsReader {
+    #[must_use]
+    pub fn new() -> FactsReader {
+        // The second succeeds on a thread that is single-threaded already.
+        let com = Com::init(COINIT_MULTITHREADED).or_else(|_| Com::init(COINIT_APARTMENTTHREADED));
+        FactsReader {
+            desktops: Kept::new(),
+            com: com.ok(),
+        }
+    }
+
+    /// On a single-threaded apartment, asking for the desktop can run the thread's window procedures
+    /// and hooks meanwhile, as any COM call there does.
+    #[must_use]
+    pub fn facts(&mut self, window: WindowId) -> Facts {
+        let FactsReader { desktops, com } = self;
+        facts_on(window, |hwnd| {
+            desktops.ask(
+                Instant::now(),
+                || Desktops::new(com.as_ref().and_then(|_| own_com())?),
+                |desktops| desktops.on_current(hwnd).map_err(|e| e.code().0),
+            )
+        })
+    }
+}
+
+impl Default for FactsReader {
+    fn default() -> Self {
+        FactsReader::new()
+    }
+}
+
+impl std::fmt::Debug for FactsReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FactsReader").finish_non_exhaustive()
+    }
 }
 
 /// `listed(&facts(window))` for the focus watch, which can't wait for Explorer on every change: it
@@ -83,7 +150,7 @@ fn facts_on(window: WindowId, desktops: Option<&Desktops>) -> Facts {
 )]
 pub(crate) fn listed_now(window: WindowId) -> bool {
     listed_asking(facts_but_desktop(window), || {
-        Desktops::new(own_com()?)?.on_current(raw(window))
+        Desktops::new(own_com()?)?.on_current(raw(window)).ok()
     })
 }
 
@@ -135,7 +202,7 @@ pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
         if !visible(raw(window)) {
             return None;
         }
-        let facts = facts_on(window, desktops.as_ref());
+        let facts = facts_on(window, |hwnd| desktops.as_ref()?.on_current(hwnd).ok());
         if !listed(&facts) {
             return None;
         }
@@ -289,36 +356,36 @@ fn app_id(window: WindowId, _: OwnCom) -> Option<String> {
     Some(value.to_string()).filter(|id| !id.is_empty())
 }
 
-/// Made for each use: one kept for longer would go stale when Explorer restarts.
+/// Made for each use, or kept by `FactsReader`, which makes it again when Explorer restarts.
 struct Desktops(IVirtualDesktopManager);
 
 impl Desktops {
     /// `None` if virtual desktops aren't available.
     fn new(_: OwnCom) -> Option<Self> {
         // SAFETY: `OwnCom`: no other thread can end COM while this lives, and this thread doesn't:
-        // each `Desktops` is dropped before the function that made it returns.
+        // each `Desktops` is dropped before the function that made it returns, or by its
+        // `FactsReader` before that ends the COM initialisation it holds itself. It can't leave the
+        // thread: the interface is `!Send`.
         unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }
             .ok()
             .map(Desktops)
     }
 
-    fn on_current(&self, window: HWND) -> Option<bool> {
+    fn on_current(&self, window: HWND) -> windows::core::Result<bool> {
         // SAFETY: a plain query; a closed window fails.
         let result = unsafe { self.0.IsWindowOnCurrentVirtualDesktop(window) };
-        result.ok().map(BOOL::as_bool)
+        result.map(BOOL::as_bool)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::w;
 
-    use super::super::hook::Com;
     use super::*;
 
     fn plain() -> Facts {
@@ -458,6 +525,48 @@ mod tests {
         let (app, started) = read.unwrap();
         assert_eq!(app.exe, std::env::current_exe().ok());
         assert!(started.is_some() && processes.get().is_none());
+    }
+
+    /// In either apartment, and on a thread without COM, which has none again afterwards.
+    #[test]
+    fn a_reader_reads_the_same_and_balances_com() {
+        for apartment in [
+            None,
+            Some(COINIT_MULTITHREADED),
+            Some(COINIT_APARTMENTTHREADED),
+        ] {
+            let read = std::thread::spawn(move || {
+                let com = apartment.map(|kind| Com::init(kind).unwrap());
+                let window = hidden_window();
+                let id = window_id(window.0 as isize);
+                let mut reader = FactsReader::new();
+                assert!(reader.com.is_some() && own_com().is_some());
+                assert_eq!(reader.facts(id), facts(id));
+                // SAFETY: this thread made the window.
+                unsafe { DestroyWindow(window) }.unwrap();
+                assert_eq!(reader.facts(id), facts(id));
+                drop(reader);
+                assert_eq!(own_com().is_some(), com.is_some());
+            });
+            read.join().unwrap();
+        }
+    }
+
+    /// Fails to compile if the reader becomes `Send` or `Sync`: the call is then ambiguous.
+    #[test]
+    fn a_reader_stays_on_its_thread() {
+        trait NotSend<A> {
+            fn check() {}
+        }
+        impl<T> NotSend<()> for T {}
+        impl<T: Send> NotSend<u8> for T {}
+        trait NotSync<A> {
+            fn check() {}
+        }
+        impl<T> NotSync<()> for T {}
+        impl<T: Sync> NotSync<u8> for T {}
+        <FactsReader as NotSend<_>>::check();
+        <FactsReader as NotSync<_>>::check();
     }
 
     #[test]

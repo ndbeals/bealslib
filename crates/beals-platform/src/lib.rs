@@ -20,6 +20,8 @@ mod backend;
 mod focus;
 #[cfg(feature = "session")]
 mod idle;
+#[cfg(all(feature = "windows-list", any(windows, test)))]
+mod kept;
 mod platform;
 #[cfg(feature = "priority")]
 mod priority;

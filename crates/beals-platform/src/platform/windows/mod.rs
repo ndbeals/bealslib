@@ -38,7 +38,7 @@ pub(crate) use idle::idle_time;
 #[cfg(feature = "windows-list")]
 pub(crate) use list::app_windows;
 #[cfg(feature = "windows-list")]
-pub use list::{Facts, facts, listed};
+pub use list::{Facts, FactsReader, facts, listed};
 #[cfg(feature = "priority")]
 pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;
