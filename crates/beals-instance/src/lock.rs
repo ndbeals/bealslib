@@ -426,12 +426,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_their_symlinks_and_hard_links() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt, symlink};
 
         if crate::is_elevated() {
             return; // root's own symlinks are always followed
         }
         let t = tempfile::tempdir().unwrap();
+        // Whatever the umask: a trusted link isn't followed in a group-writable folder.
+        std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let me = crate::Owner {
             uid: rustix::process::geteuid().as_raw(),
             gid: rustix::process::getegid().as_raw(),

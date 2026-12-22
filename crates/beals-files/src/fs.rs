@@ -881,6 +881,8 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
+        // Whatever the umask: a trusted link isn't followed in a group-writable folder.
+        fs::set_permissions(root, fs::Permissions::from_mode(0o755)).unwrap();
         let me = fs::metadata(root).unwrap();
         let for_me = FS.with_owner(Some((me.uid(), me.gid())));
         let real = root.join("real");
