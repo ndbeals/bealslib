@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
-use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, execute};
+use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, check, execute};
 use beals::list::table;
 use beals::merge::NoteKind;
 use beals::semver::{self, Part};
@@ -19,6 +19,9 @@ use usage_rs::{Args, Cli, Subcommands};
 #[derive(Cli)]
 #[usage(bin = "beals", version)]
 struct Cli {
+    /// Check and say what would change, but change nothing
+    #[usage(short = 'n', long, global)]
+    dry_run: bool,
     #[usage(subcommand)]
     command: Commands,
 }
@@ -92,9 +95,6 @@ struct ReleaseArgs {
     part: Part,
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
-    /// Check and say what would be released, but change nothing
-    #[usage(long)]
-    dry_run: bool,
     /// Then push main and the new tag to origin
     #[usage(long)]
     push: bool,
@@ -148,18 +148,19 @@ struct ProjectArgs {
 }
 
 fn main() -> ExitCode {
-    run(Cli::parse().command).unwrap_or_else(|e| {
+    let cli = Cli::parse();
+    run(cli.command, cli.dry_run).unwrap_or_else(|e| {
         eprintln!("error: {e:#}");
         ExitCode::from(2)
     })
 }
 
-fn run(command: Commands) -> Result<ExitCode> {
+fn run(command: Commands, dry_run: bool) -> Result<ExitCode> {
     match command {
-        Commands::Apply(a) => apply(a).map(|()| ExitCode::SUCCESS),
+        Commands::Apply(a) => apply(a, dry_run).map(|()| ExitCode::SUCCESS),
         Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
-        Commands::Update(a) => update(a),
-        Commands::Semver(a) => run_semver(a.command),
+        Commands::Update(a) => update(a, dry_run),
+        Commands::Semver(a) => run_semver(a.command, dry_run),
     }
 }
 
@@ -174,7 +175,7 @@ fn engine(templates: &[Template]) -> Engine<'_> {
     }
 }
 
-fn apply(a: ApplyArgs) -> Result<()> {
+fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
     let templates = builtin()?;
     let engine = engine(&templates);
     match a.template.as_deref() {
@@ -188,7 +189,7 @@ fn apply(a: ApplyArgs) -> Result<()> {
             } else {
                 engine.plan_apply(&dir, template, &a.set)?
             };
-            carry_out(&dir, &plan)?;
+            carry_out(&dir, &plan, dry_run)?;
         }
     }
     Ok(())
@@ -224,7 +225,7 @@ fn diff(a: ProjectArgs) -> Result<()> {
     Ok(())
 }
 
-fn update(a: UpdateArgs) -> Result<ExitCode> {
+fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
     let templates = builtin()?;
     let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
@@ -232,7 +233,8 @@ fn update(a: UpdateArgs) -> Result<ExitCode> {
     let ask = is_interactive() && !a.no_tui;
     let only = a.template.as_deref();
     let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
-    if ask && !plan.conflicts.is_empty() {
+    // A dry run would throw the decisions away, so it lists the conflicts instead of asking.
+    if ask && !dry_run && !plan.conflicts.is_empty() {
         let clean = plan
             .writes
             .keys()
@@ -243,14 +245,14 @@ fn update(a: UpdateArgs) -> Result<ExitCode> {
         decided.ensure_same_files(&plan)?;
         plan = decided;
     }
-    carry_out(&dir, &plan)?;
+    carry_out(&dir, &plan, dry_run)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_semver(command: SemverCommands) -> Result<ExitCode> {
+fn run_semver(command: SemverCommands, dry_run: bool) -> Result<ExitCode> {
     match command {
         SemverCommands::Bump(a) => {
             println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)?);
@@ -276,16 +278,18 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
             }
         }
         SemverCommands::Set(a) => {
-            semver::write_version(
-                &a.dir.unwrap_or_else(|| ".".into()),
-                &semver::parse(&a.version)?,
-            )?;
+            let version = semver::parse(&a.version)?;
+            semver::write_version(&a.dir.unwrap_or_else(|| ".".into()), &version, dry_run)?;
+            if dry_run {
+                println!("would set the version to {version} (dry run, nothing changed)");
+            }
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
-            let version = semver::release(&dir, a.part, a.dry_run)?;
-            if a.dry_run {
-                println!("would release v{version} (dry run, nothing changed)");
+            let version = semver::release(&dir, a.part, dry_run)?;
+            if dry_run {
+                let push = if a.push { " and push" } else { "" };
+                println!("would release{push} v{version} (dry run, nothing changed)");
             } else if a.push {
                 println!("v{version}");
                 semver::push(&dir, &version)?;
@@ -346,15 +350,24 @@ fn plan_update(
     }
 }
 
-/// Executes the plan, then reports each written file and each note.
-fn carry_out(dir: &Path, plan: &Plan) -> Result<()> {
-    execute(dir, plan)?;
+/// Executes the plan (a dry run only checks that it could), then reports each file and each note.
+fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
+    let wrote = if dry_run {
+        check(dir, plan)?;
+        "would write"
+    } else {
+        execute(dir, plan)?;
+        "wrote"
+    };
     for path in plan.writes.keys() {
-        println!("wrote {path}");
+        println!("{wrote} {path}");
     }
     for note in &plan.notes {
         let kind = format!("{:?}", note.kind).to_lowercase();
         println!("{kind} {}: {}", note.path, note.detail);
+    }
+    if dry_run {
+        println!("dry run, nothing changed");
     }
     Ok(())
 }

@@ -540,20 +540,54 @@ impl Kind {
 /// can come after some files were written. On Windows a folder that forbids new files is found out
 /// only then.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
+    check(dir, plan)?;
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
-    let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
+    for (path, text) in writes.chain([(LOCK_PATH, lock.as_str())]) {
+        let full = dir.join(path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let done = RealFs::new("beals")
+            .replace(
+                &full,
+                plan.seen.get(path).and_then(Option::as_deref),
+                Some(text.as_bytes()),
+                false,
+            )
+            .with_context(|| format!("writing {path}"))?;
+        ensure!(
+            done == Replaced::Done,
+            "{path} changed while beals was writing; stopped there"
+        );
+    }
+    Ok(())
+}
+
+/// The checks [`execute`] makes before it writes anything; writes nothing itself.
+///
+/// # Errors
+///
+/// Fails for every reason `execute` does, except a write itself failing.
+pub fn check(dir: &Path, plan: &Plan) -> Result<()> {
+    let writes: Vec<&str> = plan
+        .writes
+        .keys()
+        .map(String::as_str)
+        .chain([LOCK_PATH])
+        .collect();
     let mut lost = Vec::new();
     let mut respelled = Vec::new();
     let mut changed = Vec::new();
-    for &(path, _) in &writes {
+    for &path in &writes {
         // What the plan was made from; a file changed since is refused, and so is one changed before its turn.
         let was = plan.seen.get(path).and_then(Option::as_deref);
         // A planned file where this path needs a directory would fail half way through.
         for (end, _) in path.match_indices('/') {
             let parent = &path[..end];
             ensure!(
-                !writes.iter().any(|(p, _)| p.eq_ignore_ascii_case(parent)),
+                !writes.iter().any(|p| p.eq_ignore_ascii_case(parent)),
                 "{parent} is planned as both a file and a directory"
             );
         }
@@ -591,25 +625,6 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
         "nothing written: git cannot restore {} (commit first)",
         lost.join(", ")
     );
-    for (path, text) in writes {
-        let full = dir.join(path);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let done = RealFs::new("beals")
-            .replace(
-                &full,
-                plan.seen.get(path).and_then(Option::as_deref),
-                Some(text.as_bytes()),
-                false,
-            )
-            .with_context(|| format!("writing {path}"))?;
-        ensure!(
-            done == Replaced::Done,
-            "{path} changed while beals was writing; stopped there"
-        );
-    }
     Ok(())
 }
 

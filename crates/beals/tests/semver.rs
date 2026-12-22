@@ -131,7 +131,7 @@ fn set_keeps_comments() {
     let p = Proj::new();
     for manifest in [WORKSPACE.to_owned(), WORKSPACE.replace('\n', "\r\n")] {
         p.write("Cargo.toml", &manifest);
-        write_version(p.path(), &v("0.2.0")).unwrap();
+        write_version(p.path(), &v("0.2.0"), false).unwrap();
         assert_eq!(
             p.read("Cargo.toml"),
             manifest.replace("\"0.1.0\"", "\"0.2.0\"")
@@ -149,7 +149,7 @@ fn get_without_workspace_version_errors() {
     let err = format!("{:#}", read_version(p.path()).unwrap_err());
     assert!(err.contains("workspace.package"), "{err}");
     assert!(err.contains("Cargo.toml"), "{err}");
-    assert!(write_version(p.path(), &v("1.0.1")).is_err());
+    assert!(write_version(p.path(), &v("1.0.1"), false).is_err());
 }
 
 #[test]
@@ -160,7 +160,10 @@ fn set_does_not_create_a_missing_version() {
     ] {
         let p = Proj::new();
         p.write("Cargo.toml", manifest);
-        let err = format!("{:#}", write_version(p.path(), &v("1.0.0")).unwrap_err());
+        let err = format!(
+            "{:#}",
+            write_version(p.path(), &v("1.0.0"), false).unwrap_err()
+        );
         assert!(err.contains("workspace.package"), "{err}");
         assert_eq!(p.read("Cargo.toml"), manifest);
     }
@@ -519,4 +522,49 @@ fn check_tag_outside_a_repository_is_an_error_not_a_no() {
     p.write("Cargo.toml", WORKSPACE);
     let out = check_tag(&p);
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn cli_dry_run_set_changes_nothing() {
+    let p = repo();
+    let dir = p.path().to_str().unwrap();
+    let before = snapshot(&p);
+    let out = beals(&["semver", "set", "9.9.9", dir, "-n"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout(&out),
+        "would set the version to 9.9.9 (dry run, nothing changed)\n"
+    );
+    assert_eq!(snapshot(&p), before);
+
+    // What the real one refuses, the dry run refuses.
+    p.write("Cargo.toml", "[workspace]\n");
+    let out = beals(&["semver", "set", "9.9.9", dir, "-n"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn cli_dry_run_release_does_not_push() {
+    let p = repo();
+    let remote = Proj::new();
+    remote.git(&["init", "-q", "--bare"]);
+    p.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let before = snapshot(&p);
+    let dir = p.path().to_str().unwrap();
+    let out = beals(&["-n", "semver", "release", "patch", dir, "--push"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        stdout(&out),
+        "would release and push v0.1.1 (dry run, nothing changed)\n"
+    );
+    assert_eq!(snapshot(&p), before);
+    assert_eq!(git_out(&remote, &["for-each-ref"]), "");
 }

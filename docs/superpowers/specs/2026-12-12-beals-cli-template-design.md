@@ -49,6 +49,8 @@ Templates are built into the binary, so a template edit takes effect after reins
 
 `DIR` defaults to the current directory. A project can have any number of templates applied.
 
+`-n`/`--dry-run` works with every command, before or after its name. The command makes the same checks and exits with the same code, says what it would write, and changes nothing. It still asks for variables on a terminal (the plan needs them), but lists conflicts instead of opening the resolver.
+
 | Command | Behaviour |
 |---|---|
 | `beals apply [TEMPLATE] [DIR] [--set name=value]... [--no-tui]` | With no TEMPLATE, or `list`, prints the table of templates. Otherwise creates DIR if needed, resolves the variables (a form on a terminal, else `--set` then the defaults), adds what is missing and never changes what exists (see Merge rules). Records the result in the lock file. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or a variable that is unknown, missing or invalid. |

@@ -100,11 +100,11 @@ pub fn read_version(dir: &Path) -> Result<Version> {
 }
 
 /// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments, layout and line
-/// endings.
+/// endings. With `dry_run` it stops before writing.
 ///
 /// # Errors
 /// If the file, the table or the key is missing, or the file cannot be written.
-pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
+pub fn write_version(dir: &Path, version: &Version, dry_run: bool) -> Result<()> {
     let (mut doc, old, path) = manifest(dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     // Replacing the value would drop the comment after it, so carry its decor over.
@@ -115,6 +115,9 @@ pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
+    if dry_run {
+        return Ok(());
+    }
     std::fs::write(dir.join("Cargo.toml"), old.encode(&doc.to_string()))
         .with_context(|| format!("writing {path}"))
 }
@@ -224,7 +227,7 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
         return Ok(version);
     }
     let start = run(dir, "git", &["rev-parse", "HEAD"])?;
-    write_version(dir, &version)?;
+    write_version(dir, &version, false)?;
     // `--offline`: refreshing the workspace crates' own entries needs no registry.
     let updated = run(dir, "cargo", &["update", "--workspace", "--offline"]).context(
         "if cargo's cache of the dependencies is empty, run `cargo fetch` once, then release again",

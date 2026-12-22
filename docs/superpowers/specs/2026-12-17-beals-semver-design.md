@@ -13,7 +13,7 @@ command.
 - `beals semver` with sub-subcommands, built in two steps (owner picked "both"):
   1. **Math, touches nothing:** `bump <major|minor|patch> <version>` prints the next version;
      `compare <a> <b>` prints `less`, `equal` or `greater`; `check <version>` exits 0 or 1.
-  2. **Repo-aware:** `get [dir]` prints the workspace version; `set <version> [dir]` writes it;
+  2. **Repo-aware:** `get [dir]` prints the workspace version; `set <version> [dir]` writes it (with `-n`/`--dry-run`, the flag every `beals` command takes, it only checks);
      `release <major|minor|patch> [dir] [--dry-run]` bumps, commits and tags `vX.Y.Z`.
 - mise tasks `release-patch`, `release-minor`, `release-major` run `beals semver release <part>`
   (the installed binary, like any other use of `beals`; `mise run install` refreshes it).
