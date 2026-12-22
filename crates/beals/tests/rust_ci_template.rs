@@ -2,6 +2,7 @@ mod common;
 
 use std::process::{Command, Output};
 
+use beals::deps::{Target, locate};
 use beals::engine::Engine;
 use beals::merge::NoteKind;
 use beals::template::{Template, builtin};
@@ -150,6 +151,26 @@ fn tool_versions_match_the_other_templates() {
     let sccache = format!("version: v{} ", tool("rust", "sccache"));
     assert!(render("rust-ci")[WORKFLOW].contains(&sccache), "{sccache}");
     assert_eq!(tool("rust-ci", "uv"), tool("ai-coding", "uv"));
+}
+
+/// `beals template upgrade-deps` moves only what a manifest lists, so a pin missing here would fall
+/// behind the other templates on the next upgrade.
+#[test]
+fn upgrades_the_tools_it_shares() {
+    let templates = builtin().unwrap();
+    let pin = |template, tool: &str| {
+        let t = find(&templates, template);
+        let dep = t.deps.iter().find(|dep| dep.tool == tool);
+        let place = &dep
+            .unwrap_or_else(|| panic!("{template} does not list {tool}"))
+            .places[0];
+        let Target::Template(file) = &place.file else {
+            panic!("{template}: {tool} is not pinned in the template")
+        };
+        locate(&t.files[file], &place.find, tool).unwrap().1
+    };
+    assert_eq!(pin("rust-ci", "sccache"), pin("rust", "sccache"));
+    assert_eq!(pin("rust-ci", "uv"), pin("ai-coding", "uv"));
 }
 
 #[test]

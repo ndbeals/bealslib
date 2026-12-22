@@ -30,10 +30,6 @@ What was left on 2026-12-22, after [the plan](2026-12-22-rust-ci-template.md) wa
 
 ## To fix
 
-- **`beals template upgrade-deps` misses `rust-ci`.** The next sccache or `uv` upgrade changes `rust`,
-  `ai-coding` and this repo's workflow, but not `templates/rust-ci`. Then `tool_versions_match_the_other_templates`
-  fails. Add `also` entries with `repo_file`: the sccache line in `test.yml.jinja` (in `rust`), the `uv` line in
-  `mise.toml.jinja` (in `ai-coding`).
 - **The actions pinned in `rust-ci` go stale unseen.** Dependabot upgrades them in this repo only, and
   `renders_this_repos_ci` skips `uses:` lines so that its pull requests pass. Someone has to copy them over.
 
