@@ -60,41 +60,42 @@ run = "cargo check --workspace --all-targets"
 [tasks.features]
 description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file and beals-telemetry build without dev-dependencies, and that beals-telemetry builds with delivery and with testing alone"
 run = [
-    "cargo check -p beals-files --no-default-features --all-targets",
-    "cargo check -p beals-files --no-default-features --features watch --all-targets",
-    "cargo check -p beals-files --no-default-features --features backup --all-targets",
-    "cargo check -p beals-files --no-default-features --features history --all-targets",
-    "cargo check -p beals-files --no-default-features --features testing --all-targets",
-    "cargo check -p beals-files --no-default-features --features serde-file --all-targets",
-    "cargo check -p beals-config --no-default-features --all-targets",
-    "cargo check -p beals-config --features json-schema --all-targets",
-    "cargo check -p beals-config --features files --all-targets",
-    "cargo check -p beals-config --features regex --all-targets",
-    "cargo check -p beals-config --features regress --all-targets",
-    "cargo check -p beals-config-derive --all-targets",
+    "cargo check -q -p beals-files --no-default-features --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features watch --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features backup --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features history --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features testing --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features serde-file --all-targets",
+    "cargo check -q -p beals-config --no-default-features --all-targets",
+    "cargo check -q -p beals-config --features json-schema --all-targets",
+    "cargo check -q -p beals-config --features files --all-targets",
+    "cargo check -q -p beals-config --features regex --all-targets",
+    "cargo check -q -p beals-config --features regress --all-targets",
+    "cargo check -q -p beals-config-derive --all-targets",
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
-    "cargo check -p beals-instance --lib",
-    "cargo check -p beals-daemon --lib",
-    "cargo check -p beals-platform --no-default-features --all-targets",
-    "cargo check -p beals-platform --no-default-features --features focus --all-targets",
-    "cargo check -p beals-platform --no-default-features --features session --all-targets",
-    "cargo check -p beals-platform --no-default-features --features windows-list --all-targets",
-    "cargo check -p beals-platform --no-default-features --features processes --all-targets",
-    "cargo check -p beals-platform --no-default-features --features priority --all-targets",
-    "cargo check -p beals-platform --lib",
-    "cargo check -p beals-ipc --lib",
+    "cargo check -q -p beals-instance --lib",
+    "cargo check -q -p beals-daemon --lib",
+    "cargo check -q -p beals-platform --no-default-features --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features focus --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features session --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features windows-list --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features processes --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features priority --all-targets",
+    "cargo check -q -p beals-platform --lib",
+    "cargo check -q -p beals-ipc --lib",
     # Each beals-ipc feature alone (the features lines above skip dev-dependencies, these don't).
-    "cargo check -p beals-ipc --no-default-features --all-targets",
-    "cargo check -p beals-ipc --no-default-features --features tokio --all-targets",
-    "cargo check -p beals-ipc --no-default-features --features rpc --all-targets",
-    "cargo check -p beals-ipc --no-default-features --features schema --all-targets",
-    "cargo check -p beals-ipc --no-default-features --features testing --all-targets",
-    "cargo check -p beals-otlp-file --lib",
-    "cargo check -p beals-telemetry --lib",
-    "cargo check -p beals-telemetry --no-default-features --features delivery --all-targets",
-    "cargo check -p beals-telemetry --no-default-features --features testing --all-targets",
+    "cargo check -q -p beals-ipc --no-default-features --all-targets",
+    "cargo check -q -p beals-ipc --no-default-features --features tokio --all-targets",
+    "cargo check -q -p beals-ipc --no-default-features --features rpc --all-targets",
+    "cargo check -q -p beals-ipc --no-default-features --features schema --all-targets",
+    "cargo check -q -p beals-ipc --no-default-features --features testing --all-targets",
+    "cargo check -q -p beals-otlp-file --lib",
+    "cargo check -q -p beals-telemetry --lib",
+    "cargo check -q -p beals-telemetry --no-default-features --features delivery --all-targets",
+    "cargo check -q -p beals-telemetry --no-default-features --features testing --all-targets",
 ]
 
+# Quiet: cargo prints only warnings and errors, and .config/nextest.toml only failures and the summary.
 # nextest doesn't run doc tests, and the README's examples are doc tests.
 [tasks.test]
 description = "Run all tests with every feature on (nextest, then doc tests), after the features check and the path-guard test"
@@ -102,10 +103,10 @@ depends = ["features", "hooks-test"]
 run = [
     # beals runs alone: its serde_json feature arbitrary_precision would reach every crate built with it,
     # and trybuild (a test dependency) then writes a Cargo.toml that cargo can't read.
-    "cargo nextest run --workspace --exclude beals --all-features --no-tests=pass",
-    "cargo nextest run -p beals --all-features --no-tests=pass",
+    "cargo nextest run --cargo-quiet --workspace --exclude beals --all-features --no-tests=pass",
+    "cargo nextest run --cargo-quiet -p beals --all-features --no-tests=pass",
     # beals-otlp-file is upstream's code, whose docs import upstream's crate name (see its Cargo.toml).
-    "cargo test --workspace --all-features --doc --exclude beals-otlp-file",
+    "cargo test -q --workspace --all-features --doc --exclude beals-otlp-file",
 ]
 
 # Git hooks that keep machine paths and personal emails out of commits (.githooks/).
