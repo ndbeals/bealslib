@@ -29,7 +29,7 @@ impl App {
     }
 }
 
-/// Where a Mac app keeps its files.
+/// Where a Mac app keeps its files. Does nothing on other OSes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacLayout {
     /// `~/.config` and `~/.local/share`, as on Linux.

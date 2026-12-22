@@ -19,7 +19,7 @@ pub use lock::{
 };
 
 /// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names from
-/// `Home::endpoint_name`. Looked up once.
+/// `Home::endpoint_name`. Looked up once. Windows only; `Home::user_id` is there on every OS.
 ///
 /// # Errors
 /// The OS error when the process token or its SID can't be read.

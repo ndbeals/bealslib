@@ -64,7 +64,9 @@ let app = App { windows_layout: WindowsLayout::Flat, ..App::new("myapp", "myapp"
 
 ## `ActFor` (Unix)
 
-- `Me` (default): files belong to the user the process runs as.
+- `Me` (default): files belong to the user the process runs as. Where `sudo` keeps `HOME`, as on
+  macOS by default, root's files then end up in the user's own folders: an app that people start with
+  `sudo` needs `Invoker`.
 - `Invoker`: when running as root, use the home of the user in `SUDO_UID` or `PKEXEC_UID`. With
   neither set, `Home::new` fails with `PermissionDenied`.
 - `Uid(n)`: when running as root, use user `n`.

@@ -1,5 +1,6 @@
 //! Instance names.
 
+use std::ffi::OsStr;
 use std::fmt;
 
 use crate::App;
@@ -54,12 +55,16 @@ impl Instance {
     ///
     /// Returns [`InvalidInstance`] if the variable is set to an invalid name.
     pub fn from_env(app: &App) -> Result<Instance, InvalidInstance> {
-        let var = std::env::var(format!("{}_INSTANCE", app.env_prefix)).ok();
+        let var = std::env::var_os(format!("{}_INSTANCE", app.env_prefix));
         Self::from_env_value(var.as_deref())
     }
 
-    fn from_env_value(value: Option<&str>) -> Result<Instance, InvalidInstance> {
-        value.map_or_else(|| Ok(Self::default_instance()), Instance::new)
+    fn from_env_value(value: Option<&OsStr>) -> Result<Instance, InvalidInstance> {
+        // Text that isn't Unicode gets a replacement character, which no name may have.
+        value.map_or_else(
+            || Ok(Self::default_instance()),
+            |v| Instance::new(&v.to_string_lossy()),
+        )
     }
 
     #[must_use]
@@ -89,8 +94,15 @@ mod tests {
     #[test]
     fn env_value() {
         assert!(Instance::from_env_value(None).unwrap().is_default());
-        assert_eq!(Instance::from_env_value(Some("dev")).unwrap().name(), "dev");
-        assert!(Instance::from_env_value(Some("Bad")).is_err());
+        let from = |v: &str| Instance::from_env_value(Some(v.as_ref()));
+        assert_eq!(from("dev").unwrap().name(), "dev");
+        assert!(from("Bad").is_err());
+        // Not the default instance, which would be the user's real data.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(Instance::from_env_value(Some(OsStr::from_bytes(b"\xff"))).is_err());
+        }
     }
 
     #[test]

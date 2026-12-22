@@ -226,7 +226,8 @@ impl Home {
     }
 
     /// The paths of `instance`, creating its folder (and any missing parents, which go to the
-    /// owner too).
+    /// owner too). On Unix a new instance folder is `0700`: it holds the logs and the IPC socket. One
+    /// that exists keeps its mode.
     ///
     /// # Errors
     ///
@@ -245,7 +246,12 @@ impl Home {
             .take_while(|p| !p.exists())
             .map(Path::to_path_buf)
             .collect();
-        std::fs::create_dir_all(&paths.instance_dir)?;
+        let mut folders = std::fs::DirBuilder::new();
+        folders.recursive(true);
+        // Windows and macOS keep other users out of the folders above this one; Linux may not.
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folders, 0o700);
+        folders.create(&paths.instance_dir)?;
         // Outermost first, so a failure leaves the parents handed over.
         for created in missing.iter().rev() {
             paths.hand_over(created)?;
@@ -320,7 +326,7 @@ impl Paths {
         };
         let create = create.then_some(Create {
             owner: Some((owner.uid, owner.gid)),
-            last_mode: rustix::fs::Mode::from_raw_mode(0o777),
+            last_mode: rustix::fs::Mode::from_raw_mode(0o700),
         });
         open_dir(&self.instance_dir, self.trust, create.as_ref()).map(Some)
     }
@@ -611,6 +617,28 @@ mod tests {
         assert!(p.instance_dir.is_dir());
         let d = home.paths(&Instance::default_instance()).unwrap();
         assert_eq!(d.instance_dir, tmp.path().join("d"));
+    }
+
+    /// Others must not read the logs or reach the socket in it, whatever the umask.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_instance_folder_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut home = test_home(tmp.path());
+        let mode = |home: &Home, name: &str| {
+            let dir = home.paths(&Instance::new(name).unwrap()).unwrap();
+            let meta = std::fs::metadata(dir.instance_dir).unwrap();
+            meta.permissions().mode() & 0o777
+        };
+        assert_eq!(mode(&home, "x"), 0o700);
+        if !crate::is_elevated() {
+            home.owner = Some(Owner {
+                uid: rustix::process::geteuid().as_raw(),
+                gid: rustix::process::getegid().as_raw(),
+            });
+            assert_eq!(mode(&home, "y"), 0o700);
+        }
     }
 
     /// Acting for a user (who is really us, so no root is needed): none of their symlinks is
