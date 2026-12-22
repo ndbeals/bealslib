@@ -227,6 +227,7 @@ Nothing stops compiling.
   Windows" now makes a real entry.
 - **`stop_daemon` no longer calls a daemon that holds its lock "not running".** One that can't be reached (starting,
   on its way out, or stuck) is tried again until `StopOptions::timeout`, and then gives `StopError::Timeout`.
+  The timeout is for reaching it and for its exit together.
 - **`process_stats()` works on Linux**, so an app with `process_gauges` on records those metrics there too.
 
 **New calls:** `beals_platform::sync_file` and `stderr_takes_colour`, which the library crates now use themselves.
