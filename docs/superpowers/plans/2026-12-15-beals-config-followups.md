@@ -95,7 +95,13 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
 ## Follow-ups
 
 - Delete A (`file_struct!` and `file_enum!`) once the apps use B (`#[derive(FileType)]`). B generates the trait impls itself, so deleting A doesn't touch it. The test types still using A (`tests/common`) move to the derive first.
-- Switch the beals CLI's `merge_toml` to `Shape::Any`, after `Value` has date and time variants (done in follow-up 1) and there is a public text-to-`Value` conversion (done: `Node::to_value`). One visible difference to expect: where the template turns `[a]` into `a = { x = 2 }`, the CLI writes the template's form and this crate keeps the file's own.
+- Done (2026-12-22): the beals CLI's `merge_toml` is built on `merge` and `patch_from` with `Shape::Any`, and its `toml_edit` comment code is gone. What the CLI does differently now:
+    - Where the template turns `[a]` into `a = { x = 2 }`, the file keeps its own form.
+    - Inline tables merge key by key, like other tables, so a conflict in one has the id of the key inside it.
+    - New keys and tables go where the template has them, not at the end.
+    - On equal numbers of CRLF and LF lines, changed lines get CRLF (it was LF): `Text::encode` uses this crate's `keep_endings`.
+    - When the template changes an array, the project's text of it is edited, so new comments inside it don't come along; the CLI's note about comment changes says so. Copy the template's text if the project's is untouched, if this gets annoying.
+- For that switch, `patch_from` (2026-12-22): a comment a blank line above a copied key or table comes along, unless the file has it already. For `Shape::Any` only: a table or `[[…]]` list that becomes another kind of value is replaced (it was `PatchError::Layout`), a new `{ }` stays on one line, a key the draft has in a line stays in a line, and a line that can't be edited in place (dotted keys in a `{ }`, say) takes the draft's text if that is the whole new value.
 - Final re-review: removing a parent (`Option<Table>` set to `None`) in a lenient save deletes the text of a fallen-back child under it and reports nothing in `untouched`. Done (`f74bd7c`): kept on purpose, since the user removed the parent; the docs say so and a test pins it.
 - Done (`9a4b6fc`, listed in `.githooks/allow-paths`): Merge note: main's path guard (`.githooks/`, CI) scans every commit on the branch and flags 9 generic Windows-path lines in test data and fixtures. Squash-merge, or list those files in `.githooks/allow-paths`. Main has also changed `mise.toml`, `Cargo.lock`, `CLAUDE.md` and `.github/workflows/test.yml` since this branch started.
 - JSON Schema: if an app's own schemars type has the same name as one of ours and comes after it, both fields point at our definition. schemars finds the name taken and uses it; nothing here can tell it otherwise. The other order is right. Seen by running it (2026-12-17). Give the types different names.

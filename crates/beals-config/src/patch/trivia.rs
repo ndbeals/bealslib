@@ -817,7 +817,24 @@ impl Doc {
     /// Adds a line with `head` and a copy of the rest of `from`, another doc's line: its value
     /// and the comments above it and on it. Gives its id.
     pub fn copy_line(&mut self, place: LinePlace, head: String, from: &Line) -> Option<usize> {
-        self.add_line_like(place, head, from.value.clone(), Some(from))
+        let loose = self.new_comments(&from.gap);
+        let id = self.add_line_like(place, head, from.value.clone(), Some(from))?;
+        add_loose(&mut self.line_mut(id)?.gap, &loose);
+        Some(id)
+    }
+
+    /// The comments in `gap`, which is another doc's, with the blank lines around them. Empty if
+    /// this one has them all already.
+    fn new_comments(&self, gap: &str) -> String {
+        let text = self.render();
+        let known: Vec<&str> = text.lines().map(str::trim).collect();
+        let mut lines = gap.lines().map(str::trim);
+        let is_new = lines.any(|line| line.starts_with('#') && !known.contains(&line));
+        if is_new {
+            gap.to_owned()
+        } else {
+            String::new()
+        }
     }
 
     fn add_line_like(
@@ -903,6 +920,7 @@ impl Doc {
         let mut sections = Vec::new();
         for section in &from.sections[from.range(ids)?] {
             let mut copy = section.clone();
+            copy.gap = self.new_comments(&section.gap);
             copy.id = self.new_id();
             for line in &mut copy.lines {
                 line.id = self.new_id();
@@ -928,9 +946,15 @@ impl Doc {
             }
         };
         for (i, mut section) in sections.into_iter().enumerate() {
-            if i == 0 {
-                section.gap = std::mem::take(&mut first_gap);
-            }
+            let loose = std::mem::replace(
+                &mut section.gap,
+                if i == 0 {
+                    std::mem::take(&mut first_gap)
+                } else {
+                    blank_line()
+                },
+            );
+            add_loose(&mut section.gap, &loose);
             self.sections.insert(index, section);
             index += 1;
         }
@@ -1073,6 +1097,22 @@ fn split_comments_below(lines: &str) -> (&str, &str) {
         .map(str::len)
         .sum();
     lines.split_at(attached)
+}
+
+/// Adds `loose`, the comments of a [`Doc::new_comments`], to the end of `gap`, a blank line below
+/// anything there.
+fn add_loose(gap: &mut String, loose: &str) {
+    if loose.trim().is_empty() {
+        return;
+    }
+    if !gap.is_empty() && !gap.ends_with("\n\n") && !gap.trim().is_empty() {
+        gap.push('\n');
+    }
+    if gap.ends_with('\n') {
+        gap.push_str(loose.trim_start_matches('\n'));
+    } else {
+        gap.push_str(loose);
+    }
 }
 
 fn starts_with_blank_line(text: &str) -> bool {

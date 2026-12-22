@@ -406,3 +406,42 @@ fn dates_in_a_list_the_template_changed_are_kept() {
     );
     assert_eq!(merged.value, value("l = [1980-01-01, 2]\n"));
 }
+
+#[test]
+fn a_comment_a_blank_line_above_an_added_table_comes_along_once() {
+    let base = "[a]\nx = 1\n";
+    let new = "[a]\nx = 1\n\n# Tasks are plain commands.\n\n# builds\n[b]\ny = 1\n";
+    let (text, _) = m(base, base, new);
+    assert_eq!(text, new);
+
+    // Not again if the project has it already.
+    let current = "# Tasks are plain commands.\n\n[a]\nx = 1\n";
+    let (text, _) = m(base, current, new);
+    assert_eq!(text, format!("{current}\n# builds\n[b]\ny = 1\n"));
+
+    // The same for a line.
+    let new = "[a]\nx = 1\n\n# Colours.\n\n# red\ny = 1\n";
+    let (text, _) = m(base, base, new);
+    assert_eq!(text, new);
+}
+
+#[test]
+fn an_added_inline_table_keeps_the_templates_form() {
+    let new = "[a]\nx = 1\nenv = { _.file = { path = \"p\", redact = true } }\n";
+    let (text, _) = m("[a]\nx = 1\n", "[a]\nx = 1\n", new);
+    assert_eq!(text, new);
+}
+
+#[test]
+fn blocks_the_template_made_a_value_are_replaced() {
+    let current = "a = 1\n\n[[b]]\nx = 1\n\n[[b]]\nx = 2\n";
+    let (text, _) = m(current, current, "a = 1\nb = \"none\"\n");
+    assert_eq!(text, "a = 1\nb = \"none\"\n");
+}
+
+#[test]
+fn an_inline_table_with_dotted_keys_takes_the_templates_text() {
+    let base = "[a]\nenv = { _.file = \"p\" }  # mine\n";
+    let (text, _) = m(base, base, "[a]\nenv = { _.file = \"q\" }\n");
+    assert_eq!(text, "[a]\nenv = { _.file = \"q\" }  # mine\n");
+}

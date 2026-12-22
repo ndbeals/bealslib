@@ -259,6 +259,8 @@ enum Tree {
         /// It's the table form of a [short form](TableShape::short_form), so its short field isn't
         /// a nested list.
         is_short_form: bool,
+        /// It's any TOML, whose readers may not know TOML 1.1, so its `{ }` stays on one line.
+        is_any: bool,
     },
 }
 
@@ -286,6 +288,7 @@ impl Tree {
                         .map(entry)
                         .collect(),
                     is_short_form: matches!(&shape, Shape::Table(table) if table.short_form.is_some()),
+                    is_any: matches!(shape, Shape::Any),
                 }
             }
             Value::Bool(_)
@@ -317,6 +320,7 @@ impl Tree {
             Tree::Table {
                 entries,
                 is_short_form: true,
+                ..
             } => entries.iter().any(|(_, tree)| tree.is_multi_line()),
             Tree::Table { .. } => self.has_tagged(),
         }
@@ -348,6 +352,7 @@ impl Tree {
         };
         let (open, lines, close) = match self {
             _ if !self.is_multi_line() && spot.fits(&one_line) => return one_line,
+            Tree::Table { is_any: true, .. } => return one_line,
             Tree::List { items, .. } if !items.is_empty() => {
                 let lines: String = items.iter().map(|tree| line("", tree)).collect();
                 ('[', lines, ']')

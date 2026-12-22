@@ -194,13 +194,49 @@ fn replacing_tables_keeps_comments() {
         "# note about a\n[a]\nx = 1 # why one\n",
         "a = { x = 2 }\n",
     );
-    for text in ["# note about a", "# why one", "a = { x = 2 }"] {
-        assert!(
-            r.content.contains(text),
-            "{text:?} missing in:\n{}",
-            r.content
-        );
-    }
+    // The file keeps its own form of the table.
+    assert_eq!(r.content, "# note about a\n[a]\nx = 2 # why one\n");
+}
+
+#[test]
+fn a_table_the_template_made_a_value_is_replaced() {
+    let base = "[tools]\na = 1\n\n[tools.b]\nversion = \"1\"\n\n[env]\nX = 1\n";
+    let new = "[tools]\na = 1\nb = \"2\"\n\n[env]\nX = 1\n";
+    let r = m(base, base, new);
+    assert_eq!(r.content, new);
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    // And back.
+    let back = m(new, new, base);
+    assert_eq!(
+        toml::from_str::<toml::Table>(&back.content).unwrap(),
+        toml::from_str::<toml::Table>(base).unwrap(),
+        "{}",
+        back.content
+    );
+    // A comment of the project's that went with the table is reported.
+    let mine = base.replace("version", "# mine\nversion");
+    let r = m(base, &mine, new);
+    assert_eq!(r.content, new);
+    only_note(&r, NoteKind::Kept);
+    assert!(r.notes[0].detail.contains("yours"), "{}", r.notes[0].detail);
+}
+
+#[test]
+fn inline_tables_merge_by_key_and_stay_on_one_line() {
+    let long =
+        "features = [\"one-long-feature\", \"another-long-feature\", \"a-third-long-feature\"]";
+    let base = "[d]\nx = { version = \"1\", default-features = false }\n";
+    let r = m(
+        base,
+        "[d]\nx = { version = \"9\", default-features = false }\n",
+        &format!("[d]\nx = {{ version = \"2\", default-features = false, {long} }}\n"),
+    );
+    assert_eq!(
+        r.content,
+        format!("[d]\nx = {{ version = \"9\", default-features = false, {long} }}\n")
+    );
+    assert_eq!(r.conflicts.len(), 1);
+    assert_eq!(r.conflicts[0].id, "x.toml#d.x.version");
 }
 
 #[test]

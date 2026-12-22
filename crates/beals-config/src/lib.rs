@@ -37,7 +37,7 @@ pub use kinds::*;
 pub use labels::*;
 pub use merge::*;
 pub use node::*;
-pub use patch::{patch, patch_from};
+pub use patch::{keep_endings, patch, patch_from};
 #[cfg(feature = "json-schema")]
 pub use schema::{schema_for, schema_for_file};
 pub use shape::*;

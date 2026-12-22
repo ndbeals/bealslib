@@ -7,8 +7,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 
+use beals_config::keep_endings;
 use beals_files::{Fs, RealFs, Replaced};
-use gix::diff::blob::{Algorithm, Diff, InternedInput};
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
@@ -17,6 +17,8 @@ use crate::merge::{
 };
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
+
+const BOM: char = '\u{feff}';
 
 /// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
 pub const DISK: RealFs = RealFs::new("beals");
@@ -859,102 +861,27 @@ fn write(
 /// A project file as merged: LF, no BOM, with what it takes to write it back the same way.
 pub(crate) struct Text {
     pub(crate) body: String,
-    bom: bool,
-    /// The dominant ending (majority, tie LF), for lines the merge changed or added.
-    crlf: bool,
-    /// Each original line's ending (true for CRLF), in file order.
-    endings: Vec<bool>,
+    original: String,
 }
 
 impl Text {
     pub(crate) fn decode(bytes: Vec<u8>) -> Option<Text> {
-        let text = String::from_utf8(bytes).ok()?;
-        let (bom, text) = match text.strip_prefix('\u{feff}') {
-            Some(rest) => (true, rest),
-            None => (false, text.as_str()),
-        };
-        let endings: Vec<bool> = text
-            .split_inclusive('\n')
-            .filter(|line| line.ends_with('\n'))
-            .map(|line| line.ends_with("\r\n"))
-            .collect();
-        let crlfs = endings.iter().filter(|&&crlf| crlf).count();
+        let original = String::from_utf8(bytes).ok()?;
+        let text = original.strip_prefix(BOM).unwrap_or(&original);
         Some(Text {
             body: text.replace("\r\n", "\n"),
-            bom,
-            crlf: crlfs > endings.len() - crlfs,
-            endings,
+            original,
         })
     }
 
     /// Lines the merge kept (by a line diff) keep their own ending; new or changed
     /// lines take the dominant one.
     pub(crate) fn encode(&self, body: &str) -> String {
-        let old: Vec<&str> = self.body.split_inclusive('\n').collect();
-        let new: Vec<&str> = body.split_inclusive('\n').collect();
-        let matched = line_matches(&old, &new);
-        let mut out = String::from(if self.bom { "\u{feff}" } else { "" });
-        for (line, was) in new.iter().zip(matched) {
-            let Some(line) = line.strip_suffix('\n') else {
-                out += line;
-                continue;
-            };
-            // A matched line ends with "\n" too, so it has an original ending.
-            let crlf = was.map_or(self.crlf, |i| self.endings[i]);
-            out += line;
-            out += if crlf { "\r\n" } else { "\n" };
-        }
-        out
-    }
-}
-
-/// For each line of `new`, the line of `old` it is, by a line diff.
-fn line_matches(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
-    let mut input = InternedInput::default();
-    input.update_before(old.iter().copied());
-    input.update_after(new.iter().copied());
-    let diff = Diff::compute(Algorithm::Myers, &input);
-    let mut kept = (0..)
-        .zip(0..old.len())
-        .filter(|&(i, _)| !diff.is_removed(i));
-    (0..)
-        .zip(new)
-        .map(|(j, _)| {
-            if diff.is_added(j) {
-                return None;
-            }
-            kept.next().map(|(_, i)| i)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::line_matches;
-
-    #[test]
-    fn lines_match_in_a_large_file_too() {
-        let old: Vec<String> = (0..12_000).map(|n| format!("{n}\n")).collect();
-        let new: Vec<String> = (0..12_000)
-            .map(|n| {
-                if n % 2 == 0 {
-                    format!("new {n}\n")
-                } else {
-                    format!("{n}\n")
-                }
-            })
-            .collect();
-        let old: Vec<&str> = old.iter().map(String::as_str).collect();
-        let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let matched = line_matches(&old, &new);
-        assert_eq!(matched.len(), new.len());
-        for (at, line) in matched.iter().zip(&new) {
-            assert!(at.is_none_or(|i| old[i] == *line));
-        }
-        assert_eq!(matched.iter().flatten().count(), 6_000);
-        assert_eq!(
-            line_matches(&["a", "b", "c"], &["b", "x", "c"]),
-            [Some(1), None, Some(2)]
-        );
+        let bom = if self.original.starts_with(BOM) {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        keep_endings(&self.original, format!("{bom}{body}"))
     }
 }

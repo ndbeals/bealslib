@@ -123,6 +123,15 @@ pub(crate) fn restore_endings(original: &str, mut patched: String) -> String {
     if !body.is_empty() && !body.ends_with('\n') && patched.ends_with('\n') {
         patched.pop();
     }
+    keep_endings(original, patched)
+}
+
+/// Gives `patched`, an edit of `original` with LF line endings, `original`'s line endings: all LF or
+/// all CRLF stays so. If `original` has both, each line that's still there (by a line diff) keeps its
+/// own, and each new or changed line gets the one more of the lines have (CRLF on a tie). A byte
+/// order mark isn't added or removed, so `patched` needs one if `original` has it.
+#[must_use]
+pub fn keep_endings(original: &str, patched: String) -> String {
     let crlf = original.matches("\r\n").count();
     let lf = original.matches('\n').count() - crlf;
     if crlf == 0 {
@@ -311,6 +320,21 @@ impl Step {
 
     fn removes(&self) -> bool {
         matches!(self.change, Change::Remove)
+    }
+
+    /// Whether `new` can't be written where `place` is, with headers or dotted keys, so it's added
+    /// as a new key and `place` is deleted. Only any TOML changes like that.
+    fn changes_form(&self, place: &Place, new: &Value) -> bool {
+        let is_table = |value: &Value| matches!(value, Value::Table(_));
+        matches!(self.shape, Shape::Any)
+            && !self.is_empty_list
+            && match place {
+                Place::Line(_) => false,
+                Place::Table(_) => !is_table(new),
+                Place::Blocks(_) => {
+                    !matches!(new, Value::List(items) if items.iter().all(is_table))
+                }
+            }
     }
 }
 
@@ -603,11 +627,33 @@ impl Patcher {
         let line = self.doc.line(id).ok_or_else(|| self.refuse())?;
         let mut value = self.parse(&line.value)?;
         let spot = Spot::after_head(&line.head, 0);
-        self.value(&mut value, old, new, shape, &spot)?;
+        let path = self.path.clone();
+        let text = match self.value(&mut value, old, new, shape, &spot) {
+            Ok(()) => trivia::bare_text(value),
+            // Any TOML that can't be edited is replaced if the draft has the whole new value.
+            Err(refused) => {
+                self.path = path;
+                self.draft_line(new, shape).ok_or(refused)?
+            }
+        };
         if let Some(line) = self.doc.line_mut(id) {
-            line.value = trivia::bare_text(value);
+            line.value = text;
         }
         Ok(())
+    }
+
+    /// The draft's text for the value at the current path, if it's any TOML and has `new` there in
+    /// a line.
+    fn draft_line(&self, new: &Value, shape: &Shape) -> Option<String> {
+        let (Shape::Any, Some((Seg::Key(key), table))) = (shape, self.path.0.split_last()) else {
+            return None;
+        };
+        let draft = self.draft.as_ref()?;
+        let table = KeyPath(table.to_vec());
+        match draft.find(&table, &self.draft_items, key, new)? {
+            (_, Place::Line(id)) => Some(draft.doc.line(*id)?.value.clone()),
+            _ => None,
+        }
     }
 
     /// Patches a table that isn't a `{ }`. `form` is for new values in it, `layout` is that of its
@@ -634,6 +680,7 @@ impl Patcher {
             };
             self.within_key(&step.key, |patcher| match &step.change {
                 Change::Keep | Change::Add(_) => Ok(()),
+                Change::Edit(_, new) if step.changes_form(entry, new) => patcher.remove(entry),
                 Change::Edit(old, new) => {
                     patcher.place(entry, old, new, &step.shape, inside, step.layout)
                 }
@@ -676,16 +723,20 @@ impl Patcher {
                 (Change::Add(value), _) => value,
                 // Its blocks go, and a line says that it's empty.
                 (Change::Edit(_, new), Some(Place::Blocks(_))) if step.is_empty_list => new,
+                (Change::Edit(_, new), Some(entry)) if step.changes_form(entry, new) => new,
                 _ => continue,
             };
             let draft = self.draft.as_ref();
             let found =
                 draft.and_then(|draft| draft.find(&self.path, &self.draft_items, &step.key, value));
+            // Any TOML that the draft has in a line stays in one.
+            let is_line =
+                matches!(step.shape, Shape::Any) && matches!(found, Some((_, Place::Line(_))));
             let key = key_text(&step.key);
             let name = format!("{}{key}", place.header_prefix);
             let inside = form.in_entries(shape, layout);
             let new = layout::new_sections(&name, value, &step.shape, step.layout, form, inside);
-            if let Some(new) = new {
+            if let Some(new) = new.filter(|_| !is_line) {
                 let own = section.and_then(|id| self.doc.section_index(id));
                 let first = || self.doc.first_section(&place.sections());
                 let last = if step.layout == Layout::Blocks {
@@ -731,12 +782,13 @@ impl Patcher {
                     previous_section.map(|index| if index >= first { index + 1 } else { index });
                 id
             };
-            let (key, value, shape, draft_line) = match dotted(value, &step.shape) {
-                Some((inner, value, shape)) => {
-                    (format!("{key}.{}", key_text(inner)), value, shape, None)
-                }
-                None => (key, value, step.shape.clone(), draft_line),
-            };
+            let (key, value, shape, draft_line) =
+                match dotted(value, &step.shape).filter(|_| !is_line) {
+                    Some((inner, value, shape)) => {
+                        (format!("{key}.{}", key_text(inner)), value, shape, None)
+                    }
+                    None => (key, value, step.shape.clone(), draft_line),
+                };
             let next_line = self.doc.first_line(&known_lines);
             let last_line = self.doc.last_line(&place.lines());
             let at = match (previous_line, next_line, last_line) {
@@ -1065,7 +1117,9 @@ impl Patcher {
         if !adds && !steps.iter().any(Step::removes) {
             return Ok(());
         }
-        self.restructure(table, spot, adds, |entries| {
+        // A `{ }` of any TOML stays on one line: its readers may not know TOML 1.1.
+        let can_split = adds && !matches!(shape, Shape::Any);
+        self.restructure(table, spot, can_split, |entries| {
             let first = steps.iter().filter_map(|step| entries.index_of(&step.key));
             let mut next = first.min();
             for step in &steps {
@@ -1093,13 +1147,13 @@ impl Patcher {
         })
     }
 
-    /// Adds, deletes and moves a container's entries with `edit`. If that adds to a container on
-    /// one line, which then doesn't fit there, each entry gets its own line instead.
+    /// Adds, deletes and moves a container's entries with `edit`. If the container is on one line
+    /// and then doesn't fit there, each entry gets its own line instead, if `can_split`.
     fn restructure<C: Container>(
         &self,
         container: &mut C,
         spot: &Spot,
-        adds: bool,
+        can_split: bool,
         edit: impl Fn(&mut Entries<C::Entry>) -> Patched,
     ) -> Patched {
         let mut entries = container.entries();
@@ -1111,7 +1165,7 @@ impl Patcher {
         edited.set_entries(entries);
 
         let text = |container: &C| trivia::bare_text(container.clone().into());
-        if adds && !text(container).contains('\n') && !spot.fits(&text(&edited)) {
+        if can_split && !text(container).contains('\n') && !spot.fits(&text(&edited)) {
             let mut entries = container.entries();
             entries.one_per_line(&spot.indent);
             edit(&mut entries)?;
