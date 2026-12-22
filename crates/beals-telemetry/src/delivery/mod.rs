@@ -34,12 +34,22 @@ pub struct Delivery {
     pub pace: Duration,
     /// Where the spool stops taking new batches: pending files and `rejected/` together.
     pub max_bytes: u64,
+    /// How long a batch the server refused for good stays in `rejected/`, or `None` to keep them
+    /// all. They count toward `max_bytes`, so kept for ever they can fill it, and then no new batch
+    /// is taken.
+    pub keep_rejected: Option<Duration>,
+    /// What to do with the spool when `endpoint` isn't `https://`, so this build can't send. Off:
+    /// what it holds is deleted. On: it is left alone, with nothing added or deleted, for another
+    /// build that shares the data folder. [`Options::delivery`](crate::Options::delivery) `None` and
+    /// `<ENV_PREFIX>_TELEMETRY=off` delete it either way: that is how a user turns telemetry off.
+    pub keep_unsent: bool,
     /// The resource attribute that carries the install ID, if the app wants one.
     pub install_id_key: Option<&'static str>,
 }
 
 impl Delivery {
-    /// Delivery with a request every 667 ms (1.5 a second), a 1 GiB cap and no install ID.
+    /// Delivery with a request every 667 ms (1.5 a second), a 1 GiB cap, refused batches kept for 14
+    /// days and no install ID. An endpoint that can't be used clears the spool.
     #[must_use]
     pub fn new(endpoint: &str, token: &str, drain: bool) -> Delivery {
         Delivery {
@@ -48,6 +58,8 @@ impl Delivery {
             drain,
             pace: Duration::from_millis(667),
             max_bytes: 1 << 30,
+            keep_rejected: Some(spool::KEEP_REJECTED),
+            keep_unsent: false,
             install_id_key: None,
         }
     }
@@ -139,7 +151,7 @@ impl Sending {
     /// fails it warns and returns `None`: the app goes on with local files only.
     pub(crate) fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
         let spool = match Spool::open(data_dir.join("spool"), delivery.max_bytes) {
-            Ok(spool) => Arc::new(spool),
+            Ok(spool) => Arc::new(spool.keep_rejected(delivery.keep_rejected)),
             Err(e) => {
                 warn(&format!("cannot open the spool, so nothing is sent: {e}"));
                 return None;
@@ -248,6 +260,19 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         // A send fails once the drain thread has ended and dropped its receiver.
         assert!(KEEP_ALIVE.get().unwrap().send(()).is_ok());
+    }
+
+    #[test]
+    fn the_spool_keeps_rejected_files_as_long_as_the_app_says() {
+        let data = tempfile::tempdir().unwrap();
+        let mut delivery = Delivery::new("https://collector.invalid", "token", false);
+        assert_eq!(delivery.keep_rejected, Some(Duration::from_hours(14 * 24)));
+        delivery.keep_rejected = None;
+        let spool = Sending::open(&delivery, data.path()).unwrap().spool;
+        spool.put(Signal::Logs, b"bad").unwrap();
+        spool.reject(&spool.pending().unwrap().remove(0)).unwrap();
+        spool.prune_rejected(std::time::SystemTime::now() + Duration::from_hours(24 * 1000));
+        assert_eq!(spool.bytes(), 3);
     }
 
     #[test]

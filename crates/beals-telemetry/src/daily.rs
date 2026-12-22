@@ -1,4 +1,4 @@
-//! The OTLP files: one per day, written a whole line at a time.
+//! The OTLP files, and a run folder's readable log: one per day, written a whole line at a time.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write};
@@ -6,18 +6,45 @@ use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
 
-/// Days of every telemetry and readable log file that are kept, besides today's.
+/// Days of every telemetry and readable log file that are kept, besides today's, unless
+/// [`Options::keep_days`](crate::Options::keep_days) says otherwise.
 pub const KEEP_DAYS: i32 = 14;
 
-type Clock = Box<dyn FnMut() -> Date + Send>;
+pub(crate) type Clock = Box<dyn FnMut() -> Date + Send>;
 
-/// Appends lines to `<stem>-<day>.jsonl`, in a new file each local day.
+pub(crate) fn local_date() -> Date {
+    jiff::ZonedDateTime::now().date()
+}
+
+/// `today`, which also calls `act` each time the day has changed.
+pub(crate) fn on_new_day(mut today: Clock, mut act: impl FnMut(Date) + Send + 'static) -> Clock {
+    let mut last = today();
+    Box::new(move || {
+        let day = today();
+        if day != last {
+            last = day;
+            act(day);
+        }
+        day
+    })
+}
+
+/// The first day that is kept with `keep_days` before `today`.
+pub(crate) fn oldest_kept(today: Date, keep_days: impl Into<i64>) -> Date {
+    // More days than a span can hold: everything is kept.
+    jiff::Span::new()
+        .try_days(keep_days)
+        .map_or(Date::MIN, |days| today.saturating_sub(days))
+}
+
+/// Appends lines to `<stem>-<day>.<ext>`, in a new file each local day.
 ///
 /// Each line goes to the file in one write on an append handle, so lines from several processes
 /// writing the same file don't interleave. A line belongs to the day it was started on.
 pub(crate) struct Daily {
     dir: PathBuf,
     stem: String,
+    ext: &'static str,
     today: Clock,
     /// The day of the line being buffered, or of the last one.
     day: Date,
@@ -34,12 +61,22 @@ impl Daily {
     }
 
     /// As `Daily::new`, with the local date read from `today`.
-    pub(crate) fn with_clock(dir: &Path, stem: String, mut today: Clock) -> io::Result<Daily> {
+    pub(crate) fn with_clock(dir: &Path, stem: String, today: Clock) -> io::Result<Daily> {
+        Self::with_ext(dir, stem, "jsonl", today)
+    }
+
+    pub(crate) fn with_ext(
+        dir: &Path,
+        stem: String,
+        ext: &'static str,
+        mut today: Clock,
+    ) -> io::Result<Daily> {
         let day = today();
-        let file = open(dir, &stem, day)?;
+        let file = open(dir, &stem, ext, day)?;
         Ok(Daily {
             dir: dir.to_owned(),
             stem,
+            ext,
             today,
             day,
             file: Some((day, file)),
@@ -50,7 +87,7 @@ impl Daily {
     fn write_line(&mut self) -> io::Result<()> {
         let mut file = match self.file.take() {
             Some((day, file)) if day == self.day => file,
-            _ => open(&self.dir, &self.stem, self.day)?,
+            _ => open(&self.dir, &self.stem, self.ext, self.day)?,
         };
         file.write_all(&self.line)?;
         self.file = Some((self.day, file));
@@ -101,8 +138,8 @@ impl Drop for Daily {
 
 /// Opens a day's file for appending, ending the partial line a killed process may have left. Two
 /// processes doing that at once can leave an empty line, so readers skip those.
-fn open(dir: &Path, stem: &str, day: Date) -> io::Result<File> {
-    let path = dir.join(format!("{stem}-{day}.jsonl"));
+fn open(dir: &Path, stem: &str, ext: &str, day: Date) -> io::Result<File> {
+    let path = dir.join(format!("{stem}-{day}.{ext}"));
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
     if file.metadata()?.len() > 0 {
         // An append handle can't read.
@@ -119,11 +156,11 @@ fn open(dir: &Path, stem: &str, day: Date) -> io::Result<File> {
 
 /// Deletes `service`'s telemetry files dated more than `keep_days` before `today`. Failures are
 /// ignored: the next prune tries again.
-pub(crate) fn prune(dir: &Path, service: &str, today: Date, keep_days: i32) {
+pub(crate) fn prune(dir: &Path, service: &str, today: Date, keep_days: impl Into<i64>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let oldest = today.saturating_sub(jiff::Span::new().days(keep_days));
+    let oldest = oldest_kept(today, keep_days);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let day = name.to_str().and_then(|name| file_day(name, service));

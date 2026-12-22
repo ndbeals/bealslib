@@ -2,6 +2,22 @@
 
 use std::path::PathBuf;
 
+/// How the files in [`Options::log_dir`] are laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Files {
+    /// Every run writes to the same files, one set per day: `<service>-traces-<day>.jsonl`,
+    /// `-metrics-` and `-logs-`, by local date, and the readable log `<file_prefix>.<day>`, by UTC
+    /// date.
+    Daily,
+    /// Each process makes a folder of its own, `<YYYY-MM-DD>_<HH-MM-SS>_<pid>` (local time), and
+    /// never writes to another's. In it are `traces-<day>.jsonl`, `metrics-<day>.jsonl`,
+    /// `logs-<day>.jsonl` and the readable log `<stem>-<day>.log`, where the stem is
+    /// `file_prefix` without a `.log` at its end. All of them start a new file at local midnight.
+    /// The folder is made when the first file needs it: see
+    /// [`Telemetry::run_dir`](crate::Telemetry::run_dir).
+    PerRun,
+}
+
 /// What a process records and where.
 pub struct Options {
     /// `service.name`, and the start of the file names.
@@ -34,13 +50,21 @@ pub struct Options {
     /// Whether to write the OTLP `.jsonl` files to `log_dir`. The readable log is set up by
     /// [`init_logging`](crate::init_logging) and is not covered.
     pub local_files: bool,
+    /// One set of files a day, or a folder for each run. Holds for the readable log too.
+    pub files: Files,
+    /// How many days of files to keep besides today's, or `None` to keep them all. Holds for the
+    /// readable log too. With [`Files::PerRun`] a run's folder goes once its newest file is older
+    /// than that. Only folders directly in `log_dir` whose names are exactly a run's are deleted,
+    /// never a link or this process's own.
+    pub keep_days: Option<u32>,
     /// Where to send telemetry, or `None` to send none.
     #[cfg(feature = "delivery")]
     pub delivery: Option<crate::Delivery>,
 }
 
 impl Options {
-    /// Options with metrics and local files on, and no extra attributes or process gauges.
+    /// Options with metrics and local files on, one set of files a day kept for
+    /// [`KEEP_DAYS`](crate::KEEP_DAYS), and no extra attributes or process gauges.
     pub fn new(
         service: &'static str,
         target_prefix: &'static str,
@@ -61,6 +85,8 @@ impl Options {
             metrics: true,
             process_gauges: false,
             local_files: true,
+            files: Files::Daily,
+            keep_days: Some(crate::KEEP_DAYS.unsigned_abs()),
             #[cfg(feature = "delivery")]
             delivery: None,
         }

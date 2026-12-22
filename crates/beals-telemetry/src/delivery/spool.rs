@@ -12,8 +12,8 @@ use super::create_new;
 
 /// A half-written file older than this was left by a run that died.
 const STALE_TMP: Duration = Duration::from_mins(10);
-/// A file of the spool's in `rejected/` older than this is deleted.
-const KEEP_REJECTED: Duration = Duration::from_hours(336);
+/// A file of the spool's in `rejected/` older than this is deleted, unless the app says otherwise.
+pub(super) const KEEP_REJECTED: Duration = Duration::from_hours(336);
 /// How long the counted size is trusted: other processes add and remove files too.
 const RECOUNT: Duration = Duration::from_secs(60);
 
@@ -66,6 +66,8 @@ pub(crate) enum PutError {
 pub(crate) struct Spool {
     dir: PathBuf,
     max_bytes: u64,
+    /// How long `rejected/` keeps a file. `None`: for ever.
+    keep_rejected: Option<Duration>,
     /// The size of the pending files and `rejected/`, and when it was counted.
     size: Mutex<(Instant, u64)>,
     refused: AtomicU64,
@@ -93,12 +95,20 @@ impl Spool {
             size: Mutex::new((Instant::now(), 0)),
             dir,
             max_bytes,
+            keep_rejected: Some(KEEP_REJECTED),
             refused: AtomicU64::new(0),
             #[cfg(test)]
             fail_done: AtomicU32::new(0),
         };
         spool.size.lock().unwrap_or_else(PoisonError::into_inner).1 = spool.count();
         Ok(spool)
+    }
+
+    pub(crate) fn keep_rejected(self, keep_rejected: Option<Duration>) -> Spool {
+        Spool {
+            keep_rejected,
+            ..self
+        }
     }
 
     /// Writes `body` as a new file named `<unix ms>-<pid>-<n>.<signal>.json`, unless that would pass
@@ -222,7 +232,7 @@ impl Spool {
             }
             done => done?,
         }
-        // A rename keeps the modified time, and `prune_rejected` counts its 14 days from it. The
+        // A rename keeps the modified time, and `prune_rejected` counts a file's age from it. The
         // file is moved either way, so a failure here only shortens how long it is kept.
         let _ = fs::File::options()
             .write(true)
@@ -231,8 +241,11 @@ impl Spool {
         Ok(())
     }
 
-    /// Deletes the spool's files that `rejected/` has kept for more than 14 days as of `now`.
+    /// Deletes the spool's files that `rejected/` has kept for longer than it should as of `now`.
     pub(crate) fn prune_rejected(&self, now: SystemTime) {
+        let Some(keep) = self.keep_rejected else {
+            return;
+        };
         let Ok(files) = fs::read_dir(self.dir.join("rejected")) else {
             return;
         };
@@ -245,7 +258,7 @@ impl Spool {
                 .modified()
                 .ok()
                 .and_then(|t| now.duration_since(t).ok())
-                .is_some_and(|age| age > KEEP_REJECTED);
+                .is_some_and(|age| age > keep);
             if old && fs::remove_file(e.path()).is_ok() {
                 self.shrink(meta.len());
             }
@@ -541,6 +554,23 @@ mod tests {
         spool.prune_rejected(SystemTime::now() + 15 * day);
         assert!(!moved.exists());
         assert_eq!(spool.bytes(), 0);
+    }
+
+    #[test]
+    fn how_long_rejected_files_are_kept_can_be_chosen() {
+        let day = Duration::from_hours(24);
+        for (keep, after, kept) in [
+            (Some(2 * day), day, true),
+            (Some(2 * day), 3 * day, false),
+            (None, 10_000 * day, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let spool = open(&dir).keep_rejected(keep);
+            spool.put(Signal::Logs, b"bad").unwrap();
+            spool.reject(&spool.pending().unwrap().remove(0)).unwrap();
+            spool.prune_rejected(SystemTime::now() + after);
+            assert_eq!(spool.bytes() == 3, kept, "{keep:?} after {after:?}");
+        }
     }
 
     #[test]

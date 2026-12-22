@@ -124,11 +124,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## An app with a folder for each run
+
+A desktop app whose runs are looked at one by one. Its distributed build writes no files at all: set
+`local_files` and `Readable::file` to `false` there.
+
+```no_run
+use beals_telemetry::{Delivery, Files, Options, Readable, Stderr, init_logging};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut options = Options::new("app", "app", "APP", "1.0.0", "logs", "data");
+    options.files = Files::PerRun; // logs/2026-12-02_14-15-17_49448/traces-2026-12-02.jsonl
+    options.keep_days = Some(30); // `None` keeps every run
+    let mut delivery = Delivery::new(
+        option_env!("APP_TELEMETRY_ENDPOINT").unwrap_or(""),
+        option_env!("APP_TELEMETRY_TOKEN").unwrap_or(""),
+        true,
+    );
+    // A dev build with no server shares the data folder with a release build: leave its spool alone.
+    delivery.keep_unsent = true;
+    options.delivery = Some(delivery);
+    let telemetry = beals_telemetry::start(options)?;
+    let readable = Readable {
+        level_var: "APP_LOG", // instead of `RUST_LOG`
+        stderr: Stderr::SameAsFile,
+        ..Readable::new("app.log") // app-2026-12-02.log in the run's folder
+    };
+    let _set_level = init_logging(&telemetry, readable)?;
+    if let Some(run) = telemetry.run_dir() {
+        eprintln!("logging to {}", run.display());
+    }
+    Ok(())
+}
+```
+
 ## Good to know
 
 - Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included,
   and deletes what is waiting in the spool, as turning delivery off does.
 - Turning delivery off (no `Options::delivery`, or an endpoint that isn't `https://`) deletes what
-  is waiting in the spool.
+  is waiting in the spool. `Delivery::keep_unsent` changes that for the endpoint only: the spool is
+  then left as it is, with nothing sent, added or deleted.
+- Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
+  days). They count toward `max_bytes`: kept for ever (`None`), they can fill it, and then new
+  batches are turned away.
+- Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
+  With `Files::PerRun` a run's folder goes when its newest file is older than that.
+- `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
+  `Files::PerRun` uses the local date for all of them.
+- `Telemetry::off` logs as `Files::Daily` does.
 - The `delivery` feature is off by default; the examples above need it (`--all-features`).

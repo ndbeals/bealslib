@@ -14,13 +14,14 @@ mod pipeline;
 mod process_win;
 mod propagate;
 mod readable;
+mod run;
 mod tee;
 
 pub use daily::KEEP_DAYS;
 #[cfg(feature = "delivery")]
 pub use delivery::{Delivery, install_id, mark_notice_seen, notice_pending};
 pub use flush::{FlushReport, flush};
-pub use options::Options;
+pub use options::{Files, Options};
 pub use panic::{PanicMessages, install_panic_hook};
 pub use parent::{__take_parent, Parent, TRACEPARENT};
 pub use pipeline::{METRICS, Telemetry, TelemetryError, meter, not_metrics, start};

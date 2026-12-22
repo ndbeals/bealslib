@@ -15,17 +15,26 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt as _, TryInitError};
 
-use crate::daily::KEEP_DAYS;
+use crate::options::Files;
 use crate::pipeline::{Telemetry, is_private, meter, not_metrics};
+use crate::run;
 
 /// What a process writes to its readable log, and how.
 #[derive(Debug, Clone)]
 pub struct Readable {
-    /// The file is `<file_prefix>.<date>` (`appd.log.2026-12-15`), in the log folder.
+    /// The file is `<file_prefix>.<date>` (`appd.log.2026-12-15`), in the log folder. With
+    /// [`Files::PerRun`](crate::Files::PerRun) it is `<stem>-<date>.log` (`appd-2026-12-15.log`) in
+    /// the run's folder, the stem being this without a `.log` at its end.
     pub file_prefix: String,
-    /// The level, as `RUST_LOG` would say it. `None`: `RUST_LOG`, else [`default_level`].
+    /// Whether there is a file. Without one the log folder isn't made for it, and `stderr` and
+    /// telemetry go on as before.
+    pub file: bool,
+    /// The level, as `level_var` would say it. `None`: `level_var`, else `default_level`.
     pub level: Option<String>,
-    /// Used when neither `level` nor `RUST_LOG` is given.
+    /// The environment variable that gives the level, in `RUST_LOG` syntax. An empty value counts
+    /// as not set. Only this one is read: with another name here, `RUST_LOG` does nothing.
+    pub level_var: &'static str,
+    /// Used when neither `level` nor `level_var` is given.
     pub default_level: &'static str,
     /// The file takes only targets that start with the app's target prefix. Other crates' messages
     /// can include paths.
@@ -44,7 +53,9 @@ impl Readable {
     pub fn new(file_prefix: impl Into<String>) -> Readable {
         Readable {
             file_prefix: file_prefix.into(),
+            file: true,
             level: None,
+            level_var: EnvFilter::DEFAULT_ENV,
             default_level: "info",
             file_own_only: false,
             stderr: Stderr::Off,
@@ -88,10 +99,10 @@ pub enum LogError {
 /// The off-thread writers' guards. Dropping them writes what is queued.
 pub(crate) static GUARDS: Mutex<Vec<WorkerGuard>> = Mutex::new(Vec::new());
 
-/// Installs the global subscriber: the readable file in the telemetry's log folder (created if
-/// missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
+/// Installs the global subscriber: the readable file in the telemetry's log folder, or its run's
+/// folder (created if missing), stderr if asked, and `telemetry`. A folder that can't be written only loses the file:
 /// the rest goes on, and the loss is a warning on stderr. Returns how to change the level later,
-/// but only when `level` and `RUST_LOG` were both absent.
+/// but only when `level` and `level_var`'s variable were both absent.
 ///
 /// # Errors
 ///
@@ -142,9 +153,10 @@ impl Parts {
 type Boxed<S> = Box<dyn Layer<S> + Send + Sync>;
 type Level<S> = Box<dyn LayerFilter<S> + Send + Sync>;
 
-/// Whether `RUST_LOG` says anything: an empty one counts as not set. An invalid one is set.
-fn rust_log_is_set() -> bool {
-    std::env::var_os(EnvFilter::DEFAULT_ENV).is_some_and(|value| !value.is_empty())
+/// Whether the level's variable `name` says anything: an empty one counts as not set. An invalid one
+/// is set.
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
 /// Makes the level filters, and the reload handles when the level may change later.
@@ -161,7 +173,9 @@ impl Levels {
     {
         let env = match &self.readable.level {
             Some(level) => EnvFilter::try_new(level)?,
-            None if rust_log_is_set() => EnvFilter::try_from_default_env()
+            None if is_set(self.readable.level_var) => EnvFilter::builder()
+                .with_env_var(self.readable.level_var)
+                .try_from_env()
                 .unwrap_or_else(|_| EnvFilter::new(self.readable.default_level)),
             None => EnvFilter::new(self.readable.default_level),
         };
@@ -212,17 +226,48 @@ fn off_thread(writer: impl Write + Send + 'static, parts: &mut Parts) -> BoxMake
     BoxMakeWriter::new(writer)
 }
 
-fn open(dir: &Path, prefix: &str) -> Result<RollingFileAppender, LogError> {
-    std::fs::create_dir_all(dir).map_err(|source| LogError::Dir {
+/// The readable file in `dir`, or in the run's folder there, on a thread of its own if asked.
+fn open(
+    telemetry: &Telemetry,
+    readable: &Readable,
+    dir: &Path,
+    parts: &mut Parts,
+) -> Result<BoxMakeWriter, LogError> {
+    let (prefix, keep_days) = (readable.file_prefix.as_str(), telemetry.keep_days());
+    let lost = |dir: &Path, source| LogError::Dir {
         dir: dir.to_owned(),
         source,
-    })?;
-    Ok(RollingFileAppender::builder()
-        .rotation(Rotation::DAILY)
-        .filename_prefix(prefix)
-        // Today's file and `KEEP_DAYS` before it, as for the OTLP files.
-        .max_log_files(KEEP_DAYS as usize + 1)
-        .build(dir)?)
+    };
+    match telemetry.files() {
+        Files::Daily => {
+            std::fs::create_dir_all(dir).map_err(|e| lost(dir, e))?;
+            let mut file = RollingFileAppender::builder()
+                .rotation(Rotation::DAILY)
+                .filename_prefix(prefix);
+            if let Some(days) = keep_days {
+                // Today's file and `days` before it, as for the OTLP files.
+                let days = usize::try_from(days).unwrap_or(usize::MAX);
+                file = file.max_log_files(days.saturating_add(1));
+            }
+            let file = file.build(dir)?;
+            Ok(if readable.off_thread {
+                off_thread(file, parts)
+            } else {
+                BoxMakeWriter::new(file)
+            })
+        }
+        // Not the appender above: it starts its files at midnight UTC.
+        Files::PerRun => {
+            let run = run::folder(dir, keep_days).map_err(|e| lost(dir, e))?;
+            let stem = prefix.strip_suffix(".log").unwrap_or(prefix);
+            let file = run::writer(&run, stem, "log", keep_days).map_err(|e| lost(&run, e))?;
+            Ok(if readable.off_thread {
+                off_thread(file, parts)
+            } else {
+                BoxMakeWriter::new(Mutex::new(file))
+            })
+        }
+    }
 }
 
 /// The subscriber `init_logging` installs, with `stderr` as the stderr writer.
@@ -242,14 +287,14 @@ where
         dropped: Vec::new(),
         lost: None,
     };
-    let file = match open(dir, &readable.file_prefix) {
-        Ok(file) if readable.off_thread => Some(off_thread(file, &mut parts)),
-        Ok(file) => Some(BoxMakeWriter::new(file)),
-        Err(lost) => {
+    let file = readable
+        .file
+        .then(|| open(telemetry, &readable, dir, &mut parts))
+        .transpose()
+        .unwrap_or_else(|lost| {
             parts.lost = Some(lost);
             None
-        }
-    };
+        });
     let console = match readable.stderr {
         Stderr::Off => None,
         _ if readable.off_thread => Some(off_thread(stderr(), &mut parts)),
@@ -274,7 +319,7 @@ where
         _ => None,
     };
 
-    let chosen = readable.level.is_some() || rust_log_is_set();
+    let chosen = readable.level.is_some() || is_set(readable.level_var);
     let mut levels = Levels {
         readable,
         reloadable: !chosen,
@@ -306,7 +351,7 @@ mod tests {
     use tracing::Level;
 
     use super::*;
-    use crate::{METRICS, Options, in_memory};
+    use crate::{KEEP_DAYS, METRICS, Options, in_memory};
 
     #[derive(Clone, Default)]
     struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -571,6 +616,116 @@ mod tests {
             assert!(file.contains("after"), "{file}");
             assert!(!file.contains("before"), "{file}");
         });
+    }
+
+    #[test]
+    fn another_variable_can_give_the_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = off(dir.path());
+        let logged = || {
+            let readable = Readable {
+                level_var: "APP_LOG",
+                file: false,
+                stderr: Stderr::SameAsFile,
+                ..Readable::new("app.log")
+            };
+            let shown = Buffer::default();
+            let writer = shown.clone();
+            let (subscriber, parts) =
+                subscriber(&telemetry, readable, dir.path(), move || writer.clone()).unwrap();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug!(target: "app::x", "a-debug");
+                tracing::info!(target: "app::x", "an-info");
+            });
+            let text = shown.text();
+            (
+                text.contains("a-debug"),
+                text.contains("an-info"),
+                parts.set_level.is_some(),
+            )
+        };
+        let with = |app_log, rust_log| {
+            let vars = [("APP_LOG", app_log), ("RUST_LOG", rust_log)];
+            temp_env::with_vars(vars, logged)
+        };
+        assert_eq!(with(Some("debug"), Some("off")), (true, true, false));
+        // `RUST_LOG` neither gives the level nor stops it from being changed later.
+        assert_eq!(with(None, Some("off")), (false, true, true));
+        assert_eq!(with(Some(""), Some("debug")), (false, true, true));
+        // Set but invalid: the default, as with `RUST_LOG`.
+        assert_eq!(with(Some("a=b=c"), None), (false, true, false));
+    }
+
+    #[test]
+    fn without_a_file_the_rest_goes_on_and_nothing_is_made() {
+        let root = tempfile::tempdir().unwrap();
+        for files in [Files::Daily, Files::PerRun] {
+            let dir = root.path().join("logs");
+            let options = Options {
+                files,
+                ..Options::new(
+                    "appd",
+                    "app",
+                    "APP",
+                    "1.2.3",
+                    &dir,
+                    root.path().join("data"),
+                )
+            };
+            let telemetry = crate::pipeline::start_with(options, |_| Some("off".into())).unwrap();
+            let readable = Readable {
+                file: false,
+                stderr: Stderr::SameAsFile,
+                ..Readable::new("app.log")
+            };
+            let shown = Buffer::default();
+            let writer = shown.clone();
+            let (subscriber, parts) =
+                subscriber(&telemetry, readable, &dir, move || writer.clone()).unwrap();
+            assert!(parts.lost.is_none());
+            let set_level = parts.set_level.as_ref().unwrap();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::debug!(target: "app::x", "before");
+                set_level("debug");
+                tracing::debug!(target: "app::x", "after");
+            });
+            let shown = shown.text();
+            assert!(
+                shown.contains("after") && !shown.contains("before"),
+                "{shown}"
+            );
+            assert!(!dir.exists() && telemetry.run_dir().is_none());
+        }
+        // Telemetry gets its events too.
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["app::console"]);
+        let readable = Readable {
+            file: false,
+            ..Readable::new("app.log")
+        };
+        let dir = root.path().join("logs");
+        let (subscriber, _parts) = subscriber(&telemetry, readable, &dir, io::sink).unwrap();
+        tracing::subscriber::with_default(subscriber, events);
+        assert_eq!(recorded.logs().len(), 1);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn how_many_daily_files_are_kept_can_be_chosen() {
+        for (keep_days, left) in [(Some(3), 4), (Some(0), 1), (None, 21)] {
+            let dir = tempfile::tempdir().unwrap();
+            for day in 1..=20 {
+                std::fs::write(dir.path().join(format!("app.log.2020-01-{day:02}")), "").unwrap();
+            }
+            let options = Options {
+                keep_days,
+                ..Options::new("appd", "app", "APP", "1.2.3", dir.path(), "data")
+            };
+            let telemetry = crate::pipeline::start_with(options, |_| Some("off".into())).unwrap();
+            let readable = Readable::new("app.log");
+            drop(subscriber(&telemetry, readable, dir.path(), io::sink).unwrap());
+            let files = std::fs::read_dir(dir.path()).unwrap().count();
+            assert_eq!(files, left, "{keep_days:?}");
+        }
     }
 
     #[test]

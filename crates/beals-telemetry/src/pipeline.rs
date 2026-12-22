@@ -22,11 +22,12 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::daily::{Daily, KEEP_DAYS, prune};
+use crate::daily::{Daily, KEEP_DAYS, local_date, on_new_day, prune};
 #[cfg(feature = "delivery")]
 use crate::delivery::Sending;
-use crate::options::Options;
+use crate::options::{Files, Options};
 use crate::panic::PANIC_TARGET;
+use crate::run;
 use crate::tee::Tee;
 
 /// The target for events that only feed metrics:
@@ -76,12 +77,14 @@ pub struct Telemetry {
     /// `None` when off.
     providers: Option<Providers>,
     log_dir: PathBuf,
+    files: Files,
+    keep_days: Option<u32>,
     target_prefix: &'static str,
     private_targets: Vec<&'static str>,
 }
 
 impl Telemetry {
-    /// Records nothing.
+    /// Records nothing. The readable log is [`Files::Daily`]'s, kept for [`KEEP_DAYS`].
     #[must_use]
     pub fn off(
         log_dir: PathBuf,
@@ -91,19 +94,33 @@ impl Telemetry {
         Telemetry {
             providers: None,
             log_dir,
+            files: Files::Daily,
+            keep_days: Some(KEEP_DAYS.unsigned_abs()),
             target_prefix,
             private_targets,
         }
     }
 
-    fn on(providers: Providers, options: &Options) -> Telemetry {
+    /// Off without `providers`, with the rest as `options` say.
+    fn with(providers: Option<Providers>, options: &Options) -> Telemetry {
         Telemetry {
-            providers: Some(providers),
-            ..Telemetry::off(
-                options.log_dir.clone(),
-                options.target_prefix,
-                options.private_targets.clone(),
-            )
+            providers,
+            log_dir: options.log_dir.clone(),
+            files: options.files,
+            keep_days: options.keep_days,
+            target_prefix: options.target_prefix,
+            private_targets: options.private_targets.clone(),
+        }
+    }
+
+    /// This run's folder with [`Files::PerRun`], for the app to show. `None` until a file has
+    /// needed it: [`start`] makes it for the OTLP files, and
+    /// [`init_logging`](crate::init_logging) for the readable log when `start` hasn't.
+    #[must_use]
+    pub fn run_dir(&self) -> Option<PathBuf> {
+        match self.files {
+            Files::Daily => None,
+            Files::PerRun => run::current(),
         }
     }
 
@@ -114,6 +131,14 @@ impl Telemetry {
 
     pub(crate) fn log_dir(&self) -> &Path {
         &self.log_dir
+    }
+
+    pub(crate) fn files(&self) -> Files {
+        self.files
+    }
+
+    pub(crate) fn keep_days(&self) -> Option<u32> {
+        self.keep_days
     }
 
     pub(crate) fn target_prefix(&self) -> &'static str {
@@ -179,15 +204,16 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 }
 
 /// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and
-/// deletes this service's files older than [`KEEP_DAYS`]. A process has one pipeline: later calls
-/// return the first. With `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing, and
-/// no file is deleted.
+/// deletes this service's files older than `options.keep_days`, or with [`Files::PerRun`] the old
+/// run folders. A process has one pipeline and one run folder: later calls return the first. With
+/// `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing, and this deletes no log file.
 ///
 /// With `options.delivery` (an `https://` endpoint, the scheme in any case, and not switched off)
 /// every batch also goes to
 /// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery, or
-/// when it is off, the spool's unsent files are deleted. A spool that can't be opened is warned
-/// about, and the process goes on with local files only.
+/// when telemetry is off, the spool's unsent files are deleted. They are too for another endpoint,
+/// unless `Delivery::keep_unsent` is on: then the spool is left as it is. A spool that can't be
+/// opened is warned about, and the process goes on with local files only.
 ///
 /// # Errors
 ///
@@ -211,36 +237,39 @@ pub(crate) fn start_with(
     let off = format!("{}_TELEMETRY", options.env_prefix);
     if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
         purge_spool(&options);
-        return Ok(Telemetry::off(
-            options.log_dir,
-            options.target_prefix,
-            options.private_targets,
-        ));
+        return Ok(Telemetry::with(None, &options));
     }
-    if options.local_files {
-        prune(
-            &options.log_dir,
-            options.service,
-            jiff::ZonedDateTime::now().date(),
-            KEEP_DAYS,
-        );
+    // Old run folders are deleted as this run's is made.
+    if let (true, Files::Daily, Some(days)) =
+        (options.local_files, options.files, options.keep_days)
+    {
+        prune(&options.log_dir, options.service, local_date(), days);
     }
     if let Some(providers) = PROVIDERS.get() {
-        return Ok(Telemetry::on(providers.clone(), &options));
+        return Ok(Telemetry::with(Some(providers.clone()), &options));
     }
     // Before the spool is opened or the install ID written: an unusable log folder stops the start
     // before anything else is created.
-    if options.local_files {
-        std::fs::create_dir_all(&options.log_dir)?;
-    }
+    let run = match options.files {
+        _ if !options.local_files => None,
+        Files::Daily => {
+            std::fs::create_dir_all(&options.log_dir)?;
+            None
+        }
+        Files::PerRun => Some(run::folder(&options.log_dir, options.keep_days)?),
+    };
     #[cfg(feature = "delivery")]
-    let sending =
-        if let Some(delivery) = options.delivery.as_ref().filter(|d| is_https(&d.endpoint)) {
+    let sending = match &options.delivery {
+        Some(delivery) if is_https(&delivery.endpoint) => {
             Sending::open(delivery, &options.data_dir)
-        } else {
+        }
+        // Another build that can send may share this folder.
+        Some(delivery) if delivery.keep_unsent => None,
+        _ => {
             purge_spool(&options);
             None
-        };
+        }
+    };
     let service = options.service;
     #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
     let mut attributes = options.attributes.clone();
@@ -250,10 +279,12 @@ pub(crate) fn start_with(
     // One writer per signal: a `Tee` holding the day's file when local files are on, and a sink
     // of its own for the spool when delivering.
     let writer = |signal: &str| -> std::io::Result<Tee> {
-        let file = options
-            .local_files
-            .then(|| daily(&options.log_dir, service, signal))
-            .transpose()?;
+        let keep = options.keep_days;
+        let file = match &run {
+            Some(dir) => Some(run::writer(dir, signal, "jsonl", keep)?),
+            None if options.local_files => Some(daily(&options.log_dir, service, signal, keep)?),
+            None => None,
+        };
         #[cfg(feature = "delivery")]
         return Ok(Tee::new(
             file,
@@ -321,7 +352,7 @@ pub(crate) fn start_with(
     if options.process_gauges {
         crate::process_win::register(&meter());
     }
-    Ok(Telemetry::on(providers.clone(), &options))
+    Ok(Telemetry::with(Some(providers.clone()), &options))
 }
 
 /// Whether `endpoint` starts with `https://`, the scheme in any case.
@@ -350,16 +381,17 @@ pub fn meter() -> opentelemetry::metrics::Meter {
 }
 
 /// One signal's file for today, deleting this service's old files when the day changes.
-fn daily(dir: &Path, service: &'static str, signal: &str) -> std::io::Result<Daily> {
+fn daily(
+    dir: &Path,
+    service: &'static str,
+    signal: &str,
+    keep_days: Option<u32>,
+) -> std::io::Result<Daily> {
     let folder = dir.to_owned();
-    let mut last = jiff::ZonedDateTime::now().date();
-    let today = Box::new(move || {
-        let day = jiff::ZonedDateTime::now().date();
-        if day != last {
-            last = day;
-            prune(&folder, service, day, KEEP_DAYS);
+    let today = on_new_day(Box::new(local_date), move |day| {
+        if let Some(days) = keep_days {
+            prune(&folder, service, day, days);
         }
-        day
     });
     Daily::with_clock(dir, format!("{service}-{signal}"), today)
 }
@@ -913,6 +945,134 @@ mod tests {
         assert!(metrics.contains("\"actions\""), "{metrics}");
     }
 
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn per_run(dir: &Path) -> Options {
+        Options {
+            files: Files::PerRun,
+            ..options(dir)
+        }
+    }
+
+    /// Runs `test` where it is another day than in UTC. The first use of the clock in the process
+    /// reads the zone, and nextest gives each test a process.
+    fn away_from_utc(test: impl FnOnce()) {
+        let hour = jiff::Timestamp::now().as_second().rem_euclid(86_400) / 3_600;
+        let zone = if hour < 11 { "<-12>12" } else { "<+14>-14" };
+        temp_env::with_var("TZ", Some(zone), || {
+            let utc = jiff::tz::TimeZone::UTC.to_datetime(jiff::Timestamp::now());
+            assert_ne!(local_date(), utc.date());
+            test();
+        });
+    }
+
+    #[test]
+    fn a_run_has_a_folder_with_files_named_by_the_local_day() {
+        away_from_utc(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let logs = dir.path().join("logs");
+            let before = jiff::ZonedDateTime::now().datetime();
+            let telemetry = start_with(per_run(&logs), |_| None).unwrap();
+            let run = telemetry.run_dir().unwrap();
+            let name = run.file_name().unwrap().to_str().unwrap();
+            let (stamp, pid) = name.rsplit_once('_').unwrap();
+            let started = jiff::civil::DateTime::strptime("%Y-%m-%d_%H-%M-%S", stamp).unwrap();
+            assert!((started - before).get_seconds().abs() < 60, "{name}");
+            assert_eq!(pid, std::process::id().to_string());
+
+            // A second start has the same pipeline and folder.
+            let again = start_with(per_run(&logs), |_| None).unwrap();
+            assert_eq!(again.run_dir().as_ref(), Some(&run));
+            crate::init_logging(&again, crate::Readable::new("my-app.log")).unwrap();
+            tracing::info_span!(target: "app::x", "startup")
+                .in_scope(|| tracing::info!(target: "app::x", "ready"));
+            tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+            shutdown();
+
+            assert_eq!(names(&logs), [name]);
+            let day = local_date();
+            let expected = [
+                format!("logs-{day}.jsonl"),
+                format!("metrics-{day}.jsonl"),
+                format!("my-app-{day}.log"),
+                format!("traces-{day}.jsonl"),
+            ];
+            assert_eq!(names(&run), expected);
+            for file in expected {
+                let text = std::fs::read_to_string(run.join(&file)).unwrap();
+                assert!(!text.is_empty(), "{file} is empty");
+            }
+        });
+    }
+
+    #[test]
+    fn with_telemetry_off_the_readable_log_still_has_a_run_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let telemetry = start_with(per_run(&logs), |_| Some("off".into())).unwrap();
+        assert!(!telemetry.is_on() && telemetry.run_dir().is_none() && !logs.exists());
+        let readable = crate::Readable {
+            off_thread: true,
+            ..crate::Readable::new("my-app")
+        };
+        crate::init_logging(&telemetry, readable).unwrap();
+        tracing::info!(target: "app::x", "ready");
+        crate::flush(Duration::from_secs(5));
+        let run = telemetry.run_dir().unwrap();
+        assert_eq!(run.parent(), Some(logs.as_path()));
+        let file = format!("my-app-{}.log", local_date());
+        assert_eq!(names(&run), [file.as_str()]);
+        let text = std::fs::read_to_string(run.join(file)).unwrap();
+        assert!(text.contains("ready"), "{text}");
+    }
+
+    #[test]
+    fn no_run_folder_without_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        let mut options = per_run(&logs);
+        options.local_files = false;
+        let telemetry = start_with(options, |_| None).unwrap();
+        let readable = crate::Readable {
+            file: false,
+            ..crate::Readable::new("app.log")
+        };
+        crate::init_logging(&telemetry, readable).unwrap();
+        tracing::info!(target: "app::x", "ready");
+        shutdown();
+        assert!(telemetry.is_on() && telemetry.run_dir().is_none() && !logs.exists());
+    }
+
+    #[test]
+    fn how_long_daily_files_are_kept_can_be_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let back = |days: i32| {
+            let day = local_date().saturating_sub(jiff::Span::new().days(days));
+            dir.path().join(format!("appd-logs-{day}.jsonl"))
+        };
+        for days in [1, 3, 10] {
+            std::fs::write(back(days), "").unwrap();
+        }
+        let start = |keep_days| {
+            let options = Options {
+                keep_days,
+                ..options(dir.path())
+            };
+            start_with(options, |_| None).unwrap();
+            [1, 3, 10].map(|days| back(days).exists())
+        };
+        assert_eq!(start(None), [true, true, true]);
+        assert_eq!(start(Some(5)), [true, true, false]);
+        assert_eq!(start(Some(2)), [true, false, false]);
+    }
+
     #[test]
     fn an_unwritable_log_dir_is_an_error_not_a_panic() {
         let dir = tempfile::tempdir().unwrap();
@@ -1145,6 +1305,70 @@ mod tests {
                 }
             });
             assert_eq!(drains(), 1);
+        }
+
+        fn keeping(dir: &Path, endpoint: &str) -> Options {
+            let mut options = delivering(dir);
+            let delivery = options.delivery.as_mut().unwrap();
+            delivery.endpoint = endpoint.to_owned();
+            delivery.keep_unsent = true;
+            delivery.drain = true;
+            options
+        }
+
+        /// A build with no server: another build's spool stays as it is, stale files included.
+        #[test]
+        fn keep_unsent_leaves_the_spool_alone_without_a_usable_endpoint() {
+            let dir = tempfile::tempdir().unwrap();
+            seeded(dir.path());
+            let stale = spool_dir(dir.path()).join("0000000000001-1-000001.logs.tmp");
+            let file = std::fs::File::create(&stale).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH).unwrap();
+            let before = names(&spool_dir(dir.path()));
+            let telemetry = start_with(keeping(dir.path(), ""), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert_eq!(names(&spool_dir(dir.path())), before);
+            assert_eq!(drains(), 0);
+            assert!(!dir.path().join("data").join("install-id").exists());
+            assert!(only_line(dir.path(), "-logs-").contains("ready"));
+        }
+
+        #[test]
+        fn keep_unsent_makes_no_spool() {
+            let dir = tempfile::tempdir().unwrap();
+            let options = keeping(dir.path(), "http://collector.example");
+            assert!(start_with(options, |_| None).unwrap().is_on());
+            assert!(!dir.path().join("data").exists());
+        }
+
+        #[test]
+        fn keep_unsent_still_delivers_to_a_usable_endpoint() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut options = keeping(dir.path(), "https://127.0.0.1:9");
+            options.delivery.as_mut().unwrap().drain = false;
+            let telemetry = start_with(options, |_| None).unwrap();
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            assert!(!open(dir.path()).pending().unwrap().is_empty());
+        }
+
+        /// How a user's "off" is honoured, whatever the endpoint and `keep_unsent` say.
+        #[test]
+        fn telemetry_off_purges_even_with_keep_unsent() {
+            for endpoint in ["https://collector.example", "http://collector.example", ""] {
+                let dir = tempfile::tempdir().unwrap();
+                seeded(dir.path());
+                let env = |name: &str| (name == "APP_TELEMETRY").then(|| "off".to_owned());
+                let telemetry = start_with(keeping(dir.path(), endpoint), env).unwrap();
+                assert!(!telemetry.is_on());
+                assert_eq!(files(dir.path()), 0, "{endpoint}");
+            }
         }
 
         #[test]
