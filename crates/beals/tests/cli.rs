@@ -254,7 +254,18 @@ fn dry_run_apply_writes_nothing() {
         assert!(out.status.success(), "{}", stderr(&out));
         let stdout = String::from_utf8(out.stdout).unwrap();
         assert!(stdout.contains("would write LICENSE\n"), "{stdout}");
-        assert!(!stdout.contains("wrote"), "{stdout}");
+        assert!(
+            stdout.contains("would write .config/beals.lock\n"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("\nwrote "), "{stdout}");
+        // A new file's diff is its whole text; the lock is named only, being too long to read.
+        assert!(
+            stdout.contains("--- /dev/null\n+++ b/LICENSE\n"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\n+Copyright (c) Test\n"), "{stdout}");
+        assert!(!stdout.contains("b/.config/beals.lock"), "{stdout}");
         assert!(stdout.ends_with("dry run, nothing changed\n"), "{stdout}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -276,6 +287,12 @@ fn dry_run_update_writes_nothing_and_refuses_what_update_would() {
     assert!(out.status.success(), "{}", stderr(&out));
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("would write mise.toml\n"), "{stdout}");
+    assert!(
+        stdout.contains("--- a/mise.toml\n+++ b/mise.toml\n"),
+        "{stdout}"
+    );
+    // Files the update leaves alone are not listed.
+    assert!(!stdout.contains("would write LICENSE\n"), "{stdout}");
     assert_eq!((read("mise.toml"), read(".config/beals.lock")), before);
 
     // An uncommitted edit makes the real update refuse, so the dry run must too.

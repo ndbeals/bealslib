@@ -49,7 +49,7 @@ Templates are built into the binary, so a template edit takes effect after reins
 
 `DIR` defaults to the current directory. A project can have any number of templates applied.
 
-`-n`/`--dry-run` works with every command, before or after its name. The command makes the same checks and exits with the same code, says what it would write, and changes nothing. It still asks for variables on a terminal (the plan needs them), but lists conflicts instead of opening the resolver.
+`-n`/`--dry-run` works with every command, before or after its name. The command runs as usual, but on an in-memory overlay over the project (`dry_run.rs`, the `vfs` crate's `OverlayFS`), so it makes the same checks and exits with the same code. It then prints the overlay's changes: a diff (as `beals diff` shows one; the lock file is only named) and the list of files. Real runs write through `beals-files`' `RealFs`, because `vfs` writes files in place. `semver release` stops after the version: cargo, git and its hooks only see real files. It still asks for variables on a terminal (the plan needs them), but lists conflicts instead of opening the resolver.
 
 | Command | Behaviour |
 |---|---|

@@ -147,44 +147,48 @@ fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<BString> {
     Ok(rel)
 }
 
-/// Unified diff of `path` from the template's text `old` to the project's `new` (None: no file), in
-/// git's `diff` format with `template/` and `project/` in place of `a/` and `b/`.
+/// Unified diff of `path` from `old` to `new` (None: no file), in git's `diff` format with the two
+/// names in `sides` as the prefixes, where git has `a` and `b`.
 ///
 /// # Errors
 ///
 /// Fails if the diff cannot be rendered.
-pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
-    let old = old.as_bytes();
-    let short = |data: &[u8]| -> Result<String> {
+pub fn diff(
+    path: &str,
+    sides: (&str, &str),
+    old: Option<&[u8]>,
+    new: Option<&[u8]>,
+) -> Result<String> {
+    let short = |data: Option<&[u8]>| -> Result<String> {
+        let Some(data) = data else {
+            return Ok("0000000".to_owned());
+        };
         let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, data)
             .context("hashing a file")?;
         Ok(id.to_hex_with_len(7).to_string())
     };
-    let mut out = format!("diff --git template/{path} project/{path}\n");
-    let Some(new_bytes) = new else {
-        let _ = writeln!(
-            out,
-            "deleted file mode 100644\nindex {}..0000000",
-            short(old)?
-        );
-        if old.contains(&0) {
-            let _ = writeln!(out, "Binary files template/{path} and /dev/null differ");
-            return Ok(out);
-        }
-        let _ = writeln!(out, "--- template/{path}\n+++ /dev/null");
-        out += &hunks(old, b"")?;
-        return Ok(out);
+    let name = |side: &str, data: Option<&[u8]>| match data {
+        Some(_) => format!("{side}/{path}"),
+        None => "/dev/null".to_owned(),
     };
-    let _ = writeln!(out, "index {}..{} 100644", short(old)?, short(new_bytes)?);
-    if old.contains(&0) || new_bytes.contains(&0) {
-        let _ = writeln!(
-            out,
-            "Binary files template/{path} and project/{path} differ"
-        );
+    let mut out = format!("diff --git {}/{path} {}/{path}\n", sides.0, sides.1);
+    let index = format!("index {}..{}", short(old)?, short(new)?);
+    let _ = match (old, new) {
+        (None, _) => writeln!(out, "new file mode 100644\n{index}"),
+        (_, None) => writeln!(out, "deleted file mode 100644\n{index}"),
+        _ => writeln!(out, "{index} 100644"),
+    };
+    let (from, to) = (name(sides.0, old), name(sides.1, new));
+    let (old, new) = (old.unwrap_or_default(), new.unwrap_or_default());
+    if old.contains(&0) || new.contains(&0) {
+        let _ = writeln!(out, "Binary files {from} and {to} differ");
         return Ok(out);
     }
-    let _ = writeln!(out, "--- template/{path}\n+++ project/{path}");
-    out += &hunks(old, new_bytes)?;
+    // An empty file that comes or goes has no lines to show; git then leaves the names out too.
+    if old != new {
+        let _ = writeln!(out, "--- {from}\n+++ {to}");
+        out += &hunks(old, new)?;
+    }
     Ok(out)
 }
 

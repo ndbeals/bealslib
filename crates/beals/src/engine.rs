@@ -17,6 +17,9 @@ use crate::merge::{
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
 
+/// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
+pub const DISK: RealFs = RealFs::new("beals");
+
 pub struct Engine<'a> {
     pub templates: &'a [Template],
     pub version: &'a str,
@@ -275,7 +278,12 @@ impl Engine<'_> {
                     _ => new,
                 };
                 if ours.as_deref() != Some(expected.as_bytes()) {
-                    out += &git::diff(&path, &expected, ours.as_deref())?;
+                    out += &git::diff(
+                        &path,
+                        ("template", "project"),
+                        Some(expected.as_bytes()),
+                        ours.as_deref(),
+                    )?;
                 }
             }
         }
@@ -527,7 +535,7 @@ impl Kind {
     }
 }
 
-/// Writes the plan, lock last. Refuses, before writing anything, if a target cannot be written
+/// Writes the plan through `fs`, lock last. Refuses, before writing anything, if a target cannot be written
 /// or holds something git cannot restore. Each file is written beside its target and moved into
 /// place, so a failure never leaves a torn file, and a file with a second hard link is replaced,
 /// not written through. Several files are not one step: one failing leaves those before it written.
@@ -539,69 +547,33 @@ impl Kind {
 /// says) or since it was checked, or writing a file or creating a folder fails. Only that last one
 /// can come after some files were written. On Windows a folder that forbids new files is found out
 /// only then.
-pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
-    check(dir, plan)?;
+pub fn execute(fs: &impl Fs, dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
-    for (path, text) in writes.chain([(LOCK_PATH, lock.as_str())]) {
-        let full = dir.join(path);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
-        }
-        let done = RealFs::new("beals")
-            .replace(
-                &full,
-                plan.seen.get(path).and_then(Option::as_deref),
-                Some(text.as_bytes()),
-                false,
-            )
-            .with_context(|| format!("writing {path}"))?;
-        ensure!(
-            done == Replaced::Done,
-            "{path} changed while beals was writing; stopped there"
-        );
-    }
-    Ok(())
-}
-
-/// The checks [`execute`] makes before it writes anything; writes nothing itself.
-///
-/// # Errors
-///
-/// Fails for every reason `execute` does, except a write itself failing.
-pub fn check(dir: &Path, plan: &Plan) -> Result<()> {
-    let writes: Vec<&str> = plan
-        .writes
-        .keys()
-        .map(String::as_str)
-        .chain([LOCK_PATH])
-        .collect();
+    let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
     let mut lost = Vec::new();
     let mut respelled = Vec::new();
     let mut changed = Vec::new();
-    for &path in &writes {
+    for &(path, _) in &writes {
         // What the plan was made from; a file changed since is refused, and so is one changed before its turn.
         let was = plan.seen.get(path).and_then(Option::as_deref);
         // A planned file where this path needs a directory would fail half way through.
         for (end, _) in path.match_indices('/') {
             let parent = &path[..end];
             ensure!(
-                !writes.iter().any(|p| p.eq_ignore_ascii_case(parent)),
+                !writes.iter().any(|(p, _)| p.eq_ignore_ascii_case(parent)),
                 "{parent} is planned as both a file and a directory"
             );
         }
         let there = exists(dir, path)?;
-        #[cfg(unix)]
-        folder_writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
+        // Read-only or locked files must fail now, not after other files are written.
+        ensure_writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
         if !there {
             if was.is_some() {
                 changed.push(path);
             }
             continue;
         }
-        // Read-only or locked files must fail now, not after other files are written.
-        writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
         let now = std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?;
         if was != Some(now.as_slice()) {
             changed.push(path);
@@ -625,7 +597,36 @@ pub fn check(dir: &Path, plan: &Plan) -> Result<()> {
         "nothing written: git cannot restore {} (commit first)",
         lost.join(", ")
     );
+    for (path, text) in writes {
+        let full = dir.join(path);
+        if let Some(parent) = full.parent() {
+            fs.create_dir(parent, false)
+                .with_context(|| format!("creating {}", parent.display()))?;
+        }
+        let done = fs
+            .replace(
+                &full,
+                plan.seen.get(path).and_then(Option::as_deref),
+                Some(text.as_bytes()),
+                false,
+            )
+            .with_context(|| format!("writing {path}"))?;
+        ensure!(
+            done == Replaced::Done,
+            "{path} changed while beals was writing; stopped there"
+        );
+    }
     Ok(())
+}
+
+/// Fails if the file at `path`, or a new one there, could not be written.
+pub(crate) fn ensure_writable(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    folder_writable(path)?;
+    match writable(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Opens `path` the way writing it needs, then closes it: for append, and on Windows also for delete,

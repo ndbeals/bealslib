@@ -4,12 +4,14 @@ use std::cmp::Ordering;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use beals_files::{Fs, Replaced};
 use semver::{BuildMetadata, Prerelease, Version};
 use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
 
-use crate::engine::Text;
+use crate::dry_run::DryRun;
+use crate::engine::{DISK, Text};
 
 /// Which part of a version `bump` increments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -64,17 +66,20 @@ pub fn compare(a: &Version, b: &Version) -> Ordering {
 
 const KEY: &str = "[workspace.package] version";
 
-/// The parse of `<dir>/Cargo.toml`, its text and its path for messages.
-fn manifest(dir: &Path) -> Result<(DocumentMut, Text, String)> {
+/// The parse of `<dir>/Cargo.toml`, its text, its bytes and its path for messages.
+fn manifest(fs: &impl Fs, dir: &Path) -> Result<(DocumentMut, Text, Vec<u8>, String)> {
     let file = dir.join("Cargo.toml");
     let path = file.display().to_string();
-    let bytes = std::fs::read(&file).with_context(|| format!("reading {path}"))?;
-    let text = Text::decode(bytes).ok_or_else(|| anyhow!("{path} is not UTF-8"))?;
+    let bytes = fs
+        .read(&file)
+        .with_context(|| format!("reading {path}"))?
+        .ok_or_else(|| anyhow!("reading {path}: there is no such file"))?;
+    let text = Text::decode(bytes.clone()).ok_or_else(|| anyhow!("{path} is not UTF-8"))?;
     let doc = text
         .body
         .parse()
         .with_context(|| format!("parsing {path}"))?;
-    Ok((doc, text, path))
+    Ok((doc, text, bytes, path))
 }
 
 fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
@@ -90,7 +95,7 @@ fn version_item(doc: &mut DocumentMut) -> Option<&mut Item> {
 /// # Errors
 /// If the file, the table or the key is missing, or the value is not a version.
 pub fn read_version(dir: &Path) -> Result<Version> {
-    let (mut doc, _, path) = manifest(dir)?;
+    let (mut doc, _, _, path) = manifest(&DISK, dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     let text = item
         .as_str()
@@ -100,12 +105,12 @@ pub fn read_version(dir: &Path) -> Result<Version> {
 }
 
 /// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments, layout and line
-/// endings. With `dry_run` it only checks that it could.
+/// endings.
 ///
 /// # Errors
 /// If the file, the table or the key is missing, or the file cannot be written.
-pub fn write_version(dir: &Path, version: &Version, dry_run: bool) -> Result<()> {
-    let (mut doc, old, path) = manifest(dir)?;
+pub fn write_version(fs: &impl Fs, dir: &Path, version: &Version) -> Result<()> {
+    let (mut doc, old, seen, path) = manifest(fs, dir)?;
     let item = version_item(&mut doc).ok_or_else(|| anyhow!("{path}: no {KEY}"))?;
     // Replacing the value would drop the comment after it, so carry its decor over.
     let decor = item
@@ -115,17 +120,20 @@ pub fn write_version(dir: &Path, version: &Version, dry_run: bool) -> Result<()>
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
-    let file = dir.join("Cargo.toml");
-    let done = if dry_run {
-        // Opening for append fails where the write would, and changes nothing.
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(file)
-            .map(drop)
-    } else {
-        std::fs::write(file, old.encode(&doc.to_string()))
-    };
-    done.with_context(|| format!("writing {path}"))
+    let new = old.encode(&doc.to_string());
+    let done = fs
+        .replace(
+            &dir.join("Cargo.toml"),
+            Some(&seen),
+            Some(new.as_ref()),
+            false,
+        )
+        .with_context(|| format!("writing {path}"))?;
+    ensure!(
+        done == Replaced::Done,
+        "{path} changed while beals was writing; nothing written"
+    );
+    Ok(())
 }
 
 /// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.
@@ -212,11 +220,13 @@ pub fn push(dir: &Path, version: &Version) -> Result<()> {
 
 /// Bumps the workspace version, commits it with the refreshed `Cargo.lock` and tags `vX.Y.Z`,
 /// all locally. Refuses, writing nothing, on a dirty tree (untracked files too), any branch but
-/// `main`, or an existing tag. With `dry_run` it stops after those checks.
+/// `main`, or an existing tag. With `dry` it writes the new version there
+/// and stops: cargo, git and its hooks only see real files, so the lock file, commit and tag are
+/// not tried.
 ///
 /// # Errors
 /// If a check fails, or a step after the version was written fails (the tree is then restored).
-pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
+pub fn release(dir: &Path, part: Part, dry: Option<&DryRun>) -> Result<Version> {
     let version = bump(&read_version(dir)?, part)?;
     let tag = format!("v{version}");
     if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
@@ -229,11 +239,12 @@ pub fn release(dir: &Path, part: Part, dry_run: bool) -> Result<Version> {
     if run(dir, "git", &["tag", "--list", &tag])? == tag {
         bail!("tag {tag} already exists");
     }
-    if dry_run {
+    if let Some(dry) = dry {
+        write_version(dry, dir, &version)?;
         return Ok(version);
     }
     let start = run(dir, "git", &["rev-parse", "HEAD"])?;
-    write_version(dir, &version, false)?;
+    write_version(&DISK, dir, &version)?;
     // `--offline`: refreshing the workspace crates' own entries needs no registry.
     let updated = run(dir, "cargo", &["update", "--workspace", "--offline"]).context(
         "if cargo's cache of the dependencies is empty, run `cargo fetch` once, then release again",

@@ -7,11 +7,26 @@ use std::process::Command;
 const OLD: &str = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n";
 const NEW: &str = "one\n2\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
 
+const SIDES: (&str, &str) = ("template", "project");
+
+#[test]
+fn diff_of_a_new_file() {
+    // What `git diff --no-index /dev/null f.txt` prints, for a file with text and an empty one.
+    assert_eq!(
+        diff("f.txt", ("a", "b"), None, Some(b"x\n")).unwrap(),
+        "diff --git a/f.txt b/f.txt\nnew file mode 100644\nindex 0000000..587be6b\n--- /dev/null\n+++ b/f.txt\n@@ -0,0 +1 @@\n+x\n"
+    );
+    assert_eq!(
+        diff("empty", ("a", "b"), None, Some(b"")).unwrap(),
+        "diff --git a/empty b/empty\nnew file mode 100644\nindex 0000000..e69de29\n"
+    );
+}
+
 #[test]
 fn diff_matches_gits_format() {
     // What `git diff --no-index --src-prefix=template/ --dst-prefix=project/` prints for these files.
     assert_eq!(
-        diff("f.txt", OLD, Some(NEW.as_bytes())).unwrap(),
+        diff("f.txt", SIDES, Some(OLD.as_bytes()), Some(NEW.as_bytes())).unwrap(),
         "diff --git template/f.txt project/f.txt\nindex b00a0f1..9aca2fb 100644\n--- template/f.txt\n+++ project/f.txt\n@@ -1,8 +1,9 @@\n one\n-two\n+2\n three\n four\n five\n six\n seven\n eight\n+nine\n"
     );
 }
@@ -19,20 +34,20 @@ fn diff_matches_gits_format() {
 #[test]
 fn diff_marks_a_missing_final_newline() {
     assert_eq!(
-        diff("nl", "a", Some(b"b\n")).unwrap(),
+        diff("nl", SIDES, Some(b"a"), Some(b"b\n")).unwrap(),
         "diff --git template/nl project/nl\nindex 2e65efe..6178079 100644\n--- template/nl\n+++ project/nl\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n"
     );
 }
 
 #[test]
 fn diff_of_a_missing_file_and_a_binary_file() {
-    let gone = diff("f.txt", "x\ny\n", None).unwrap();
+    let gone = diff("f.txt", SIDES, Some(b"x\ny\n"), None).unwrap();
     assert!(gone.contains("deleted file mode 100644\n"), "{gone}");
     assert!(
         gone.ends_with("--- template/f.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"),
         "{gone}"
     );
-    let bin = diff("b", "x", Some(b"\0\x01")).unwrap();
+    let bin = diff("b", SIDES, Some(b"x"), Some(b"\0\x01")).unwrap();
     assert!(
         bin.ends_with("Binary files template/b and project/b differ\n"),
         "{bin}"

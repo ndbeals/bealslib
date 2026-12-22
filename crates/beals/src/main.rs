@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, ensure};
-use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, check, execute};
+use beals::dry_run::DryRun;
+use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
+use beals::git;
 use beals::list::table;
+use beals::lock::LOCK_PATH;
 use beals::merge::NoteKind;
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
@@ -198,14 +201,18 @@ fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
 fn diff(a: ProjectArgs) -> Result<()> {
     let templates = builtin()?;
     let dir = a.dir.unwrap_or_else(here);
-    let diff = engine(&templates).diff(&dir, a.template.as_deref())?;
+    print_diff(&engine(&templates).diff(&dir, a.template.as_deref())?)
+}
+
+/// Prints a patch: on a terminal through `delta` or else coloured, piped as it is.
+fn print_diff(diff: &str) -> Result<()> {
     let mut out = std::io::stdout().lock();
     if diff.is_empty() || !out.is_terminal() {
         out.write_all(diff.as_bytes())?;
         return Ok(());
     }
     // `delta` colours even with NO_COLOR set.
-    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && delta(&diff)? {
+    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && delta(diff)? {
         return Ok(());
     }
     for line in diff.lines() {
@@ -309,15 +316,22 @@ fn run_semver(command: SemverCommands, dry_run: bool) -> Result<ExitCode> {
         }
         SemverCommands::Set(a) => {
             let version = semver::parse(&a.version)?;
-            semver::write_version(&a.dir.unwrap_or_else(|| ".".into()), &version, dry_run)?;
-            if dry_run {
+            let dir = a.dir.unwrap_or_else(here);
+            if !dry_run {
+                semver::write_version(&DISK, &dir, &version)?;
+            } else {
+                let dry = DryRun::new(&dir);
+                semver::write_version(&dry, &dir, &version)?;
+                preview(&dry)?;
                 println!("would set the version to {version} (dry run, nothing changed)");
             }
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
-            let version = semver::release(&dir, a.part, dry_run)?;
-            if dry_run {
+            let dry = dry_run.then(|| DryRun::new(&dir));
+            let version = semver::release(&dir, a.part, dry.as_ref())?;
+            if let Some(dry) = &dry {
+                preview(dry)?;
                 let push = if a.push { " and push" } else { "" };
                 println!("would release{push} v{version} (dry run, nothing changed)");
             } else if a.push {
@@ -380,17 +394,17 @@ fn plan_update(
     }
 }
 
-/// Executes the plan (a dry run only checks that it could), then reports each file and each note.
+/// Executes the plan, then reports each written file and each note. A dry run executes it in memory.
 fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
-    let wrote = if dry_run {
-        check(dir, plan)?;
-        "would write"
+    if dry_run {
+        let dry = DryRun::new(dir);
+        execute(&dry, dir, plan)?;
+        preview(&dry)?;
     } else {
-        execute(dir, plan)?;
-        "wrote"
-    };
-    for path in plan.writes.keys() {
-        println!("{wrote} {path}");
+        execute(&DISK, dir, plan)?;
+        for path in plan.writes.keys() {
+            println!("wrote {path}");
+        }
     }
     for note in &plan.notes {
         let kind = format!("{:?}", note.kind).to_lowercase();
@@ -398,6 +412,21 @@ fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
     }
     if dry_run {
         println!("dry run, nothing changed");
+    }
+    Ok(())
+}
+
+/// Shows what a dry run wrote: the diff, then the files.
+fn preview(dry: &DryRun) -> Result<()> {
+    let changes = dry.changes()?;
+    let mut diff = String::new();
+    // The lock holds every template's text, so its diff would bury the others.
+    for c in changes.iter().filter(|c| c.path != LOCK_PATH) {
+        diff += &git::diff(&c.path, ("a", "b"), c.before.as_deref(), Some(&c.after))?;
+    }
+    print_diff(&diff)?;
+    for change in &changes {
+        println!("would write {}", change.path);
     }
     Ok(())
 }
