@@ -216,6 +216,21 @@ Also a `match` on `beals_config::Layout` without a `_` arm: it has a new variant
   still what this PC turned away because the spool was full.
 - `spool.bytes` has the unit `By`. A backend that puts units in names (Prometheus) renames it.
 
+### Platform follow-ups (2026-12-22)
+
+Nothing stops compiling.
+
+**Behaves differently:**
+
+- **`Autostart` works on macOS and Linux** for a plain entry (`elevated: false`): a launchd agent, or a file in the
+  XDG `autostart` folder. An elevated one is still `Unsupported` there. An app that took `Unsupported` for "not on
+  Windows" now makes a real entry.
+- **`stop_daemon` no longer calls a daemon that holds its lock "not running".** One that can't be reached (starting,
+  on its way out, or stuck) is tried again until `StopOptions::timeout`, and then gives `StopError::Timeout`.
+- **`process_stats()` works on Linux**, so an app with `process_gauges` on records those metrics there too.
+
+**New calls:** `beals_platform::sync_file` and `stderr_takes_colour`, which the library crates now use themselves.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

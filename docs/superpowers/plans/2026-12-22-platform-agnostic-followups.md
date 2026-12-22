@@ -3,49 +3,48 @@
 A review of every crate, template, script and CI step for code that is right on one OS only
 (2026-12-22). What it fixed is in the commits. This lists what it left.
 
+## Checked in CI
+
+v0.2.0 (`ec7c65f`) passed on Windows, Linux and macOS. So these are no longer open:
+
+- The tests with a scratch registry key and the query for a missing task passed on Windows.
+- macOS: `force_stop` on a daemon whose file was deleted works as assumed.
+
+The macOS jobs of `d6fd774` and `c60b7f1` were cancelled after exactly 15 minutes without a log line. That looks like no
+runner being free, not a failing test. So `c60b7f1` itself never ran on macOS.
+
 ## Not run
 
-- Tests ran on Linux. Windows and macOS were type-checked and linted from Linux, except
-  `beals-telemetry`'s `delivery` (its C dependency doesn't cross-compile). FreeBSD was only
-  type-checked, the libraries alone. CI is the first real run of the rest.
-- macOS: `force_stop` on a daemon whose file was replaced falls back to the process's name.
-  `force_stop_kills_a_daemon_whose_file_was_deleted` shows in CI whether macOS works as assumed.
-- The last fixes before v0.2.0 (`be46201`) were linted for Linux, Windows and macOS, not for FreeBSD.
-- Nobody looked at the CI results of the platform pass (`d6fd774`) or of v0.2.0 (`ec7c65f`).
+- What was done after that (the second half of 2026-12-22) ran on Linux only. Windows and macOS were linted from Linux,
+  FreeBSD the libraries alone, all without `beals-telemetry`'s `delivery` (its C dependency doesn't cross-compile).
+  The next push to `main` is the first real run. New there: the macOS launch agent's test, the junction test, and
+  `a_missing_task_has_a_code_of_its_own`.
+- **`a_missing_task_has_a_code_of_its_own` may fail**, and then says which code `schtasks` really gives: put that in
+  `task_found` (`beals-daemon/src/platform/windows_entry.rs`). If it passes, the plain 1 there can go.
+
+## Needs a person
+
+- **An elevated `Autostart` entry on Windows:** `BEALS_LIVE_AUTOSTART=1` and
+  `live_each_kind_of_entry_replaces_the_other`, from a normal and from an elevated prompt. Then check by hand that an
+  elevated entry starts at sign-in, and that `start` runs it from a process that isn't elevated.
+- **A plain entry at a real sign-in**, on a Mac and on a Linux desktop. The tests only look at the file.
+- **A paste with line breaks into the TUI, on a real Windows console.** Keys that come within 5 ms of each other count as
+  a paste, and their Enters are dropped (`burst_keys`). If a paste still confirms the form, `BURST` is too short.
+- **Colour codes in an old Windows console** (`stderr_takes_colour`).
+- **A config save on a macOS network volume.** `sync_file` falls back to `fsync` for the errors such a volume is said to
+  give; no Mac was at hand to see the real one.
 
 ## Open
 
-- **`Autostart` has a Windows backend only.** For another OS, fill in `register_entry`,
-  `unregister_entry`, `entry_registered` and `start_entry` in `beals-daemon/src/platform/unix.rs`.
-- **`Autostart` on Windows never ran.** CI runs the tests that use a scratch registry key and ask
-  Task Scheduler for a task that isn't there. Creating a task needs a person:
-  `BEALS_LIVE_AUTOSTART=1` and `live_each_kind_of_entry_replaces_the_other`, from a normal and from an
-  elevated prompt. Then check by hand that an elevated entry starts at sign-in, and that `start` runs it
-  from a process that isn't elevated.
-- **Windows, a paste in the TUI:** crossterm reports none there, so a pasted line break is an Enter and
-  can confirm the form. Documented in `tui/terminal.rs`. Dropping an Enter that arrives together with
-  characters might do, but needs trying on a real console.
-- **macOS, network volumes:** std's `sync_all` is `F_FULLFSYNC` alone, which some of them are said to
-  refuse. A config save (`beals-files`) and the telemetry spool would then fail. Falling back to
-  `fsync` is the usual answer; check on a Mac which error comes back.
-- **macOS and BSD, a full listen queue** refuses the connection, so a live but stuck daemon looks like
-  one that isn't running (documented on `beals_ipc::connect`). `stop_daemon` could ask the lock first.
-- **`beals update` in a subfolder whose name isn't UTF-8** (Linux), or perhaps one with a decomposed
-  accent (macOS), says "commit first" although it is committed: `git::relative_to` is lossy.
-- **Windows, no test** that deleting old telemetry runs leaves a junction alone (the Unix twin is
-  `links_are_never_followed`).
-- **Windows, old consoles:** colour codes on stderr can show as text; nothing turns on their
-  processing.
-- `beals-platform` still has backends for Windows only. For another OS, each neutral call has one
-  function to fill in, in `beals-platform/src/platform/unsupported.rs`; telemetry's process gauges follow from
-  `process_stats` there.
-- **What `schtasks /query /hresult` returns for a missing task is a guess.** No source confirmed it, so
-  `task_found` (`beals-daemon/src/platform/windows_entry.rs`) reads "not found", "path not found" and a
-  plain 1 as "no task". On a Windows that ignores `/hresult`, any other failure then also reads as "no
-  task". Note the real code on a PC and narrow it.
-- **An elevated autostart entry's program isn't checked.** If a normal user can write to that file, they
-  can run code as administrator. Only the docs of `Autostart` say so; `register` could refuse it.
-- **Telemetry takes 8 process snapshots per metrics collection**, one per gauge, where it took 1 before
-  (`beals-telemetry/src/process_gauges.rs`). Left because collections are rare; share one if it shows up.
-- **Not behind a neutral call yet:** program icons, activating and closing windows, the tray. Left out of
-  v0.2.0 on purpose; add each when an app needs it on a second OS.
+- **`beals update` in a folder with a decomposed accent (macOS)** may say "commit first" although it is committed: git
+  stores the composed spelling. Never seen; a folder whose name isn't UTF-8 works now.
+- **`beals-platform` has no backend for focus, window lists, session events, idle time, attention, other processes and
+  priority off Windows**, and `process_stats` none off Windows and Linux. Each neutral call has one function to fill in,
+  in `beals-platform/src/platform/unsupported.rs`. Wayland, X11 and macOS each need their own.
+
+## Decided
+
+- **`register` doesn't check who can write to an elevated entry's program.** The docs say where it must be. Refusing
+  would stop the owner's own builds from being registered.
+- **Program icons, activating and closing windows, and the tray** get a neutral call when an app needs one on a second
+  OS, not before.

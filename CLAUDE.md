@@ -18,7 +18,7 @@ have a README):
   and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
 - `beals-platform`: focus, window lists, session events, attention, processes and this process's
-  numbers (Windows only so far; the calls are the same on every OS)
+  numbers (mostly Windows only so far; the calls are the same on every OS), file syncing
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
