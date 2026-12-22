@@ -2,7 +2,8 @@ mod common;
 
 use std::path::Path;
 
-use beals::engine::{Plan, execute};
+use beals::dry_run::{Change, DryRun};
+use beals::engine::{DISK, Plan, execute};
 use beals::lock::{LOCK_PATH, Lock};
 use common::Proj;
 
@@ -25,7 +26,7 @@ fn plan(dir: &Path, paths: &[&str]) -> Plan {
 }
 
 fn refused(dir: &Path, paths: &[&str], named: &str) {
-    let err = format!("{:#}", execute(dir, &plan(dir, paths)).unwrap_err());
+    let err = format!("{:#}", execute(&DISK, dir, &plan(dir, paths)).unwrap_err());
     assert!(err.contains(named), "{err}");
 }
 
@@ -61,7 +62,7 @@ fn stale(change: impl FnOnce(&Proj), named: &str) {
     let read = || files.map(|f| std::fs::read(p.path().join(f)).ok());
     let before = read();
 
-    let err = format!("{:#}", execute(p.path(), &plan).unwrap_err());
+    let err = format!("{:#}", execute(&DISK, p.path(), &plan).unwrap_err());
 
     assert!(err.contains("nothing written"), "{err}");
     for f in &files {
@@ -125,7 +126,7 @@ fn subdirectory_of_repo_still_checks_dirty() {
     let sub = p.path().join("sub");
 
     // A committed file is written, so the refusal below is not refusing everything.
-    execute(&sub, &plan(&sub, &["a.txt"])).unwrap();
+    execute(&DISK, &sub, &plan(&sub, &["a.txt"])).unwrap();
     assert_eq!(p.read("sub/a.txt"), "template\n");
 
     p.write("sub/a.txt", "mine\n");
@@ -136,7 +137,12 @@ fn subdirectory_of_repo_still_checks_dirty() {
 #[test]
 fn new_files_are_written_in_a_folder_without_git() {
     let p = Proj::new();
-    execute(p.path(), &plan(p.path(), &["new.txt", "sub/deep/new.txt"])).unwrap();
+    execute(
+        &DISK,
+        p.path(),
+        &plan(p.path(), &["new.txt", "sub/deep/new.txt"]),
+    )
+    .unwrap();
     assert_eq!(p.read("new.txt"), "template\n");
     assert_eq!(p.read("sub/deep/new.txt"), "template\n");
     assert!(Lock::load(p.path()).unwrap().is_some());
@@ -154,7 +160,7 @@ fn an_uncommitted_lock_file_does_not_block_an_execute() {
         p.commit();
         // Edited after the commit, or never committed at all.
         p.write(LOCK_PATH, "edited lock\n");
-        execute(p.path(), &plan(p.path(), &["a.txt"])).unwrap();
+        execute(&DISK, p.path(), &plan(p.path(), &["a.txt"])).unwrap();
         assert!(
             p.read(LOCK_PATH).starts_with("# Written by beals"),
             "{committed}"
@@ -173,7 +179,7 @@ fn a_hard_linked_target_is_replaced_not_written_through() {
     let other = outside.path().join("other.txt");
     std::fs::hard_link(p.path().join("a.txt"), &other).unwrap();
 
-    execute(p.path(), &plan(p.path(), &["a.txt"])).unwrap();
+    execute(&DISK, p.path(), &plan(p.path(), &["a.txt"])).unwrap();
 
     assert_eq!(p.read("a.txt"), "template\n");
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "old\n");
@@ -188,7 +194,7 @@ fn text_is_written_byte_for_byte_and_no_temporary_file_is_left() {
     let mut plan = plan(p.path(), &["a.txt"]);
     plan.writes
         .insert("a.txt".into(), "\u{feff}x\r\ny\n".into());
-    execute(p.path(), &plan).unwrap();
+    execute(&DISK, p.path(), &plan).unwrap();
     assert_eq!(
         std::fs::read(p.path().join("a.txt")).unwrap(),
         "\u{feff}x\r\ny\n".as_bytes()
@@ -212,7 +218,7 @@ fn a_replaced_file_keeps_its_executable_bit() {
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
     p.git_init();
     p.commit();
-    execute(p.path(), &plan(p.path(), &["run.sh"])).unwrap();
+    execute(&DISK, p.path(), &plan(p.path(), &["run.sh"])).unwrap();
     assert_eq!(p.read("run.sh"), "template\n");
     let mode = std::fs::metadata(&run).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
@@ -257,7 +263,7 @@ fn a_target_tracked_under_another_case_is_refused_with_the_real_reason() {
     p.commit();
     let err = format!(
         "{:#}",
-        execute(p.path(), &plan(p.path(), &["mise.toml"])).unwrap_err()
+        execute(&DISK, p.path(), &plan(p.path(), &["mise.toml"])).unwrap_err()
     );
     assert!(
         err.contains("mise.toml is tracked by git as Mise.toml"),
@@ -289,5 +295,40 @@ fn a_file_held_open_without_delete_sharing_is_refused_before_anything_is_written
     refused(p.path(), &["a.txt", "b.txt"], "b.txt");
     assert_eq!(p.read("a.txt"), "a\n");
     assert_eq!(p.read("b.txt"), "b\n");
+    assert!(!p.path().join(LOCK_PATH).exists());
+}
+
+#[test]
+fn a_dry_run_collects_the_changes_and_leaves_the_disk_alone() {
+    let p = Proj::new();
+    p.write("sub/a.txt", "a\n");
+    p.write("same.txt", "template\n");
+    p.git_init();
+    p.commit();
+    let dry = DryRun::new(p.path());
+    execute(
+        &dry,
+        p.path(),
+        &plan(p.path(), &["sub/a.txt", "same.txt", "new/deep.txt"]),
+    )
+    .unwrap();
+    let mut changes = dry.changes().unwrap();
+    let lock = changes.remove(0);
+    assert_eq!((lock.path.as_str(), lock.before), (LOCK_PATH, None));
+    let change = |path: &str, before: Option<&str>| Change {
+        path: path.to_owned(),
+        before: before.map(|b| b.as_bytes().to_owned()),
+        after: b"template\n".to_vec(),
+    };
+    // `same.txt` was written what it already held, so it is no change.
+    assert_eq!(
+        changes,
+        [
+            change("new/deep.txt", None),
+            change("sub/a.txt", Some("a\n"))
+        ]
+    );
+    assert_eq!(p.read("sub/a.txt"), "a\n");
+    assert!(!p.path().join("new").exists());
     assert!(!p.path().join(LOCK_PATH).exists());
 }

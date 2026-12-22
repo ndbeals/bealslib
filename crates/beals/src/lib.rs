@@ -1,3 +1,4 @@
+pub mod dry_run;
 pub mod engine;
 pub mod git;
 pub mod list;

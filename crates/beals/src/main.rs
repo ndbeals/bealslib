@@ -1,13 +1,16 @@
 //! `beals`: apply project templates and keep them up to date, and version and tag releases.
 
-use std::io::{IsTerminal, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
-use anyhow::Result;
-use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, execute};
+use anyhow::{Context, Result, ensure};
+use beals::dry_run::DryRun;
+use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
+use beals::git;
 use beals::list::table;
-use beals::merge::NoteKind;
+use beals::lock::LOCK_PATH;
+use beals::merge::{Note, NoteKind};
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
@@ -19,6 +22,9 @@ use usage_rs::{Args, Cli, Subcommands};
 #[derive(Cli)]
 #[usage(bin = "beals", version)]
 struct Cli {
+    /// Check and say what would change, but change nothing
+    #[usage(short = 'n', long, global)]
+    dry_run: bool,
     #[usage(subcommand)]
     command: Commands,
 }
@@ -27,8 +33,9 @@ struct Cli {
 enum Commands {
     /// Add a template to a project, never changing what is already there
     Apply(ApplyArgs),
-    /// Show how the project differs from its templates
-    Diff(ProjectArgs),
+    /// Show what `update` would change, or your own changes with `--mine` (through `delta`, if it is
+    /// installed)
+    Diff(DiffArgs),
     /// Merge template changes into the project
     Update(UpdateArgs),
     /// Version math and releases
@@ -92,9 +99,6 @@ struct ReleaseArgs {
     part: Part,
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
-    /// Check and say what would be released, but change nothing
-    #[usage(long)]
-    dry_run: bool,
     /// Then push main and the new tag to origin
     #[usage(long)]
     push: bool,
@@ -139,27 +143,31 @@ struct UpdateArgs {
 }
 
 #[derive(Args)]
-struct ProjectArgs {
+struct DiffArgs {
     /// Project directory (default: `.`)
     dir: Option<PathBuf>,
     /// Only this applied template
     #[usage(long)]
     template: Option<String>,
+    /// Show how the project differs from its templates instead
+    #[usage(long)]
+    mine: bool,
 }
 
 fn main() -> ExitCode {
-    run(Cli::parse().command).unwrap_or_else(|e| {
+    let cli = Cli::parse();
+    run(cli.command, cli.dry_run).unwrap_or_else(|e| {
         eprintln!("error: {e:#}");
         ExitCode::from(2)
     })
 }
 
-fn run(command: Commands) -> Result<ExitCode> {
+fn run(command: Commands, dry_run: bool) -> Result<ExitCode> {
     match command {
-        Commands::Apply(a) => apply(a).map(|()| ExitCode::SUCCESS),
+        Commands::Apply(a) => apply(a, dry_run).map(|()| ExitCode::SUCCESS),
         Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
-        Commands::Update(a) => update(a),
-        Commands::Semver(a) => run_semver(a.command),
+        Commands::Update(a) => update(a, dry_run),
+        Commands::Semver(a) => run_semver(a.command, dry_run),
     }
 }
 
@@ -174,7 +182,7 @@ fn engine(templates: &[Template]) -> Engine<'_> {
     }
 }
 
-fn apply(a: ApplyArgs) -> Result<()> {
+fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
     let templates = builtin()?;
     let engine = engine(&templates);
     match a.template.as_deref() {
@@ -188,19 +196,44 @@ fn apply(a: ApplyArgs) -> Result<()> {
             } else {
                 engine.plan_apply(&dir, template, &a.set)?
             };
-            carry_out(&dir, &plan)?;
+            carry_out(&dir, &plan, dry_run)?;
         }
     }
     Ok(())
 }
 
-fn diff(a: ProjectArgs) -> Result<()> {
+fn diff(a: DiffArgs) -> Result<()> {
     let templates = builtin()?;
+    let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
-    let diff = engine(&templates).diff(&dir, a.template.as_deref())?;
+    let only = a.template.as_deref();
+    if a.mine {
+        return print_diff(&engine.diff(&dir, only)?);
+    }
+    let (diff, notes) = engine.diff_update(&dir, only)?;
+    print_diff(&diff)?;
+    // A skipped file is reported on every update, also when there is nothing to do.
+    for note in notes.iter().filter(|n| n.kind != NoteKind::Skipped) {
+        // Not on stdout, so a piped diff stays a plain patch.
+        eprintln!("{}", describe(note));
+    }
+    Ok(())
+}
+
+fn describe(note: &Note) -> String {
+    let kind = format!("{:?}", note.kind).to_lowercase();
+    format!("{kind} {}: {}", note.path, note.detail)
+}
+
+/// Prints a patch: on a terminal through `delta` or else coloured, piped as it is.
+fn print_diff(diff: &str) -> Result<()> {
     let mut out = std::io::stdout().lock();
-    if !out.is_terminal() {
+    if diff.is_empty() || !out.is_terminal() {
         out.write_all(diff.as_bytes())?;
+        return Ok(());
+    }
+    // `delta` colours even with NO_COLOR set.
+    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && delta(diff)? {
         return Ok(());
     }
     for line in diff.lines() {
@@ -224,7 +257,33 @@ fn diff(a: ProjectArgs) -> Result<()> {
     Ok(())
 }
 
-fn update(a: UpdateArgs) -> Result<ExitCode> {
+/// Shows `diff` through `delta`; false if it is not installed.
+fn delta(diff: &str) -> Result<bool> {
+    let child = Command::new("delta")
+        .args(["--minus-style", "syntax auto"])
+        .args(["--minus-emph-style", "syntax auto"])
+        .arg("--keep-plus-minus-markers")
+        .stdin(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        child => child.context("starting delta")?,
+    };
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(diff.as_bytes()));
+    let status = child.wait().context("waiting for delta")?;
+    ensure!(status.success(), "delta failed ({status})");
+    match sent {
+        // Its pager was closed before the end.
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => {}
+        sent => sent.context("sending the diff to delta")?,
+    }
+    Ok(true)
+}
+
+fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
     let templates = builtin()?;
     let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
@@ -232,7 +291,8 @@ fn update(a: UpdateArgs) -> Result<ExitCode> {
     let ask = is_interactive() && !a.no_tui;
     let only = a.template.as_deref();
     let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
-    if ask && !plan.conflicts.is_empty() {
+    // A dry run would throw the decisions away, so it lists the conflicts instead of asking.
+    if ask && !dry_run && !plan.conflicts.is_empty() {
         let clean = plan
             .writes
             .keys()
@@ -243,14 +303,14 @@ fn update(a: UpdateArgs) -> Result<ExitCode> {
         decided.ensure_same_files(&plan)?;
         plan = decided;
     }
-    carry_out(&dir, &plan)?;
+    carry_out(&dir, &plan, dry_run)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_semver(command: SemverCommands) -> Result<ExitCode> {
+fn run_semver(command: SemverCommands, dry_run: bool) -> Result<ExitCode> {
     match command {
         SemverCommands::Bump(a) => {
             println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)?);
@@ -276,16 +336,25 @@ fn run_semver(command: SemverCommands) -> Result<ExitCode> {
             }
         }
         SemverCommands::Set(a) => {
-            semver::write_version(
-                &a.dir.unwrap_or_else(|| ".".into()),
-                &semver::parse(&a.version)?,
-            )?;
+            let version = semver::parse(&a.version)?;
+            let dir = a.dir.unwrap_or_else(here);
+            if !dry_run {
+                semver::write_version(&DISK, &dir, &version)?;
+            } else {
+                let dry = DryRun::new(&dir);
+                semver::write_version(&dry, &dir, &version)?;
+                preview(&dry)?;
+                println!("would set the version to {version} (dry run, nothing changed)");
+            }
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
-            let version = semver::release(&dir, a.part, a.dry_run)?;
-            if a.dry_run {
-                println!("would release v{version} (dry run, nothing changed)");
+            let dry = dry_run.then(|| DryRun::new(&dir));
+            let version = semver::release(&dir, a.part, dry.as_ref())?;
+            if let Some(dry) = &dry {
+                preview(dry)?;
+                let push = if a.push { " and push" } else { "" };
+                println!("would release{push} v{version} (dry run, nothing changed)");
             } else if a.push {
                 println!("v{version}");
                 semver::push(&dir, &version)?;
@@ -346,15 +415,38 @@ fn plan_update(
     }
 }
 
-/// Executes the plan, then reports each written file and each note.
-fn carry_out(dir: &Path, plan: &Plan) -> Result<()> {
-    execute(dir, plan)?;
-    for path in plan.writes.keys() {
-        println!("wrote {path}");
+/// Executes the plan, then reports each written file and each note. A dry run executes it in memory.
+fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
+    if dry_run {
+        let dry = DryRun::new(dir);
+        execute(&dry, dir, plan)?;
+        preview(&dry)?;
+    } else {
+        execute(&DISK, dir, plan)?;
+        for path in plan.writes.keys() {
+            println!("wrote {path}");
+        }
     }
     for note in &plan.notes {
-        let kind = format!("{:?}", note.kind).to_lowercase();
-        println!("{kind} {}: {}", note.path, note.detail);
+        println!("{}", describe(note));
+    }
+    if dry_run {
+        println!("dry run, nothing changed");
+    }
+    Ok(())
+}
+
+/// Shows what a dry run wrote: the diff, then the files.
+fn preview(dry: &DryRun) -> Result<()> {
+    let changes = dry.changes()?;
+    let mut diff = String::new();
+    // The lock holds every template's text, so its diff would bury the others.
+    for c in changes.iter().filter(|c| c.path != LOCK_PATH) {
+        diff += &git::diff(&c.path, ("a", "b"), c.before.as_deref(), Some(&c.after))?;
+    }
+    print_diff(&diff)?;
+    for change in &changes {
+        println!("would write {}", change.path);
     }
     Ok(())
 }

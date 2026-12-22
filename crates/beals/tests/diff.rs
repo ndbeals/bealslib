@@ -1,6 +1,7 @@
 mod common;
 
 use beals::engine::Engine;
+use beals::merge::NoteKind;
 use beals::template::builtin;
 use common::{Proj, tpl};
 
@@ -122,4 +123,42 @@ fn builtin_rust_and_ai_coding_have_an_empty_diff() {
         let diff = engine.diff(p.path(), None).unwrap();
         assert_eq!(diff, "", "{order:?}");
     }
+}
+
+#[test]
+fn diff_update_shows_only_what_the_templates_changed() {
+    let p = Proj::new();
+    applied(&p, &two());
+    p.write("mise.toml", "[tools]\nx = \"mine\"\ny = \"2\"\n");
+    let diff = |a: &str, b: &str| {
+        let templates = [tpl("a", &[("mise.toml", a)]), tpl("b", &[("mise.toml", b)])];
+        let engine = Engine {
+            templates: &templates,
+            version: "0.1.0",
+        };
+        let (diff, notes) = engine.diff_update(p.path(), None).unwrap();
+        let conflict = notes.iter().any(|n| n.kind == NoteKind::Conflict);
+        (diff, conflict)
+    };
+
+    let same = diff("[tools]\nx = \"1\"\n", "[tools]\ny = \"2\"\n");
+    assert_eq!(same, (String::new(), false));
+
+    // Both templates add a line: one diff of the file, without the project's own edit.
+    let (both, conflict) = diff(
+        "[tools]\nx = \"1\"\nz = \"3\"\n",
+        "[tools]\ny = \"2\"\nw = \"4\"\n",
+    );
+    assert!(
+        both.contains("--- project/mise.toml\n+++ updated/mise.toml\n"),
+        "{both}"
+    );
+    assert_eq!(both.matches("diff --git").count(), 1, "{both}");
+    assert!(both.contains("\n+z = \"3\"\n"), "{both}");
+    assert!(both.contains("\n+w = \"4\"\n"), "{both}");
+    assert!(both.contains("\n x = \"mine\"\n"), "{both}");
+    assert!(!conflict);
+
+    let (_, conflict) = diff("[tools]\nx = \"5\"\n", "[tools]\ny = \"2\"\n");
+    assert!(conflict);
 }

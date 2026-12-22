@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::process::{Command, Output};
 
+use beals::dry_run::DryRun;
+use beals::engine::DISK;
 use beals::semver::{Part, bump, compare, parse, read_version, release, write_version};
 
 mod common;
@@ -131,7 +133,7 @@ fn set_keeps_comments() {
     let p = Proj::new();
     for manifest in [WORKSPACE.to_owned(), WORKSPACE.replace('\n', "\r\n")] {
         p.write("Cargo.toml", &manifest);
-        write_version(p.path(), &v("0.2.0")).unwrap();
+        write_version(&DISK, p.path(), &v("0.2.0")).unwrap();
         assert_eq!(
             p.read("Cargo.toml"),
             manifest.replace("\"0.1.0\"", "\"0.2.0\"")
@@ -149,7 +151,7 @@ fn get_without_workspace_version_errors() {
     let err = format!("{:#}", read_version(p.path()).unwrap_err());
     assert!(err.contains("workspace.package"), "{err}");
     assert!(err.contains("Cargo.toml"), "{err}");
-    assert!(write_version(p.path(), &v("1.0.1")).is_err());
+    assert!(write_version(&DISK, p.path(), &v("1.0.1")).is_err());
 }
 
 #[test]
@@ -160,7 +162,10 @@ fn set_does_not_create_a_missing_version() {
     ] {
         let p = Proj::new();
         p.write("Cargo.toml", manifest);
-        let err = format!("{:#}", write_version(p.path(), &v("1.0.0")).unwrap_err());
+        let err = format!(
+            "{:#}",
+            write_version(&DISK, p.path(), &v("1.0.0")).unwrap_err()
+        );
         assert!(err.contains("workspace.package"), "{err}");
         assert_eq!(p.read("Cargo.toml"), manifest);
     }
@@ -262,7 +267,7 @@ fn snapshot(p: &Proj) -> (String, String, String, String, String) {
 #[test]
 fn release_patch_commits_and_tags() {
     let p = repo();
-    let version = release(p.path(), Part::Patch, false).unwrap();
+    let version = release(p.path(), Part::Patch, None).unwrap();
     assert_eq!(version.to_string(), "0.1.1");
     assert_eq!(
         git_out(&p, &["log", "-1", "--format=%s"]),
@@ -278,7 +283,7 @@ fn release_patch_commits_and_tags() {
 fn dry_run_changes_nothing() {
     let p = repo();
     let before = snapshot(&p);
-    let version = release(p.path(), Part::Minor, true).unwrap();
+    let version = release(p.path(), Part::Minor, Some(&DryRun::new(p.path()))).unwrap();
     assert_eq!(version.to_string(), "0.2.0");
     assert_eq!(snapshot(&p), before);
 }
@@ -288,7 +293,7 @@ fn refuses_dirty_tree() {
     let p = repo();
     p.write("untracked.txt", "x");
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("uncommitted"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -298,7 +303,7 @@ fn refuses_other_branch() {
     let p = repo();
     p.git(&["switch", "-q", "-c", "topic"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("main"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -308,7 +313,7 @@ fn refuses_existing_tag() {
     let p = repo();
     p.git(&["tag", "v0.1.1"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("v0.1.1"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -321,7 +326,7 @@ fn failure_after_write_restores_cargo_toml() {
     p.write("Cargo.toml", &broken);
     p.commit();
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("cargo update"), "{err}");
     assert!(err.contains("cargo fetch"), "{err}");
     assert_eq!(snapshot(&p), before);
@@ -337,9 +342,14 @@ fn cli_release_prints_the_tag_and_the_push_line() {
         "{}",
         String::from_utf8_lossy(&dry.stderr)
     );
-    assert_eq!(
-        stdout(&dry),
-        "would release v0.1.1 (dry run, nothing changed)\n"
+    let text = stdout(&dry);
+    assert!(
+        text.contains("-version = \"0.1.0\"\n+version = \"0.1.1\"\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("would write Cargo.toml\nwould release v0.1.1 (dry run, nothing changed)\n"),
+        "{text}"
     );
     let out = beals(&["semver", "release", "patch", dir]);
     assert!(
@@ -394,7 +404,7 @@ fn failed_tag_removes_the_release_commit() {
     // exact-name check beforehand.
     p.git(&["tag", "v0.1.1/x"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("git tag"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -410,7 +420,7 @@ fn failed_commit_restores_the_tree() {
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, false).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
     assert!(err.contains("git commit"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -422,7 +432,7 @@ fn failed_tag_removes_a_lockfile_release_created() {
     p.git(&["commit", "-q", "-m", "no lock"]);
     p.git(&["tag", "v0.1.1/x"]);
     let head = git_out(&p, &["rev-parse", "HEAD"]);
-    release(p.path(), Part::Patch, false).unwrap_err();
+    release(p.path(), Part::Patch, None).unwrap_err();
     assert_eq!(git_out(&p, &["rev-parse", "HEAD"]), head);
     assert!(!p.path().join("Cargo.lock").exists());
     assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
@@ -434,7 +444,7 @@ fn release_leaves_an_ignored_lockfile_out_of_the_commit() {
     p.write(".gitignore", "Cargo.lock\n");
     p.git(&["rm", "-q", "--cached", "Cargo.lock"]);
     p.commit();
-    release(p.path(), Part::Patch, false).unwrap();
+    release(p.path(), Part::Patch, None).unwrap();
     let files = git_out(&p, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(files, "Cargo.toml\n");
 }
@@ -519,4 +529,72 @@ fn check_tag_outside_a_repository_is_an_error_not_a_no() {
     p.write("Cargo.toml", WORKSPACE);
     let out = check_tag(&p);
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn cli_dry_run_set_changes_nothing() {
+    let p = repo();
+    let dir = p.path().to_str().unwrap();
+    let before = snapshot(&p);
+    let out = beals(&["semver", "set", "9.9.9", dir, "-n"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    assert!(
+        text.contains("-version = \"0.1.0\"\n+version = \"9.9.9\"\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("would set the version to 9.9.9 (dry run, nothing changed)\n"),
+        "{text}"
+    );
+    assert_eq!(snapshot(&p), before);
+
+    // What the real one refuses, the dry run refuses.
+    p.write("Cargo.toml", "[workspace]\n");
+    let out = beals(&["semver", "set", "9.9.9", dir, "-n"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn cli_dry_run_release_does_not_push() {
+    let p = repo();
+    let remote = Proj::new();
+    remote.git(&["init", "-q", "--bare"]);
+    p.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    let before = snapshot(&p);
+    let dir = p.path().to_str().unwrap();
+    let out = beals(&["-n", "semver", "release", "patch", dir, "--push"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = stdout(&out);
+    assert!(
+        text.ends_with("would release and push v0.1.1 (dry run, nothing changed)\n"),
+        "{text}"
+    );
+    assert_eq!(snapshot(&p), before);
+    assert_eq!(git_out(&remote, &["for-each-ref"]), "");
+}
+
+#[test]
+fn dry_run_set_refuses_a_read_only_manifest() {
+    let p = Proj::new();
+    p.write("Cargo.toml", WORKSPACE);
+    let file = p.path().join("Cargo.toml");
+    let before = std::fs::metadata(&file).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&file, read_only).unwrap();
+    let result = write_version(&DryRun::new(p.path()), p.path(), &v("0.2.0"));
+    // Windows cannot delete a read-only file, so put it back for the cleanup.
+    std::fs::set_permissions(&file, before).unwrap();
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.contains("writing"), "{err}");
+    assert_eq!(p.read("Cargo.toml"), WORKSPACE);
 }

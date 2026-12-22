@@ -162,11 +162,16 @@ fn diff_shows_project_edit() {
     )
     .unwrap();
 
+    // An update would leave the edit alone.
     let out = beals(dir.path(), &["diff"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+
+    let out = beals(dir.path(), &["diff", "--mine"]);
     assert!(out.status.success(), "{}", stderr(&out));
     let diff = String::from_utf8(out.stdout).unwrap();
     assert!(
-        diff.starts_with("diff --git template/LICENSE project/LICENSE\n"),
+        diff.starts_with("diff --git rust/LICENSE project/LICENSE\n"),
         "{diff}"
     );
     assert!(
@@ -239,4 +244,67 @@ fn holder_defaults_to_a_name_behind_an_include() {
     assert!(out.status.success(), "{}", stderr(&out));
     let license = std::fs::read_to_string(project.join("LICENSE")).unwrap();
     assert!(license.contains("Copyright (c) Included Name"), "{license}");
+}
+
+#[test]
+fn dry_run_apply_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["apply", "rust", "project", "--set", "holder=Test"];
+    // The flag is global: it works before and after the subcommand.
+    for dry in [
+        [&["-n"], &args[..]].concat(),
+        [&args[..], &["--dry-run"]].concat(),
+    ] {
+        let out = beals(dir.path(), &dry);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("would write LICENSE\n"), "{stdout}");
+        assert!(
+            stdout.contains("would write .config/beals.lock\n"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("\nwrote "), "{stdout}");
+        // A new file's diff is its whole text; the lock is named only, being too long to read.
+        assert!(
+            stdout.contains("--- /dev/null\n+++ b/LICENSE\n"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("\n+Copyright (c) Test\n"), "{stdout}");
+        assert!(!stdout.contains("b/.config/beals.lock"), "{stdout}");
+        assert!(stdout.ends_with("dry run, nothing changed\n"), "{stdout}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn dry_run_update_writes_nothing_and_refuses_what_update_would() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q"]);
+    let out = beals(dir.path(), &["apply", "rust", "--set", "holder=Test"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    git(dir.path(), &["add", "-A"]);
+    git(dir.path(), &["commit", "-q", "-m", "x"]);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    let before = (read("mise.toml"), read(".config/beals.lock"));
+
+    let update = ["update", "-n", "--set", "gui=true", "--no-tui"];
+    let out = beals(dir.path(), &update);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("would write mise.toml\n"), "{stdout}");
+    assert!(
+        stdout.contains("--- a/mise.toml\n+++ b/mise.toml\n"),
+        "{stdout}"
+    );
+    // Files the update leaves alone are not listed.
+    assert!(!stdout.contains("would write LICENSE\n"), "{stdout}");
+    assert_eq!((read("mise.toml"), read(".config/beals.lock")), before);
+
+    // An uncommitted edit makes the real update refuse, so the dry run must too.
+    let edited = format!("{}# mine\n", before.0);
+    std::fs::write(dir.path().join("mise.toml"), &edited).unwrap();
+    let out = beals(dir.path(), &update);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("commit first"), "{}", stderr(&out));
+    assert_eq!(read("mise.toml"), edited);
 }

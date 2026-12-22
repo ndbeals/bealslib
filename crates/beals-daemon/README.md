@@ -167,8 +167,9 @@ match stop_daemon(&my_daemon, &home, &instance, &stop).await? {
 # }
 ```
 
-It asks the daemon to shut down, then waits (default 10 s) for the lock to be free
-(`wait_stopped` does that wait alone). `force_stop(&paths, "mydaemon", &spec)` ends the process
+It asks the daemon to shut down, then waits for the lock to be free
+(`wait_stopped` does that wait alone). Its timeout (default 10 s) includes the time it took to reach
+a daemon that was starting or stuck. `force_stop(&paths, "mydaemon", &spec)` ends the process
 named in the PID file, but only after checking that it is the daemon's executable and holds the
 lock (Linux: the kernel says so) or started before the PID file was written (Windows, macOS). Any
 other process gives `StopError::UnverifiedPid`, which names the file it expected ("not

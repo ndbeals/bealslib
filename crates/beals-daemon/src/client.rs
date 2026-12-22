@@ -14,7 +14,7 @@ use crate::{ExeError, ExeSpec, Started, daemon_command, daemon_exe, spawn_detach
 /// The daemon's exit code when the instance lock is already held.
 pub const EXIT_ALREADY_RUNNING: i32 = 3;
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long [`stop_daemon`] waits for the daemon to release its lock after the shutdown request.
+/// How long [`stop_daemon`] waits for the daemon to be reachable and to release its lock.
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long [`stop_daemon`] then waits for the tray to close.
 pub const DEFAULT_TRAY_WAIT: Duration = Duration::from_secs(3);
@@ -338,6 +338,8 @@ pub enum StopOutcome {
 /// How to stop the daemon.
 pub struct StopOptions {
     pub lock_stem: &'static str,
+    /// How long to wait in all for the daemon to be reachable and then to release its lock. The
+    /// shutdown request's own time doesn't count.
     pub timeout: Duration,
     /// The tray's lock stem and how long to wait for it to close (it holds the daemon's exe).
     pub tray: Option<(&'static str, Duration)>,
@@ -438,7 +440,8 @@ pub async fn wait_stopped(
 /// `opts.tray` names one) time to close. A tray that stays open doesn't fail the stop.
 ///
 /// A daemon that holds its lock but can't be reached is still starting, on its way out, or stuck (macOS
-/// and the BSDs refuse a connection when too many wait). It is tried again until `opts.timeout`.
+/// and the BSDs refuse a connection when too many wait). It is tried again until `opts.timeout`, and
+/// what that takes is taken off the wait for the lock.
 ///
 /// # Errors
 ///
@@ -466,9 +469,11 @@ pub async fn stop_daemon<D: Daemon>(
         }
         tokio::time::sleep(POLL).await;
     };
+    // Before the request: a daemon that is slow to answer it still gets this long to exit.
+    let left = deadline.saturating_duration_since(Instant::now());
     d.shutdown(&client).await.map_err(StopError::Shutdown)?;
     drop(client);
-    wait_free(&paths, opts.lock_stem, opts.timeout).await?;
+    wait_free(&paths, opts.lock_stem, left).await?;
     match opts.tray {
         Some((stem, limit)) => match wait_free::<D::Error>(&paths, stem, limit).await {
             Ok(()) => Ok(StopOutcome::Stopped),

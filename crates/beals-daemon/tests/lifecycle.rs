@@ -347,6 +347,55 @@ async fn stop_never_calls_a_daemon_that_holds_its_lock_not_running() {
     drop(lock);
 }
 
+/// Can't be reached until `from`, and doesn't stop when asked.
+struct Stuck {
+    from: Instant,
+}
+
+impl Daemon for Stuck {
+    type Client = ();
+    type Error = io::Error;
+    type Info = String;
+
+    async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
+        if Instant::now() < self.from {
+            return Err(Connect::NotRunning);
+        }
+        Ok(())
+    }
+
+    async fn info(&self, (): &()) -> io::Result<String> {
+        Ok(String::new())
+    }
+
+    fn protocol_of(info: &String) -> &str {
+        info
+    }
+
+    async fn shutdown(&self, (): &()) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn stop_has_one_timeout_for_reaching_the_daemon_and_its_exit() {
+    let t = TestInstance::new();
+    let lock = acquire(&t.paths(), STEM).unwrap();
+    let mut stop = StopOptions::new(STEM);
+    stop.timeout = Duration::from_secs(2);
+    let start = Instant::now();
+    let from = start + Duration::from_secs(1);
+    let error = stop_daemon(&Stuck { from }, &home(), &t.instance, &stop).await;
+    let took = start.elapsed();
+    assert!(matches!(error, Err(StopError::Timeout)), "{error:?}");
+    // With a timeout for each it would be 3 s.
+    assert!(
+        took >= stop.timeout && took < Duration::from_millis(2800),
+        "{took:?}"
+    );
+    drop(lock);
+}
+
 #[tokio::test]
 async fn wait_stopped_returns_once_the_daemon_has_exited() {
     let t = TestInstance::new();

@@ -18,6 +18,9 @@ use crate::merge::{
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
 
+/// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
+pub const DISK: RealFs = RealFs::new("beals");
+
 pub struct Engine<'a> {
     pub templates: &'a [Template],
     pub version: &'a str,
@@ -186,6 +189,17 @@ impl Engine<'_> {
             "{} is not in a git work tree; update needs one",
             dir.display()
         );
+        self.updated(dir, only, set, decisions)
+    }
+
+    /// The plan of [`Engine::plan_update_with`], for any folder: nothing here needs git.
+    fn updated(
+        &self,
+        dir: &Path,
+        only: Option<&str>,
+        set: &toml::Table,
+        decisions: &AllDecisions,
+    ) -> Result<Plan> {
         // Before the lock is parsed, so a lock changed in between is refused, not missed.
         let lock_bytes = on_disk(dir, LOCK_PATH)?;
         let (lock, names) = self.applied(dir, only)?;
@@ -246,7 +260,26 @@ impl Engine<'_> {
         Ok(set)
     }
 
-    /// How the project differs from the applied templates, as `git diff` text; empty if it does not.
+    /// What an update would change in the project's files, as `git diff` text (empty if nothing), and
+    /// what it would report. Conflicts look as they do with no decisions made.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Engine::plan_update`] does, except that `dir` need not be in a git work tree.
+    pub fn diff_update(&self, dir: &Path, only: Option<&str>) -> Result<(String, Vec<Note>)> {
+        let plan = self
+            .updated(dir, only, &toml::Table::new(), &AllDecisions::new())
+            .map_err(for_diff)?;
+        let mut out = String::new();
+        for (path, new) in &plan.writes {
+            let old = plan.seen.get(path).and_then(Option::as_deref);
+            out += &git::diff(path, ("project", "updated"), old, Some(new.as_bytes()))?;
+        }
+        Ok((out, plan.notes))
+    }
+
+    /// How the project differs from the applied templates, as `git diff` text, each file under its
+    /// template's name; empty if it does not.
     ///
     /// # Errors
     ///
@@ -276,7 +309,12 @@ impl Engine<'_> {
                     _ => new,
                 };
                 if ours.as_deref() != Some(expected.as_bytes()) {
-                    out += &git::diff(&path, &expected, ours.as_deref())?;
+                    out += &git::diff(
+                        &path,
+                        (&name, "project"),
+                        Some(expected.as_bytes()),
+                        ours.as_deref(),
+                    )?;
                 }
             }
         }
@@ -546,7 +584,7 @@ impl Kind {
     }
 }
 
-/// Writes the plan, lock last. Refuses, before writing anything, if a target cannot be written
+/// Writes the plan through `fs`, lock last. Refuses, before writing anything, if a target cannot be written
 /// or holds something git cannot restore. Each file is written beside its target and moved into
 /// place, so a failure never leaves a torn file, and a file with a second hard link is replaced,
 /// not written through. Several files are not one step: one failing leaves those before it written.
@@ -558,7 +596,7 @@ impl Kind {
 /// says) or since it was checked, or writing a file or creating a folder fails. Only that last one
 /// can come after some files were written. On Windows a folder that forbids new files is found out
 /// only then.
-pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
+pub fn execute(fs: &impl Fs, dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
     let writes: Vec<(&str, &str)> = writes.chain([(LOCK_PATH, lock.as_str())]).collect();
@@ -577,16 +615,14 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
             );
         }
         let there = exists(dir, path)?;
-        #[cfg(unix)]
-        folder_writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
+        // Read-only or locked files must fail now, not after other files are written.
+        ensure_writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
         if !there {
             if was.is_some() {
                 changed.push(path);
             }
             continue;
         }
-        // Read-only or locked files must fail now, not after other files are written.
-        writable(&dir.join(path)).with_context(|| format!("{path}: cannot be written"))?;
         let now = std::fs::read(dir.join(path)).with_context(|| format!("reading {path}"))?;
         if was != Some(now.as_slice()) {
             changed.push(path);
@@ -613,10 +649,10 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     for (path, text) in writes {
         let full = dir.join(path);
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
+            fs.create_dir(parent, false)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        let done = RealFs::new("beals")
+        let done = fs
             .replace(
                 &full,
                 plan.seen.get(path).and_then(Option::as_deref),
@@ -630,6 +666,16 @@ pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Fails if the file at `path`, or a new one there, could not be written.
+pub(crate) fn ensure_writable(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    folder_writable(path)?;
+    match writable(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
 }
 
 /// Opens `path` the way writing it needs, then closes it: for append, and on Windows also for delete,
