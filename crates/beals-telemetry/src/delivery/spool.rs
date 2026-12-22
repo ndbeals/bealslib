@@ -176,7 +176,7 @@ impl Spool {
             let mut file = create_new(&tmp)?;
             file.write_all(body)?;
             // On disk before the rename, or a crash could leave a named file with no body.
-            file.sync_all()
+            beals_platform::sync_file(&file)
         };
         let result = write_tmp()
             .or_else(|e| {
@@ -194,7 +194,7 @@ impl Spool {
                 // The rename itself must survive a crash too. Windows can't open a folder like this.
                 // The file is in place by now, so a failure here doesn't fail the `put`.
                 #[cfg(unix)]
-                let _ = fs::File::open(&self.dir).and_then(|d| d.sync_all());
+                let _ = fs::File::open(&self.dir).and_then(|d| beals_platform::sync_file(&d));
                 Ok(())
             }
             Err(e) => {

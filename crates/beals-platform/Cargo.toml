@@ -46,7 +46,7 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["fs", "param", "process"] }
 
 # Only session.rs's tests use it. beals-daemon depends on this crate: cargo allows that for tests.
 [target.'cfg(windows)'.dev-dependencies]

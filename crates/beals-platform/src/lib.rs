@@ -1,7 +1,8 @@
 //! OS-neutral focus, window lists, session events, processes, user and priority.
 //!
 //! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
-//! [`user_id`], [`is_elevated`] and [`attach_parent_console`]. No `windows`-crate type appears in a documented signature.
+//! [`user_id`], [`is_elevated`], [`attach_parent_console`], [`stderr_takes_colour`], [`sync_file`] and, on Linux,
+//! `process_stats`. No `windows`-crate type appears in a documented signature.
 //!
 //! The README below is checked as doc tests when every feature is on (`mise run test`).
 #![cfg_attr(
@@ -19,6 +20,7 @@
 mod attention;
 mod backend;
 mod console;
+mod disk;
 #[cfg(feature = "focus")]
 mod focus;
 #[cfg(feature = "session")]
@@ -42,7 +44,8 @@ mod windows_list;
 #[cfg(feature = "session")]
 pub use attention::watch_attention;
 pub use backend::{Backends, backends};
-pub use console::attach_parent_console;
+pub use console::{attach_parent_console, stderr_takes_colour};
+pub use disk::sync_file;
 #[cfg(feature = "focus")]
 pub use focus::{FocusFilter, Focused, focused, watch_focus};
 #[cfg(feature = "session")]

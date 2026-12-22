@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::SystemTime;
 
+#[cfg(all(feature = "processes", not(target_os = "linux")))]
+use crate::ProcessStats;
 #[cfg(any(feature = "session", feature = "windows-list"))]
 use crate::Watch;
 #[cfg(feature = "session")]
@@ -13,7 +15,7 @@ use crate::{App, SessionEvent};
 #[cfg(feature = "focus")]
 use crate::{FocusFilter, Focused};
 #[cfg(feature = "processes")]
-use crate::{ProcessEntry, ProcessStats, Unsupported};
+use crate::{ProcessEntry, Unsupported};
 #[cfg(feature = "windows-list")]
 use crate::{Window, WindowEvent};
 
@@ -49,7 +51,12 @@ impl Process {
 /// Output reaches the terminal here without it.
 pub(crate) fn attach_parent_console() {}
 
-#[cfg(feature = "processes")]
+/// Terminals take colour codes here as they are.
+pub(crate) fn turn_on_colour() -> bool {
+    true
+}
+
+#[cfg(all(feature = "processes", not(target_os = "linux")))]
 pub(crate) fn process_stats() -> Result<ProcessStats, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
@@ -124,7 +131,6 @@ mod tests {
         );
         assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
-        assert_eq!(crate::process_stats().unwrap_err().to_string(), HERE);
         assert_eq!(
             crate::watch_attention(|_| {}).err().unwrap().to_string(),
             HERE

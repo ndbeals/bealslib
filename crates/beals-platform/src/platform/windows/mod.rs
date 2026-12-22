@@ -26,7 +26,7 @@ use std::io;
 
 use crate::WindowId;
 
-pub(crate) use console::attach_parent_console;
+pub(crate) use console::{attach_parent_console, turn_on_colour};
 #[cfg(feature = "session")]
 pub(crate) use flash::watch_attention;
 #[cfg(feature = "focus")]

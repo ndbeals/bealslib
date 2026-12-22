@@ -234,7 +234,18 @@ mod tests {
         assert!(running.exists());
     }
 
-    #[cfg(unix)]
+    /// On Windows a junction, which takes no special rights to make.
+    fn link_folder(to: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("cmd");
+            let made = cmd.args(["/C", "mklink", "/J"]).arg(link).arg(to).output();
+            assert!(made.unwrap().status.success());
+        }
+    }
+
     #[test]
     fn links_are_never_followed() {
         let tmp = tempfile::tempdir().unwrap();
@@ -242,13 +253,13 @@ mod tests {
         fs::create_dir(&logs).unwrap();
         let away = run_written(tmp.path(), "away", 100);
         let link = logs.join("2020-01-01_00-00-00_1");
-        std::os::unix::fs::symlink(&away, &link).unwrap();
+        link_folder(&away, &link);
         prune(&logs, Path::new("own"), local_date(), 1);
         assert!(link.is_symlink() && away.join("logs-2020-01-01.jsonl").exists());
 
         // An old run that holds a link goes, and what the link points to stays.
         let old = run_written(&logs, "2020-01-01_00-00-00_2", 100);
-        std::os::unix::fs::symlink(&away, old.join("link")).unwrap();
+        link_folder(&away, &old.join("link"));
         let today = local_date().tomorrow().unwrap().tomorrow().unwrap();
         prune(&logs, Path::new("own"), today, 1);
         assert!(!old.exists());

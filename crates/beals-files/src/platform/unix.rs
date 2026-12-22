@@ -90,7 +90,7 @@ pub(crate) fn set_owner(path: &Path, (uid, gid): (u32, u32)) -> io::Result<()> {
 }
 
 /// Flushes the folder's entry for a file that was just renamed into it, so the rename survives a
-/// power cut. (`File::sync_all` is `F_FULLFSYNC` on macOS, which is what that system needs.)
+/// power cut.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
-    File::open(dir)?.sync_all()
+    beals_platform::sync_file(&File::open(dir)?)
 }

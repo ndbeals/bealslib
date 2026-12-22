@@ -477,7 +477,7 @@ impl TempFile {
 /// Writes `bytes` and flushes them to disk, then closes the file (a rename needs it closed).
 fn fill(mut file: File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
-    file.sync_all()
+    beals_platform::sync_file(&file)
 }
 
 impl Drop for TempFile {

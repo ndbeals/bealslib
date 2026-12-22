@@ -1,5 +1,7 @@
 //! Console output for a program that may have been built without a console.
 
+use std::io::IsTerminal as _;
+
 use crate::platform;
 
 /// Lets a program built with `windows_subsystem = "windows"` (so that starting it never flashes a
@@ -15,4 +17,11 @@ use crate::platform;
 /// closing a console ends every process attached to it.
 pub fn attach_parent_console() {
     platform::attach_parent_console();
+}
+
+/// Whether stderr is a terminal that shows colour codes as colours. An older Windows console does so
+/// only when asked, which this does; ask after [`attach_parent_console`].
+#[must_use]
+pub fn stderr_takes_colour() -> bool {
+    std::io::stderr().is_terminal() && platform::turn_on_colour()
 }

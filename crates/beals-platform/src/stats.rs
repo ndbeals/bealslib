@@ -20,7 +20,7 @@ pub struct ProcessStats {
     /// CPU time of all its threads in the OS's code, since it started.
     pub cpu_kernel: Option<Duration>,
     pub threads: Option<u64>,
-    /// Open handles.
+    /// Open handles; on Linux open file descriptors.
     pub handles: Option<u64>,
     /// Windows GDI objects (bitmaps, brushes, fonts).
     pub gdi_objects: Option<u64>,
@@ -32,12 +32,12 @@ pub struct ProcessStats {
 /// snapshot of every process, so don't call it in a tight loop.
 ///
 /// # Errors
-/// `Unsupported` off Windows. A single number that can't be read is `None` instead.
+/// `Unsupported` on an OS other than Windows and Linux. A single number that can't be read is `None` instead.
 pub fn process_stats() -> Result<ProcessStats, Unsupported> {
     platform::process_stats()
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "linux"))))]
 mod tests {
     #[test]
     fn stats_are_unsupported_here() {

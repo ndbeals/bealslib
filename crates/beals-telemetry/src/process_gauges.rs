@@ -1,13 +1,13 @@
 //! Gauges of this process's memory, handles, threads and CPU time, read when metrics are collected.
 
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use beals_platform::{ProcessStats, process_stats};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 
 /// Adds the instruments to `meter`. What can't be read isn't recorded: a 0 would look like a reading.
-/// Each reads the numbers for itself, once per collection.
 pub(crate) fn register(meter: &Meter) {
     let gauge = |name: &'static str, unit: &'static str, read: fn(ProcessStats) -> Option<u64>| {
         meter
@@ -41,9 +41,19 @@ pub(crate) fn register(meter: &Meter) {
         .build();
 }
 
-/// Nothing on an OS without a backend.
+/// Read once for all the instruments of a collection, which ask right after each other: on Windows a read
+/// lists every process. Nothing on an OS without a backend.
 fn stats() -> ProcessStats {
-    process_stats().unwrap_or_default()
+    static LAST: Mutex<Option<(Instant, ProcessStats)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    match *last {
+        Some((at, stats)) if at.elapsed() < Duration::from_secs(1) => stats,
+        _ => {
+            let stats = process_stats().unwrap_or_default();
+            *last = Some((Instant::now(), stats));
+            stats
+        }
+    }
 }
 
 fn millis(time: Duration) -> Option<u64> {

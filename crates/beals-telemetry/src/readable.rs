@@ -1,7 +1,7 @@
 //! The readable log: a daily file and, if asked, stderr, each with its own filter. Telemetry gets
 //! its events through [`Telemetry::layer`], so the readable filters never decide what it records.
 
-use std::io::{self, IsTerminal as _, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -459,7 +459,7 @@ where
             directives.as_deref(),
             console,
             // No colour codes in a file, a pipe or the system journal.
-            io::stderr().is_terminal(),
+            beals_platform::stderr_takes_colour(),
             not_metrics,
         )?);
     let resets = levels.resets;
@@ -471,6 +471,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::io::IsTerminal as _;
+
     use tracing::Level;
 
     use super::*;

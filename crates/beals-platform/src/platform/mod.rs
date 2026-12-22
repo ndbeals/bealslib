@@ -1,5 +1,7 @@
 //! The OS's side of the neutral calls.
 
+#[cfg(all(target_os = "linux", feature = "processes"))]
+mod linux_stats;
 #[cfg(unix)]
 mod unix;
 #[cfg(not(windows))]
@@ -7,20 +9,24 @@ mod unsupported;
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(all(target_os = "linux", feature = "processes"))]
+pub(crate) use linux_stats::process_stats;
 #[cfg(unix)]
 pub(crate) use unix::{is_elevated, user_id};
+#[cfg(all(not(windows), feature = "processes"))]
+pub(crate) use unsupported::entries;
+#[cfg(all(not(any(windows, target_os = "linux")), feature = "processes"))]
+pub(crate) use unsupported::process_stats;
 #[cfg(not(windows))]
-pub(crate) use unsupported::{Process, attach_parent_console};
+pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
 #[cfg(all(not(windows), feature = "windows-list"))]
 pub(crate) use unsupported::{app_windows, watch_windows};
-#[cfg(all(not(windows), feature = "processes"))]
-pub(crate) use unsupported::{entries, process_stats};
 #[cfg(all(not(windows), feature = "focus"))]
 pub(crate) use unsupported::{focused, watch_focus};
 #[cfg(all(not(windows), feature = "session"))]
 pub(crate) use unsupported::{idle_time, watch_attention, watch_session};
 #[cfg(windows)]
-pub(crate) use windows::{Process, attach_parent_console, is_elevated, user_id};
+pub(crate) use windows::{Process, attach_parent_console, is_elevated, turn_on_colour, user_id};
 #[cfg(all(windows, feature = "windows-list"))]
 pub(crate) use windows::{app_windows, watch_windows};
 #[cfg(all(windows, feature = "processes"))]

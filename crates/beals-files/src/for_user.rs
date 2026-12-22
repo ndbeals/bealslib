@@ -125,7 +125,7 @@ impl ForUser {
             name: temp_name,
         };
         file.write_all(bytes)?;
-        file.sync_all()?;
+        beals_platform::sync_file(&file)?;
         match expected {
             None => {
                 if is_root() {
