@@ -26,6 +26,9 @@ toml_edit = "0.25"
 usage-rs = "7"
 vfs = "0.13"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+beals-overlay = { path = "../beals-overlay" }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }
 
