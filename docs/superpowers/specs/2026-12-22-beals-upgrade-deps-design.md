@@ -1,4 +1,4 @@
-# Upgrading the versions templates pin: `beals bump`
+# Upgrading the versions templates pin: `beals template upgrade-deps`
 
 Status: waiting for approval. Size: a small feature in one crate, so this is the short design.
 
@@ -27,24 +27,20 @@ The rust template (`templates/rust/template.toml`):
 ```toml
 [[upgrade]]
 from = "mise"
-tools = ["sccache", "jq", "cmake", "aqua:nextest-rs/nextest/cargo-nextest"]
+tools = ["sccache", "jq", "cmake", "aqua:nextest-rs/nextest/cargo-nextest", "github:Canop/bacon", "rust"]
 
-# One more place for a tool of the block above.
-[[upgrade.also]]
-tool = "sccache"
-repo_file = ".github/workflows/test.yml"
-find = "version: v{{ version }} # the same as in mise.toml"
+# One more place.
+[upgrade.override.sccache]
+also = [{ repo_file = ".github/workflows/test.yml", find = "version: v{{ version }} # the same as in mise.toml" }]
 
-[[upgrade]]
-from = "mise"
-tools = ["github:Canop/bacon"]
+# Its version is on a line of its own, under its own table.
+[upgrade.override."github:Canop/bacon"]
 find = """
 [tools."{{ tool }}"]
 version = "{{ version }}\""""
 
-[[upgrade]]
-from = "mise"
-tools = ["rust"]
+# Pinned in another file.
+[upgrade.override.rust]
 file = "rust-toolchain.toml"
 find = 'channel = "{{ version }}"'
 ```
@@ -71,13 +67,13 @@ test = ["some-tool --version"]
 | `find` | the text around the version | the tool's line in `[tools]` for `mise`, its name quoted if TOML needs it; required for `custom` |
 | `allow` | the rule, in Cargo's syntax | `^{{ current }}` |
 | `test` | commands that must pass | none |
-| `also` | more places: `tool`, `find`, and `file` or `repo_file` (from the repo's root) | none |
+| `override.<tool>` | `versions`, `file`, `find`, `allow` or `test` for that tool only, and `also`: more places, each a `find` with a `file` or a `repo_file` (from the repo's root) | none |
 
 `versions`, `find`, `allow` and `test` are evaluated for each tool with minijinja, which already
 renders the templates. They see `tool`; all but `find` see `current`; `find` and `test` see
 `version`. A template's own variables (`gui`) are not available: they have values only in a project.
 
-## What `beals bump [dir]` does
+## What `beals template upgrade-deps [dir]` does
 
 1. Stop if the tree has uncommitted changes, or if this repo's copies already lag behind the templates
    on disk. The commit then holds upgrades only.
@@ -108,19 +104,20 @@ tool was left out because its lookup or test failed, 2 if the run stopped.
 ## Decided by the owner
 
 The settings live in `template.toml`; upgrade rules; several places per tool; optional tests; variables;
-`from` with a `custom` escape; looping over tools; no bot yet.
+`from` with a `custom` escape; looping over tools; the name `beals template upgrade-deps`; no bot yet.
 
 ## Decided here (say if one is wrong)
 
-- The name `beals bump`, because `upgrade` next to `update` is easy to mix up.
+- One `override` table for a tool's exceptions, so they never repeat the block's settings.
 - mise is the only built-in source. It also lists cargo, Go, npm and Python tools.
 - `^` as the default rule. It holds back uv 0.9 to 0.14, since `^` treats 0.x minor versions as breaking.
 - Not covered: `min_version`, `rust-version` and the pinned action in the path-guard template.
 
 ## Tests
 
-- A bump changes every place, keeps the text around it, and makes one commit.
+- An upgrade changes every place, keeps the text around it, and makes one commit.
 - The rule holds a version back; places that disagree, and a `find` with no match or two, stop the run.
+- An override changes only its own tool; one for a tool not in `tools` is refused.
 - A failing test undoes only its own tool.
 - Every `find` in the built-in templates matches its file, so a template edit can't break one unnoticed.
 
