@@ -13,6 +13,9 @@ A review of every crate, template, script and CI step for code that is right on 
 
 ## Open
 
+- **`Autostart` has a Windows backend only**, and only runs an entry. For another OS, fill in
+  `start_entry` in `beals-daemon/src/platform/unix.rs`. Registering and removing entries would be
+  methods beside `start`; the apps do that themselves today.
 - **Windows, a paste in the TUI:** crossterm reports none there, so a pasted line break is an Enter and
   can confirm the form. Documented in `tui/terminal.rs`. Dropping an Enter that arrives together with
   characters might do, but needs trying on a real console.

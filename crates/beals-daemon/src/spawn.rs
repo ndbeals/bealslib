@@ -82,30 +82,6 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     cmd.spawn()
 }
 
-/// Runs the scheduled task `task` (`schtasks /run`), for a daemon that must start elevated.
-/// Windows only.
-///
-/// # Errors
-///
-/// Fails when `schtasks` cannot be run or exits unsuccessfully (for example, no such task).
-#[cfg(windows)]
-pub fn start_via_task(task: &str) -> io::Result<Started> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let status = Command::new("schtasks")
-        .args(["/run", "/tn", task])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "schtasks /run exited with {status}"
-        )));
-    }
-    Ok(Started::Elsewhere)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

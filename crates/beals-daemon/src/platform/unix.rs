@@ -153,3 +153,9 @@ pub(crate) fn hangup_ignored() -> bool {
     let rc = unsafe { libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut old) };
     rc == 0 && old.sa_sigaction == libc::SIG_IGN
 }
+
+/// Runs the autostart entry `name`: no backend yet. A systemd user unit (`systemctl --user start`)
+/// and a launchd agent (`launchctl kickstart`) belong here.
+pub(crate) fn start_entry(_name: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}

@@ -66,7 +66,7 @@ pub struct StartOptions<'a> {
     /// Used instead of the lookup in [`daemon_exe`] when set.
     pub explicit_exe: Option<PathBuf>,
     pub timeout: Duration,
-    /// Starts the daemon in the app's own way (e.g. [`crate::start_via_task`]). It gets the
+    /// Starts the daemon in the app's own way (e.g. [`crate::Autostart::start`]). It gets the
     /// ready command line; without a hook the daemon is spawned detached.
     pub hook: Option<&'a dyn Fn(Command) -> io::Result<Started>>,
 }
