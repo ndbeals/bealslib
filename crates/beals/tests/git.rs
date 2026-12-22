@@ -9,10 +9,10 @@ const NEW: &str = "one\n2\nthree\nfour\nfive\nsix\nseven\neight\nnine\n";
 
 #[test]
 fn diff_matches_gits_format() {
-    // Expected text is what `git diff --no-index --no-prefix` printed for these two files.
+    // What `git diff --no-index --src-prefix=template/ --dst-prefix=project/` prints for these files.
     assert_eq!(
         diff("f.txt", OLD, Some(NEW.as_bytes())).unwrap(),
-        "diff --git a/f.txt b/f.txt\nindex b00a0f1..9aca2fb 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1,8 +1,9 @@\n one\n-two\n+2\n three\n four\n five\n six\n seven\n eight\n+nine\n"
+        "diff --git template/f.txt project/f.txt\nindex b00a0f1..9aca2fb 100644\n--- template/f.txt\n+++ project/f.txt\n@@ -1,8 +1,9 @@\n one\n-two\n+2\n three\n four\n five\n six\n seven\n eight\n+nine\n"
     );
 }
 
@@ -20,7 +20,7 @@ fn diff_matches_gits_format() {
 fn diff_marks_a_missing_final_newline() {
     assert_eq!(
         diff("nl", "a", Some(b"b\n")).unwrap(),
-        "diff --git a/nl b/nl\nindex 2e65efe..6178079 100644\n--- a/nl\n+++ b/nl\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n"
+        "diff --git template/nl project/nl\nindex 2e65efe..6178079 100644\n--- template/nl\n+++ project/nl\n@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n"
     );
 }
 
@@ -29,11 +29,14 @@ fn diff_of_a_missing_file_and_a_binary_file() {
     let gone = diff("f.txt", "x\ny\n", None).unwrap();
     assert!(gone.contains("deleted file mode 100644\n"), "{gone}");
     assert!(
-        gone.ends_with("--- a/f.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"),
+        gone.ends_with("--- template/f.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"),
         "{gone}"
     );
     let bin = diff("b", "x", Some(b"\0\x01")).unwrap();
-    assert!(bin.ends_with("Binary files a/b and b/b differ\n"), "{bin}");
+    assert!(
+        bin.ends_with("Binary files template/b and project/b differ\n"),
+        "{bin}"
+    );
 }
 
 #[test]

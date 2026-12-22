@@ -147,7 +147,8 @@ fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<BString> {
     Ok(rel)
 }
 
-/// Unified diff from `old` to `new` (None: no file), both named `path`, in git's `diff` format.
+/// Unified diff of `path` from the template's text `old` to the project's `new` (None: no file), in
+/// git's `diff` format with `template/` and `project/` in place of `a/` and `b/`.
 ///
 /// # Errors
 ///
@@ -159,7 +160,7 @@ pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
             .context("hashing a file")?;
         Ok(id.to_hex_with_len(7).to_string())
     };
-    let mut out = format!("diff --git a/{path} b/{path}\n");
+    let mut out = format!("diff --git template/{path} project/{path}\n");
     let Some(new_bytes) = new else {
         let _ = writeln!(
             out,
@@ -167,19 +168,22 @@ pub fn diff(path: &str, old: &str, new: Option<&[u8]>) -> Result<String> {
             short(old)?
         );
         if old.contains(&0) {
-            let _ = writeln!(out, "Binary files a/{path} and /dev/null differ");
+            let _ = writeln!(out, "Binary files template/{path} and /dev/null differ");
             return Ok(out);
         }
-        let _ = writeln!(out, "--- a/{path}\n+++ /dev/null");
+        let _ = writeln!(out, "--- template/{path}\n+++ /dev/null");
         out += &hunks(old, b"")?;
         return Ok(out);
     };
     let _ = writeln!(out, "index {}..{} 100644", short(old)?, short(new_bytes)?);
     if old.contains(&0) || new_bytes.contains(&0) {
-        let _ = writeln!(out, "Binary files a/{path} and b/{path} differ");
+        let _ = writeln!(
+            out,
+            "Binary files template/{path} and project/{path} differ"
+        );
         return Ok(out);
     }
-    let _ = writeln!(out, "--- a/{path}\n+++ b/{path}");
+    let _ = writeln!(out, "--- template/{path}\n+++ project/{path}");
     out += &hunks(old, new_bytes)?;
     Ok(out)
 }

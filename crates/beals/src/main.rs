@@ -1,6 +1,6 @@
 //! `beals`: apply project templates and keep them up to date, and version and tag releases.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -11,6 +11,8 @@ use beals::merge::NoteKind;
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
 use beals::tui::{self, terminal::is_interactive};
+use ratatui::crossterm::queue;
+use ratatui::crossterm::style::{Color, Print, ResetColor, SetForegroundColor};
 use usage_rs::{Args, Cli, Subcommands};
 
 /// Apply project templates and keep them up to date, and version and tag releases.
@@ -196,7 +198,29 @@ fn diff(a: ProjectArgs) -> Result<()> {
     let templates = builtin()?;
     let dir = a.dir.unwrap_or_else(here);
     let diff = engine(&templates).diff(&dir, a.template.as_deref())?;
-    std::io::stdout().write_all(diff.as_bytes())?;
+    let mut out = std::io::stdout().lock();
+    if !out.is_terminal() {
+        out.write_all(diff.as_bytes())?;
+        return Ok(());
+    }
+    for line in diff.lines() {
+        // The `---` and `+++` file names get their side's colour too, as a legend.
+        let colour = match line.as_bytes().first() {
+            Some(b'-') => Color::DarkRed,
+            Some(b'+') => Color::DarkGreen,
+            Some(b'@') => Color::DarkCyan,
+            Some(b'd') => Color::DarkYellow,
+            _ => Color::Reset,
+        };
+        queue!(
+            out,
+            SetForegroundColor(colour),
+            Print(line),
+            ResetColor,
+            Print("\n")
+        )?;
+    }
+    out.flush()?;
     Ok(())
 }
 

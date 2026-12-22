@@ -104,7 +104,7 @@ Module layout, how key order and indentation are kept, note wording, the exact `
 ## Known limits
 
 - `gix` adds compile time (about 60 crates; a cold test build took about a minute with 2 jobs).
-- `beals diff` output follows git's format but is not byte-identical in every case (file mode is always 100644; a deleted file's header names `a/` and `b/` paths).
+- `beals diff` output follows git's format but is not byte-identical in every case (file mode is always 100644; a deleted file's header names both paths) and names the sides `template/` and `project/` instead of `a/` and `b/`.
 - `user.name` outside a repository follows `[include]` in the global git config but not `includeIf`.
 - A `_tag` the project deletes makes that item match by whole value again.
 - Two applied templates with the same untagged item in one array: when one drops it, it is removed although the other still lists it, and an update doesn't bring it back while the other's render stays the same. Tag items that templates share. Plain strings can't be tagged; if a template ever needs that, the engine must keep an item that another applied template still has in the lock. No template does today.

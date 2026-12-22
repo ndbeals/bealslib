@@ -166,7 +166,7 @@ fn diff_shows_project_edit() {
     assert!(out.status.success(), "{}", stderr(&out));
     let diff = String::from_utf8(out.stdout).unwrap();
     assert!(
-        diff.starts_with("diff --git a/LICENSE b/LICENSE\n"),
+        diff.starts_with("diff --git template/LICENSE project/LICENSE\n"),
         "{diff}"
     );
     assert!(
