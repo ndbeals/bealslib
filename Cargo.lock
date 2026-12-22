@@ -180,6 +180,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "trybuild",
+ "windows-registry",
 ]
 
 [[package]]

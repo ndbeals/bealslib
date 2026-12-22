@@ -34,6 +34,7 @@ libproc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 beals-platform = { path = "../beals-platform" }
+windows-registry.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

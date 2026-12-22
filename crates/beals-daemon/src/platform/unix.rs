@@ -5,12 +5,14 @@
 
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 #[cfg(target_os = "macos")]
 use std::time::{Duration, SystemTime};
 
 use rustix::process::Pid;
+
+use crate::Started;
 
 /// Makes the child a session leader, so a terminal hangup or the client's exit doesn't reach it.
 pub(crate) fn detach(cmd: &mut Command) {
@@ -154,8 +156,27 @@ pub(crate) fn hangup_ignored() -> bool {
     rc == 0 && old.sa_sigaction == libc::SIG_IGN
 }
 
-/// Runs the autostart entry `name`: no backend yet. A systemd user unit (`systemctl --user start`)
-/// and a launchd agent (`launchctl kickstart`) belong here.
-pub(crate) fn start_entry(_name: &str) -> io::Result<()> {
+// The autostart entry `name`: no backend yet. A systemd user unit (`systemctl --user`) and a launchd
+// agent (`launchctl`) belong here, one function for each method of `Autostart`, which has checked the
+// name, the program and the arguments.
+
+pub(crate) fn register_entry(
+    _name: &str,
+    _program: &Path,
+    _args: &[&str],
+    _elevated: bool,
+) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn unregister_entry(_name: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn entry_registered(_name: &str) -> io::Result<bool> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(crate) fn start_entry(_name: &str) -> io::Result<Started> {
     Err(io::ErrorKind::Unsupported.into())
 }
