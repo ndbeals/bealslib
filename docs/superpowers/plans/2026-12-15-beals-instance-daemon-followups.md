@@ -32,6 +32,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
          there. Remove `beals-lock-check` afterwards.
       If the administrator is another account, it has its own folders and so its own lock: that is another user, not
       this case.
+- **`beals_telemetry::mark_notice_seen("")`** still writes to the current folder; `install_id` and the spool no longer do. Seen while fixing those (2026-12-22).
 - **Plan durations at runtime** (from config), if an app ever needs them. It would be a runtime-checked builder next to the macro.
 
 ## Found while building it (2026-12-16)
