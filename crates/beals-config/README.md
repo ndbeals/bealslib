@@ -437,6 +437,67 @@ let patched = settings.patch(text).unwrap();
 assert_eq!(patched, "version = 1\n# keep me\ndelay_ms = 400\nenabled = true\n");
 ```
 
+## Merging a template into any TOML file
+
+`patch_from_template` is for a tool that updates a file its user also edits, such as a `mise.toml` made from a
+template. There is no shape: `merge` decides the values, and this changes the file's text to hold them.
+
+```rust
+use beals_config::{
+    Conflicts, Deletions, MergeRules, Node, Shape, Value, merge, patch_from_template,
+};
+
+fn value(text: &str) -> Value {
+    Node::parse(text).unwrap().to_value()
+}
+
+// The template as it was last time, the user's file, and the template now.
+let base = "run = [\n  \"a\", # one\n  \"b\",\n]\n";
+let file = "run = [\n  \"a\", # one\n  \"b\", # mine\n]\n";
+let template = "run = [\n  \"a x\", # first\n  \"b\",\n]\n";
+
+let rules = MergeRules { conflicts: Conflicts::KeepCurrent, deletions: Deletions::Report };
+let old = value(file);
+let new = merge(&value(base), &value(template), &old, &Shape::Any, &rules).value;
+
+// Merges the text of one value. A real one is a three-way line merge, and gives `None` on a conflict.
+let merge_text = |_base: &str, ours: &str, _theirs: &str| {
+    Some(ours.replace("\"a\", # one", "\"a x\", # first"))
+};
+let text = patch_from_template(file, &old, &new, base, template, &merge_text).unwrap();
+assert_eq!(text, "run = [\n  \"a x\", # first\n  \"b\", # mine\n]\n");
+
+// Nothing has checked the result yet.
+assert_eq!(value(&text), new);
+```
+
+- **Read the result back before you write it**, as the last line does, and refuse it if it isn't TOML or holds
+  other values. `ConfigFile::patch` does that itself; `patch`, `patch_from` and this function don't.
+- This function also skips a check that `patch` and `patch_from` make: that `toml_edit` can write the file back
+  unchanged. Reading the values back doesn't show a change in the text around them.
+- `merge_text` is asked only about a value in a line that both templates have, and that is still the base's in the file.
+  If it gives `None` or a text with another value, only the value is edited, and the template's new comments
+  inside it don't come along.
+- A part whose layout can't be edited safely is written anew, without the comments in it. `patch_from` gives
+  `PatchError::Layout` there.
+
+## Keeping a file's line endings
+
+The patch functions do this themselves. For text that you edit in another way, with LF line endings,
+`keep_endings` gives it those of the original:
+
+```rust
+use beals_config::keep_endings;
+
+let original = "a\r\nb\nc\r\nd\n";
+assert_eq!(keep_endings(original, "a\nB\nc\nd\n".into()), "a\r\nB\r\nc\r\nd\n");
+```
+
+- All LF or all CRLF stays so. In a file with both, a line that's still there keeps its own, and a new or changed
+  line gets the more common one, CRLF on a tie (as here).
+- It doesn't add or remove a byte order mark or a final newline. The edited text needs the mark if the original
+  has it.
+
 ## A JSON Schema
 
 `schema_for_file` (or `schema_for` for a type without a `version`) builds the schema from the

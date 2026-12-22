@@ -1,16 +1,14 @@
 # The CLI's TOML merge on beals-config: session follow-ups
 
-What was left on 2026-12-22, after the merge moved to `beals-config` (`e0b205b`, `86213ee`; in local `main`, no
-tag). What it does differently now is in [the config follow-ups](2026-12-15-beals-config-followups.md)
+What was left on 2026-12-22, after the merge moved to `beals-config` (`e0b205b` in v0.2.2, `86213ee` in v0.3.0). What it does differently now is in [the config follow-ups](2026-12-15-beals-config-followups.md)
 ("Follow-ups"); this file has the rest.
 
-## Possible bug, not reproduced
+## Fixed bug
 
-- **`ensure_writable` as root on Linux** (`crates/beals/src/engine.rs`): it opens the file for append, which root may
-  do to a `0444` file, but `RealFs` then refuses it (`refuse_read_only` in `crates/beals-files/src/fs.rs`). So
-  `execute` could stop after it wrote other files, which its check is there to prevent. Older than this work, and
-  found by reading. A fix would refuse a read-only file in `ensure_writable` too. Its test only shows the bug when
-  run as root.
+- Done (2026-12-22): **`ensure_writable` as root on Linux** (`crates/beals/src/engine.rs`). It opened the file for append,
+  which root may do to a `0444` file, but `RealFs` then refuses it. So `execute` could stop after it wrote other files.
+  It now asks `beals_files::refuse_read_only` first, the check `RealFs` itself makes, for `execute` and `DryRun`. Never
+  run as root: the tests look at the reason given, which showed that only the OS had refused before.
 
 ## Known limits
 
@@ -18,7 +16,7 @@ tag). What it does differently now is in [the config follow-ups](2026-12-15-beal
   matters for a part that is written anew, and for a table that becomes a value.
 - **On a first `apply` (no base), a template comment that doesn't come along isn't reported**: that note needs a
   base. No case was seen after the last fix.
-- **On a tie of CRLF and LF lines the CLI now writes CRLF.** No CLI test pins that.
+- **On a tie of CRLF and LF lines the CLI now writes CRLF.** Done (2026-12-22): `mixed_line_endings_survive_update` pins it.
 - `Doc::new_comments` renders the whole file once for every key or section it copies. Fine for config files, slow
   for a very large one.
 
@@ -35,16 +33,15 @@ tag). What it does differently now is in [the config follow-ups](2026-12-15-beal
 - **Nothing was run on Windows or macOS.**
 - **No app was built against it.** What an app can notice: `patch` and `patch_from` treat `Shape::Any` values
   differently (a changed form is replaced, a new `{ }` stays on one line), `patch_from` copies more comments and
-  tables whose sections are apart, and a NaN `Value` equals itself. Not in
-  [the upgrade notes](2026-12-17-upgrade-notes.md) yet.
+  tables whose sections are apart, and a NaN `Value` equals itself. Done (2026-12-22): it is in
+  [the upgrade notes](2026-12-17-upgrade-notes.md). Building an app against it is still open.
 
 ## Cut corners
 
-- **`patch_from_template` has no test of its text merge in `beals-config`**: `cli_rules.rs` passes a `merge_text` that
-  always gives `None`. The CLI's `merge_toml.rs` tests cover it. The README doesn't mention the function, nor
-  `keep_endings`.
+- Done (2026-12-22): **`patch_from_template`'s text merge is tested in `beals-config`**
+  (`a_value_the_template_changed_is_merged_as_text` in `cli_rules.rs`), and the README describes it and `keep_endings`.
 - **`patch_from_template` skips the check that `toml_edit` can write the file back unchanged.** The CLI reads the
-  result back and compares its values, but not the text around them. Another caller has to read it back too.
+  result back and compares its values, but not the text around them. Another caller has to read it back too; the README says so (2026-12-22).
 - **No separate review:** only the author read the diff.
 
 ## Should CLI code become a crate?
@@ -56,5 +53,5 @@ so they weren't looked at, and either could change that.
 - **`DryRun` belongs in `beals-files`** if an app needs it. It lacks `list`, `remove`, `write_new` and deleting.
 - **alt-tab has its own line-ending code** (`../alt-tab/crates/alt-tab-core/src/config/document.rs`): one CRLF makes the
   whole file CRLF. `beals_config::keep_endings` could replace it.
-- **Out of date:** [the semver follow-ups](2026-12-17-beals-semver-followups.md) say `write_version` is not an atomic
-  write. It goes through `Fs::replace` now, which is.
+- Done (2026-12-22): [the semver follow-ups](2026-12-17-beals-semver-followups.md) no longer say that `write_version` is
+  not an atomic write.

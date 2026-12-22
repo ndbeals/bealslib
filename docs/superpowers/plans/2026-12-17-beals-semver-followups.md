@@ -19,7 +19,7 @@ Session of 2026-12-17. Plan: `2026-12-17-beals-semver.md`; spec: `../specs/2026-
 - A failed `release` restores only `Cargo.toml` and `Cargo.lock` (and removes a `Cargo.lock` it created); a file a pre-commit hook rewrote stays as the hook left it.
 - The push hint assumes a remote named `origin`.
 - Leading-`v` input, build metadata ignored in `compare`, and `bump` clearing pre-release (`1.2.3-rc.1` patch gives `1.2.4`) are the assistant's calls, not owner decisions.
-- Done (`496b213`): a failing `cargo update --offline` hints at `cargo fetch`, and a `git check-ignore` error stops the release. Left: `write_version` is not an atomic write (a half-written `Cargo.toml` is not restored).
+- Done (`496b213`): a failing `cargo update --offline` hints at `cargo fetch`, and a `git check-ignore` error stops the release. `write_version` is an atomic write: it goes through `Fs::replace`, which moves a finished file into place, so there is no half-written `Cargo.toml`.
 - Done (`496b213`, `9578aaa`): `beals semver check-tag` fails unless the newest version tag reachable from `HEAD` is the manifest version. Nothing runs it by itself yet (CI, mise).
 - Tags `v0.1.3` to `v0.1.8` do not exist; the history jumps from `v0.1.2` to `v0.1.9`.
 - One lockstep version for all crates. Per-crate versions, pre-release bumps, a changelog and publishing are non-goals.

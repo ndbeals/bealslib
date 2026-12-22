@@ -232,6 +232,36 @@ Nothing stops compiling.
 
 **New calls:** `beals_platform::sync_file` and `stderr_takes_colour`, which the library crates now use themselves.
 
+## In v0.2.2 and v0.3.0: the CLI's TOML merge on beals-config
+
+Nothing stops compiling. Most of it is about `Shape::Any`: values without a shape of their own. No app was built
+against it.
+
+**Behaves differently:**
+
+| what | since |
+|---|---|
+| `patch`, `patch_from`, `Shape::Any`: a table or `[[…]]` list that becomes another kind of value is replaced (it was `PatchError::Layout`) | v0.2.2 |
+| the same: a new or longer `{ }` stays on one line, however long | v0.2.2 |
+| `patch_from`, `Shape::Any`: a new key that `new_text` has in a line is written in a line | v0.2.2 |
+| `patch_from`, any shape: a comment a blank line above a copied key or table comes along, unless the file has it | v0.2.2 |
+| `patch_from`, any shape: an added table is copied with its comments even if its sections are apart in `new_text` | v0.3.0 |
+| a NaN `Value` equals itself, so a file with one no longer always counts as changed | v0.3.0 |
+
+Only v0.2.2 had this: `patch_from` with `Shape::Any` took `new_text`'s text for a line that it couldn't edit (dotted
+keys in a `{ }`, say). Since v0.3.0 that is `PatchError::Layout` again, and `patch_from_template` does it.
+
+**New calls** (see the README of `beals-config`):
+
+- `keep_endings` (v0.2.2): gives an edited text the original's line endings. It could replace alt-tab's own code in
+  `../alt-tab/crates/alt-tab-core/src/config/document.rs`, where one CRLF makes the whole file CRLF.
+- `patch_from_template` (v0.3.0): merges a template into any TOML file. The caller must read the result back.
+
+## Past v0.3.0
+
+**New call:** `beals_files::refuse_read_only(path)`, the check `RealFs` makes before it replaces or deletes a file,
+for a program that checks several files before it writes the first.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
