@@ -44,6 +44,8 @@ fn renders_the_scripts_this_repo_uses() {
     // The workflow is wrapped in raw tags so GitHub's `${{ }}` survives rendering.
     assert!(files[".github/workflows/path-guard.yml"].contains("${{ github.sha }}"));
     files["mise.toml"].parse::<toml::Table>().unwrap();
+    // A checkout on Windows must not give the scripts CRLF line ends.
+    assert!(files[".gitattributes"].contains(".githooks/** text eol=lf"));
 }
 
 #[test]
