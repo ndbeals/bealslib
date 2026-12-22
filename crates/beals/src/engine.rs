@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 
 use beals_files::{Fs, RealFs, Replaced};
+use gix::diff::blob::{Algorithm, Diff, InternedInput};
 
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock};
@@ -436,7 +437,25 @@ impl Engine<'_> {
             let old = old.map_or("", String::as_str);
             let merged = match kind {
                 Kind::Toml => merge_toml(path, old, &text.body, new, decisions)?,
-                Kind::Json => merge_json(path, t.tag_key(path), old, &text.body, new, decisions)?,
+                Kind::Json => {
+                    let others: Vec<&str> = plan
+                        .lock
+                        .templates
+                        .iter()
+                        .filter(|(name, _)| **name != t.name)
+                        .filter_map(|(_, applied)| applied.files.get(path))
+                        .map(String::as_str)
+                        .collect();
+                    merge_json(
+                        path,
+                        t.tag_key(path),
+                        old,
+                        &text.body,
+                        new,
+                        decisions,
+                        &others,
+                    )?
+                }
                 Kind::Lines => merge_lines(path, old, &text.body, new),
                 Kind::Owned => merge_text(path, old, &text.body, new, decisions)?,
             };
@@ -480,7 +499,7 @@ impl Engine<'_> {
 fn completed(path: &str, tag: &str, ours: &str, new: &str) -> String {
     let merge = |decisions: &Decisions| match Kind::of(path) {
         Kind::Toml => merge_toml(path, "", ours, new, decisions).ok(),
-        Kind::Json => merge_json(path, tag, "", ours, new, decisions).ok(),
+        Kind::Json => merge_json(path, tag, "", ours, new, decisions, &[]).ok(),
         Kind::Lines => Some(merge_lines(path, "", ours, new)),
         Kind::Owned => None,
     };
@@ -843,49 +862,53 @@ impl Text {
     }
 }
 
-/// For each line of `new`, the line of `old` it is: common prefix and suffix, then a
-/// longest common subsequence of the rest.
+/// For each line of `new`, the line of `old` it is, by a line diff.
 fn line_matches(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
-    let pre = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let suf = old[pre..]
-        .iter()
-        .rev()
-        .zip(new[pre..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut matched: Vec<Option<usize>> = (0..new.len()).map(|k| (k < pre).then_some(k)).collect();
-    for k in 1..=suf {
-        matched[new.len() - k] = Some(old.len() - k);
-    }
-    let old_mid = &old[pre..old.len() - suf];
-    let new_mid = &new[pre..new.len() - suf];
-    let (rows, cols) = (old_mid.len(), new_mid.len());
-    // shortcut: past this size the middle lines take the dominant ending, to bound memory (~100 MB) and time.
-    if rows * cols > 25_000_000 {
-        return matched;
-    }
-    let stride = cols + 1;
-    let mut lcs = vec![0u32; (rows + 1) * stride];
-    for i in (0..rows).rev() {
-        for j in (0..cols).rev() {
-            lcs[i * stride + j] = if old_mid[i] == new_mid[j] {
-                lcs[(i + 1) * stride + j + 1] + 1
-            } else {
-                lcs[(i + 1) * stride + j].max(lcs[i * stride + j + 1])
-            };
+    let mut input = InternedInput::default();
+    input.update_before(old.iter().copied());
+    input.update_after(new.iter().copied());
+    let diff = Diff::compute(Algorithm::Myers, &input);
+    let mut kept = (0..)
+        .zip(0..old.len())
+        .filter(|&(i, _)| !diff.is_removed(i));
+    (0..)
+        .zip(new)
+        .map(|(j, _)| {
+            if diff.is_added(j) {
+                return None;
+            }
+            kept.next().map(|(_, i)| i)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_matches;
+
+    #[test]
+    fn lines_match_in_a_large_file_too() {
+        let old: Vec<String> = (0..12_000).map(|n| format!("{n}\n")).collect();
+        let new: Vec<String> = (0..12_000)
+            .map(|n| {
+                if n % 2 == 0 {
+                    format!("new {n}\n")
+                } else {
+                    format!("{n}\n")
+                }
+            })
+            .collect();
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let matched = line_matches(&old, &new);
+        assert_eq!(matched.len(), new.len());
+        for (at, line) in matched.iter().zip(&new) {
+            assert!(at.is_none_or(|i| old[i] == *line));
         }
+        assert_eq!(matched.iter().flatten().count(), 6_000);
+        assert_eq!(
+            line_matches(&["a", "b", "c"], &["b", "x", "c"]),
+            [Some(1), None, Some(2)]
+        );
     }
-    let (mut i, mut j) = (0, 0);
-    while i < rows && j < cols {
-        if old_mid[i] == new_mid[j] {
-            matched[pre + j] = Some(pre + i);
-            i += 1;
-            j += 1;
-        } else if lcs[(i + 1) * stride + j] >= lcs[i * stride + j + 1] {
-            i += 1;
-        } else {
-            j += 1;
-        }
-    }
-    matched
 }

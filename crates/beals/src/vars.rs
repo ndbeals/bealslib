@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use gix::glob::wildmatch;
+use gix::glob::wildmatch::Mode;
 use minijinja::value::ValueKind;
 use toml::Value;
 
@@ -331,27 +333,26 @@ fn evaluate_with<T>(
     Ok(read(value))
 }
 
-/// Whether `name` is in `dir`, ignoring case. A trailing `*` matches any ending.
-// shortcut: only the last path part is case-insensitive and only a trailing `*` is a wildcard;
-// upgrade when a template needs more.
+/// Whether `name` is in `dir`, ignoring case. Each part between slashes can be a glob, such as
+/// `LICENSE*` or `*.sln`.
 fn exists(dir: &Path, name: &str) -> bool {
-    let (parent, leaf) = name
-        .rsplit_once('/')
-        .map_or((dir.to_owned(), name), |(p, l)| (dir.join(p), l));
-    let (leaf, prefix) = match leaf.strip_suffix('*') {
-        Some(p) => (p, true),
-        None => (leaf, false),
-    };
-    let Ok(entries) = std::fs::read_dir(parent) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let found = entry.file_name().to_string_lossy().to_lowercase();
-        let want = leaf.to_lowercase();
-        if prefix {
-            found.starts_with(&want)
-        } else {
-            found == want
+    let mut found = vec![dir.to_owned()];
+    for part in name.split('/') {
+        if matches!(part, "." | "..") {
+            found.iter_mut().for_each(|path| path.push(part));
+            continue;
         }
-    })
+        let want = part.to_lowercase();
+        found = found
+            .iter()
+            .filter_map(|path| std::fs::read_dir(path).ok())
+            .flat_map(Iterator::flatten)
+            .filter(|entry| {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                wildmatch(want.as_str().into(), name.as_str().into(), Mode::empty())
+            })
+            .map(|entry| entry.path())
+            .collect();
+    }
+    !found.is_empty()
 }

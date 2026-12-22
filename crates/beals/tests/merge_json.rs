@@ -6,12 +6,12 @@ use beals::merge::{Choice, Conflict, Decisions, Merged, NoteKind, What, merge_js
 use serde_json::Value;
 
 fn m(base: &str, current: &str, new: &str) -> Merged {
-    merge_json("x.json", "_tag", base, current, new, &Decisions::new()).unwrap()
+    merge_json("x.json", "_tag", base, current, new, &Decisions::new(), &[]).unwrap()
 }
 
 fn decided(base: &str, current: &str, new: &str, id: &str, choice: Choice) -> Merged {
     let decisions: Decisions = [(id.to_owned(), choice)].into();
-    merge_json("x.json", "_tag", base, current, new, &decisions).unwrap()
+    merge_json("x.json", "_tag", base, current, new, &decisions, &[]).unwrap()
 }
 
 fn parsed(text: &str) -> serde_json::Value {
@@ -197,7 +197,7 @@ fn another_tag_key_can_be_chosen() {
     let new = r#"{"h":[{"id":"a","v":2}]}"#;
     let base = r#"{"h":[{"id":"a","v":1}]}"#;
     let cur = r#"{"h":[{"id":"a","v":1,"mine":true}]}"#;
-    let r = merge_json("x.json", "id", base, cur, new, &Decisions::new()).unwrap();
+    let r = merge_json("x.json", "id", base, cur, new, &Decisions::new(), &[]).unwrap();
     assert_eq!(
         parsed(&r.content),
         parsed(r#"{"h":[{"id":"a","v":2,"mine":true}]}"#)
@@ -217,6 +217,7 @@ fn duplicate_tags_are_an_error() {
         dup,
         r#"{"h":[]}"#,
         &Decisions::new(),
+        &[],
     )
     .unwrap_err();
     assert!(err.to_string().starts_with("x.json: h:"), "{err}");
@@ -227,7 +228,8 @@ fn duplicate_tags_are_an_error() {
             "{}",
             r#"{"h":[]}"#,
             dup,
-            &Decisions::new()
+            &Decisions::new(),
+            &[],
         )
         .is_err()
     );
@@ -236,7 +238,7 @@ fn duplicate_tags_are_an_error() {
 #[test]
 fn invalid_input_is_an_error_naming_the_file() {
     for (cur, new) in [("{", "{}"), ("[]", "{}"), ("", "{}"), ("{}", "[1]")] {
-        let err = merge_json("x.json", "_tag", "{}", cur, new, &Decisions::new()).unwrap_err();
+        let err = merge_json("x.json", "_tag", "{}", cur, new, &Decisions::new(), &[]).unwrap_err();
         assert!(err.to_string().starts_with("x.json:"), "{err}");
     }
 }
@@ -412,4 +414,38 @@ fn an_untagged_item_in_a_shared_array_is_found() {
     assert_eq!(untagged("_tag", &c, &d).1.len(), 2);
     let e = parsed(r#"{"h":[{"_tag":"w","i":[{}]}]}"#);
     assert_eq!(untagged("_tag", &c, &e), (1, vec![]));
+}
+
+#[test]
+fn an_item_another_template_still_lists_stays() {
+    let base = r#"{"h":{"x":["a","b"]}}"#;
+    let new = r#"{"h":{"x":["a"]}}"#;
+    let content = |other: &str| {
+        merge_json(
+            "x.json",
+            "_tag",
+            base,
+            base,
+            new,
+            &Decisions::new(),
+            &[other],
+        )
+        .unwrap()
+        .content
+    };
+    assert_eq!(content(base), base);
+    // Elsewhere in the other template it is another item.
+    assert!(!content(r#"{"h":{"y":["b"]}}"#).contains("\"b\""));
+    let tagged = r#"{"h":[{"_tag":"t","x":["a","b"]}]}"#;
+    let less = r#"{"h":[{"_tag":"t","x":["a"]}]}"#;
+    let r = merge_json(
+        "x.json",
+        "_tag",
+        tagged,
+        tagged,
+        less,
+        &Decisions::new(),
+        &[tagged],
+    );
+    assert_eq!(r.unwrap().content, tagged);
 }

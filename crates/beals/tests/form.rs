@@ -405,3 +405,20 @@ fn a_template_asking_again_after_another_undid_its_value_is_a_clash() {
     );
     assert!(!e.contains("no one value"), "{e}");
 }
+
+#[test]
+fn a_condition_that_fails_shows_the_variable_and_why() {
+    let t = template(
+        "[vars.count]\ntype = \"integer\"\ndefault = 0\n[vars.extra]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"count + 1 > 2\"\n",
+    );
+    let mut f = form(&t, "");
+    assert!(!screen(&f).contains("extra"), "{}", screen(&f));
+    goto(&mut f, "count");
+    clear(&mut f);
+    goto(&mut f, "extra");
+    assert!(
+        screen(&f).contains("its condition failed"),
+        "{}",
+        screen(&f)
+    );
+}

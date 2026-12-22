@@ -253,8 +253,7 @@ impl<'a> Form<'a> {
     /// Recomputes which variables are shown, keeping the selection on the same one if it still is.
     fn refresh(&mut self) {
         let keep = self.current();
-        // shortcut: a `when` that fails to evaluate shows its variable; the form's start already
-        // surfaces expression errors for the values it was given.
+        // A `when` that fails on the values so far shows its variable; `details` says why.
         self.visible = (0..self.vars.len())
             .filter(|&i| vars::is_visible(&self.vars[i], &self.values, &self.dir).unwrap_or(true))
             .collect();
@@ -417,6 +416,12 @@ impl<'a> Form<'a> {
             lines.push(Line::raw(format!("one of: {}", list.join(", "))));
         }
         lines.extend(var.constraints.iter().map(|c| Line::raw(c.clone())));
+        if let Err(e) = vars::is_visible(var, &self.values, &self.dir) {
+            lines.push(Line::styled(
+                format!("shown because its condition failed: {e:#}"),
+                Style::new().fg(Color::Red),
+            ));
+        }
         lines.push(Line::raw(
             match (&var.default, self.defaults.get(&var.name)) {
                 (Default::Value(v), _) => format!("default: {}", text_of(v)),

@@ -434,6 +434,31 @@ fn conflict_ids(plan: &beals::engine::Plan) -> Vec<(&str, &str)> {
         .collect()
 }
 
+#[test]
+fn an_array_item_goes_only_when_no_template_lists_it() {
+    const BOTH: &str = "{\n  \"allow\": [\n    \"x\"\n  ]\n}\n";
+    const NONE: &str = "{\n  \"allow\": []\n}\n";
+    let p = Proj::new();
+    let templates = |a: &str, b: &str| [plain("a", &[("s.json", a)]), plain("b", &[("s.json", b)])];
+    let update = |templates: &[Template], version: &str| {
+        let engine = Engine { templates, version };
+        p.put(&engine.plan_update(p.path(), None).unwrap());
+        p.commit();
+        p.read("s.json")
+    };
+    let v1 = templates(BOTH, BOTH);
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
+    p.put(&engine.plan_apply(p.path(), "b", &[]).unwrap());
+    p.git_init();
+    p.commit();
+    assert_eq!(update(&templates(NONE, BOTH), "0.2.0"), BOTH);
+    assert!(!update(&templates(NONE, NONE), "0.3.0").contains("\"x\""));
+}
+
 /// Templates `a` and `b` both own `x.toml` with `k = 1`; the project then sets `k = 9`.
 fn two_templates_on_one_key(p: &Proj) {
     let v1 = [

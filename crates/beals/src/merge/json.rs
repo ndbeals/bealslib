@@ -18,7 +18,8 @@ type Object = Map<String, Value>;
 /// `1e5` are one number (an exponent is written `e+5`). A number the project spells differently
 /// from the template counts as the project's own change. `tag` is the key that identifies array
 /// items. A key both changed keeps the project's value unless `decisions` has the conflict's id
-/// (`path#key`, like `a.b` or `hooks[tag].x`) as `Template`.
+/// (`path#key`, like `a.b` or `hooks[tag].x`) as `Template`. An array item the template dropped stays
+/// if one of `others`, the last renders of the other applied templates, still lists it there.
 ///
 /// # Errors
 ///
@@ -31,6 +32,7 @@ pub fn merge_json(
     current: &str,
     new: &str,
     decisions: &Decisions,
+    others: &[&str],
 ) -> Result<Merged> {
     let parse = |text: &str, what: &str, empty_ok: bool| -> Result<Object> {
         if empty_ok && text.trim().is_empty() {
@@ -51,6 +53,10 @@ pub fn merge_json(
         path,
         tag,
         decisions,
+        others: others
+            .iter()
+            .filter_map(|other| serde_json::from_str(other).ok())
+            .collect(),
         keys: Vec::new(),
         notes: Vec::new(),
         conflicts: Vec::new(),
@@ -73,6 +79,7 @@ struct Merge<'a> {
     path: &'a str,
     tag: &'a str,
     decisions: &'a Decisions,
+    others: Vec<Value>,
     keys: Vec<String>,
     notes: Vec<Note>,
     conflicts: Vec<Conflict>,
@@ -172,15 +179,13 @@ impl Merge<'_> {
             }
             self.keys.pop();
         }
-        // shortcut: an untagged item another applied template still lists is removed too, check the
-        // other templates in the lock if one ever needs it.
         for bi in base {
             let t = tag_of(tag, bi);
             let in_new = new.iter().any(|n| match t {
                 Some(t) => tag_of(tag, n) == Some(t),
                 None => n == bi,
             });
-            if in_new {
+            if in_new || self.listed_by_others(bi) {
                 continue;
             }
             let at = cur.iter().position(|c| match t {
@@ -203,6 +208,25 @@ impl Merge<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether another template has `item` (by its tag, else by value) in its array at `self.keys`.
+    fn listed_by_others(&self, item: &Value) -> bool {
+        let same = |other: &Value| match tag_of(self.tag, item) {
+            Some(t) => tag_of(self.tag, other) == Some(t),
+            None => other == item,
+        };
+        self.others.iter().any(|other| {
+            let array = self.keys.iter().try_fold(other, |at, key| match at {
+                Value::Array(items) => items
+                    .iter()
+                    .find(|i| tag_of(self.tag, i).is_some_and(|t| *key == format!("[{t}]"))),
+                _ => at.get(key),
+            });
+            array
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(same))
+        })
     }
 
     /// Both sides changed the key at `self.keys`: the project's value stays, unless the template's

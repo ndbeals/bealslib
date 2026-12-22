@@ -194,6 +194,27 @@ default_expr = \"exists('sub/inner.txt')\"
 }
 
 #[test]
+fn exists_ignores_case_and_takes_globs_in_every_part() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("Sub")).unwrap();
+    std::fs::write(dir.path().join("Sub").join("My.App.SLN"), "").unwrap();
+    for (name, there) in [
+        ("sub/my.app.sln", true),
+        ("sub/*.sln", true),
+        ("*/my*sln", true),
+        ("sub/../sub", true),
+        ("*.sln", false),
+        ("sub/*.md", false),
+    ] {
+        let t = tpl(&format!(
+            "[vars.a]\ntype = \"boolean\"\ndefault_expr = \"exists('{name}')\"\n"
+        ));
+        let values = defaults(&t.vars, dir.path()).unwrap();
+        assert_eq!(values["a"], Value::Boolean(there), "{name}");
+    }
+}
+
+#[test]
 fn default_expr_result_must_fit_schema() {
     let t = tpl("[vars.pick]\ntype = \"string\"\nenum = [\"a\"]\ndefault_expr = \"'x'\"\n");
     let err = defaults(&t.vars, tempfile::tempdir().unwrap().path()).unwrap_err();
