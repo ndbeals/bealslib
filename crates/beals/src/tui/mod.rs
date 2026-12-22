@@ -8,12 +8,13 @@ pub mod terminal;
 
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 
 use crate::engine::{AllDecisions, TemplateConflict};
 use crate::merge::Note;
+use crate::project::{self, NAME_VAR};
 use crate::template::Template;
-use crate::vars::Problem;
+use crate::vars::{Problem, Var};
 use form::{Form, FormOutcome};
 use resolve::{ResolveOutcome, Resolver};
 
@@ -29,7 +30,27 @@ pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml
         // Nothing to ask: no screen.
         return Ok(values);
     }
-    let mut form = Form::new(&template.name, &template.vars, values, dir)?;
+    fill_vars(&template.name, &template.vars, values, dir)
+}
+
+/// Asks for the project's name; `initial` can be an invalid one, to be edited.
+///
+/// # Errors
+///
+/// As [`fill`].
+pub fn ask_name(title: &str, description: &str, initial: Option<&str>) -> Result<String> {
+    let vars = [project::name_var(description, initial)];
+    let values = initial
+        .map(|name| (NAME_VAR.to_owned(), name.into()))
+        .into_iter()
+        .collect();
+    let filled = fill_vars(title, &vars, values, Path::new("."))?;
+    let name = filled.get(NAME_VAR).and_then(toml::Value::as_str);
+    Ok(name.context("no name")?.to_owned())
+}
+
+fn fill_vars(title: &str, vars: &[Var], values: toml::Table, dir: &Path) -> Result<toml::Table> {
+    let mut form = Form::new(title, vars, values, dir)?;
     let outcome = terminal::run(
         &mut form,
         |form, key| form.key(key),

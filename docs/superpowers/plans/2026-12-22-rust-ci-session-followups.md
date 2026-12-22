@@ -9,7 +9,8 @@ What was left on 2026-12-22, after [the plan](2026-12-22-rust-ci-template.md) wa
 - **Push `main`.** The template, its drop script fix and other sessions' work are only local. v0.2.2 was tagged
   before the template.
 - **Don't apply `rust-ci` in another repo before the workflow has passed on GitHub** (next section).
-- **Confirm the "Proposed, not objected to" lists in the notes.** They are the agent's ideas.
+- **Confirm the "Proposed, not objected to" list for crate lists in the notes.** The one for project names is
+  confirmed and built ([design](../specs/2026-12-22-beals-project-name-design.md)).
 
 ## Not verified
 
@@ -47,6 +48,4 @@ What was left on 2026-12-22, after [the plan](2026-12-22-rust-ci-template.md) wa
 - sccache's documentation says `cargo check` output can't be cached. It can: tested with 0.21.0 and 0.22.0.
 - The two `drop_script_*` tests need `uv` on the PATH, so they fail outside mise.
 - `rust-ci` needs the `rust` template's files, and nothing enforces it. CI is red until the first crate exists.
-- A second template can't be applied before the first is committed, because both write `mise.toml`. That is
-  worth solving with the project name, since a new project will usually want both.
 - No one but the author reviewed the script, the workflow or the template.

@@ -333,3 +333,44 @@ fn review_and_dry_run_exclude_each_other() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("pick one"), "{}", stderr(&out));
 }
+
+#[test]
+fn apply_uses_a_project_but_not_any_full_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str| std::fs::write(dir.path().join(name), "").unwrap();
+    write("notes.txt");
+    let out = beals(dir.path(), &["apply", "path-guard"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("pass a folder"), "{}", stderr(&out));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let out = beals(dir.path(), &["-n", "apply", "path-guard", "."]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    // A worktree has `.git` as a file.
+    write(".git");
+    let out = beals(dir.path(), &["-n", "apply", "path-guard"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn apply_takes_several_templates_and_names_the_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = [
+        "apply",
+        "rust,rust-ci,ai-coding",
+        "my-app",
+        "--set",
+        "holder=T",
+    ];
+    let out = beals(dir.path(), &args);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let lock = std::fs::read_to_string(dir.path().join("my-app/.config/beals.lock")).unwrap();
+    assert!(lock.contains("[project]\nname = \"my-app\"\n"));
+    assert!(lock.contains("[template.rust-ci]"));
+
+    // A space after the comma leaves an empty name, and `rust-ci` is no folder to make.
+    let out = beals(dir.path(), &["apply", "rust,", "rust-ci"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("empty"), "{}", stderr(&out));
+    assert!(!dir.path().join("rust-ci").exists());
+}
