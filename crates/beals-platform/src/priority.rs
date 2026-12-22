@@ -6,7 +6,8 @@ use crate::platform::windows::priority as os;
 
 /// Raises the whole process and the calling thread, so call it on the main thread, once. Failures
 /// are warnings in the report: a slower app still works. `min_memory` bytes are kept in RAM, so
-/// the first use after a long idle doesn't wait for the disk.
+/// the first use after a long idle doesn't wait for the disk. Windows only so far: elsewhere it does
+/// nothing, and the report has a warning that says so.
 #[must_use]
 pub fn raise_process(min_memory: usize) -> Report {
     #[cfg(windows)]
@@ -17,7 +18,8 @@ pub fn raise_process(min_memory: usize) -> Report {
 
 /// Runs the current thread ahead of almost everything else, for threads that must react in time.
 /// MMCSS puts it in the real-time range without admin rights, and throttles it if it ever spins;
-/// if MMCSS refuses, it gets the top priority of the process's class.
+/// if MMCSS refuses, it gets the top priority of the process's class. Windows only so far, like
+/// [`raise_process`].
 #[must_use]
 pub fn make_thread_urgent() -> Report {
     #[cfg(windows)]

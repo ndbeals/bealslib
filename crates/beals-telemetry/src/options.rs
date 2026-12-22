@@ -45,7 +45,8 @@ pub struct Options {
     pub private_targets: Vec<&'static str>,
     /// Whether to write metrics: a process that ends before a collection doesn't.
     pub metrics: bool,
-    /// Whether to record this process's memory, handles, threads and CPU time.
+    /// Whether to record this process's memory, handles, threads and CPU time. Windows only so far:
+    /// elsewhere this does nothing.
     pub process_gauges: bool,
     /// Whether to write the OTLP `.jsonl` files to `log_dir`. The readable log is set up by
     /// [`init_logging`](crate::init_logging) and is not covered.

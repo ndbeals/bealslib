@@ -2,7 +2,8 @@
 
 OS-neutral focus, window lists, session events, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations. On other OSes each neutral call returns
-`Unsupported` (`user_id` and `is_elevated` work everywhere), so an app compiles everywhere and
+`Unsupported` (`user_id` and `is_elevated` work everywhere; `raise_process` and
+`make_thread_urgent` return a `Report` with a warning instead), so an app compiles everywhere and
 falls back on its own.
 
 Not on crates.io: use a git dependency with a tag. No feature is on by default, and each builds
