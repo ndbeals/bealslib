@@ -142,6 +142,7 @@ dependencies = [
  "app-core",
  "beals-config-derive",
  "beals-files",
+ "gix-imara-diff",
  "proptest",
  "regex",
  "regress",

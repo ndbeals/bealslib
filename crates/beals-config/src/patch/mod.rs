@@ -10,6 +10,9 @@ pub(crate) mod layout;
 mod list;
 mod trivia;
 
+use std::hash::Hash;
+
+use gix_imara_diff::{Algorithm, Diff, InternedInput};
 use toml_edit::{Array, DocumentMut, InlineTable, Key, Value as TomlValue};
 
 use crate::diagnostic::BYTE_ORDER_MARK;
@@ -29,8 +32,7 @@ use trivia::{
 /// The result ends with a newline, unless `text` has some text and no final newline. Line endings
 /// follow `text`: all LF or all CRLF stays so. In a
 /// file with both, each line the patch didn't touch keeps its own, and each new or changed line gets
-/// the one more of the file's lines have (CRLF on a tie). If over 2,000 lines were added or removed
-/// (a changed line counts as both), every line between the first and last change gets that one too.
+/// the one more of the file's lines have (CRLF on a tie).
 ///
 /// # Errors
 ///
@@ -131,20 +133,18 @@ pub(crate) fn restore_endings(original: &str, mut patched: String) -> String {
         return patched.replace('\n', "\r\n");
     }
     let most = if crlf >= lf { "\r\n" } else { "\n" };
-    let content = |line: &str| -> usize {
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        line.strip_suffix('\r').unwrap_or(line).len()
-    };
     let old: Vec<&str> = original.split_inclusive('\n').collect();
     let new: Vec<&str> = patched.split_inclusive('\n').collect();
-    let same = |i: usize, j: usize| old[i][..content(old[i])] == new[j][..content(new[j])];
+    let matches = matching_lines(
+        old.iter().map(|line| without_ending(line)),
+        new.iter().map(|line| without_ending(line)),
+    );
     let mut out = String::with_capacity(patched.len() + crlf);
-    for (line, at) in new.iter().zip(matching_lines(old.len(), new.len(), same)) {
-        let text = &line[..content(line)];
-        out.push_str(text);
+    for (line, at) in new.iter().zip(matches) {
+        out.push_str(without_ending(line));
         let ending = match at {
             _ if !line.ends_with('\n') => "",
-            Some(i) if old[i].ends_with('\n') => &old[i][content(old[i])..],
+            Some(i) if old[i].ends_with('\n') => &old[i][without_ending(old[i]).len()..],
             _ => most,
         };
         out.push_str(ending);
@@ -152,97 +152,33 @@ pub(crate) fn restore_endings(original: &str, mut patched: String) -> String {
     out
 }
 
-/// For each of `m` new lines, the one of `n` old lines it is, by a shortest diff of lines where
-/// `same(old, new)` (Myers' O(ND) algorithm, fast when few lines differ).
-fn matching_lines(
-    old_len: usize,
-    new_len: usize,
-    same: impl Fn(usize, usize) -> bool,
+fn without_ending(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// For each of the `new` lines, the index of the one of the `old` lines it is, by a line diff.
+fn matching_lines<T: Default + Eq + Hash>(
+    old: impl ExactSizeIterator<Item = T>,
+    new: impl ExactSizeIterator<Item = T>,
 ) -> Vec<Option<usize>> {
-    // shortcut: past MAX_EDITS inserted plus deleted lines between the identical start and end,
-    // nothing there matches (every line there takes the common ending), since the trace below
-    // takes O(edits²) memory (about 32 MB at the cap); use a linear-space diff if that matters.
-    const MAX_EDITS: usize = 2_000;
-    let mut at = vec![None; new_len];
-    let prefix = (0..old_len.min(new_len))
-        .take_while(|&i| same(i, i))
-        .count();
-    let suffix = (0..old_len.min(new_len) - prefix)
-        .take_while(|&k| same(old_len - 1 - k, new_len - 1 - k))
-        .count();
-    for (i, slot) in at.iter_mut().enumerate().take(prefix) {
-        *slot = Some(i);
-    }
-    for k in 0..suffix {
-        at[new_len - 1 - k] = Some(old_len - 1 - k);
-    }
-    let (old_span, new_span) = (
-        (old_len - prefix - suffix).cast_signed(),
-        (new_len - prefix - suffix).cast_signed(),
-    );
-    let same = |old_line: isize, new_line: isize| {
-        same(
-            prefix + old_line.cast_unsigned(),
-            prefix + new_line.cast_unsigned(),
-        )
-    };
-    // Where a path with one more edit than those in `prev` starts on diagonal `diag` (old line
-    // minus new line), at its `slot` (`(diag + edits) / 2`): its old line and the slot it came from.
-    let start = |prev: &[Option<isize>], slot: usize, diag: isize| {
-        // One more new line, from diagonal diag + 1, or one more old line, from diag - 1.
-        let down = prev.get(slot).copied().flatten();
-        let down = down
-            .filter(|&line| line - diag - 1 < new_span)
-            .map(|line| (line, slot));
-        let right = slot.checked_sub(1).and_then(|from| prev[from]);
-        let right = right
-            .filter(|&line| line < old_span)
-            .map(|line| (line + 1, slot - 1));
-        match (down, right) {
-            (Some(down), Some(right)) if right.0 > down.0 => Some(right),
-            (down, right) => down.or(right),
-        }
-    };
-    // `trace[edits][slot]`: the furthest old line a path with that many edits reaches.
-    let mut trace: Vec<Vec<Option<isize>>> = Vec::new();
-    let mut end = None;
-    'search: for edits in 0..=MAX_EDITS.min((old_span + new_span).cast_unsigned()) {
-        let mut furthest = vec![None; edits + 1];
-        for slot in 0..=edits {
-            let diag = (2 * slot).cast_signed() - edits.cast_signed();
-            let reach = match trace.last() {
-                None => Some(0),
-                Some(prev) => start(prev, slot, diag).map(|(line, _)| line),
-            };
-            let Some(mut line) = reach else { continue };
-            while line < old_span && line - diag < new_span && same(line, line - diag) {
-                line += 1;
+    let (old_len, new_len) = (old.len(), new.len());
+    let mut input = InternedInput::default();
+    input.update_before(old);
+    input.update_after(new);
+    let diff = Diff::compute(Algorithm::Myers, &input);
+    let mut kept = (0..)
+        .zip(0..old_len)
+        .filter(|&(token, _)| !diff.is_removed(token));
+    (0..)
+        .zip(0..new_len)
+        .map(|(token, _)| {
+            if diff.is_added(token) {
+                return None;
             }
-            furthest[slot] = Some(line);
-            if line == old_span && line - diag == new_span {
-                trace.push(furthest);
-                end = Some(slot);
-                break 'search;
-            }
-        }
-        trace.push(furthest);
-    }
-    let Some(mut slot) = end else {
-        return at;
-    };
-    // Back from the end: the lines each path went along together are the same.
-    for edits in (0..trace.len()).rev() {
-        let diag = (2 * slot).cast_signed() - edits.cast_signed();
-        let (from, came_from) = match edits {
-            0 => (0, 0),
-            _ => start(&trace[edits - 1], slot, diag).expect("reached"),
-        };
-        for line in from..trace[edits][slot].expect("reached") {
-            at[prefix + (line - diag).cast_unsigned()] = Some(prefix + line.cast_unsigned());
-        }
-        slot = came_from;
-    }
-    at
+            kept.next().map(|(_, index)| index)
+        })
+        .collect()
 }
 
 /// The first line that isn't the same in both texts.
@@ -1292,7 +1228,7 @@ mod tests {
             .collect();
         for old in &all {
             for new in &all {
-                let at = matching_lines(old.len(), new.len(), |i, j| old[i] == new[j]);
+                let at = matching_lines(old.iter().copied(), new.iter().copied());
                 let pairs: Vec<(usize, usize)> = at
                     .iter()
                     .enumerate()
@@ -1321,8 +1257,8 @@ mod tests {
 
     /// A file of lines where every third ends in CRLF (LF is the common ending), and the patched
     /// text with every other line from 1 on changed, `changed` of them, all with LF as the patch
-    /// renders them. `expect` gives the ending of an untouched line in the restored text.
-    fn restored_after(changed: usize, expect: impl Fn(usize) -> &'static str) {
+    /// renders them. The untouched lines must get their own endings back.
+    fn restored_after(changed: usize) {
         let lines = changed * 2 + 10;
         let (mut original, mut patched, mut expected) = <(String, String, String)>::default();
         for i in 0..lines {
@@ -1331,30 +1267,17 @@ mod tests {
             let new = if touched { "new" } else { "old" };
             let _ = write!(original, "key{i} = \"old\"{own}");
             let _ = writeln!(patched, "key{i} = \"{new}\"");
-            let ending = if touched { "\n" } else { expect(i) };
+            let ending = if touched { "\n" } else { own };
             let _ = write!(expected, "key{i} = \"{new}\"{ending}");
         }
         assert!(restore_endings(&original, patched) == expected);
     }
 
     #[test]
-    fn just_under_the_edit_limit_each_untouched_line_keeps_its_ending() {
-        // 900 changed lines are 1,800 added or removed: diffed exactly.
-        restored_after(900, |i| if i % 3 == 0 { "\r\n" } else { "\n" });
-    }
-
-    #[test]
-    fn over_the_edit_limit_the_lines_between_the_changes_take_the_common_ending() {
-        // 1,001 changed lines are 2,002 added or removed: no diff. The untouched lines between
-        // the first and last change (lines 1 to 2,001) take LF, the common ending; the others
-        // still match, as the start and end of both texts.
-        restored_after(1_001, |i| {
-            if i % 3 == 0 && !(1..=2_001).contains(&i) {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        });
+    fn each_untouched_line_keeps_its_ending_however_many_change() {
+        for changed in [900, 20_000] {
+            restored_after(changed);
+        }
     }
 
     #[test]

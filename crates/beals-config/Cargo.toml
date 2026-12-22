@@ -15,6 +15,7 @@ regress = ["dep:regress", "beals-config-derive/regress"]
 [dependencies]
 beals-config-derive = { path = "../beals-config-derive" }
 beals-files = { path = "../beals-files", optional = true }
+gix-imara-diff.workspace = true
 regex = { workspace = true, optional = true }
 regress = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
