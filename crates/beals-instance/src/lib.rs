@@ -9,7 +9,7 @@ mod instance;
 mod lock;
 mod platform;
 
-pub use app::{ActFor, App, MacLayout};
+pub use app::{ActFor, App, MacLayout, WindowsLayout};
 pub use config_dir::{ConfigDir, ConfigDirError};
 pub use home::{Home, Owner, Paths};
 pub use instance::{Instance, InvalidInstance};

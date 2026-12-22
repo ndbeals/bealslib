@@ -10,6 +10,7 @@ pub struct App {
     pub env_prefix: &'static str,
     pub protected: &'static [&'static str],
     pub mac_layout: MacLayout,
+    pub windows_layout: WindowsLayout,
     pub act_for: ActFor,
 }
 
@@ -22,6 +23,7 @@ impl App {
             env_prefix,
             protected: &[],
             mac_layout: MacLayout::Xdg,
+            windows_layout: WindowsLayout::Split,
             act_for: ActFor::Me,
         }
     }
@@ -34,6 +36,15 @@ pub enum MacLayout {
     Xdg,
     /// `~/Library/Application Support`.
     Native,
+}
+
+/// Where a Windows app keeps its files. Does nothing on other OSes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsLayout {
+    /// `%APPDATA%\<name>\config` and `%LOCALAPPDATA%\<name>\data`.
+    Split,
+    /// `%APPDATA%\<name>` and `%LOCALAPPDATA%\<name>`, for an app that already keeps its files there.
+    Flat,
 }
 
 /// Whose files a Unix process works on.

@@ -15,6 +15,7 @@ pub(crate) struct Bases {
 #[allow(dead_code)]
 pub(crate) enum Os {
     Windows { roaming: PathBuf, local: PathBuf },
+    WindowsFlat { roaming: PathBuf, local: PathBuf },
     Linux,
     Mac(MacLayout),
 }
@@ -38,6 +39,10 @@ pub(crate) fn base_folders(
         Os::Windows { roaming, local } => Bases {
             config: roaming.join(name).join("config"),
             data: local.join(name).join("data"),
+        },
+        Os::WindowsFlat { roaming, local } => Bases {
+            config: roaming.join(name),
+            data: local.join(name),
         },
         Os::Linux | Os::Mac(MacLayout::Xdg) => Bases {
             config: xdg("XDG_CONFIG_HOME", &[".config"]),
@@ -74,6 +79,17 @@ mod tests {
         let b = base_folders(&os, Path::new("H"), none, "lghub-rs");
         assert_eq!(b.config, p("R").join("lghub-rs").join("config"));
         assert_eq!(b.data, p("L").join("lghub-rs").join("data"));
+    }
+
+    #[test]
+    fn windows_flat_layout() {
+        let os = Os::WindowsFlat {
+            roaming: p("R"),
+            local: p("L"),
+        };
+        let b = base_folders(&os, Path::new("H"), none, "app");
+        assert_eq!(b.config, p("R").join("app"));
+        assert_eq!(b.data, p("L").join("app"));
     }
 
     #[test]

@@ -4,15 +4,19 @@ Per-app instances, config and data folders, and who owns them. One `App` value d
 everything else follows from it.
 
 ```rust,no_run
-use beals_instance::{ActFor, App, Home, Instance, MacLayout, acquire, acquire_as, probe};
+use beals_instance::{
+    ActFor, App, Home, Instance, MacLayout, WindowsLayout, acquire, acquire_as, probe,
+};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 // PCPanel-rs
 const PCPANEL: App = App { name: "pcpanel-rs", endpoint_prefix: "pcpanel", env_prefix: "PCPANEL",
-    protected: &["profiles"], mac_layout: MacLayout::Xdg, act_for: ActFor::Me };
+    protected: &["profiles"], mac_layout: MacLayout::Xdg, windows_layout: WindowsLayout::Split,
+    act_for: ActFor::Me };
 // lghub-rs: a daemon that root may start for the user who ran `sudo`
 const LGHUB: App = App { name: "lghub-rs", endpoint_prefix: "lghub", env_prefix: "LGHUB",
-    protected: &[], mac_layout: MacLayout::Xdg, act_for: ActFor::Invoker };
+    protected: &[], mac_layout: MacLayout::Xdg, windows_layout: WindowsLayout::Split,
+    act_for: ActFor::Invoker };
 
 let home = Home::new(LGHUB)?;                       // the account's folders, resolved once
 let instance = Instance::from_env(&LGHUB)?;         // LGHUB_INSTANCE, else `default`
@@ -36,6 +40,27 @@ let running = probe(&paths, "lghubd")?;             // is anyone holding it? (ne
   folder", "its a and b folders").
 - A non-default instance keeps its config inside its own folder and refuses a `--config-dir` that
   is, or contains a protected folder of, the real config.
+
+- For one lock per login session, put the session ID in the stem: `acquire(&paths, &format!("appd-{session}"))`.
+
+## Folders on Windows
+
+`App::windows_layout` picks them; `App::new` gives `Split`.
+
+| | config | data |
+|---|---|---|
+| `WindowsLayout::Split` | `%APPDATA%\<name>\config` | `%LOCALAPPDATA%\<name>\data` |
+| `WindowsLayout::Flat` | `%APPDATA%\<name>` | `%LOCALAPPDATA%\<name>` |
+
+`Flat` is for an app whose files are already there. A named instance is in `<data>\instances\<instance>`
+either way, with its config in its own folder.
+
+```rust
+use beals_instance::{App, WindowsLayout};
+
+let app = App { windows_layout: WindowsLayout::Flat, ..App::new("myapp", "myapp", "MYAPP") };
+# let _ = app;
+```
 
 ## `ActFor` (Unix)
 

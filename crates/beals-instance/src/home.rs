@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::dirs::{Bases, Os, base_folders};
-use crate::{ActFor, App, Instance, MacLayout};
+use crate::{ActFor, App, Instance, MacLayout, WindowsLayout};
 
 /// A Unix user and group that should own the files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +87,15 @@ fn bases_for(
     base_folders(os, &account.home, env, name)
 }
 
+/// The Windows layout `app` asks for, on these base folders.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_os(app: &App, roaming: PathBuf, local: PathBuf) -> Os {
+    match app.windows_layout {
+        WindowsLayout::Split => Os::Windows { roaming, local },
+        WindowsLayout::Flat => Os::WindowsFlat { roaming, local },
+    }
+}
+
 /// An app and the account folders it uses, resolved once.
 #[derive(Debug)]
 pub struct Home {
@@ -121,10 +130,11 @@ impl Home {
         let (bases, user_id, owner) = {
             let no_home = || io::Error::new(io::ErrorKind::NotFound, "no home directory found");
             let dirs = directories::BaseDirs::new().ok_or_else(no_home)?;
-            let os = Os::Windows {
-                roaming: dirs.config_dir().to_path_buf(),
-                local: dirs.data_local_dir().to_path_buf(),
-            };
+            let os = windows_os(
+                &app,
+                dirs.config_dir().to_path_buf(),
+                dirs.data_local_dir().to_path_buf(),
+            );
             let bases = base_folders(&os, dirs.home_dir(), |v| std::env::var_os(v), app.name);
             (bases, crate::user_sid()?, None)
         };
@@ -481,6 +491,92 @@ mod tests {
         assert_eq!(home.owner(), None);
         let real = Home::new(App::new("t", "lghub", "T")).unwrap();
         assert_eq!(home.user_id(), real.user_id());
+    }
+
+    /// A home in the flat Windows layout, with both bases under `tmp`.
+    fn flat_home(tmp: &Path, protected: &'static [&'static str]) -> Home {
+        let app = App {
+            windows_layout: WindowsLayout::Flat,
+            protected,
+            ..App::new("app", "app", "T")
+        };
+        let os = windows_os(&app, tmp.join("roaming"), tmp.join("local"));
+        Home {
+            app,
+            bases: base_folders(&os, tmp, no_env, app.name),
+            user_id: "S-1".to_owned(),
+            owner: None,
+        }
+    }
+
+    #[test]
+    fn the_windows_layout_is_split_unless_asked() {
+        assert_eq!(App::new("t", "t", "T").windows_layout, WindowsLayout::Split);
+        let os = windows_os(&App::new("app", "app", "T"), "R".into(), "L".into());
+        let b = base_folders(&os, Path::new("H"), no_env, "app");
+        assert_eq!(b.config, Path::new("R").join("app").join("config"));
+        assert_eq!(b.data, Path::new("L").join("app").join("data"));
+    }
+
+    #[test]
+    fn flat_named_instances_stay_in_the_data_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = flat_home(tmp.path(), &[]);
+        let data = tmp.path().join("local").join("app");
+        let default = Instance::default_instance();
+        let paths = home.paths(&default).unwrap();
+        assert_eq!(paths.instance_dir, data);
+        assert_eq!(paths.log_dir, data.join("logs"));
+        let config = home
+            .config_dir_with(&default, &paths, None, no_env)
+            .unwrap();
+        assert_eq!(config.path, tmp.path().join("roaming").join("app"));
+
+        let work = Instance::new("work").unwrap();
+        let paths = home.paths(&work).unwrap();
+        assert_eq!(paths.instance_dir, data.join("instances").join("work"));
+        let config = home.config_dir_with(&work, &paths, None, no_env).unwrap();
+        assert_eq!(config.path, paths.instance_dir.join("config"));
+    }
+
+    #[test]
+    fn flat_still_refuses_the_real_config_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        // One protected name is the app's own: `<roaming>` then holds the real config folder under it.
+        let home = flat_home(tmp.path(), &["profiles", "app"]);
+        let work = Instance::new("work").unwrap();
+        let paths = home.paths(&work).unwrap();
+        let roaming = tmp.path().join("roaming");
+        let real = roaming.join("app");
+        let choose = |flag: &Path| home.config_dir_with(&work, &paths, Some(flag), no_env);
+        for flag in [
+            real.clone(),
+            real.join("profiles"),
+            real.join("x").join(".."),
+            roaming.clone(),
+        ] {
+            let got = choose(&flag);
+            assert!(
+                matches!(got, Err(crate::ConfigDirError::ProtectedDir { .. })),
+                "{flag:?}: {got:?}"
+            );
+        }
+        // The split layout's folder is only a folder inside the real one, as any other.
+        assert!(choose(&real.join("config")).is_ok());
+        assert!(choose(&tmp.path().join("elsewhere")).is_ok());
+    }
+
+    #[test]
+    fn at_keeps_config_and_data_apart_in_the_flat_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = App {
+            windows_layout: WindowsLayout::Flat,
+            ..App::new("t", "t", "T")
+        };
+        let home = Home::at(app, tmp.path()).unwrap();
+        let data = home.instance_dir(&Instance::default_instance());
+        assert!(home.config_base().starts_with(tmp.path()) && data.starts_with(tmp.path()));
+        assert!(!home.config_base().starts_with(&data) && !data.starts_with(home.config_base()));
     }
 
     #[test]
