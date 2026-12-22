@@ -164,6 +164,9 @@ Also a `match` on `beals_config::Layout` without a `_` arm: it has a new variant
 - **The last `[[block]]` of a list can go where an empty list isn't the same as none** (an `Option<Vec<..>>`): the
   file gets `name = []`. That save used to fail with `PatchError::Mismatch`.
 
+- **`beals_instance::acquire` says `AlreadyRunning` for a held lock whose file this user may only read**, as an elevated
+  process can leave one. It used to be `LockError::Io` with `PermissionDenied`. Still don't start on any error.
+
 **New:**
 
 - `beals-config`: `#[file(edit_variants)]` and `#[file(match_by = "key")]` on a list, `VariantMatch` and `Shape::List`'s
