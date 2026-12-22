@@ -226,81 +226,77 @@ fn a_map_with_exactly_one_entry_has_min_and_max_properties() {
 
 // ---- A map that lists its keys ----
 
-fn listed(keys: beals_config::KeyRule, exactly_one: bool) -> serde_json::Value {
-    use beals_config::{Shape, TableShape};
-    // The schema of a type is the only way in, so the shape is put in one.
-    thread_local!(static SHAPE: std::cell::RefCell<Option<Shape>> = const { std::cell::RefCell::new(None) });
-    struct Holder;
-    impl FileType for Holder {
-        fn shape() -> Shape {
-            let map = SHAPE.with_borrow(|shape| shape.clone().expect("a shape"));
-            Shape::Table(TableShape {
-                fields: vec![beals_config::Field {
-                    name: "map",
-                    doc: String::new(),
-                    shape: map,
-                    presence: beals_config::Presence::Optional,
-                    labels: beals_config::Labels::default(),
-                    layout: beals_config::Layout::Auto,
-                }],
-                ..TableShape::default()
-            })
+/// A type that is a map of the keys `a` and `b`, written by hand.
+macro_rules! listed_map {
+    ($name:ident, $exactly_one:literal, $rule:literal, $value_for:expr) => {
+        struct $name;
+
+        impl FileType for $name {
+            fn shape() -> beals_config::Shape {
+                beals_config::Shape::Map {
+                    keys: beals_config::KeyRule {
+                        value_for: $value_for,
+                        rule: $rule,
+                    },
+                    value: Box::new(beals_config::Shape::Bool),
+                    options: beals_config::MapOptions {
+                        exactly_one: $exactly_one,
+                        all_keys: Some(|| vec!["a".to_owned(), "b".to_owned()]),
+                        ..beals_config::MapOptions::default()
+                    },
+                }
+            }
+
+            fn to_value(&self) -> beals_config::Value {
+                beals_config::Value::Table(Vec::new())
+            }
+
+            fn from_node(_: &beals_config::Node, _: &mut beals_config::ReadCx) -> Option<Self> {
+                None
+            }
         }
-        fn to_value(&self) -> beals_config::Value {
-            beals_config::Value::Table(Vec::new())
-        }
-        fn from_node(_: &beals_config::Node, _: &mut beals_config::ReadCx) -> Option<Self> {
-            None
-        }
-    }
-    let shape = Shape::Map {
-        keys,
-        value: Box::new(Shape::Bool),
-        options: beals_config::MapOptions {
-            exactly_one,
-            all_keys: Some(|| vec!["a".to_owned(), "b".to_owned()]),
-            ..beals_config::MapOptions::default()
-        },
     };
-    SHAPE.set(Some(shape));
-    schema_for::<Holder>().to_value()["properties"]["map"].clone()
 }
+
+/// `b` has a shape of its own.
+fn a_or_b(key: &str, value: &beals_config::Shape) -> Option<beals_config::Shape> {
+    match key {
+        "a" => Some(value.clone()),
+        "b" => Some(beals_config::Shape::Int(1..=2)),
+        _ => None,
+    }
+}
+
+listed_map!(AnyOfTwo, false, "a or b", a_or_b);
+listed_map!(OneOfTwo, true, "a or b", a_or_b);
+listed_map!(OnlyA, false, "only a", |key, value| (key == "a")
+    .then(|| value.clone()));
 
 #[test]
 fn a_map_that_lists_its_keys_allows_no_others() {
-    let keys = beals_config::KeyRule {
-        value_for: |key, value| match key {
-            "a" => Some(value.clone()),
-            _ => Some(beals_config::Shape::Int(1..=2)),
-        },
-        rule: "a or b",
-    };
-    let expected = json!({
-        "type": "object",
-        "properties": {
-            "a": { "type": "boolean" },
-            "b": { "type": "integer", "minimum": 1, "maximum": 2 },
-        },
-        "additionalProperties": false,
-        "description": "a or b",
+    let any = schema_for::<AnyOfTwo>().to_value();
+    let properties = json!({
+        "a": { "type": "boolean" },
+        "b": { "type": "integer", "minimum": 1, "maximum": 2 },
     });
-    assert_eq!(listed(keys, false), expected);
-    let one = listed(keys, true);
-    assert_eq!(one["properties"], expected["properties"]);
-    assert_eq!(
-        (&one["minProperties"], &one["maxProperties"]),
-        (&json!(1), &json!(1))
-    );
+    assert_eq!(any["properties"], properties);
+    assert_eq!(any["additionalProperties"], json!(false));
+    assert_eq!(any["description"], "a or b");
+    // No key is required, and nothing limits how many there are.
+    for absent in ["required", "minProperties", "maxProperties"] {
+        assert_eq!(any.get(absent), None);
+    }
+    let one = schema_for::<OneOfTwo>().to_value();
+    assert_eq!(one["properties"], properties);
+    assert_eq!(one["additionalProperties"], json!(false));
+    assert_eq!(one["minProperties"], json!(1));
+    assert_eq!(one["maxProperties"], json!(1));
 }
 
 #[test]
 #[should_panic(expected = "`all_keys` lists `b`, which the map's own rule refuses: only a")]
 fn a_listed_key_that_the_rule_refuses_is_a_bug() {
-    let keys = beals_config::KeyRule {
-        value_for: |key, value| (key == "a").then(|| value.clone()),
-        rule: "only a",
-    };
-    listed(keys, false);
+    let _ = schema_for::<OnlyA>();
 }
 
 // ---- Types with the same name ----

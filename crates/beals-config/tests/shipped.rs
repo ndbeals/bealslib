@@ -106,31 +106,34 @@ impl Default for Settings {
 }
 
 impl ConfigFile for Settings {
-    /// The patcher needs the items that the file has in both values, the unchanged shipped ones too:
-    /// a user may list those.
     fn values_to_patch(&self, old: &Self, file: &Node) -> Result<(Value, Value), PatchError> {
-        let file = file.to_value();
-        let listed = |id: &str| {
-            let Value::Table(entries) = &file else {
-                return false;
-            };
-            let Some((_, Value::List(items))) = entries.iter().find(|(key, _)| key == "curves")
-            else {
-                return false;
-            };
-            let has_id = |item: &Value| match item {
-                Value::Table(item) => item.contains(&("id".to_owned(), Value::Str(id.to_owned()))),
-                _ => false,
-            };
-            items.iter().any(has_id)
-        };
         let value = |settings: &Settings| {
-            let kept = |c: &&Curve| listed(&c.id) || !shipped().contains(c);
-            let kept = settings.curves.iter().filter(kept).map(FileType::to_value);
-            Value::Table(vec![("curves".to_owned(), Value::List(kept.collect()))])
+            let curves = to_patch(&settings.curves, file);
+            Value::Table(vec![("curves".to_owned(), curves)])
         };
         Ok((value(old), value(self)))
     }
+}
+
+/// The curves for [`ConfigFile::values_to_patch`]: the patcher needs every item that the file has, the
+/// unchanged shipped ones too, since a user may list those.
+fn to_patch(curves: &[Curve], file: &Node) -> Value {
+    let file = file.to_value();
+    let listed = |id: &str| {
+        let Value::Table(entries) = &file else {
+            return false;
+        };
+        let Some((_, Value::List(items))) = entries.iter().find(|(key, _)| key == "curves") else {
+            return false;
+        };
+        let has_id = |item: &Value| match item {
+            Value::Table(item) => item.contains(&("id".to_owned(), Value::Str(id.to_owned()))),
+            _ => false,
+        };
+        items.iter().any(has_id)
+    };
+    let kept = (curves.iter()).filter(|c| listed(&c.id) || !shipped().contains(c));
+    Value::List(kept.map(FileType::to_value).collect())
 }
 
 /// Settings whose file has these curves.
@@ -367,4 +370,83 @@ fn a_schema_refuses_shipped_items_without_an_id_key() {
         }
     }
     let _ = beals_config::schema_for::<Wrong>();
+}
+
+/// A lenient save onto a hand edit, where the file has an item that can't be read and an unchanged
+/// shipped one.
+#[cfg(feature = "files")]
+mod lenient {
+    use beals_config::{Entry, Mode, load, save};
+    use beals_files::RealFs;
+
+    use super::*;
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    #[file(id_key = "id")]
+    struct Item {
+        /// Its id.
+        #[file(required)]
+        id: String,
+        /// How many.
+        #[file(required)]
+        count: u8,
+    }
+
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    struct Mixed {
+        /// The curves.
+        #[file(with = Curves)]
+        curves: Vec<Curve>,
+        /// The items.
+        items: Vec<Entry<Item>>,
+    }
+
+    impl Default for Mixed {
+        fn default() -> Self {
+            Mixed {
+                curves: shipped(),
+                items: Vec::new(),
+            }
+        }
+    }
+
+    impl ConfigFile for Mixed {
+        fn values_to_patch(&self, old: &Self, file: &Node) -> Result<(Value, Value), PatchError> {
+            let value = |mixed: &Mixed| {
+                Value::Table(vec![
+                    ("curves".to_owned(), to_patch(&mixed.curves, file)),
+                    ("items".to_owned(), mixed.items.to_value()),
+                ])
+            };
+            Ok((value(old), value(self)))
+        }
+    }
+
+    #[test]
+    fn a_save_merges_beside_what_it_cannot_read() {
+        let mode = Mode::Lenient { on_problem: None };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let text = "[[curves]]\nid = \"linear\" # mine\ngain = 1\n\n\
+                    [[items]]\nid = \"x\"\ncount = \"bad\" # odd\n";
+        let by_hand = "\n[[items]]\nid = \"y\"\ncount = 2\n";
+        std::fs::write(&path, text).unwrap();
+        let fs = RealFs::new("example");
+        let loaded = load::<Mixed>(&fs, &path, &mode).unwrap();
+        let base = loaded.read.unwrap().value;
+        let mut draft = base.clone();
+        draft.curves[1].gain = 9;
+        std::fs::write(&path, format!("{text}{by_hand}")).unwrap();
+        let seen = loaded.bytes.as_deref();
+        save(&fs, &path, &base, &draft, seen, &mode, false).unwrap();
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let listed = "id = \"linear\" # mine\ngain = 1\n";
+        for kept in [listed, "count = \"bad\" # odd\n", by_hand] {
+            assert!(saved.contains(kept), "{saved}");
+        }
+        let read = Mixed::read_with(&saved, &mode).unwrap().value;
+        assert_eq!(read.curves, filled(vec![curve("soft", 9, false)]));
+        assert_eq!(read.items.len(), 2);
+    }
 }

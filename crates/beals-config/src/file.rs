@@ -388,11 +388,16 @@ pub(crate) fn rebase_text<T: ConfigFile>(
     let old = current.value.to_value();
     let rules = crate::MergeRules::default();
     let merged = crate::merge(&base, &draft, &old, &T::shape(), &rules);
-    let (old, new) = (
-        with_version::<T>(old),
-        with_version::<T>(merged.value.clone()),
-    );
     let text = normalize(text);
+    // As the type says to patch it. A value that isn't read as it was merged fails the check below.
+    let value = T::from_node(&Node::from_value(&merged.value), &mut ReadCx::lenient(""));
+    let (Some(value), Ok(file)) = (value, Node::parse(&text)) else {
+        return Ok(None);
+    };
+    let Ok((old, new)) = value.values_to_patch(&current.value, &file) else {
+        return Ok(None);
+    };
+    let (old, new) = (with_version::<T>(old), with_version::<T>(new));
     let Ok(patched) = patch_around(&text, &old, &new, &file_shape::<T>(), &opaque, None) else {
         return Ok(None);
     };
