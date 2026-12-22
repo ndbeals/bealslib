@@ -188,6 +188,22 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 - With `Readable::off_thread`, the hook also waits until the lines queued so far are in the file. A queue
   that is full (its lines are being dropped) or a disk that is slow can take longer than the hook waits.
 
+## What the spool reports
+
+With delivery on, these go out with the app's own metrics:
+
+| metric | what it is |
+|---|---|
+| `spool.bytes` | the size of the spool, `rejected/` included; no value until the first batch is written |
+| `spool.refused` | batches **this PC turned away** because the spool was full: they are lost |
+| `spool.rejected` | batches **the server refused** for good (a 400, say), now in `rejected/` |
+| `spool.auth_failures` | requests answered with 401 or 403: the server refused the token, and the batches wait |
+
+The last two come from the process that sends (`Delivery::drain`). They count from that process's start,
+like every counter here. While the token is refused nothing gets through, `spool.auth_failures` included:
+it reaches the server only once a token works again, in the batches that waited. Until then only the local
+files, the readable log and stderr show it.
+
 ## Good to know
 
 - Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.

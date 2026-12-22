@@ -85,6 +85,7 @@ pub(crate) struct Spool {
     /// `put` counts it: that takes long in a big spool, and `open` runs on the app's own thread.
     size: Mutex<Option<(Instant, u64)>>,
     refused: AtomicU64,
+    rejected: AtomicU64,
     /// Test fault: this many of the next `done` calls fail.
     #[cfg(test)]
     pub(crate) fail_done: AtomicU32,
@@ -100,6 +101,7 @@ impl Spool {
             max_bytes,
             keep_rejected: Some(KEEP_REJECTED),
             refused: AtomicU64::new(0),
+            rejected: AtomicU64::new(0),
             #[cfg(test)]
             fail_done: AtomicU32::new(0),
         })
@@ -265,6 +267,7 @@ impl Spool {
             }
             done => done?,
         }
+        self.rejected.fetch_add(1, Ordering::Relaxed);
         // A rename keeps the modified time, and `prune_rejected` counts a file's age from it. The
         // file is moved either way, so a failure here only shortens how long it is kept.
         let _ = fs::File::options()
@@ -345,6 +348,11 @@ impl Spool {
     /// How many batches `put` turned away because the spool was full.
     pub(crate) fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
+    }
+
+    /// How many batches this process moved to `rejected/`.
+    pub(crate) fn rejected(&self) -> u64 {
+        self.rejected.load(Ordering::Relaxed)
     }
 
     fn shrink(&self, len: u64) {

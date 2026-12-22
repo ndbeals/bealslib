@@ -146,6 +146,11 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
 - **Batches the server refused are deleted when a new one needs their space**, the oldest first. They could fill the
   spool, and then every new batch was turned away. `keep_rejected: None` now means "until the space is needed".
 
+**New:**
+
+- `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
+  still what this PC turned away because the spool was full.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

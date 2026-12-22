@@ -1225,6 +1225,23 @@ mod tests {
             assert!(spool.pending().unwrap().is_empty());
         }
 
+        /// Only a process that sends can be refused.
+        #[test]
+        fn the_process_that_sends_counts_refusals() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut options = delivering(dir.path());
+            options.delivery.as_mut().unwrap().drain = true;
+            start_with(options, |_| None).unwrap();
+            shutdown();
+            let metrics = only_line(dir.path(), "-metrics-");
+            for name in ["spool.refused", "spool.rejected", "spool.auth_failures"] {
+                assert!(
+                    metrics.contains(&format!("\"{name}\"")),
+                    "{name}: {metrics}"
+                );
+            }
+        }
+
         #[test]
         fn no_install_id_without_a_key() {
             let dir = tempfile::tempdir().unwrap();

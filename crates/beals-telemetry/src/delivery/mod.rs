@@ -8,6 +8,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
@@ -217,7 +218,7 @@ impl Sending {
         ))
     }
 
-    /// Registers the spool's gauges, and starts the drain if this process sends.
+    /// Registers the spool's metrics, and starts the drain if this process sends.
     ///
     /// The drain thread is detached, and a static keeps one `wake` sender alive, so the thread
     /// outlives the sinks that `flush` drops. It goes on sending what the spool holds until the
@@ -250,6 +251,16 @@ impl Sending {
         #[cfg(test)]
         DRAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
+        let rejected = spool.clone();
+        meter
+            .u64_observable_counter("spool.rejected")
+            .with_callback(move |o| o.observe(rejected.rejected(), &[]))
+            .build();
+        let auth_failures = sender.auth_failures();
+        meter
+            .u64_observable_counter("spool.auth_failures")
+            .with_callback(move |o| o.observe(auth_failures.load(Ordering::Relaxed), &[]))
+            .build();
         if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
             warn(&format!(
                 "cannot start the drain, so nothing is sent by this process: {e}"
