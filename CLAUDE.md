@@ -12,7 +12,7 @@ tool, used by those apps through git tags. Crates (each `Cargo.toml` `descriptio
 have a README):
 
 - `beals`: CLI that applies and updates project templates (`templates/`), upgrades the versions they pin
-  (`template upgrade-deps`) and bumps and tags releases (`semver`)
+  (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
@@ -33,7 +33,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
 | `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc` and `beals-telemetry` builds alone; library crates build without dev-dependencies |
 | `install` | install the `beals` binary to cargo's bin dir |
-| `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`; run `mise run install` once first so `beals` has `semver` |
+| `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`); run `mise run install` once first so `beals` has `semver` |
 | `hooks` | turn on the path-guard git hooks (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 

@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
 use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
 use beals::git;
+use beals::hooks::{self, AiHook};
 use beals::list::table;
 use beals::lock::LOCK_PATH;
 use beals::merge::{Note, NoteKind};
@@ -55,6 +56,39 @@ enum Commands {
     Semver(SemverArgs),
     /// Work on the templates themselves, in the repository that holds them
     Template(TemplateArgs),
+    /// Hooks for other tools to run
+    Hooks(HooksArgs),
+}
+
+#[derive(Args)]
+struct HooksArgs {
+    #[usage(subcommand)]
+    command: HooksCommands,
+}
+
+#[derive(Subcommands)]
+enum HooksCommands {
+    /// Hooks for AI coding tools, such as Claude Code
+    Ai(AiHooksArgs),
+}
+
+#[derive(Args)]
+struct AiHooksArgs {
+    #[usage(subcommand)]
+    command: AiHooksCommands,
+}
+
+#[derive(Subcommands)]
+enum AiHooksCommands {
+    /// Run a hook: its input comes on stdin, its answer goes to stdout
+    Run(RunAiHookArgs),
+}
+
+#[derive(Args)]
+struct RunAiHookArgs {
+    /// The hook to run
+    #[usage(value_enum)]
+    name: AiHook,
 }
 
 #[derive(Args)]
@@ -203,9 +237,32 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
         Commands::Update(a) => update(a, mode),
         Commands::Semver(a) => run_semver(a.command, mode),
+        Commands::Hooks(a) => Ok(run_hooks(a.command)),
         Commands::Template(a) => match a.command {
             TemplateCommands::UpgradeDeps(a) => upgrade_deps(a, mode),
         },
+    }
+}
+
+fn run_hooks(command: HooksCommands) -> ExitCode {
+    let HooksCommands::Ai(AiHooksArgs {
+        command: AiHooksCommands::Run(a),
+    }) = command;
+    let answer = std::io::read_to_string(std::io::stdin())
+        .context("reading stdin")
+        .and_then(|input| hooks::run(a.name, &input));
+    match answer {
+        Ok(answer) => {
+            if let Some(answer) = answer {
+                println!("{answer}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            // Not main's 2: from a hook, that blocks the tool call.
+            ExitCode::from(1)
+        }
     }
 }
 
