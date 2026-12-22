@@ -14,7 +14,14 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
   - lghub-rs: `lghub-ipc`'s transport, including the `-gui` role endpoint, and its `Peer`.
   - alt-tab: the endpoint layer alone (`Endpoint::raw`, sync `bind`, and `ask` and `answer` past v0.2.0).
 - **`ask` and `answer` (2026-12-22):**
-  - `platform/timed_windows.rs` was only type-checked, on Linux. Run `cargo nextest run -p beals-ipc message` on Windows.
+  - `platform/timed_windows.rs` was only type-checked, on Linux. Run `cargo nextest run -p beals-ipc --features tokio message`
+    on Windows; the feature adds the test with a pipe from tokio.
+  - Two fixes after an unsafe review, type-checked only as well. `answer` on a copy of a tokio pipe's handle sent its
+    results to tokio's completion port too, where mio takes them for its own and calls a bad pointer: the low bit of the
+    event handle now keeps them away. And a time limit over 49.7 days (one wait's most) ended early with OS error 995:
+    it now waits again until the deadline. Without the first fix the new test should crash; nobody has seen it do so.
+  - While tokio has a pipe open it reads ahead, so `answer` on a copy of that handle may never get the request. Close
+    tokio's stream first, as the test does.
   - It declares five kernel32 functions by hand, because the job allowed no new dependencies. The `windows` crate is in
     this crate's tree already (through beals-platform): using it directly would drop the declarations.
   - The sync `connect` still ignores its timeout on Unix. `connect_by`, which `ask` uses, doesn't.

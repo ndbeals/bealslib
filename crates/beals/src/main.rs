@@ -2,7 +2,7 @@
 
 use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
@@ -164,6 +164,9 @@ struct DiffArgs {
     /// Show how the project differs from its templates instead
     #[usage(long)]
     mine: bool,
+    /// Print the diff on a terminal too, instead of opening the viewer
+    #[usage(long)]
+    no_tui: bool,
 }
 
 fn main() -> ExitCode {
@@ -224,11 +227,16 @@ fn diff(a: DiffArgs) -> Result<()> {
     let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
     let only = a.template.as_deref();
-    if a.mine {
-        return print_diff(&engine.diff(&dir, only)?);
+    let (diff, notes) = if a.mine {
+        (engine.diff(&dir, only)?, Vec::new())
+    } else {
+        engine.diff_update(&dir, only)?
+    };
+    if is_interactive() && !a.no_tui && !diff.is_empty() {
+        tui::view(&diff)?;
+    } else {
+        print_diff(&diff)?;
     }
-    let (diff, notes) = engine.diff_update(&dir, only)?;
-    print_diff(&diff)?;
     // A skipped file is reported on every update, also when there is nothing to do.
     for note in notes.iter().filter(|n| n.kind != NoteKind::Skipped) {
         // Not on stdout, so a piped diff stays a plain patch.
@@ -249,8 +257,7 @@ fn print_diff(diff: &str) -> Result<()> {
         out.write_all(diff.as_bytes())?;
         return Ok(());
     }
-    // `delta` colours even with NO_COLOR set.
-    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && delta(diff)? {
+    if delta(diff)? {
         return Ok(());
     }
     for line in diff.lines() {
@@ -274,15 +281,12 @@ fn print_diff(diff: &str) -> Result<()> {
     Ok(())
 }
 
-/// Shows `diff` through `delta`; false if it is not installed.
+/// Shows `diff` through `delta`; false if it is not installed or `NO_COLOR` is set.
 fn delta(diff: &str) -> Result<bool> {
-    let child = Command::new("delta")
-        .args(["--minus-style", "syntax auto"])
-        .args(["--minus-emph-style", "syntax auto"])
-        .arg("--keep-plus-minus-markers")
-        .stdin(Stdio::piped())
-        .spawn();
-    let mut child = match child {
+    let Some(mut command) = tui::diff::delta_command() else {
+        return Ok(false);
+    };
+    let mut child = match command.stdin(Stdio::piped()).spawn() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
         child => child.context("starting delta")?,
     };

@@ -1,6 +1,7 @@
-//! Terminal screens: the apply form and the update resolver. The screens are state machines with no
+//! Terminal screens: the apply form, the update resolver and the diff viewer. The screens are state machines with no
 //! terminal I/O; [`terminal`] runs one.
 
+pub mod diff;
 pub mod form;
 pub mod resolve;
 pub mod terminal;
@@ -60,6 +61,23 @@ pub fn resolve(
         ResolveOutcome::Done(decisions) => Ok(decisions),
         ResolveOutcome::Cancelled => bail!("cancelled"),
     }
+}
+
+/// Shows the patch `diff` file by file until the user closes the viewer.
+///
+/// # Errors
+///
+/// Fails if `delta` or the terminal does.
+pub fn view(diff: &str) -> Result<()> {
+    let files = diff::files(diff)
+        .into_iter()
+        .map(|(name, patch)| Ok((name, diff::coloured(patch)?)))
+        .collect::<Result<_>>()?;
+    terminal::run(
+        &mut diff::Viewer::new(files),
+        |viewer, key| viewer.key(key),
+        |viewer, frame| viewer.render(frame),
+    )
 }
 
 /// What a filled form adds to `--set`: the variables that were asked for (`problems`) and any other
