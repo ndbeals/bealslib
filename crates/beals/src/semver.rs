@@ -100,7 +100,7 @@ pub fn read_version(dir: &Path) -> Result<Version> {
 }
 
 /// Sets the version in `<dir>/Cargo.toml`'s `[workspace.package]`, keeping comments, layout and line
-/// endings. With `dry_run` it stops before writing.
+/// endings. With `dry_run` it only checks that it could.
 ///
 /// # Errors
 /// If the file, the table or the key is missing, or the file cannot be written.
@@ -115,11 +115,17 @@ pub fn write_version(dir: &Path, version: &Version, dry_run: bool) -> Result<()>
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
-    if dry_run {
-        return Ok(());
-    }
-    std::fs::write(dir.join("Cargo.toml"), old.encode(&doc.to_string()))
-        .with_context(|| format!("writing {path}"))
+    let file = dir.join("Cargo.toml");
+    let done = if dry_run {
+        // Opening for append fails where the write would, and changes nothing.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(file)
+            .map(drop)
+    } else {
+        std::fs::write(file, old.encode(&doc.to_string()))
+    };
+    done.with_context(|| format!("writing {path}"))
 }
 
 /// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.

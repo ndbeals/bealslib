@@ -568,3 +568,20 @@ fn cli_dry_run_release_does_not_push() {
     assert_eq!(snapshot(&p), before);
     assert_eq!(git_out(&remote, &["for-each-ref"]), "");
 }
+
+#[test]
+fn dry_run_set_refuses_a_read_only_manifest() {
+    let p = Proj::new();
+    p.write("Cargo.toml", WORKSPACE);
+    let file = p.path().join("Cargo.toml");
+    let before = std::fs::metadata(&file).unwrap().permissions();
+    let mut read_only = before.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&file, read_only).unwrap();
+    let result = write_version(p.path(), &v("0.2.0"), true);
+    // Windows cannot delete a read-only file, so put it back for the cleanup.
+    std::fs::set_permissions(&file, before).unwrap();
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.contains("writing"), "{err}");
+    assert_eq!(p.read("Cargo.toml"), WORKSPACE);
+}
