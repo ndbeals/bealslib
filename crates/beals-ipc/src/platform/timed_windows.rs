@@ -56,6 +56,7 @@ unsafe extern "system" {
 
 const ERROR_BROKEN_PIPE: i32 = 109;
 const ERROR_PIPE_NOT_CONNECTED: i32 = 233;
+const WAIT_TIMEOUT: i32 = 258;
 const ERROR_IO_PENDING: i32 = 997;
 const INFINITE: u32 = u32::MAX;
 /// One write takes at most this much, so that a long message needs no large system buffer.
@@ -106,19 +107,19 @@ impl<'a> Timed<'a> {
         &mut self,
         start: impl FnOnce(RawHandle, *mut Overlapped) -> i32,
     ) -> io::Result<usize> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if Instant::now() >= self.deadline {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
         }
-        // Rounded up, so that it doesn't end early.
-        let left = u32::try_from(left.as_millis() + 1).unwrap_or(INFINITE - 1);
         let pipe = self.pipe.as_raw_handle();
         let mut overlapped = Overlapped {
             internal: 0,
             internal_high: 0,
             offset: 0,
             offset_high: 0,
-            event: self.event.as_raw_handle(),
+            // The low bit keeps the result away from a completion port. A copy of a handle that tokio
+            // made still has tokio's port, which would take this `OVERLAPPED` for one of its own.
+            // `GetQueuedCompletionStatus` documents the bit; the event works as without it.
+            event: self.event.as_raw_handle().map_addr(|event| event | 1),
         };
         // The system writes to it while the operation runs, so it's only used through this pointer.
         let overlapped = &raw mut overlapped;
@@ -129,21 +130,33 @@ impl<'a> Timed<'a> {
             }
         }
         let mut done = 0;
-        // SAFETY: the operation was started on this pipe with this `OVERLAPPED`, which is alive.
-        if unsafe { GetOverlappedResultEx(pipe, overlapped, &raw mut done, left, 0) } != 0 {
-            return Ok(done as usize);
-        }
-        // It failed or is still running. The system may use the buffer and `overlapped` until it is
+        let error = loop {
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            // Rounded up, so that it doesn't end early and is never zero, which wouldn't wait. Never
+            // `INFINITE` either: one wait holds 49 days at most.
+            let wait = u32::try_from(left.as_millis() + 1)
+                .unwrap_or(INFINITE)
+                .min(INFINITE - 1);
+            // SAFETY: the operation was started on this pipe with this `OVERLAPPED`, which is alive.
+            if unsafe { GetOverlappedResultEx(pipe, overlapped, &raw mut done, wait, 0) } != 0 {
+                return Ok(done as usize);
+            }
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(WAIT_TIMEOUT) {
+                break error;
+            }
+            // A wait can run out before the deadline: it was cut to 49 days, or its clock isn't ours.
+            if Instant::now() >= self.deadline {
+                break io::Error::new(io::ErrorKind::TimedOut, "timed out");
+            }
+        };
+        // It failed or the time is up. The system may use the buffer and `overlapped` until it is
         // over, so whatever the error is, end it and wait for that: at once if it was over already.
         // SAFETY: as above. An operation that is over isn't found, which is fine.
         unsafe { CancelIoEx(pipe, overlapped) };
         // SAFETY: as above.
         if unsafe { GetOverlappedResultEx(pipe, overlapped, &raw mut done, INFINITE, 0) } != 0 {
             return Ok(done as usize); // it ended just before it was cancelled
-        }
-        let error = io::Error::last_os_error();
-        if Instant::now() >= self.deadline {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "timed out"));
         }
         Err(error)
     }
