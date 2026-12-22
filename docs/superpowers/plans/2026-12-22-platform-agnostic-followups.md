@@ -10,6 +10,8 @@ A review of every crate, template, script and CI step for code that is right on 
   type-checked, the libraries alone. CI is the first real run of the rest.
 - macOS: `force_stop` on a daemon whose file was replaced falls back to the process's name.
   `force_stop_kills_a_daemon_whose_file_was_deleted` shows in CI whether macOS works as assumed.
+- The last fixes before v0.2.0 (`be46201`) were linted for Linux, Windows and macOS, not for FreeBSD.
+- Nobody looked at the CI results of the platform pass (`d6fd774`) or of v0.2.0 (`ec7c65f`).
 
 ## Open
 
@@ -37,3 +39,13 @@ A review of every crate, template, script and CI step for code that is right on 
 - `beals-platform` still has backends for Windows only. For another OS, each neutral call has one
   function to fill in, in `beals-platform/src/platform/unsupported.rs`; telemetry's process gauges follow from
   `process_stats` there.
+- **What `schtasks /query /hresult` returns for a missing task is a guess.** No source confirmed it, so
+  `task_found` (`beals-daemon/src/platform/windows_entry.rs`) reads "not found", "path not found" and a
+  plain 1 as "no task". On a Windows that ignores `/hresult`, any other failure then also reads as "no
+  task". Note the real code on a PC and narrow it.
+- **An elevated autostart entry's program isn't checked.** If a normal user can write to that file, they
+  can run code as administrator. Only the docs of `Autostart` say so; `register` could refuse it.
+- **Telemetry takes 8 process snapshots per metrics collection**, one per gauge, where it took 1 before
+  (`beals-telemetry/src/process_gauges.rs`). Left because collections are rare; share one if it shows up.
+- **Not behind a neutral call yet:** program icons, activating and closing windows, the tray. Left out of
+  v0.2.0 on purpose; add each when an app needs it on a second OS.
