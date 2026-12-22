@@ -16,6 +16,7 @@ default = []
 
 [dependencies]
 beals-otlp-file = { path = "../beals-otlp-file" }
+beals-platform = { path = "../beals-platform", features = ["processes"] }
 jiff.workspace = true
 opentelemetry.workspace = true
 opentelemetry-appender-tracing.workspace = true
@@ -43,12 +44,6 @@ name = "take_traceparent"
 harness = false
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = [
-    "Win32_Foundation",
-    "Win32_System_Diagnostics_ToolHelp",
-    "Win32_System_ProcessStatus",
-    "Win32_System_Threading",
-] }
 windows-registry.workspace = true
 
 [lints]
