@@ -147,9 +147,12 @@ Design: [fixes found by the first switch](../specs/2026-12-22-app-switch-fixes-d
   spool, and then every new batch was turned away. `keep_rejected: None` now means "until the space is needed".
 - **A panic's location says which crate it was in** (`PanicMessages::LocationOnly`): `foo-1.0/src/lib.rs` for a
   dependency, `foo/src/a.rs` for a crate in `crates/`. It was `src/lib.rs`. Look for alerts that match the text.
+- **`start` no longer fails for an unusable log folder when it can send.** It goes on without the OTLP files, and says
+  so on stderr. An app that called `start` again with `local_files: false` can drop that.
 
 **New:**
 
+- `Telemetry::lost_files() -> Option<&io::Error>`: why there are no OTLP files.
 - `beals-telemetry` metrics `spool.rejected` and `spool.auth_failures`: what the server refuses. `spool.refused` is
   still what this PC turned away because the spool was full.
 

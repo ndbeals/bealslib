@@ -50,7 +50,8 @@ pub struct Options {
     /// elsewhere this does nothing.
     pub process_gauges: bool,
     /// Whether to write the OTLP `.jsonl` files to `log_dir`. The readable log is set up by
-    /// [`init_logging`](crate::init_logging) and is not covered.
+    /// [`init_logging`](crate::init_logging) and is not covered. If `log_dir` can't be written to,
+    /// telemetry is still sent: see [`Telemetry::lost_files`](crate::Telemetry::lost_files).
     pub local_files: bool,
     /// One set of files a day, or a folder for each run. Holds for the readable log too.
     pub files: Files,

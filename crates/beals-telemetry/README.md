@@ -206,7 +206,9 @@ files, the readable log and stderr show it.
 
 ## Good to know
 
-- Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it.
+- Delivery is off unless the endpoint starts with `https://`. The local files don't depend on it, nor it
+  on them: when the log folder can't be written to, `start` goes on without the files, says so once on
+  stderr, and `Telemetry::lost_files` gives the error. It fails only when there is no way to send either.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
 - A run that doesn't send deletes what is waiting in the spool:
 

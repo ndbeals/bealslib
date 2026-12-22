@@ -1,7 +1,7 @@
 //! The OpenTelemetry providers: spans, metrics and logs as OTLP JSON lines in the log folder.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use beals_otlp_file::{ExporterBuildError, LogExporter, MetricExporter, SpanExporter};
@@ -68,6 +68,8 @@ pub(crate) struct Providers {
     pub(crate) tracer: SdkTracerProvider,
     pub(crate) meters: SdkMeterProvider,
     pub(crate) logger: SdkLoggerProvider,
+    /// Why there are no local files.
+    lost: Option<Arc<std::io::Error>>,
 }
 
 pub(crate) static PROVIDERS: OnceLock<Providers> = OnceLock::new();
@@ -111,6 +113,14 @@ impl Telemetry {
             target_prefix: options.target_prefix,
             private_targets: options.private_targets.clone(),
         }
+    }
+
+    /// Why there are no OTLP files, when `options.local_files` asked for them: the log folder or a file
+    /// in it can't be written. Telemetry is only sent then. (Without a way to send, that is an error
+    /// of [`start`].) `None` if nothing was lost.
+    #[must_use]
+    pub fn lost_files(&self) -> Option<&std::io::Error> {
+        self.providers.as_ref()?.lost.as_deref()
     }
 
     /// This run's folder with [`Files::PerRun`], for the app to show. `None` until a file has
@@ -217,7 +227,9 @@ fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
 ///
 /// # Errors
 ///
-/// Fails if the log folder can't be created, or an exporter can't be started.
+/// Fails if an exporter can't be started, or if the log folder can't be written to and there is no
+/// usable `options.delivery` either. With one, it goes on without the local files, warns once, and
+/// [`Telemetry::lost_files`] says why.
 pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
     start_with(options, |name| std::env::var(name).ok())
 }
@@ -250,15 +262,11 @@ pub(crate) fn start_with(
     if let Some(providers) = PROVIDERS.get() {
         return Ok(Telemetry::with(Some(providers.clone()), &options));
     }
-    // Before the spool is opened or the install ID written: an unusable log folder stops the start
-    // before anything else is created.
-    let run = match options.files {
-        _ if !options.local_files => None,
-        Files::Daily => {
-            std::fs::create_dir_all(&options.log_dir)?;
-            None
-        }
-        Files::PerRun => Some(run::folder(&options.log_dir, options.keep_days)?),
+    // Before the spool is opened or the install ID written: without a way to send, an unusable log
+    // folder stops the start before anything else is created.
+    let files = match LocalFiles::open(&options) {
+        Err(e) if !can_send(&options) => return Err(e.into()),
+        files => files,
     };
     #[cfg(feature = "delivery")]
     let sending = match &options.delivery {
@@ -272,6 +280,21 @@ pub(crate) fn start_with(
             None
         }
     };
+    #[cfg(feature = "delivery")]
+    let sends = sending.is_some();
+    #[cfg(not(feature = "delivery"))]
+    let sends = false;
+    let (files, lost) = match files {
+        Ok(files) => (files, None),
+        Err(e) if sends => (LocalFiles::default(), Some(Arc::new(e))),
+        Err(e) => return Err(e.into()),
+    };
+    #[cfg(feature = "delivery")]
+    if let Some(e) = &lost {
+        crate::delivery::warn(&format!(
+            "cannot write the local files, so telemetry is only sent: {e}"
+        ));
+    }
     let service = options.service;
     #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
     let mut attributes = options.attributes.clone();
@@ -280,27 +303,16 @@ pub(crate) fn start_with(
     let resource = resource(service, options.version, &attributes);
     // One writer per signal: a `Tee` holding the day's file when local files are on, and a sink
     // of its own for the spool when delivering.
-    let writer = |signal: &str| -> std::io::Result<Tee> {
-        let keep = options.keep_days;
-        let file = match &run {
-            Some(dir) => Some(run::writer(dir, signal, "jsonl", keep)?),
-            None if options.local_files => Some(daily(&options.log_dir, service, signal, keep)?),
-            None => None,
-        };
-        #[cfg(feature = "delivery")]
-        return Ok(Tee::new(
-            file,
-            sending.as_ref().and_then(|s| s.sink(signal)),
-        ));
-        #[cfg(not(feature = "delivery"))]
-        Ok(Tee::new(file))
-    };
+    #[cfg(feature = "delivery")]
+    let writer = |signal: &str, file| Tee::new(file, sending.as_ref().and_then(|s| s.sink(signal)));
+    #[cfg(not(feature = "delivery"))]
+    let writer = |_: &str, file| Tee::new(file);
 
     let spans = SpanExporter::builder()
-        .with_writer(writer("traces")?)
+        .with_writer(writer("traces", files.traces))
         .build()?;
     let records = LogExporter::builder()
-        .with_writer(writer("logs")?)
+        .with_writer(writer("logs", files.logs))
         .build()?;
     let every = trace::BatchConfigBuilder::default()
         .with_scheduled_delay(EXPORT_EVERY)
@@ -321,7 +333,7 @@ pub(crate) fn start_with(
     if options.metrics {
         // Set here so OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE can't break the queries.
         let metrics = MetricExporter::builder()
-            .with_writer(writer("metrics")?)
+            .with_writer(writer("metrics", files.metrics))
             .with_temporality(Temporality::Cumulative)
             .build()?;
         meters = meters.with_reader(
@@ -344,6 +356,7 @@ pub(crate) fn start_with(
             .with_resource(resource)
             .with_log_processor(records)
             .build(),
+        lost,
     });
     opentelemetry::global::set_meter_provider(providers.meters.clone());
     #[cfg(feature = "delivery")]
@@ -355,6 +368,52 @@ pub(crate) fn start_with(
         crate::process_win::register(&meter());
     }
     Ok(Telemetry::with(Some(providers.clone()), &options))
+}
+
+/// The OTLP files, opened. All `None` when `options.local_files` is off.
+#[derive(Default)]
+struct LocalFiles {
+    traces: Option<Daily>,
+    logs: Option<Daily>,
+    metrics: Option<Daily>,
+}
+
+impl LocalFiles {
+    /// Makes the log folder, or this run's in it, and opens the files there.
+    fn open(options: &Options) -> std::io::Result<LocalFiles> {
+        if !options.local_files {
+            return Ok(LocalFiles::default());
+        }
+        let keep = options.keep_days;
+        let run = match options.files {
+            Files::Daily => {
+                std::fs::create_dir_all(&options.log_dir)?;
+                None
+            }
+            Files::PerRun => Some(run::folder(&options.log_dir, keep)?),
+        };
+        let open = |signal: &str| match &run {
+            Some(dir) => run::writer(dir, signal, "jsonl", keep),
+            None => daily(&options.log_dir, options.service, signal, keep),
+        };
+        Ok(LocalFiles {
+            traces: Some(open("traces")?),
+            logs: Some(open("logs")?),
+            metrics: options.metrics.then(|| open("metrics")).transpose()?,
+        })
+    }
+}
+
+/// Whether `options` give a way to send, as far as can be said before the spool is opened.
+fn can_send(options: &Options) -> bool {
+    #[cfg(feature = "delivery")]
+    return !options.data_dir.as_os_str().is_empty()
+        && (options.delivery.as_ref()).is_some_and(|d| is_https(&d.endpoint));
+    #[cfg(not(feature = "delivery"))]
+    {
+        let _ = options;
+        false
+    }
 }
 
 /// Whether `endpoint` starts with `https://`, the scheme in any case.
@@ -591,6 +650,7 @@ mod recorded {
                 .with_resource(resource)
                 .with_simple_exporter(logs.clone())
                 .build(),
+            lost: None,
         };
         let telemetry = Telemetry {
             providers: Some(providers.clone()),
@@ -1317,20 +1377,102 @@ mod tests {
             }
         }
 
+        /// Records one message and says what the spool holds.
+        fn spooled(telemetry: &Telemetry, dir: &Path) -> String {
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::info!(target: "app::x", "ready");
+            });
+            shutdown();
+            let pending = open(dir).pending().unwrap();
+            let bodies = pending.iter().map(|e| Spool::read(e).unwrap());
+            let bodies: Vec<_> = bodies.map(|b| String::from_utf8(b).unwrap()).collect();
+            bodies.concat()
+        }
+
         #[test]
-        fn an_unusable_log_folder_stops_before_the_spool() {
+        fn an_unusable_log_folder_does_not_stop_sending() {
             let dir = tempfile::tempdir().unwrap();
-            let file = dir.path().join("logs");
-            std::fs::write(&file, "").unwrap();
-            let options = Options {
-                log_dir: file,
+            let logs = dir.path().join("logs");
+            std::fs::write(&logs, "").unwrap();
+            let lost = || Options {
+                log_dir: logs.clone(),
                 ..delivering(dir.path())
             };
-            assert!(matches!(
-                start_with(options, |_| None),
-                Err(TelemetryError::Dir(_))
-            ));
-            assert!(!dir.path().join("data").exists());
+            let telemetry = start_with(lost(), |_| None).unwrap();
+            assert!(telemetry.is_on());
+            let error = telemetry.lost_files().unwrap().kind();
+            let warned = crate::delivery::WARNED.take();
+            assert_eq!(warned.len(), 1, "{warned:?}");
+            // A later start has the first one's pipeline, and what it lost.
+            let again = start_with(lost(), |_| None).unwrap();
+            assert_eq!(again.lost_files().map(std::io::Error::kind), Some(error));
+            assert_eq!(crate::delivery::WARNED.take(), Vec::<String>::new());
+            assert!(spooled(&telemetry, dir.path()).contains("ready"));
+        }
+
+        #[test]
+        fn a_file_that_cannot_be_opened_loses_the_files_only() {
+            let dir = tempfile::tempdir().unwrap();
+            let taken = format!("appd-logs-{}.jsonl", local_date());
+            std::fs::create_dir(dir.path().join(taken)).unwrap();
+            let without = start_with(options(dir.path()), |_| None);
+            assert!(matches!(without, Err(TelemetryError::Dir(_))));
+            let telemetry = start_with(delivering(dir.path()), |_| None).unwrap();
+            assert!(telemetry.lost_files().is_some());
+            assert!(spooled(&telemetry, dir.path()).contains("ready"));
+        }
+
+        /// The readable log goes to the same folder, so it is lost too, but nothing fails.
+        #[test]
+        fn logging_goes_on_after_a_run_folder_was_lost() {
+            let dir = tempfile::tempdir().unwrap();
+            let logs = dir.path().join("logs");
+            std::fs::write(&logs, "").unwrap();
+            let options = Options {
+                files: Files::PerRun,
+                log_dir: logs.clone(),
+                ..delivering(dir.path())
+            };
+            let telemetry = start_with(options, |_| None).unwrap();
+            assert!(telemetry.lost_files().is_some());
+            crate::init_logging(&telemetry, crate::Readable::new("app.log")).unwrap();
+            tracing::info!(target: "app::x", "ready");
+            shutdown();
+            assert_eq!(telemetry.run_dir(), None);
+            assert!(logs.is_file());
+            assert_eq!(names(dir.path()), ["data", "logs"]);
+            assert!(!open(dir.path()).pending().unwrap().is_empty());
+        }
+
+        #[test]
+        fn an_unusable_log_folder_is_an_error_with_nothing_to_send() {
+            let dir = tempfile::tempdir().unwrap();
+            let logs = dir.path().join("logs");
+            std::fs::write(&logs, "").unwrap();
+            let start = |options: Options| {
+                let options = Options {
+                    log_dir: logs.clone(),
+                    ..options
+                };
+                start_with(options, |_| None)
+            };
+            let nowhere = Options {
+                data_dir: PathBuf::new(),
+                ..delivering(dir.path())
+            };
+            let without = [
+                options(dir.path()),
+                keeping(dir.path(), "http://e.example"),
+                nowhere,
+            ];
+            for options in without {
+                assert!(matches!(start(options), Err(TelemetryError::Dir(_))));
+                assert_eq!(names(dir.path()), ["logs"]);
+            }
+            // The spool can't be opened either.
+            std::fs::write(dir.path().join("data"), "").unwrap();
+            let neither = start(delivering(dir.path()));
+            assert!(matches!(neither, Err(TelemetryError::Dir(_))));
         }
 
         #[test]
@@ -1449,6 +1591,7 @@ mod tests {
             assert!(planted.exists());
             let sending = delivering(dir.path()).delivery;
             let telemetry = start_with(nowhere(sending), |_| None).unwrap();
+            assert_eq!(crate::delivery::WARNED.take().len(), 1);
             start_with(nowhere(None), |_| None).unwrap();
             tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
                 tracing::info!(target: "app::x", "ready");
