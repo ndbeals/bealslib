@@ -598,3 +598,20 @@ fn dry_run_set_refuses_a_read_only_manifest() {
     assert!(err.contains("writing"), "{err}");
     assert_eq!(p.read("Cargo.toml"), WORKSPACE);
 }
+
+#[test]
+fn cli_review_without_a_terminal_does_not_set_or_release() {
+    let p = repo();
+    let before = snapshot(&p);
+    let dir = p.path().to_str().unwrap();
+    for args in [
+        &["semver", "set", "9.9.9", dir, "--review"][..],
+        &["semver", "release", "patch", dir, "--push", "--review"],
+    ] {
+        let out = beals(args);
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("needs a terminal"), "{err}");
+        assert_eq!(snapshot(&p), before);
+    }
+}

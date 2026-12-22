@@ -308,3 +308,28 @@ fn dry_run_update_writes_nothing_and_refuses_what_update_would() {
     assert!(stderr(&out).contains("commit first"), "{}", stderr(&out));
     assert_eq!(read("mise.toml"), edited);
 }
+
+#[test]
+fn review_without_a_terminal_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["apply", "rust", "--review", "--set", "holder=Test"];
+    let out = beals(dir.path(), &args);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("needs a terminal"),
+        "{}",
+        stderr(&out)
+    );
+    // It still shows what it would have asked about.
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("would write LICENSE\n"), "{stdout}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn review_and_dry_run_exclude_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = beals(dir.path(), &["-n", "--review", "apply", "rust"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("pick one"), "{}", stderr(&out));
+}

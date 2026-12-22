@@ -4,7 +4,7 @@ use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use beals::dry_run::DryRun;
 use beals::engine::{AllDecisions, DISK, Engine, NeedsVars, Plan, execute};
 use beals::git;
@@ -25,8 +25,20 @@ struct Cli {
     /// Check and say what would change, but change nothing
     #[usage(short = 'n', long, global)]
     dry_run: bool,
+    /// Show what would change, then ask before changing anything
+    #[usage(long, global)]
+    review: bool,
     #[usage(subcommand)]
     command: Commands,
+}
+
+/// What a command that writes does with its changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Write,
+    DryRun,
+    /// Show them like a dry run, and write them once the user agrees.
+    Review,
 }
 
 #[derive(Subcommands)]
@@ -155,19 +167,24 @@ struct DiffArgs {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    run(cli.command, cli.dry_run).unwrap_or_else(|e| {
+    run(Cli::parse()).unwrap_or_else(|e| {
         eprintln!("error: {e:#}");
         ExitCode::from(2)
     })
 }
 
-fn run(command: Commands, dry_run: bool) -> Result<ExitCode> {
-    match command {
-        Commands::Apply(a) => apply(a, dry_run).map(|()| ExitCode::SUCCESS),
+fn run(cli: Cli) -> Result<ExitCode> {
+    let mode = match (cli.dry_run, cli.review) {
+        (true, true) => bail!("--dry-run and --review exclude each other; pick one"),
+        (true, false) => Mode::DryRun,
+        (false, true) => Mode::Review,
+        (false, false) => Mode::Write,
+    };
+    match cli.command {
+        Commands::Apply(a) => apply(a, mode).map(|()| ExitCode::SUCCESS),
         Commands::Diff(a) => diff(a).map(|()| ExitCode::SUCCESS),
-        Commands::Update(a) => update(a, dry_run),
-        Commands::Semver(a) => run_semver(a.command, dry_run),
+        Commands::Update(a) => update(a, mode),
+        Commands::Semver(a) => run_semver(a.command, mode),
     }
 }
 
@@ -182,7 +199,7 @@ fn engine(templates: &[Template]) -> Engine<'_> {
     }
 }
 
-fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
+fn apply(a: ApplyArgs, mode: Mode) -> Result<()> {
     let templates = builtin()?;
     let engine = engine(&templates);
     match a.template.as_deref() {
@@ -196,7 +213,7 @@ fn apply(a: ApplyArgs, dry_run: bool) -> Result<()> {
             } else {
                 engine.plan_apply(&dir, template, &a.set)?
             };
-            carry_out(&dir, &plan, dry_run)?;
+            carry_out(&dir, &plan, mode)?;
         }
     }
     Ok(())
@@ -283,7 +300,7 @@ fn delta(diff: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
+fn update(a: UpdateArgs, mode: Mode) -> Result<ExitCode> {
     let templates = builtin()?;
     let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
@@ -292,7 +309,7 @@ fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
     let only = a.template.as_deref();
     let mut plan = plan_update(&engine, &templates, &dir, only, &mut set, ask)?;
     // A dry run would throw the decisions away, so it lists the conflicts instead of asking.
-    if ask && !dry_run && !plan.conflicts.is_empty() {
+    if ask && mode != Mode::DryRun && !plan.conflicts.is_empty() {
         let clean = plan
             .writes
             .keys()
@@ -303,14 +320,14 @@ fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
         decided.ensure_same_files(&plan)?;
         plan = decided;
     }
-    carry_out(&dir, &plan, dry_run)?;
+    carry_out(&dir, &plan, mode)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
         return Ok(ExitCode::from(1));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_semver(command: SemverCommands, dry_run: bool) -> Result<ExitCode> {
+fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
     match command {
         SemverCommands::Bump(a) => {
             println!("{}", semver::bump(&semver::parse(&a.version)?, a.part)?);
@@ -338,24 +355,40 @@ fn run_semver(command: SemverCommands, dry_run: bool) -> Result<ExitCode> {
         SemverCommands::Set(a) => {
             let version = semver::parse(&a.version)?;
             let dir = a.dir.unwrap_or_else(here);
-            if !dry_run {
-                semver::write_version(&DISK, &dir, &version)?;
-            } else {
+            if mode != Mode::Write {
                 let dry = DryRun::new(&dir);
                 semver::write_version(&dry, &dir, &version)?;
                 preview(&dry)?;
-                println!("would set the version to {version} (dry run, nothing changed)");
+                if mode == Mode::DryRun {
+                    println!("would set the version to {version} (dry run, nothing changed)");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                approve(&format!("Set the version to {version}?"))?;
             }
+            semver::write_version(&DISK, &dir, &version)?;
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
-            let dry = dry_run.then(|| DryRun::new(&dir));
-            let version = semver::release(&dir, a.part, dry.as_ref())?;
-            if let Some(dry) = &dry {
-                preview(dry)?;
-                let push = if a.push { " and push" } else { "" };
-                println!("would release{push} v{version} (dry run, nothing changed)");
-            } else if a.push {
+            if mode != Mode::Write {
+                let dry = DryRun::new(&dir);
+                let version = semver::release(&dir, a.part, Some(&dry))?;
+                preview(&dry)?;
+                if mode == Mode::DryRun {
+                    let push = if a.push { " and push" } else { "" };
+                    println!("would release{push} v{version} (dry run, nothing changed)");
+                    return Ok(ExitCode::SUCCESS);
+                }
+                let push = if a.push {
+                    ", then push main and the tag to origin"
+                } else {
+                    ""
+                };
+                approve(&format!(
+                    "Refresh Cargo.lock, commit and tag v{version}{push}?"
+                ))?;
+            }
+            let version = semver::release(&dir, a.part, None)?;
+            if a.push {
                 println!("v{version}");
                 semver::push(&dir, &version)?;
                 println!("pushed main and v{version} to origin");
@@ -415,29 +448,60 @@ fn plan_update(
     }
 }
 
-/// Executes the plan, then reports each written file and each note. A dry run executes it in memory.
-fn carry_out(dir: &Path, plan: &Plan, dry_run: bool) -> Result<()> {
-    if dry_run {
+/// Executes the plan, then reports each written file and each note. A dry run executes it in memory;
+/// a review does that first, and the real thing once the user agrees.
+fn carry_out(dir: &Path, plan: &Plan, mode: Mode) -> Result<()> {
+    if mode != Mode::Write {
         let dry = DryRun::new(dir);
         execute(&dry, dir, plan)?;
-        preview(&dry)?;
-    } else {
-        execute(&DISK, dir, plan)?;
-        for path in plan.writes.keys() {
-            println!("wrote {path}");
+        let changed = preview(&dry)?;
+        print_notes(plan);
+        if mode == Mode::DryRun {
+            println!("dry run, nothing changed");
+            return Ok(());
         }
+        if !changed {
+            println!("nothing to change");
+            return Ok(());
+        }
+        approve("Write these changes?")?;
     }
-    for note in &plan.notes {
-        println!("{}", describe(note));
+    // After a review too: it checks again, so a file edited during the review is not overwritten.
+    execute(&DISK, dir, plan)?;
+    for path in plan.writes.keys() {
+        println!("wrote {path}");
     }
-    if dry_run {
-        println!("dry run, nothing changed");
+    if mode == Mode::Write {
+        print_notes(plan);
     }
     Ok(())
 }
 
-/// Shows what a dry run wrote: the diff, then the files.
-fn preview(dry: &DryRun) -> Result<()> {
+fn print_notes(plan: &Plan) {
+    for note in &plan.notes {
+        println!("{}", describe(note));
+    }
+}
+
+/// Asks on the terminal; anything but yes is an error, so nothing after it runs.
+fn approve(question: &str) -> Result<()> {
+    ensure!(
+        is_interactive(),
+        "--review needs a terminal to ask on; nothing written"
+    );
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    ensure!(
+        matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"),
+        "not approved; nothing written"
+    );
+    Ok(())
+}
+
+/// Shows what a dry run wrote: the diff, then the files. False if it changed nothing.
+fn preview(dry: &DryRun) -> Result<bool> {
     let changes = dry.changes()?;
     let mut diff = String::new();
     // The lock holds every template's text, so its diff would bury the others.
@@ -448,5 +512,5 @@ fn preview(dry: &DryRun) -> Result<()> {
     for change in &changes {
         println!("would write {}", change.path);
     }
-    Ok(())
+    Ok(!changes.is_empty())
 }
