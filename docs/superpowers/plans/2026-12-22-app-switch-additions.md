@@ -29,7 +29,9 @@ exports on a helper thread and waits for it until `flush_limit`.
   a marker sent through the queue is not written but answered. Everything queued before it is then written.
 - No recursion: a panic on a helper thread or in the final `flush` is logged and exports nothing. On an SDK export thread
   (telemetry is suppressed there) only the readable log is drained, since that thread can't answer.
-- Exporters that stay stuck can't pile up threads: past 16 helpers at once the hook only logs.
+- Exporters that stay stuck can't pile up threads: past 16 helpers at once the hook only gets the readable log
+  written, which the panicking thread waits for itself. The metrics are written at most every 10 s, by one helper
+  at a time.
 - `FLUSHED` is untouched, so the final `flush` works as if there had been no panic.
 
 **Withheld messages.** `withhold_panic_messages(f)`: a thread-local flag that a guard restores.

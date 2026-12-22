@@ -183,6 +183,8 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 - When the panic ends the process, what is recorded after the hook is lost: by `Drop`s during the
   unwinding, by other threads, and spans that are still open. A `flush` after a `catch_unwind` around
   `main`'s work keeps them.
+- The hook writes the metrics at most every 10 s, since each write repeats all of them. Panics in a loop
+  don't fill the files or the spool with them, and a panic that ends the process can lose the last 10 s.
 - With `Readable::off_thread`, the hook also waits until the lines queued so far are in the file. A queue
   that is full (its lines are being dropped) or a disk that is slow can take longer than the hook waits.
 

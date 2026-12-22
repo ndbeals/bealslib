@@ -48,6 +48,8 @@ looked at and left as they are.
 - With a full queue the mark is dropped, and counted in `log.dropped` like a line.
 - A panic on an SDK export thread ends that thread, so its signal isn't exported again in this process. The SDK can't
   restart it.
-- Without a thread to spare, the hook exports nothing and the pending records wait for the next batch.
+- Without a thread to spare, the hook only gets the readable log written, and the pending records wait for the
+  next batch.
+- The hook writes the metrics at most every 10 s, and never while an earlier write of them is stuck.
 - Not tested: a real process that ends by a panic, and more than 16 panics at once on a healthy pipeline (the ones past
   that aren't waited for).

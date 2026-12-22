@@ -29,6 +29,8 @@ pub enum PanicMessages {
 ///
 /// If the panic does end the process, this can be lost:
 /// - what wasn't written within `flush_limit`;
+/// - the last 10 s of metrics, if an earlier panic wrote them in that time: each write repeats them
+///   all, so panics in a loop don't;
 /// - what is recorded after the hook, such as by a `Drop` during the unwinding or by other threads,
 ///   and spans that are still open. Call [`flush`](crate::flush) after a `catch_unwind` around
 ///   `main`'s work to keep them.
@@ -224,6 +226,35 @@ mod tests {
                 assert!(text.contains(message), "{file}: {text}");
             }
         }
+    }
+
+    /// However many panics found the metrics stuck, the next one may be the one that ends the process.
+    #[test]
+    fn stuck_metrics_do_not_cost_a_later_panic_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        SLOW_METRICS.store(true, Ordering::SeqCst);
+        start_all(dir.path(), Duration::from_millis(20));
+        for _ in 0..20 {
+            caught("early");
+        }
+        install_panic_hook(PanicMessages::Full, Duration::from_secs(3));
+        caught("the-last");
+        for file in ["-logs-", "app.log"] {
+            assert!(text_of(dir.path(), file).contains("the-last"), "{file}");
+        }
+    }
+
+    /// The metrics are totals, so each write of them repeats them all.
+    #[test]
+    fn a_run_of_panics_writes_the_metrics_once() {
+        let dir = tempfile::tempdir().unwrap();
+        start_all(dir.path(), LONG);
+        crate::meter().u64_counter("some").build().add(1, &[]);
+        for _ in 0..20 {
+            caught("again");
+        }
+        assert_eq!(text_of(dir.path(), "-metrics-").lines().count(), 1);
+        assert_eq!(text_of(dir.path(), "-logs-").matches("again").count(), 20);
     }
 
     #[test]

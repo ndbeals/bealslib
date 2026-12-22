@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{PoisonError, mpsc};
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -93,6 +93,13 @@ thread_local! {
 /// exporters are stuck, and another thread waiting for them would do nothing.
 const MOST_EXPORTS: usize = 16;
 
+/// How long after one panic wrote the metrics the next one does. They are totals, so each write
+/// repeats them all.
+const METRICS_EVERY: Duration = Duration::from_secs(10);
+
+/// When a panic last wrote the metrics. Locked while one does.
+static METRICS_WRITTEN: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// Counts an [`export`] until it's dropped.
 struct Export;
 
@@ -113,57 +120,62 @@ impl Drop for Export {
 
 static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
 
-/// Writes what's pending, and goes on recording: logs, spans, the readable log's off-thread
-/// writers, then metrics. Returns within `limit` whatever they do. For the panic hook: what it
-/// can't write stays pending, and nothing it does can panic on this thread or wait for this thread.
+/// Writes what's pending, and goes on recording: the readable log's off-thread writers, logs, spans,
+/// and the metrics unless a panic just did. Returns within `limit` whatever they do. For the panic
+/// hook: what it can't write stays pending, and nothing it does can panic on this thread or wait for
+/// this thread.
 pub(crate) fn export(limit: Duration) {
     if EXPORTING.get() {
         return;
     }
-    let Some(under_way) = Export::start() else {
-        return;
-    };
-    // The SDK's export threads are the ones that suppress telemetry. They can't answer a flush
-    // while they wait here.
-    let is_exporter = opentelemetry::Context::is_current_telemetry_suppressed();
-    let providers = PROVIDERS.get().filter(|_| !is_exporter);
     let started = Instant::now();
-    let (done, finished) = mpsc::channel();
-    // Without a thread, everything stays pending: calling the SDK here could wait for ever.
-    let spawned = thread::Builder::new()
-        .name("telemetry-export".into())
-        .spawn(move || {
-            EXPORTING.set(true);
-            let _under_way = under_way;
-            force_out(providers, started, limit);
-            let _ = done.send(());
-        });
-    if spawned.is_ok() {
-        // On a timeout the thread is left running, as in `flush`.
-        let _ = finished.recv_timeout(limit.saturating_sub(started.elapsed()));
-    }
-}
-
-/// SDK 0.33.1 gives a flush of spans or logs 5 s, and one of metrics no limit, which is why this
-/// runs on a helper thread.
-fn force_out(providers: Option<&Providers>, started: Instant, limit: Duration) {
-    // First, so that the readable log is written while the exporters are waited for.
+    let remaining = || limit.saturating_sub(started.elapsed());
+    // On this thread, so that the readable log is written even when the exporters are stuck.
     let marks: Vec<Mark> = GUARDS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .map(OffThread::mark)
         .collect();
-    if let Some(providers) = providers {
-        let _ = providers.logger.force_flush();
-        let _ = providers.tracer.force_flush();
-    }
+    let exported = start_export();
     for mark in marks {
-        mark.wait(limit.saturating_sub(started.elapsed()));
+        mark.wait(remaining());
     }
-    if let Some(providers) = providers {
-        let _ = providers.meters.force_flush();
+    if let Some(exported) = exported {
+        // On a timeout the thread is left running, as in `flush`.
+        let _ = exported.recv_timeout(remaining());
     }
+}
+
+/// Starts a thread that flushes the providers, and says when it's done: SDK 0.33.1 gives a flush of
+/// spans or logs 5 s, and one of metrics no limit. `None` if there's nothing to wait for. Without a
+/// thread, everything stays pending: calling the SDK here could wait for ever.
+fn start_export() -> Option<mpsc::Receiver<()>> {
+    // The SDK's export threads are the ones that suppress telemetry. They can't answer a flush
+    // while they wait here.
+    if opentelemetry::Context::is_current_telemetry_suppressed() {
+        return None;
+    }
+    let providers = PROVIDERS.get()?;
+    let under_way = Export::start()?;
+    let (done, finished) = mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("telemetry-export".into())
+        .spawn(move || {
+            EXPORTING.set(true);
+            let _under_way = under_way;
+            let _ = providers.logger.force_flush();
+            let _ = providers.tracer.force_flush();
+            // Not while another one waits for them: a stuck metrics exporter would keep every thread.
+            if let Ok(mut written) = METRICS_WRITTEN.try_lock()
+                && written.is_none_or(|at| at.elapsed() >= METRICS_EVERY)
+            {
+                let _ = providers.meters.force_flush();
+                *written = Some(Instant::now());
+            }
+            let _ = done.send(());
+        });
+    spawned.is_ok().then_some(finished)
 }
 
 #[cfg(test)]
@@ -240,16 +252,39 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 
+    /// Stuck metrics keep one thread, however many panics there are.
     #[test]
-    fn stuck_exports_do_not_pile_up() {
+    fn stuck_metrics_keep_one_thread() {
         let dir = tempfile::tempdir().unwrap();
         SLOW_METRICS.store(true, Ordering::SeqCst);
         start_with_a_metric(dir.path());
         for _ in 0..MOST_EXPORTS + 4 {
-            export(Duration::from_millis(10));
-            assert!(UNDER_WAY.load(Ordering::SeqCst) <= MOST_EXPORTS);
+            export(Duration::from_millis(50));
         }
+        let started = Instant::now();
+        while UNDER_WAY.load(Ordering::SeqCst) > 1 {
+            assert!(started.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn the_readable_log_is_written_without_an_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = start(dir.path());
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
+        init_logging(&telemetry, readable).unwrap();
+        UNDER_WAY.store(MOST_EXPORTS, Ordering::SeqCst);
+        tracing::info!(target: "app::x", "a line");
+        export(Duration::from_secs(5));
         assert_eq!(UNDER_WAY.load(Ordering::SeqCst), MOST_EXPORTS);
+        let files = dir.path().read_dir().unwrap().map(|e| e.unwrap().path());
+        let mut logs = files.filter(|p| p.to_string_lossy().contains("app.log"));
+        let text = std::fs::read_to_string(logs.next().unwrap()).unwrap();
+        assert!(text.contains("a line"), "{text}");
     }
 
     #[test]
