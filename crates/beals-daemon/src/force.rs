@@ -81,7 +81,7 @@ fn is_holder(
         return Ok(false);
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = owner; // never set: nobody acts for another user here
+    let _ = owner; // never set on Windows; on other Unix systems `Proof::open` has refused already
     let written = std::fs::metadata(pid_file(paths, stem))?.modified()?;
     Ok(proof.started()? <= written)
 }
@@ -115,7 +115,8 @@ fn open_daemon_process(
 /// the lock file must also be that user's). Windows and macOS can't
 /// ask that, so the process must have started no later than the PID file was written; on macOS,
 /// when root acts for a user, it must also be one that user runs, so a root-run daemon is refused
-/// (`StopError::UnverifiedPid`) there. A stale PID (left by a killed daemon, or read while a
+/// (`StopError::UnverifiedPid`) there. Other Unix systems have no proof at all, so there it always
+/// refuses. A stale PID (left by a killed daemon, or read while a
 /// new daemon has the lock but hasn't written its PID yet) is re-checked for a moment and then
 /// refused rather than killed.
 ///

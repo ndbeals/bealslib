@@ -4,7 +4,7 @@ use std::convert::Infallible;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 use beals_instance::{Home, Instance, LockState, Paths, probe};
@@ -135,8 +135,13 @@ impl<E: fmt::Display> fmt::Display for StartError<E> {
                 )
             }
             Self::Exited { code, log_dir } => {
-                let code =
-                    code.map_or_else(|| "no exit code".to_owned(), |c| format!("exit code {c}"));
+                // On Unix a process has no exit code only when a signal ended it.
+                let none = if cfg!(unix) {
+                    "killed by a signal"
+                } else {
+                    "no exit code"
+                };
+                let code = code.map_or_else(|| none.to_owned(), |c| format!("exit code {c}"));
                 write!(
                     f,
                     "the daemon exited at startup ({code}); see the logs in {}",
@@ -156,6 +161,19 @@ impl<E: std::error::Error + 'static> std::error::Error for StartError<E> {
             Self::Connect(e) => Some(e),
             Self::Timeout { .. } | Self::Exited { .. } => None,
         }
+    }
+}
+
+/// Waits for the daemon in the background: on Unix a child nobody waited for stays in the process
+/// table after it exits, until this process ends. Windows has no such thing.
+fn reap(child: Option<Child>) {
+    if cfg!(unix)
+        && let Some(mut child) = child
+    {
+        // Failing to start the thread only leaves that entry.
+        let _ = std::thread::Builder::new()
+            .name("daemon-reaper".to_owned())
+            .spawn(move || child.wait());
     }
 }
 
@@ -197,6 +215,7 @@ pub async fn connect_or_start<D: Daemon>(
         tokio::time::sleep(delay).await;
         // A just-starting daemon may yield "not running" or an error; retry on any.
         if let Ok(c) = d.connect(instance).await {
+            reap(child);
             return Ok(c);
         }
         // Report a daemon that died at startup now rather than at the deadline. Exiting with
@@ -211,6 +230,7 @@ pub async fn connect_or_start<D: Daemon>(
             }
         }
         if Instant::now() >= deadline {
+            reap(child);
             return Err(StartError::Timeout {
                 log_dir: log_dir(),
                 after: opts.timeout,

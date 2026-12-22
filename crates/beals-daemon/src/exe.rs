@@ -58,16 +58,31 @@ pub(crate) fn file_name(name: &str) -> String {
     }
 }
 
+/// The folder to look for `file` in: the one `exe` was started from, or, when `file` isn't there, the
+/// one of the file `exe` links to. Only Linux resolves the link in `current_exe` itself.
+fn sibling_dir(exe: &Path, file: &str) -> Option<PathBuf> {
+    let started = exe.parent()?;
+    if !started.join(file).is_file()
+        && let Ok(real) = exe.canonicalize()
+        && let Some(dir) = real.parent()
+        && dir.join(file).is_file()
+    {
+        return Some(dir.to_owned());
+    }
+    Some(started.to_owned())
+}
+
 /// Finds a sibling program: `env_var`'s path when set and not empty, else `name` next to the
-/// current executable. `None` when that file doesn't exist. An elevated process ignores
+/// current executable (or next to the file it links to). `None` when that file doesn't exist. An elevated process ignores
 /// `env_var`: it is user-writable, and whatever it names would run as admin.
 pub fn find_exe(env_var: &str, name: &str) -> Option<PathBuf> {
+    let file = file_name(name);
     let exe = std::env::current_exe().ok();
     find_exe_from(
         std::env::var_os(env_var),
         beals_instance::is_elevated(),
-        exe.as_deref().and_then(Path::parent),
-        &file_name(name),
+        exe.and_then(|exe| sibling_dir(&exe, &file)).as_deref(),
+        &file,
     )
 }
 
@@ -85,7 +100,7 @@ fn find_exe_from(
 }
 
 /// Resolves the daemon executable: `explicit`, then the environment variable's path, then next to
-/// the current executable, then the bare name on `PATH`. A variable that's set and not empty is the
+/// the current executable (or the file it links to), then the bare name on `PATH`. A variable that's set and not empty is the
 /// only place looked in, so a mistyped path is an error and never another daemon. When elevated, the
 /// variable and `PATH` are skipped: a user can write both, and the daemon would run as admin.
 ///
@@ -101,7 +116,8 @@ pub fn daemon_exe(spec: &ExeSpec, explicit: Option<&Path>) -> Result<PathBuf, Ex
         explicit,
         std::env::var_os(spec.env_var),
         beals_instance::is_elevated(),
-        exe.as_deref().and_then(Path::parent),
+        exe.and_then(|exe| sibling_dir(&exe, &file_name(spec.name)))
+            .as_deref(),
         |file| {
             let paths = std::env::var_os("PATH")?;
             std::env::split_paths(&paths)
@@ -192,6 +208,23 @@ mod tests {
             None
         );
         assert_eq!(find_exe_from(None, false, None, "appd"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_client_finds_the_daemon_next_to_the_real_file() {
+        let real = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let link = bin.path().join("app");
+        std::os::unix::fs::symlink(touch(real.path(), "app"), &link).unwrap();
+        // Nowhere: the folder it was started from is the one named in the error.
+        assert_eq!(sibling_dir(&link, "appd").unwrap(), bin.path());
+        touch(real.path(), "appd");
+        let real_dir = real.path().canonicalize().unwrap();
+        assert_eq!(sibling_dir(&link, "appd").unwrap(), real_dir);
+        // One next to the link wins.
+        touch(bin.path(), "appd");
+        assert_eq!(sibling_dir(&link, "appd").unwrap(), bin.path());
     }
 
     #[test]

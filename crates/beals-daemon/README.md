@@ -227,7 +227,7 @@ let why = shutdown.reason();
 # }
 ```
 
-The signals are Ctrl+C and SIGTERM on Unix, and Ctrl+C and console close on Windows.
+The signals are Ctrl+C, SIGTERM and SIGHUP (a closed terminal; not under `nohup`) on Unix, and Ctrl+C and console close on Windows.
 
 ## Log-off and shutdown on Windows: `request_holding`
 

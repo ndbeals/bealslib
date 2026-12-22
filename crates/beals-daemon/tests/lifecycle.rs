@@ -384,6 +384,36 @@ async fn force_stop_kills_the_verified_daemon() {
     );
 }
 
+/// An update replaces the daemon's file while it runs: it can still be stopped, and the client that
+/// started it keeps no dead entry in the process table.
+#[cfg(unix)]
+#[tokio::test]
+async fn force_stop_kills_a_daemon_whose_file_was_deleted() {
+    let t = TestInstance::new();
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join(SPEC.name);
+    std::fs::copy(env!("CARGO_BIN_EXE_beals-test-daemon"), &exe).unwrap();
+    let mut o = opts();
+    o.explicit_exe = Some(exe.clone());
+    connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap();
+    let LockState::Held { pid: Some(pid) } = probe(&t.paths(), STEM).unwrap() else {
+        panic!("the daemon should hold the lock");
+    };
+    std::fs::remove_file(&exe).unwrap();
+    assert_eq!(
+        force_stop(&t.paths(), STEM, &SPEC).unwrap(),
+        StopOutcome::Stopped
+    );
+    let pid = rustix::process::Pid::from_raw(pid.cast_signed()).unwrap();
+    let deadline = Instant::now() + WAIT;
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(Instant::now() < deadline, "pid {pid:?} was never reaped");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A long-running process that is not the daemon.
 fn sleeper() -> std::process::Child {
     let mut cmd = if cfg!(windows) {

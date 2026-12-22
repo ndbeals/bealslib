@@ -17,9 +17,15 @@ pub enum Started {
 
 /// The daemon command line for exactly `instance` (always passed, so an instance named in the
 /// environment can't redirect it), with stdio to null and a working directory that isn't the
-/// client's (the daemon would keep it busy for its whole life).
+/// client's (the daemon would keep it busy for its whole life). A relative `exe` with a folder in it
+/// is taken from the client's working directory; a bare name is looked up on `PATH`.
 #[must_use]
 pub fn daemon_command(instance: &Instance, exe: &Path) -> Command {
+    // Unix looks a relative path up only after changing to the new working directory.
+    let absolute = (exe.components().count() > 1)
+        .then(|| std::path::absolute(exe).ok())
+        .flatten();
+    let exe = absolute.as_deref().unwrap_or(exe);
     let mut cmd = Command::new(exe);
     cmd.arg("--instance")
         .arg(instance.name())
@@ -77,6 +83,7 @@ pub fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
 }
 
 /// Runs the scheduled task `task` (`schtasks /run`), for a daemon that must start elevated.
+/// Windows only.
 ///
 /// # Errors
 ///
@@ -118,6 +125,13 @@ mod tests {
         let exe = dir.path().join("appd");
         let cmd = daemon_command(&Instance::default_instance(), &exe);
         assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+    }
+
+    #[test]
+    fn a_relative_exe_is_taken_from_the_clients_folder() {
+        let cmd = daemon_command(&Instance::default_instance(), Path::new("sub/appd"));
+        let want = std::env::current_dir().unwrap().join("sub").join("appd");
+        assert_eq!(Path::new(cmd.get_program()), want);
     }
 
     #[cfg(unix)]
