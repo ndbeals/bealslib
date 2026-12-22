@@ -28,8 +28,8 @@ for info in Path(sys.argv[1], "build").glob("*/*/fingerprint/*.json"):
     elif ".rlib" in kinds:
         libs[unit] = folder
 
-if not libs:
-    sys.exit("no compiled libraries found: has cargo's build-dir layout changed?")
+if not deps:
+    sys.exit("nothing built was found: has cargo's build-dir layout changed?")
 
 found = len(libs)
 while keep:
