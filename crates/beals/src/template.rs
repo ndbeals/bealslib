@@ -8,6 +8,7 @@ use minijinja::value::Serde;
 use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
+use crate::deps::{Dep, parse_deps};
 use crate::vars::{Var, parse_vars};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -24,6 +25,8 @@ pub struct Template {
     pub json_tag: String,
     /// Per-file overrides of `json_tag`, from `[json.files]`.
     pub json_tags: BTreeMap<String, String>,
+    /// The versions it pins that `beals template upgrade-deps` moves, from `[[upgrade]]`.
+    pub deps: Vec<Dep>,
 }
 
 impl Template {
@@ -32,7 +35,8 @@ impl Template {
     /// # Errors
     ///
     /// Fails if the manifest is not valid TOML, has no `[vars]` table or an invalid variable, or the
-    /// template is named `list` (reserved by `apply list`), or a source path does not end in `.jinja`.
+    /// template is named `list` (reserved by `apply list`), a source path does not end in `.jinja`, or
+    /// an `[[upgrade]]` entry is invalid.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
@@ -51,6 +55,7 @@ impl Template {
         };
         let vars = parse_vars(name, vars)?;
         let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;
+        let deps = parse_deps(name, manifest.remove("upgrade"))?;
         let files = sources
             .iter()
             .map(|(path, source)| {
@@ -67,6 +72,7 @@ impl Template {
             files,
             json_tag,
             json_tags,
+            deps,
         })
     }
 

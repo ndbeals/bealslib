@@ -812,7 +812,7 @@ impl std::fmt::Display for NeedsVars {
 impl std::error::Error for NeedsVars {}
 
 /// A relative '/'-separated path that stays inside the project and is not the lock file.
-fn check_path(path: &str) -> Result<()> {
+pub(crate) fn check_path(path: &str) -> Result<()> {
     let plain = path.split('/').all(|part| {
         !matches!(part, "" | "." | "..")
             && !part.contains(['\\', ':'])
