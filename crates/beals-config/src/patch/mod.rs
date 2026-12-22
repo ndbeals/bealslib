@@ -72,6 +72,55 @@ pub(crate) fn patch_around(
     opaque: &[KeyPath],
     new_text: Option<&str>,
 ) -> Result<String, PatchError> {
+    patch_with(text, old, new, shape, opaque, new_text, None)
+}
+
+/// Like [`patch_from`] for any TOML, for a tool that merges a template into a file: `base_text` is
+/// the template `text` was last merged with, `new_text` the one it's merged with now.
+///
+/// - A value in a line that both templates have, and that's still the base's in `text`, is merged
+///   as text, so comments inside it from both sides stay. `merge_text` gets the base's, the file's
+///   and the new template's text of it, and gives `None` if they conflict. Then only the value is
+///   edited, as in [`patch_from`].
+/// - A value in a line that isn't the base's, and becomes the new template's, gets its text.
+/// - A part whose layout can't be edited safely is written anew, without the comments in it,
+///   instead of being an error. Everything around it stays.
+///
+/// # Errors
+///
+/// The same as [`patch`], but [`PatchError::Layout`] only if that doesn't help either.
+pub fn patch_from_template(
+    text: &str,
+    old: &Value,
+    new: &Value,
+    base_text: &str,
+    new_text: &str,
+    merge_text: &dyn Fn(&str, &str, &str) -> Option<String>,
+) -> Result<String, PatchError> {
+    let template = Template {
+        base: Draft::parse(base_text).ok_or(PatchError::Mismatch)?,
+        merge_text,
+    };
+    patch_with(
+        text,
+        old,
+        new,
+        &Shape::Any,
+        &[],
+        Some(new_text),
+        Some(&template),
+    )
+}
+
+fn patch_with(
+    text: &str,
+    old: &Value,
+    new: &Value,
+    shape: &Shape,
+    opaque: &[KeyPath],
+    new_text: Option<&str>,
+    template: Option<&Template>,
+) -> Result<String, PatchError> {
     let original = text;
     let text = normalize(text);
     let (mark, body) = match text.strip_prefix(BYTE_ORDER_MARK) {
@@ -79,30 +128,44 @@ pub(crate) fn patch_around(
         None => ("", &*text),
     };
     let document: DocumentMut = body.parse().map_err(|_| PatchError::Mismatch)?;
-    if let Some(line) = first_difference(body, &document.to_string()) {
+    // A template's result is read back by its caller, and only values go through `toml_edit`.
+    if template.is_none()
+        && let Some(line) = first_difference(body, &document.to_string())
+    {
         return Err(PatchError::Layout { line });
     }
 
-    let attempt = |edits_variants: bool| -> Result<(Patcher, Patched), PatchError> {
-        let (doc, root) = Doc::parse(body).ok_or(PatchError::Mismatch)?;
-        let mut patcher = Patcher {
-            doc,
-            path: KeyPath::default(),
-            opaque: opaque.to_vec(),
-            draft: new_text.and_then(Draft::parse),
-            draft_items: Vec::new(),
-            edits_variants,
-            new_variant: None,
+    let attempt =
+        |edits_variants: bool, rewritten: &[KeyPath]| -> Result<(Patcher, Patched), PatchError> {
+            let (doc, root) = Doc::parse(body).ok_or(PatchError::Mismatch)?;
+            let mut patcher = Patcher {
+                doc,
+                path: KeyPath::default(),
+                opaque: opaque.to_vec(),
+                draft: new_text.and_then(Draft::parse),
+                draft_items: Vec::new(),
+                edits_variants,
+                new_variant: None,
+                template,
+                rewritten: rewritten.to_vec(),
+            };
+            let shape = resolve(shape, new);
+            let outcome = patcher.table(&root, old, new, &shape, Form::File, Layout::Auto);
+            Ok((patcher, outcome))
         };
-        let shape = resolve(shape, new);
-        let outcome = patcher.table(&root, old, new, &shape, Form::File, Layout::Auto);
-        Ok((patcher, outcome))
-    };
-    let (mut patcher, mut outcome) = attempt(true)?;
+    let mut rewritten = Vec::new();
+    let (mut patcher, mut outcome) = attempt(true, &rewritten)?;
+    while template.is_some()
+        && let Err(Unsafe(path)) = &outcome
+        && let Some(path) = next_rewritten(&rewritten, path)
+    {
+        rewritten.push(path);
+        (patcher, outcome) = attempt(true, &rewritten)?;
+    }
     if outcome.is_err() && patcher.new_variant.is_some() {
         // An item that can't be edited into another variant is written from scratch, as without
         // the option.
-        (patcher, outcome) = attempt(false)?;
+        (patcher, outcome) = attempt(false, &rewritten)?;
     }
     match outcome {
         Ok(()) => {
@@ -114,6 +177,17 @@ pub(crate) fn patch_around(
             Err(PatchError::Layout { line })
         }
     }
+}
+
+/// What to write anew after a refusal at `path`: the table entry it's in, or the nearest one around
+/// it that isn't in `rewritten` yet. `None` if that's the whole file.
+fn next_rewritten(rewritten: &[KeyPath], path: &KeyPath) -> Option<KeyPath> {
+    let is_key = |seg: &&Seg| matches!(seg, Seg::Key(_));
+    let mut path = KeyPath(path.0.iter().take_while(is_key).cloned().collect());
+    while rewritten.contains(&path) {
+        path.0.pop();
+    }
+    (!path.0.is_empty()).then_some(path)
 }
 
 /// Gives `patched`, made from `original` with its line endings changed to LF and a final newline
@@ -205,7 +279,13 @@ struct Unsafe(KeyPath);
 
 type Patched<T = ()> = Result<T, Unsafe>;
 
-struct Patcher {
+/// What [`patch_from_template`] adds.
+struct Template<'a> {
+    base: Draft,
+    merge_text: &'a dyn Fn(&str, &str, &str) -> Option<String>,
+}
+
+struct Patcher<'a> {
     doc: Doc,
     path: KeyPath,
     /// See [`patch_around`].
@@ -218,6 +298,9 @@ struct Patcher {
     edits_variants: bool,
     /// The last list item that was edited into another variant.
     new_variant: Option<KeyPath>,
+    template: Option<&'a Template<'a>>,
+    /// The paths of what is written anew, as [`patch_from_template`] says.
+    rewritten: Vec<KeyPath>,
 }
 
 /// The `new_text` of [`patch_from`].
@@ -338,7 +421,7 @@ impl Step {
     }
 }
 
-impl Patcher {
+impl Patcher<'_> {
     fn refuse(&self) -> Unsafe {
         Unsafe(self.path.clone())
     }
@@ -627,14 +710,12 @@ impl Patcher {
         let line = self.doc.line(id).ok_or_else(|| self.refuse())?;
         let mut value = self.parse(&line.value)?;
         let spot = Spot::after_head(&line.head, 0);
-        let path = self.path.clone();
-        let text = match self.value(&mut value, old, new, shape, &spot) {
-            Ok(()) => trivia::bare_text(value),
-            // Any TOML that can't be edited is replaced if the draft has the whole new value.
-            Err(refused) => {
-                self.path = path;
-                self.draft_line(new, shape).ok_or(refused)?
-            }
+        let merged = self.merged_text(&line.value, old, new);
+        let text = if let Some(text) = merged {
+            text
+        } else {
+            self.value(&mut value, old, new, shape, &spot)?;
+            trivia::bare_text(value)
         };
         if let Some(line) = self.doc.line_mut(id) {
             line.value = text;
@@ -642,18 +723,39 @@ impl Patcher {
         Ok(())
     }
 
-    /// The draft's text for the value at the current path, if it's any TOML and has `new` there in
-    /// a line.
-    fn draft_line(&self, new: &Value, shape: &Shape) -> Option<String> {
-        let (Shape::Any, Some((Seg::Key(key), table))) = (shape, self.path.0.split_last()) else {
+    /// `text`, the value at the current path, merged as text, as [`patch_from_template`] says.
+    /// `None` if the new template doesn't have `new` in a line, or if merging doesn't give it.
+    fn merged_text(&self, text: &str, old: &Value, new: &Value) -> Option<String> {
+        let template = self.template?;
+        let theirs = self.line_in(self.draft.as_ref()?, new)?;
+        let Some(base) = self.line_in(&template.base, old) else {
+            return Some(theirs.to_owned());
+        };
+        let merged = (template.merge_text)(base, text, theirs)?;
+        let read = Node::parse(&format!("x = {merged}\n")).ok()?.to_value();
+        (read == Value::Table(vec![("x".to_owned(), new.clone())])).then_some(merged)
+    }
+
+    /// The text of the value at the current path in `draft`, if it has `value` there in a line.
+    fn line_in<'a>(&self, draft: &'a Draft, value: &Value) -> Option<&'a str> {
+        let (Seg::Key(key), table) = self.path.0.split_last()? else {
             return None;
         };
-        let draft = self.draft.as_ref()?;
         let table = KeyPath(table.to_vec());
-        match draft.find(&table, &self.draft_items, key, new)? {
-            (_, Place::Line(id)) => Some(draft.doc.line(*id)?.value.clone()),
+        match draft.find(&table, &self.draft_items, key, value)? {
+            (_, Place::Line(id)) => Some(&draft.doc.line(*id)?.value),
             _ => None,
         }
+    }
+
+    /// Whether the entry `step` at `place` is deleted, and `new` added in its stead.
+    fn replaces(&self, step: &Step, place: &Place, new: &Value) -> bool {
+        let is_rewritten = |path: &KeyPath| {
+            let (last, table) = path.0.split_last().expect("a key's path");
+            table == self.path.0 && matches!(last, Seg::Key(key) if *key == step.key)
+        };
+        step.changes_form(place, new)
+            || (!matches!(place, Place::Line(_)) && self.rewritten.iter().any(is_rewritten))
     }
 
     /// Patches a table that isn't a `{ }`. `form` is for new values in it, `layout` is that of its
@@ -678,9 +780,14 @@ impl Patcher {
             let Some(entry) = place.get(&step.key) else {
                 continue;
             };
+            if let Change::Edit(_, new) = &step.change
+                && self.replaces(step, entry, new)
+            {
+                self.remove_apart(entry)?;
+                continue;
+            }
             self.within_key(&step.key, |patcher| match &step.change {
                 Change::Keep | Change::Add(_) => Ok(()),
-                Change::Edit(_, new) if step.changes_form(entry, new) => patcher.remove(entry),
                 Change::Edit(old, new) => {
                     patcher.place(entry, old, new, &step.shape, inside, step.layout)
                 }
@@ -723,7 +830,7 @@ impl Patcher {
                 (Change::Add(value), _) => value,
                 // Its blocks go, and a line says that it's empty.
                 (Change::Edit(_, new), Some(Place::Blocks(_))) if step.is_empty_list => new,
-                (Change::Edit(_, new), Some(entry)) if step.changes_form(entry, new) => new,
+                (Change::Edit(_, new), Some(entry)) if self.replaces(step, entry, new) => new,
                 _ => continue,
             };
             let draft = self.draft.as_ref();
@@ -819,6 +926,17 @@ impl Patcher {
             self.doc.remove_line(line);
         }
         self.remove_block(&place.sections())
+    }
+
+    /// Like [`Patcher::remove`], but for a template, other tables may be between its sections.
+    fn remove_apart(&mut self, place: &Place) -> Patched {
+        match self.remove(place) {
+            Err(_) if self.template.is_some() => {
+                let mut sections = place.sections().into_iter();
+                sections.try_for_each(|id| self.remove_block(&[id]))
+            }
+            done => done,
+        }
     }
 
     fn remove_block(&mut self, sections: &[usize]) -> Patched {
@@ -930,6 +1048,12 @@ impl Patcher {
         shape: &Shape,
         spot: &Spot,
     ) -> Patched {
+        if self.rewritten.contains(&self.path) {
+            let draft = self.draft.as_ref();
+            let text = draft.and_then(|draft| self.line_in(draft, new));
+            let text = text.map_or_else(|| value_text(new, shape, spot), str::to_owned);
+            return self.replace(value, &text);
+        }
         if let Some(forms) = layout::short_form(shape) {
             return self.short_form(value, old, new, forms, spot);
         }

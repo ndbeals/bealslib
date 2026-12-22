@@ -4,9 +4,12 @@ use std::collections::HashSet;
 
 use ::toml::Table;
 use anyhow::{Context, Result, anyhow, ensure};
-use beals_config::{Conflicts, Deletions, KeyPath, MergeRules, Node, Seg, Shape, Value};
+use beals_config::{
+    Conflicts, Deletions, KeyPath, MergeRules, Node, PatchError, Seg, Shape, Value,
+    patch_from_template,
+};
 
-use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
+use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What, merge_text};
 
 /// Merges the template's change from `base` to `new` into `current`, keeping the project's text. A
 /// key both changed keeps the project's value unless `decisions` has the conflict's id
@@ -100,15 +103,21 @@ pub fn merge_toml(
 
     let content = if value == current_v {
         current.to_owned()
+    } else if current.trim().is_empty() && value == new_v {
+        new.to_owned()
     } else {
-        let content =
-            beals_config::patch_from(current, &current_v, &value, &Shape::Any, Some(new))
-                .map_err(|e| match e {
-                    beals_config::PatchError::Layout { line } => anyhow!(
-                        "{path}: the template's change does not fit the layout at line {line}; make it by hand or simplify that part"
-                    ),
-                    _ => anyhow!("{path}: the template's change cannot be merged in"),
-                })?;
+        // Lines both sides changed in one value, such as an array with comments.
+        let merge_lines = |base: &str, ours: &str, theirs: &str| {
+            let merged = merge_text(path, base, ours, theirs, &Decisions::new()).ok()?;
+            merged.notes.is_empty().then_some(merged.content)
+        };
+        let content = patch_from_template(current, &current_v, &value, base, new, &merge_lines)
+            .map_err(|e| match e {
+                PatchError::Layout { line } => anyhow!(
+                    "{path}: the template's change does not fit the layout at line {line}; make it by hand or simplify that part"
+                ),
+                _ => anyhow!("{path}: the template's change cannot be merged in"),
+            })?;
         // Never hand back a file that does not hold what was merged.
         let (_, written) = parse(&content, "the merged file is not valid TOML")?;
         ensure!(

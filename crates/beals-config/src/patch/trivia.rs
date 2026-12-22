@@ -910,7 +910,7 @@ impl Doc {
     }
 
     /// Adds copies of another doc's sections, with their comments, as [`Doc::add_sections`]
-    /// does. `ids` must be a block there, with nothing else in it.
+    /// does. Anything between them there is left out.
     pub fn copy_sections(
         &mut self,
         place: SectionPlace,
@@ -918,7 +918,11 @@ impl Doc {
         ids: &[usize],
     ) -> Option<usize> {
         let mut sections = Vec::new();
-        for section in &from.sections[from.range(ids)?] {
+        for section in from
+            .sections
+            .iter()
+            .filter(|section| ids.contains(&section.id))
+        {
             let mut copy = section.clone();
             copy.gap = self.new_comments(&section.gap);
             copy.id = self.new_id();

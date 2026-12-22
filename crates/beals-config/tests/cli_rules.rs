@@ -4,7 +4,7 @@
 
 use beals_config::{
     Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Node, NoteKind, Seg, Shape, Value, merge,
-    patch, patch_from,
+    patch, patch_from_template,
 };
 
 // ---- Helpers ----
@@ -35,12 +35,13 @@ fn m(base: &str, current: &str, new: &str) -> (String, Vec<MergeNote>) {
     if merged.value == current_value {
         return (current.to_owned(), merged.notes);
     }
-    let patched = patch_from(
+    let patched = patch_from_template(
         current,
         &current_value,
         &merged.value,
-        &Shape::Any,
-        Some(new),
+        base,
+        new,
+        &|_, _, _| None,
     );
     (patched.expect("a patch"), merged.notes)
 }
@@ -444,4 +445,16 @@ fn an_inline_table_with_dotted_keys_takes_the_templates_text() {
     let base = "[a]\nenv = { _.file = \"p\" }  # mine\n";
     let (text, _) = m(base, base, "[a]\nenv = { _.file = \"q\" }\n");
     assert_eq!(text, "[a]\nenv = { _.file = \"q\" }  # mine\n");
+}
+
+#[test]
+fn an_added_table_whose_sections_are_apart_is_copied() {
+    let new = "x = 1\n\n# why w\n[w]\na = { b = 1 }\n\n[y]\nk = 1\n\n# why c\n[w.c]\nd = 1 # d\n";
+    let (text, _) = m("", "x = 1\n\n[y]\nk = 1\n", new);
+    for part in [
+        "# why w\n[w]\na = { b = 1 }\n",
+        "# why c\n[w.c]\nd = 1 # d\n",
+    ] {
+        assert!(text.contains(part), "{part:?} missing in:\n{text}");
+    }
 }

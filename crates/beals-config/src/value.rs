@@ -1,7 +1,7 @@
 //! Config values in their file form, without positions.
 
 /// A config value in its file form. Comparing two ignores the order of table keys, but not of
-/// list items.
+/// list items. A NaN is equal to itself, so a file with one isn't always changed.
 #[derive(Clone, Debug)]
 pub enum Value {
     Bool(bool),
@@ -22,7 +22,7 @@ impl PartialEq for Value {
         match (self, other) {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
-            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
             (Value::Str(a), Value::Str(b)) => a == b,
             (Value::Datetime(a), Value::Datetime(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,

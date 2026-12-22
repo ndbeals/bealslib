@@ -332,3 +332,75 @@ fn decisions_for_other_ids_are_ignored() {
     assert_eq!(r.content, A_B[1]);
     only_note(&r, NoteKind::Conflict);
 }
+
+#[test]
+fn comments_inside_an_array_are_merged() {
+    let base = "run = [\n    # one\n    \"a\",\n    \"b\",\n    \"c\",\n]\n";
+    let new = "run = [\n    # one, now with x\n    \"a x\",\n    \"b\",\n    \"c\",\n]\n";
+    let r = m(base, base, new);
+    assert_eq!(r.content, new);
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    // The project's own comment stays too.
+    let mine = |text: &str| text.replace("    \"c\"", "    # mine\n    \"c\"");
+    let r = m(base, &mine(base), new);
+    assert_eq!(r.content, mine(new));
+    assert!(r.notes.is_empty(), "{:?}", r.notes);
+    // Both reworded the same comment: the value is merged and the project's comment stays.
+    let r = m(base, &base.replace("# one", "# my one"), new);
+    assert_eq!(r.content, new.replace("# one, now with x", "# my one"),);
+    only_note(&r, NoteKind::Kept);
+}
+
+/// Texts whose layouts are hard to edit in place, all with some of the same keys.
+const ODD: &[&str] = &[
+    "",
+    "z = 1\n",
+    "a = 1\nz = 1\n",
+    "z = nan\na = [1, 2]\n",
+    "a = { b = { _.file = \"p\", c = 1 }, d = 2 }\nz = 1\n",
+    "a = { b = { _.file = \"q\" }, d = 3 }\n",
+    "a.b._.file = \"r\"\na.d = 2\nz = 1\n",
+    "z = 1\n[a.b]\nc = 1\n[y]\nk = 1\n[a]\nd = 2 # two\n[a.b._]\nfile = \"p\"\n",
+    "[a]\nd = 9\n\n[a.b]\nc = 4\n# last\n",
+    "[[a]]\nd = 1\n[y]\nk = 2\n[[a]]\nd = 2\n[a.b]\nc = 1\n",
+    "[[a]]\nd = 2\n\n[[a]]\nd = 1\n\n[[a]]\nd = 3\n",
+    "a = [\n  1 # one\n  , 2, # two\n]\n",
+    "a = [{ d = 1 }, { d = 2, b.c = 1 }]\n[y]\nk = 1\n",
+    "[ a . b ]\nc = 1\n[a.\"b\"._]\nfile = \"p\"\n['a'.x]\n[y]\n",
+    "[a]\nb = [ # why\n  { c = 1 },\n]\nd = '''\n# x\n'''\n[y.a]\nk = 1\n",
+];
+
+#[test]
+fn any_layout_can_be_merged() {
+    for base in ODD {
+        for current in ODD {
+            for new in ODD {
+                let merge = |decisions: &Decisions| {
+                    // It checks itself that the text has the merged values.
+                    merge_toml("x.toml", base, current, new, decisions).unwrap_or_else(|e| {
+                        panic!("{e:#}\n--- base\n{base}\n--- current\n{current}\n--- new\n{new}")
+                    })
+                };
+                let first = merge(&Decisions::new());
+                let ids = first
+                    .conflicts
+                    .into_iter()
+                    .map(|c| (c.id, Choice::Template));
+                merge(&ids.collect());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_file_takes_the_templates_text() {
+    let new = "# top\n\n[a]\nx = 1\n\n[b]\n\n[a.c]\n";
+    assert_eq!(m("", "\n", new).content, new);
+}
+
+#[test]
+fn a_chosen_template_array_comes_with_its_comments() {
+    let new = "a = [\n    # two\n    2,\n]\n";
+    let r = decided("", "a = [1] # mine\n", new, "x.toml#a", Choice::Template);
+    assert_eq!(r.content, "a = [\n    # two\n    2,\n] # mine\n");
+}
