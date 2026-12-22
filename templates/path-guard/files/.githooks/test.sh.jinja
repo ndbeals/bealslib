@@ -63,10 +63,10 @@ git rm -q old.md
 expect 0 "a deleted path passes" sh "$guard" staged
 git reset -q --hard
 
-# The identity the commit gets.
+# The identity the commit gets. Set with env: before a function, macOS's sh keeps it set afterwards.
 stage a.md fine
-GIT_AUTHOR_EMAIL=me@example.com expect 1 "a non-noreply author fails" sh "$guard" staged
-GIT_COMMITTER_EMAIL=me@example.com expect 1 "a non-noreply committer fails" sh "$guard" staged
+expect 1 "a non-noreply author fails" env GIT_AUTHOR_EMAIL=me@example.com sh "$guard" staged
+expect 1 "a non-noreply committer fails" env GIT_COMMITTER_EMAIL=me@example.com sh "$guard" staged
 unstage a.md
 
 # Commit ranges (pre-push, CI).
