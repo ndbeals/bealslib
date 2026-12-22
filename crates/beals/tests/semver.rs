@@ -3,7 +3,9 @@ use std::process::{Command, Output};
 
 use beals::dry_run::DryRun;
 use beals::engine::DISK;
-use beals::semver::{Part, bump, compare, parse, read_version, release, write_version};
+use beals::semver::{
+    Part, bump, compare, land, parse, read_version, rehearse, release, write_version,
+};
 
 mod common;
 use common::Proj;
@@ -253,21 +255,23 @@ fn git_out(p: &Proj, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// Everything a refusal must leave alone: HEAD, tags, the index and work tree, and the manifest.
-fn snapshot(p: &Proj) -> (String, String, String, String, String) {
-    (
+/// Everything a refusal must leave alone: HEAD, tags, worktrees, the index and work tree, and the
+/// manifest.
+fn snapshot(p: &Proj) -> [String; 6] {
+    [
+        git_out(p, &["worktree", "list"]),
         git_out(p, &["rev-parse", "HEAD"]),
         git_out(p, &["tag"]),
         git_out(p, &["status", "--porcelain", "-uall"]),
         p.read("Cargo.toml"),
         p.read("Cargo.lock"),
-    )
+    ]
 }
 
 #[test]
 fn release_patch_commits_and_tags() {
     let p = repo();
-    let version = release(p.path(), Part::Patch, None).unwrap();
+    let version = release(p.path(), Part::Patch).unwrap();
     assert_eq!(version.to_string(), "0.1.1");
     assert_eq!(
         git_out(&p, &["log", "-1", "--format=%s"]),
@@ -283,8 +287,9 @@ fn release_patch_commits_and_tags() {
 fn dry_run_changes_nothing() {
     let p = repo();
     let before = snapshot(&p);
-    let version = release(p.path(), Part::Minor, Some(&DryRun::new(p.path()))).unwrap();
-    assert_eq!(version.to_string(), "0.2.0");
+    let rehearsal = rehearse(p.path(), Part::Minor).unwrap();
+    assert_eq!(rehearsal.version.to_string(), "0.2.0");
+    assert_eq!(rehearsal.files, ["Cargo.lock", "Cargo.toml"]);
     assert_eq!(snapshot(&p), before);
 }
 
@@ -293,7 +298,7 @@ fn refuses_dirty_tree() {
     let p = repo();
     p.write("untracked.txt", "x");
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("uncommitted"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -303,7 +308,7 @@ fn refuses_other_branch() {
     let p = repo();
     p.git(&["switch", "-q", "-c", "topic"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("main"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -313,7 +318,7 @@ fn refuses_existing_tag() {
     let p = repo();
     p.git(&["tag", "v0.1.1"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("v0.1.1"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -326,7 +331,7 @@ fn failure_after_write_restores_cargo_toml() {
     p.write("Cargo.toml", &broken);
     p.commit();
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("cargo update"), "{err}");
     assert!(err.contains("cargo fetch"), "{err}");
     assert_eq!(snapshot(&p), before);
@@ -404,7 +409,7 @@ fn failed_tag_removes_the_release_commit() {
     // exact-name check beforehand.
     p.git(&["tag", "v0.1.1/x"]);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("git tag"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -412,15 +417,9 @@ fn failed_tag_removes_the_release_commit() {
 #[test]
 fn failed_commit_restores_the_tree() {
     let p = repo();
-    let hook = p.path().join(".git/hooks/pre-commit");
-    std::fs::write(&hook, "#!/bin/sh\necho hook says no >&2\nexit 1\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    refuse_commits(&p);
     let before = snapshot(&p);
-    let err = format!("{:#}", release(p.path(), Part::Patch, None).unwrap_err());
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
     assert!(err.contains("git commit"), "{err}");
     assert_eq!(snapshot(&p), before);
 }
@@ -432,7 +431,7 @@ fn failed_tag_removes_a_lockfile_release_created() {
     p.git(&["commit", "-q", "-m", "no lock"]);
     p.git(&["tag", "v0.1.1/x"]);
     let head = git_out(&p, &["rev-parse", "HEAD"]);
-    release(p.path(), Part::Patch, None).unwrap_err();
+    release(p.path(), Part::Patch).unwrap_err();
     assert_eq!(git_out(&p, &["rev-parse", "HEAD"]), head);
     assert!(!p.path().join("Cargo.lock").exists());
     assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
@@ -444,7 +443,7 @@ fn release_leaves_an_ignored_lockfile_out_of_the_commit() {
     p.write(".gitignore", "Cargo.lock\n");
     p.git(&["rm", "-q", "--cached", "Cargo.lock"]);
     p.commit();
-    release(p.path(), Part::Patch, None).unwrap();
+    release(p.path(), Part::Patch).unwrap();
     let files = git_out(&p, &["show", "--name-only", "--format=", "HEAD"]);
     assert_eq!(files, "Cargo.toml\n");
 }
@@ -614,4 +613,90 @@ fn cli_review_without_a_terminal_does_not_set_or_release() {
         assert!(err.contains("needs a terminal"), "{err}");
         assert_eq!(snapshot(&p), before);
     }
+}
+
+/// A pre-commit hook that says no.
+fn refuse_commits(p: &Proj) {
+    let hook = p.path().join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho hook says no >&2\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn cli_dry_run_release_shows_the_lockfile_and_what_a_hook_says() {
+    let p = repo();
+    let dir = p.path().to_str().unwrap();
+    let before = snapshot(&p);
+    let out = beals(&["-n", "semver", "release", "patch", dir]);
+    let text = stdout(&out);
+    assert!(text.contains("+++ b/Cargo.lock\n"), "{text}");
+    assert!(text.contains("would write Cargo.lock\n"), "{text}");
+    assert_eq!(snapshot(&p), before);
+
+    refuse_commits(&p);
+    let out = beals(&["-n", "semver", "release", "patch", dir]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("hook says no"), "{}", stderr(&out));
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn rehearsal_finds_a_tag_that_cannot_be_made() {
+    let p = repo();
+    p.git(&["tag", "v0.1.1/x"]);
+    let before = snapshot(&p);
+    let err = format!("{:#}", rehearse(p.path(), Part::Patch).unwrap_err());
+    assert!(err.contains("git tag v0.1.1"), "{err}");
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn rehearsal_leaves_an_ignored_lockfile_out() {
+    let p = repo();
+    p.write(".gitignore", "Cargo.lock\n");
+    p.git(&["rm", "-q", "--cached", "Cargo.lock"]);
+    p.commit();
+    let before = snapshot(&p);
+    let rehearsal = rehearse(p.path(), Part::Patch).unwrap();
+    assert_eq!(rehearsal.files, ["Cargo.toml"]);
+    assert_eq!(snapshot(&p), before);
+}
+
+#[test]
+fn land_moves_main_to_the_rehearsed_commit() {
+    let p = repo();
+    let rehearsal = rehearse(p.path(), Part::Patch).unwrap();
+    land(p.path(), &rehearsal).unwrap();
+    assert_eq!(
+        git_out(&p, &["log", "-2", "--format=%s"]),
+        "release v0.1.1\ntest\n"
+    );
+    assert_eq!(
+        git_out(&p, &["rev-parse", "v0.1.1"]),
+        git_out(&p, &["rev-parse", "main"])
+    );
+    assert_eq!(
+        git_out(&p, &["diff", "--no-color", "HEAD~1", "HEAD"]),
+        rehearsal.diff
+    );
+    assert!(p.read("Cargo.lock").contains("version = \"0.1.1\""));
+    assert_eq!(git_out(&p, &["status", "--porcelain", "-uall"]), "");
+}
+
+#[test]
+fn land_refuses_a_project_that_moved_on() {
+    let p = repo();
+    let rehearsal = rehearse(p.path(), Part::Patch).unwrap();
+    p.write("new.txt", "x");
+    let err = format!("{:#}", land(p.path(), &rehearsal).unwrap_err());
+    assert!(err.contains("uncommitted"), "{err}");
+    p.commit();
+    let before = snapshot(&p);
+    let err = format!("{:#}", land(p.path(), &rehearsal).unwrap_err());
+    assert!(err.contains("main moved"), "{err}");
+    assert_eq!(snapshot(&p), before);
 }

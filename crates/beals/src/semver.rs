@@ -1,16 +1,17 @@
 //! Version math for `beals semver`.
 
 use std::cmp::Ordering;
+use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use beals_files::{Fs, Replaced};
 use semver::{BuildMetadata, Prerelease, Version};
+use tempfile::TempDir;
 use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
 
-use crate::dry_run::DryRun;
 use crate::engine::{DISK, Text};
 
 /// Which part of a version `bump` increments.
@@ -136,8 +137,13 @@ pub fn write_version(fs: &impl Fs, dir: &Path, version: &Version) -> Result<()> 
     Ok(())
 }
 
-/// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.
+/// [`output`] without the space around it.
 fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
+    Ok(output(dir, program, args)?.trim().to_owned())
+}
+
+/// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.
+fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
     let out = Command::new(program)
         .args(args)
         .current_dir(dir)
@@ -150,7 +156,7 @@ fn run(dir: &Path, program: &str, args: &[&str]) -> Result<String> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 const LOCK: &str = "Cargo.lock";
@@ -220,14 +226,24 @@ pub fn push(dir: &Path, version: &Version) -> Result<()> {
 
 /// Bumps the workspace version, commits it with the refreshed `Cargo.lock` and tags `vX.Y.Z`,
 /// all locally. Refuses, writing nothing, on a dirty tree (untracked files too), any branch but
-/// `main`, or an existing tag. With `dry` it writes the new version there
-/// and stops: cargo, git and its hooks only see real files, so the lock file, commit and tag are
-/// not tried.
+/// `main`, or an existing tag.
 ///
 /// # Errors
 /// If a check fails, or a step after the version was written fails (the tree is then restored).
-pub fn release(dir: &Path, part: Part, dry: Option<&DryRun>) -> Result<Version> {
+pub fn release(dir: &Path, part: Part) -> Result<Version> {
     let version = bump(&read_version(dir)?, part)?;
+    ensure_ready(dir, &version)?;
+    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let done = commit_release(dir, dir, &version)
+        .and_then(|()| run(dir, "git", &["tag", &format!("v{version}")]));
+    match done {
+        Ok(_) => Ok(version),
+        Err(e) => Err(restored(dir, &start, e)),
+    }
+}
+
+/// Fails unless the tree is clean, on `main`, and without the tag of `version`.
+fn ensure_ready(dir: &Path, version: &Version) -> Result<()> {
     let tag = format!("v{version}");
     if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
         bail!("uncommitted changes (untracked files count); commit or remove them first");
@@ -239,31 +255,158 @@ pub fn release(dir: &Path, part: Part, dry: Option<&DryRun>) -> Result<Version> 
     if run(dir, "git", &["tag", "--list", &tag])? == tag {
         bail!("tag {tag} already exists");
     }
-    if let Some(dry) = dry {
-        write_version(dry, dir, &version)?;
-        return Ok(version);
-    }
-    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
-    write_version(&DISK, dir, &version)?;
+    Ok(())
+}
+
+/// Writes `version` in the work tree at `tree`, refreshes its `Cargo.lock` and commits both.
+fn commit_release(dir: &Path, tree: &Path, version: &Version) -> Result<()> {
+    write_version(&DISK, tree, version)?;
+    let manifest = std::path::absolute(tree.join("Cargo.toml"))?;
+    // Run from `dir` also for another tree, so the toolchain and cargo settings are the project's.
     // `--offline`: refreshing the workspace crates' own entries needs no registry.
-    let updated = run(dir, "cargo", &["update", "--workspace", "--offline"]).context(
+    let update = ["update", "--workspace", "--offline", "--manifest-path"];
+    run(dir, "cargo", &[&update[..], &[utf8(&manifest)?]].concat()).context(
         "if cargo's cache of the dependencies is empty, run `cargo fetch` once, then release again",
+    )?;
+    stage(tree)?;
+    let message = format!("release v{version}");
+    run(tree, "git", &["commit", "-q", "-m", &message]).map(drop)
+}
+
+fn utf8(path: &Path) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("{} is not valid Unicode", path.display()))
+}
+
+/// For git commands whose hooks a release does not run otherwise.
+const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+
+/// A release made in a throwaway worktree. Its commit is in the repository, but on no branch and
+/// without a tag, so git drops it in time unless [`land`] uses it.
+#[derive(Debug)]
+pub struct Rehearsal {
+    pub version: Version,
+    /// What the commit changes, as a patch.
+    pub diff: String,
+    /// The files it changes.
+    pub files: Vec<String>,
+    start: String,
+    commit: String,
+}
+
+/// A detached worktree of the repository at `dir` in a temporary folder, removed when dropped.
+struct Worktree<'a> {
+    dir: &'a Path,
+    temp: TempDir,
+}
+
+impl Worktree<'_> {
+    fn add(dir: &Path) -> Result<Worktree<'_>> {
+        let temp = tempfile::tempdir().context("making a temporary folder")?;
+        // Made first, so a half-made worktree is removed too.
+        let tree = Worktree { dir, temp };
+        let add = ["worktree", "add", "-q", "--detach"];
+        let path = utf8(tree.temp.path())?;
+        run(dir, "git", &[&NO_HOOKS[..], &add, &[path, "HEAD"]].concat())?;
+        Ok(tree)
+    }
+}
+
+impl Drop for Worktree<'_> {
+    fn drop(&mut self) {
+        // If this fails, the folder still goes, and `git worktree prune` clears the entry.
+        if let Some(path) = self.temp.path().to_str() {
+            let _ = run(self.dir, "git", &["worktree", "remove", "--force", path]);
+        }
+    }
+}
+
+/// Makes the release [`release`] would, commit hooks and signing included, in a throwaway worktree:
+/// no file, branch or tag of the project changes.
+///
+/// # Errors
+/// If `release` would fail. Also if a crate depends on a path outside the repository, which the
+/// temporary folder does not have.
+pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
+    let version = bump(&read_version(dir)?, part)?;
+    ensure_ready(dir, &version)?;
+    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let worktree = Worktree::add(dir)?;
+    // `dir` can be a folder inside the repository.
+    let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
+    let tree = worktree.temp.path().join(prefix);
+    // An ignored lockfile is not checked out; without it cargo would pick every version anew.
+    if dir.join(LOCK).exists() && !tree.join(LOCK).exists() {
+        std::fs::copy(dir.join(LOCK), tree.join(LOCK)).context("copying Cargo.lock")?;
+    }
+    commit_release(dir, &tree, &version)?;
+    let commit = run(&tree, "git", &["rev-parse", "HEAD"])?;
+    try_tag(dir, &version, &commit)?;
+    let plain = ["diff", "--no-color", "--no-ext-diff"];
+    let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
+    let range = [start.as_str(), commit.as_str()];
+    Ok(Rehearsal {
+        diff: output(dir, "git", &[&plain[..], &sides, &range].concat())?,
+        files: run(dir, "git", &[&["diff", "--name-only"][..], &range].concat())?
+            .lines()
+            .map(str::to_owned)
+            .collect(),
+        version,
+        start,
+        commit,
+    })
+}
+
+/// Checks that the release tag can be made, by preparing it and then calling it off. Worktrees share
+/// their tags, so really making it, even for a moment, would show in the project.
+fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
+    let mut git = Command::new("git")
+        .args(NO_HOOKS)
+        .args(["update-ref", "--stdin"])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running git")?;
+    if let Some(mut stdin) = git.stdin.take() {
+        // A git that stopped early says why below.
+        let _ = write!(
+            stdin,
+            "start\ncreate refs/tags/v{version} {commit}\nprepare\nabort\n"
+        );
+    }
+    let out = git.wait_with_output().context("running git")?;
+    ensure!(
+        out.status.success(),
+        "git tag v{version}: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
     );
-    let commit = updated.and_then(|_| {
-        stage(dir)?;
-        run(
-            dir,
-            "git",
-            &["commit", "-q", "-m", &format!("release {tag}")],
-        )
-    });
-    if let Err(e) = commit {
-        return Err(restored(dir, &start, e));
-    }
-    if let Err(e) = run(dir, "git", &["tag", &tag]) {
-        return Err(restored(dir, &start, e));
-    }
-    Ok(version)
+    Ok(())
+}
+
+/// Makes a rehearsed release real: moves `main` to its commit and tags it.
+///
+/// # Errors
+/// If the project changed since the rehearsal, or git fails (the tree is then restored).
+pub fn land(dir: &Path, rehearsal: &Rehearsal) -> Result<()> {
+    let Rehearsal {
+        version,
+        start,
+        commit,
+        ..
+    } = rehearsal;
+    ensure_ready(dir, version)?;
+    ensure!(
+        run(dir, "git", &["rev-parse", "HEAD"])? == *start,
+        "main moved since the release was shown; run it again"
+    );
+    // Its commit hooks ran in the rehearsal.
+    let merge = ["merge", "-q", "--ff-only", commit];
+    run(dir, "git", &[&NO_HOOKS[..], &merge].concat())?;
+    run(dir, "git", &["tag", &format!("v{version}")])
+        .map(drop)
+        .map_err(|e| restored(dir, start, e))
 }
 
 /// The workspace version and the newest release tag disagree, or there is no tag: the answer of

@@ -57,8 +57,13 @@ command.
   Cargo.toml read/write with `toml_edit`), wired in `main.rs` as `Commands::Semver(SemverCommands)`.
 - **`release` steps, in order:** (1) refuse if the work tree is dirty, the branch isn't `main`,
   or tag `vX.Y.Z` exists; (2) write the new version; (3) refresh `Cargo.lock`
-  (`cargo update --workspace --offline`); (4) commit those two files as `release vX.Y.Z`; (5) `git tag vX.Y.Z`. `--dry-run` does only (1) and prints
-  what it would do. Git runs by shelling out to `git` (builder's call: the existing `git.rs` is
+  (`cargo update --workspace --offline`); (4) commit those two files as `release vX.Y.Z`; (5) `git tag vX.Y.Z`. `--dry-run` and
+  `--review` do (1), then (2) to (4) in a throwaway detached worktree in the temp folder, commit hooks
+  and signing included, and print the commit's diff. Worktrees share their tags, so (5) is only
+  prepared and called off (`git update-ref --stdin`). After a yes, `--review` checks that nothing moved,
+  fast-forwards `main` to that commit and tags it. A crate that depends on a path outside the
+  repository fails there, and a push is not tried. A worktree and not a clone: it shares the
+  repository's hooks, identity and signing settings, and has no `origin` that is the real repository. Git runs by shelling out to `git` (builder's call: the existing `git.rs` is
   read-only gix, and commit/tag through gix isn't worth it).
 - **Errors:** same style as the rest of `beals`: `error: ...`, exit 2; `check` fails with exit 1.
 - **Tests (builder's call):** unit tests for bump/compare/check in `crates/beals/tests/semver.rs`;

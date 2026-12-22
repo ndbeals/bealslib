@@ -369,10 +369,15 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
-            if mode != Mode::Write {
-                let dry = DryRun::new(&dir);
-                let version = semver::release(&dir, a.part, Some(&dry))?;
-                preview(&dry)?;
+            let version = if mode == Mode::Write {
+                semver::release(&dir, a.part)?
+            } else {
+                let rehearsal = semver::rehearse(&dir, a.part)?;
+                let version = &rehearsal.version;
+                print_diff(&rehearsal.diff)?;
+                for file in &rehearsal.files {
+                    println!("would write {file}");
+                }
                 if mode == Mode::DryRun {
                     let push = if a.push { " and push" } else { "" };
                     println!("would release{push} v{version} (dry run, nothing changed)");
@@ -383,11 +388,10 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
                 } else {
                     ""
                 };
-                approve(&format!(
-                    "Refresh Cargo.lock, commit and tag v{version}{push}?"
-                ))?;
-            }
-            let version = semver::release(&dir, a.part, None)?;
+                approve(&format!("Commit and tag v{version}{push}?"))?;
+                semver::land(&dir, &rehearsal)?;
+                rehearsal.version
+            };
             if a.push {
                 println!("v{version}");
                 semver::push(&dir, &version)?;
