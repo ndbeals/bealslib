@@ -13,9 +13,13 @@ A review of every crate, template, script and CI step for code that is right on 
 
 ## Open
 
-- **`Autostart` has a Windows backend only**, and only runs an entry. For another OS, fill in
-  `start_entry` in `beals-daemon/src/platform/unix.rs`. Registering and removing entries would be
-  methods beside `start`; the apps do that themselves today.
+- **`Autostart` has a Windows backend only.** For another OS, fill in `register_entry`,
+  `unregister_entry`, `entry_registered` and `start_entry` in `beals-daemon/src/platform/unix.rs`.
+- **`Autostart` on Windows never ran.** CI runs the tests that use a scratch registry key and ask
+  Task Scheduler for a task that isn't there. Creating a task needs a person:
+  `BEALS_LIVE_AUTOSTART=1` and `live_each_kind_of_entry_replaces_the_other`, from a normal and from an
+  elevated prompt. Then check by hand that an elevated entry starts at sign-in, and that `start` runs it
+  from a process that isn't elevated.
 - **Windows, a paste in the TUI:** crossterm reports none there, so a pasted line break is an Enter and
   can confirm the form. Documented in `tui/terminal.rs`. Dropping an Enter that arrives together with
   characters might do, but needs trying on a real console.
@@ -30,5 +34,6 @@ A review of every crate, template, script and CI step for code that is right on 
   `links_are_never_followed`).
 - **Windows, old consoles:** colour codes on stderr can show as text; nothing turns on their
   processing.
-- `beals-platform` still has backends for Windows only, and telemetry's process gauges too. Each is a
-  feature of its own.
+- `beals-platform` still has backends for Windows only. For another OS, each neutral call has one
+  function to fill in, in `beals-platform/src/platform/unsupported.rs`; telemetry's process gauges follow from
+  `process_stats` there.

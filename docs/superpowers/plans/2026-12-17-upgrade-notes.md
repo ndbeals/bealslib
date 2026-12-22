@@ -131,6 +131,41 @@ tavo wasn't on the PC this was written on, so only what the task said about it i
 still compile. If it builds a `MapOptions` or `Shape::List` by hand, the table applies; search it for
 `exactly_one:` and `kind_key:`.
 
+## Past v0.1.16: one API on every OS
+
+These had a Windows-only name. They now have the same name on every OS, so an app needs no `cfg` for them.
+Without a backend they return `Unsupported`, unless the table says otherwise.
+
+**Stops compiling:**
+
+| old | new |
+|---|---|
+| `beals_platform::windows::watch_flash(on)` | `beals_platform::watch_attention(on)`, same feature (`session`) |
+| `beals_platform::EventKind::Flash` | `EventKind::Attention` |
+| `beals_platform::windows::attach_parent_console()` | `beals_platform::attach_parent_console()`; does nothing off Windows |
+| `beals_instance::user_sid()` | `beals_platform::user_id()`, or `Home::user_id` where there is a `Home` |
+
+**Behaves differently:**
+
+- **`Autostart::start`** fails with `NotFound` when there is no entry (it was `Other`), and only then, so a
+  hook needs no check of its own first. It also runs a plain entry (a `Run` value), except from an elevated
+  process.
+- **An `Autostart` name must be a file name** (no `\`, `/` or `*`), so a task in a Task Scheduler folder can't be
+  named.
+
+**New calls:**
+
+- `Autostart::register`, `unregister` and `is_registered` replace an app's own: PCPanel-rs's
+  `autostart.rs` (`elevated: false`), and lghub-rs's and alt-tab's logon task (`elevated: true`). Keep the entry's
+  name, and the first `register` replaces the old entry, of either kind. alt-tab's task is for every user, at
+  High priority; this one is for the user who registers it (so not from an installer that runs as the system),
+  at normal priority (`raise_process` sets its own). Its second task, which has no trigger, has no counterpart here.
+- `beals_platform::process_stats()` (feature `processes`) can replace alt-tab's `process_sample` and
+  `thread_count`. Numbers are `None` when they can't be read, and CPU times are `Duration`s.
+
+`beals-telemetry` reads its process gauges from there: names, units and values are the same, and an app needs
+to change nothing.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
