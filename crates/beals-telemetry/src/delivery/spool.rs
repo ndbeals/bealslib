@@ -4,11 +4,11 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::create_new;
+use super::{create_new, warn};
 
 /// A half-written file older than this was left by a run that died.
 const STALE_TMP: Duration = Duration::from_mins(10);
@@ -84,6 +84,8 @@ pub(crate) struct Spool {
     /// The size of the pending files and `rejected/`, and when it was counted. `None` until the first
     /// `put` counts it: that takes long in a big spool, and `open` runs on the app's own thread.
     size: Mutex<Option<(Instant, u64)>>,
+    /// Whether passing half of `max_bytes` was warned about. A process has one spool.
+    warned_half: AtomicBool,
     refused: AtomicU64,
     rejected: AtomicU64,
     /// Test fault: this many of the next `done` calls fail.
@@ -100,6 +102,7 @@ impl Spool {
             dir,
             max_bytes,
             keep_rejected: Some(KEEP_REJECTED),
+            warned_half: AtomicBool::new(false),
             refused: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
             #[cfg(test)]
@@ -134,7 +137,7 @@ impl Spool {
     /// one also counts what the spool holds, and cleans up after dead runs.
     pub(crate) fn put(&self, signal: Signal, body: &[u8]) -> Result<(), PutError> {
         let len = body.len() as u64;
-        {
+        let past_half = {
             // Checked and reserved together, so threads can't each fit under the cap.
             let mut size = self.size.lock().unwrap_or_else(PoisonError::into_inner);
             if size.is_none() {
@@ -150,6 +153,11 @@ impl Spool {
                 return Err(PutError::Full);
             }
             *bytes += len;
+            *bytes > self.max_bytes / 2
+        };
+        // Not under the lock: a warning goes to the app's own log.
+        if past_half && !self.warned_half.swap(true, Ordering::Relaxed) {
+            warn("the spool is more than half full; once it is full, new batches are lost");
         }
         self.write(signal, body).map_err(|e| {
             self.shrink(len);
@@ -546,6 +554,27 @@ mod tests {
 
     fn listed() -> usize {
         LISTED.with(|listed| listed.take().len())
+    }
+
+    #[test]
+    fn passing_half_the_cap_is_warned_about_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        let warned = || crate::delivery::WARNED.take();
+        spool.put(Signal::Logs, &[b'x'; 500]).unwrap();
+        assert_eq!(warned(), Vec::<String>::new(), "half, not past it");
+        spool.put(Signal::Logs, b"x").unwrap();
+        assert_eq!(warned().len(), 1);
+        spool.put(Signal::Logs, b"x").unwrap();
+        for entry in spool.pending().unwrap() {
+            spool.done(&entry).unwrap();
+        }
+        spool.put(Signal::Logs, &[b'x'; 600]).unwrap();
+        assert_eq!(warned(), Vec::<String>::new());
+        // What an earlier run left counts.
+        let spool = Spool::open(dir.path().to_path_buf(), 1_000).unwrap();
+        spool.put(Signal::Logs, b"x").unwrap();
+        assert_eq!(warned().len(), 1);
     }
 
     /// Several exporters put their first batch at once: none gets past the count of the others.

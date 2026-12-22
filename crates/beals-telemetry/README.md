@@ -219,7 +219,9 @@ files, the readable log and stderr show it.
   "Left as it is" means nothing is sent, added or deleted.
 - Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
   days; `None` is until the space is needed). When a new batch doesn't fit in `max_bytes`, the oldest
-  of them are deleted to make room. Only batches that wait to be sent can fill the spool.
+  of them are deleted to make room. Only batches that wait to be sent can fill the spool. A warning on
+  stderr and in the readable log says when it passes half of `max_bytes` (once per process) and when it
+  starts to turn batches away.
 - Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
   With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
