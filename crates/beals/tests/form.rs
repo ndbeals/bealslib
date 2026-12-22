@@ -2,7 +2,7 @@ use std::path::Path;
 
 use beals::template::Template;
 use beals::tui::form::{Form, FormOutcome};
-use beals::tui::terminal::paste_keys;
+use beals::tui::terminal::{burst_keys, paste_keys};
 use beals::vars::defaults;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -331,6 +331,19 @@ fn pasted_text_is_typed_and_its_newlines_never_confirm() {
         assert!(f.key(key).is_none());
     }
     assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "abcd".into());
+}
+
+#[test]
+fn a_burst_of_keys_is_a_paste_and_its_enters_are_dropped() {
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    let (a, enter) = (key(KeyCode::Char('a')), key(KeyCode::Enter));
+    let mut released = a;
+    released.kind = KeyEventKind::Release;
+    assert_eq!(burst_keys(vec![a, released, enter, a]), [a, a]);
+    // An Enter on its own, or after a key that types nothing, is meant.
+    assert_eq!(burst_keys(vec![released, enter]), [enter]);
+    let tab = key(KeyCode::Tab);
+    assert_eq!(burst_keys(vec![tab, enter]), [tab, enter]);
 }
 
 /// Where the terminal cursor is after drawing the form.

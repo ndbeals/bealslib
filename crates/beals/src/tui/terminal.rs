@@ -1,6 +1,7 @@
 //! Owns the terminal for one screen: raw mode, the alternate screen and the keyboard protocol.
 
 use std::io::{IsTerminal, stdout};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use ratatui::Frame;
@@ -37,8 +38,8 @@ impl Drop for Restore {
 }
 
 /// The key presses a pasted text stands for: its printable characters, with no line breaks, so a
-/// paste can type into a field but never confirm a screen. Not on Windows: crossterm reports no pastes
-/// there, so a pasted line break is an Enter like any other.
+/// paste can type into a field but never confirm a screen. Crossterm reports no pastes on Windows, see
+/// [`burst_keys`].
 #[must_use]
 pub fn paste_keys(text: &str) -> Vec<KeyEvent> {
     text.chars()
@@ -47,13 +48,42 @@ pub fn paste_keys(text: &str) -> Vec<KeyEvent> {
         .collect()
 }
 
+/// How soon the next key of a paste follows on Windows; no one types that fast.
+const BURST: Duration = Duration::from_millis(5);
+
+/// The key presses among `keys`, which came as fast as only a paste does. With text among them an Enter
+/// is a pasted line break and is left out, as [`paste_keys`] does.
+#[must_use]
+pub fn burst_keys(mut keys: Vec<KeyEvent>) -> Vec<KeyEvent> {
+    keys.retain(|key| key.kind == KeyEventKind::Press);
+    if keys.iter().any(|key| matches!(key.code, KeyCode::Char(_))) {
+        keys.retain(|key| key.code != KeyCode::Enter);
+    }
+    keys
+}
+
+/// Waits for the next key presses, or none when something else happened.
+fn read_keys() -> Result<Vec<KeyEvent>> {
+    let mut keys = match event::read()? {
+        Event::Key(event) => vec![event],
+        Event::Paste(text) => return Ok(paste_keys(&text)),
+        _ => return Ok(Vec::new()),
+    };
+    while cfg!(windows) && event::poll(BURST)? {
+        if let Event::Key(event) = event::read()? {
+            keys.push(event);
+        }
+    }
+    Ok(burst_keys(keys))
+}
+
 /// Shows `state` with `draw` and feeds it the key presses until `key` returns an outcome.
 ///
 /// The alternate screen and raw mode are always undone, panics included (ratatui's panic hook
 /// restores them before the message prints). Where the terminal supports it, the kitty keyboard
 /// protocol's "disambiguate escape codes" is on, so Esc is immediate. Key releases and repeats
 /// (Windows reports releases without the protocol) never reach `key`; pasted text arrives as key
-/// presses without line breaks, except on Windows (see [`paste_keys`]).
+/// presses without line breaks.
 ///
 /// # Errors
 ///
@@ -83,12 +113,7 @@ pub fn run<S, O>(
     }
     loop {
         terminal.draw(|frame| draw(state, frame))?;
-        let keys = match event::read()? {
-            Event::Key(event) if event.kind == KeyEventKind::Press => vec![event],
-            Event::Paste(text) => paste_keys(&text),
-            _ => continue,
-        };
-        for event in keys {
+        for event in read_keys()? {
             if let Some(outcome) = key(state, event) {
                 return Ok(outcome);
             }

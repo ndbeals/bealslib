@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use gix::bstr::{BStr, BString, ByteSlice};
+use gix::bstr::{BStr, BString, ByteSlice, ByteVec};
 use gix::diff::blob::unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader};
 use gix::diff::blob::{Algorithm, InternedInput, UnifiedDiff, diff_with_slider_heuristics};
 use gix::index::entry::{Flags, Mode, Stage};
@@ -65,11 +65,12 @@ pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
     let index = repo
         .index_or_empty()
         .with_context(|| format!("{path}: reading the git index"))?;
-    let name: &BStr = rel.as_str().into();
+    let name: &BStr = rel.as_ref();
     let Some(entry) = index.entry_by_path_and_stage(name, Stage::Unconflicted) else {
         return Ok(false);
     };
-    let under = format!("{rel}/");
+    let mut under = rel.clone();
+    under.push(b'/');
     let tracked = matches!(entry.mode, Mode::FILE | Mode::FILE_EXECUTABLE)
         && !entry
             .flags
@@ -78,13 +79,14 @@ pub fn can_restore(dir: &Path, path: &str) -> Result<bool> {
             .iter()
             .all(|stage| index.entry_by_path_and_stage(name, *stage).is_none())
         && index
-            .prefixed_entries(under.as_str().into())
+            .prefixed_entries(under.as_ref())
             .is_none_or(<[_]>::is_empty);
     if !tracked {
         return Ok(false);
     }
     // Any change against HEAD, the index or the work tree makes the path show up here.
-    let literal = BString::from(format!(":(literal){rel}"));
+    let mut literal = BString::from(":(literal)");
+    literal.push_str(&rel);
     let mut status = repo
         .status(gix::progress::Discard)
         .with_context(|| format!("{path}: preparing git status"))?
@@ -115,11 +117,11 @@ pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
     let mut other = None;
     for entry in index.entries() {
         let name = entry.path(&index);
-        if !name.eq_ignore_ascii_case(rel.as_bytes()) {
+        if !name.eq_ignore_ascii_case(&rel) {
             continue;
         }
         // Tracked in this exact spelling too (a repository made on Linux): not a respelling.
-        if name == rel.as_str() {
+        if name == rel {
             return Ok(None);
         }
         other.get_or_insert_with(|| name.to_string());
@@ -128,7 +130,7 @@ pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
 }
 
 /// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.
-fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<String> {
+fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<BString> {
     // Both sides canonical, so a verbatim (\\?\) or short-name spelling of one cannot hide the other.
     let work = std::fs::canonicalize(work)?;
     let dir = std::fs::canonicalize(dir)?;
@@ -136,12 +138,13 @@ fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<String> {
         .strip_prefix(&work)
         .with_context(|| format!("{} is not inside {}", dir.display(), work.display()))?
         .to_owned();
-    let mut parts: Vec<String> = sub
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    parts.push(path.to_owned());
-    Ok(parts.join("/"))
+    let sub = gix::path::into_bstr(sub).context("the folder's name is not valid Unicode")?;
+    let mut rel = gix::path::to_unix_separators_on_windows(sub).into_owned();
+    if !rel.is_empty() {
+        rel.push(b'/');
+    }
+    rel.push_str(path);
+    Ok(rel)
 }
 
 /// Unified diff from `old` to `new` (None: no file), both named `path`, in git's `diff` format.

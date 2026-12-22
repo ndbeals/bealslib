@@ -74,6 +74,21 @@ fn clean_tracked_file_can_be_restored() {
     assert!(can_restore(&p.path().join("sub"), "b.txt").unwrap());
 }
 
+/// Only Linux lets a folder have such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_whose_name_is_not_unicode_is_no_obstacle() {
+    use std::os::unix::ffi::OsStrExt;
+    let p = committed();
+    let odd = p.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    std::fs::create_dir(&odd).unwrap();
+    std::fs::write(odd.join("c.txt"), "c\n").unwrap();
+    assert!(!can_restore(&odd, "c.txt").unwrap(), "untracked");
+    p.commit();
+    assert!(can_restore(&odd, "c.txt").unwrap());
+    assert!(tracked_as(&odd, "C.txt").unwrap().is_some());
+}
+
 #[test]
 fn changed_untracked_ignored_or_missing_files_cannot() {
     let p = committed();
