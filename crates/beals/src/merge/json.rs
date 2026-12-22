@@ -150,12 +150,17 @@ impl Merge<'_> {
             self.unique(items, what)?;
         }
         let tag = self.tag;
+        // Untagged items the template dropped that aren't in the file: you deleted or edited them.
+        let gone: Vec<&Value> = base
+            .iter()
+            .filter(|bi| tag_of(tag, bi).is_none() && !new.contains(bi) && !cur.contains(bi))
+            .collect();
+        let mut added = Vec::new();
         for nv in new {
             let Some(t) = tag_of(tag, nv) else {
-                // shortcut: an untagged item you edited cannot be recognised, so a template change
-                // to it is appended beside yours; give the item a tag if that matters.
                 if !cur.contains(nv) && !base.contains(nv) {
                     cur.push(nv.clone());
+                    added.push(nv);
                     self.changed = true;
                 }
                 continue;
@@ -178,6 +183,21 @@ impl Merge<'_> {
                 None => {}
             }
             self.keys.pop();
+        }
+        // Without a tag, an item you edited can't be told from one of your own.
+        if !gone.is_empty() && !added.is_empty() {
+            let list = |items: &[&Value]| {
+                let items: Vec<String> = items.iter().map(ToString::to_string).collect();
+                items.join(", ")
+            };
+            self.note(
+                NoteKind::Kept,
+                &format!(
+                    "added {}; if you edited {}, which the template dropped, remove the one you don't want",
+                    list(&added),
+                    list(&gone)
+                ),
+            );
         }
         for bi in base {
             let t = tag_of(tag, bi);

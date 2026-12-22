@@ -84,7 +84,7 @@ fn lines_attributes_for_all_files_go_on_top() {
     );
     assert_eq!(
         m.content,
-        "* text=auto\n*.png binary\n*.rs text\n*.sh text eol=lf\n"
+        "* text=auto\n*.sh text eol=lf\n*.png binary\n*.rs text\n"
     );
     // Nothing of the project's to go above: it ends up last like any other line.
     let m = merge_lines(".gitattributes", "", "# nothing\n", "* text=auto\n");
@@ -113,7 +113,7 @@ fn lines_say_when_the_project_sets_a_pattern_itself() {
         "*.png binary\n",
         "*.png -text\n*.rs text\n",
     );
-    assert_eq!(m.content, "*.png binary\n*.rs text\n");
+    assert_eq!(m.content, "*.rs text\n*.png binary\n");
     let [note] = m.notes.as_slice() else {
         panic!("{:?}", m.notes)
     };
@@ -380,4 +380,22 @@ fn a_line_of_hundreds_of_marker_characters_still_merges() {
     assert_eq!(conflict_notes(&m), ["1 conflict(s)"]);
     // No structure to offer, but the plain merge is there.
     assert!(m.conflicts.is_empty());
+}
+
+#[test]
+fn lines_attributes_never_override_the_projects_specific_rules() {
+    let merged = |current: &str, new: &str| merge_lines(".gitattributes", "", current, new).content;
+    // Overlapping patterns that are spelled differently.
+    assert_eq!(
+        merged(
+            "* text=auto\n\n# mine\nscripts/*.sh text eol=crlf\n",
+            "*.sh text eol=lf\n"
+        ),
+        "* text=auto\n*.sh text eol=lf\n\n# mine\nscripts/*.sh text eol=crlf\n"
+    );
+    // The rule for all files can be the last one, without a line break.
+    assert_eq!(
+        merged("*.png binary\n* text=auto", "*.sh text eol=lf\n"),
+        "*.png binary\n* text=auto\n*.sh text eol=lf\n"
+    );
 }

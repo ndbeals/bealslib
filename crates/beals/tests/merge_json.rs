@@ -449,3 +449,29 @@ fn an_item_another_template_still_lists_stays() {
     );
     assert_eq!(r.unwrap().content, tagged);
 }
+
+#[test]
+fn a_changed_untagged_item_you_may_have_edited_is_noted() {
+    let (base, new) = (r#"{"allow":["ls"]}"#, r#"{"allow":["ls *"]}"#);
+    let r = m(base, r#"{"allow":["ls -la"]}"#, new);
+    assert!(r.content.contains("ls -la") && r.content.contains("ls *"));
+    let [note] = r.notes.as_slice() else {
+        panic!("{:?}", r.notes)
+    };
+    assert_eq!(note.kind, NoteKind::Kept);
+    assert!(
+        note.detail
+            .starts_with(r#"allow: added "ls *"; if you edited "ls","#),
+        "{}",
+        note.detail
+    );
+    // Not for an item that is only new, or one the project left as it was.
+    assert!(m(base, r#"{"allow":["mine"]}"#, base).notes.is_empty());
+    assert!(
+        m(r#"{"allow":[]}"#, r#"{"allow":["mine"]}"#, new)
+            .notes
+            .is_empty()
+    );
+    let kept = m(base, base, new).notes;
+    assert!(kept.iter().all(|n| n.kind != NoteKind::Kept), "{kept:?}");
+}

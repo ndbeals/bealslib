@@ -11,7 +11,8 @@ use gix_merge::blob::builtin_driver::text::{Conflict as Keep, ConflictStyle, Lab
 use super::{Choice, Conflict, Decisions, Merged, Note, NoteKind, What};
 
 /// Adds the template's new lines where they don't override the project's rules (git uses the last
-/// matching line); lines it removed are only reported.
+/// matching line): in `.gitattributes` above every project rule that isn't for all files (`*`).
+/// Lines it removed are only reported.
 #[must_use]
 pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
     let in_new: HashSet<&str> = new.lines().collect();
@@ -53,8 +54,20 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
     let mut after_rule = false;
     // The template has a blank line before what comes next: a group starts.
     let mut gap = false;
-    // Whether a group added at the end of the project's file has something before it.
-    let follows = !current.trim().is_empty() && !current.ends_with("\n\n");
+    // Where the other new lines go: at the end, but attributes right under the project's last rule
+    // for all files, so its more specific rules still win.
+    let low = if attributes {
+        let all = lines
+            .iter()
+            .rposition(|line| line.split_whitespace().next() == Some("*"));
+        all.map_or(at, |all| all + 1)
+    } else {
+        lines.len()
+    };
+    // Whether a group added there has something before it.
+    let follows = lines[..low]
+        .last()
+        .is_some_and(|line| !line.trim().is_empty());
     for line in new.lines() {
         if line.trim().is_empty() {
             comments.clear();
@@ -78,8 +91,6 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
         }
         let words: Vec<&str> = line.split_whitespace().collect();
         let star = attributes && words[0] == "*";
-        // shortcut: patterns are compared as text, not as globs; match them if a template rule
-        // ever overlaps a differently spelled project rule.
         let overrides = attributes
             && !star
             && current.lines().any(|theirs| {
@@ -112,8 +123,14 @@ pub fn merge_lines(path: &str, base: &str, current: &str, new: &str) -> Merged {
         if !content.is_empty() && !content.ends_with('\n') {
             content.push('\n');
         }
-        content.push_str(&below);
-        content.insert_str(lines[..at].iter().map(|line| line.len()).sum(), &above);
+        // An offset past the end: the last line had no line break before the one just added.
+        let offset = |line: usize| match line == lines.len() {
+            true => content.len(),
+            false => lines[..line].iter().map(|line| line.len()).sum(),
+        };
+        let (at, low) = (offset(at), offset(low));
+        content.insert_str(low, &below);
+        content.insert_str(at, &above);
     }
     Merged {
         content,
