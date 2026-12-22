@@ -87,3 +87,12 @@ run `cargo publish --dry-run`. The README's git-tag dependency line then changes
   behaviour changes in the Win32 calls. Read on 2026-12-17, with the 0.62.2 and 0.101.0 sources
   compared against every Win32 name bealslib imports: nothing breaks. The one point to watch is in
   [the beals-platform follow-ups](2026-12-15-beals-platform-followups.md) (PROPVARIANT).
+
+## `watch_files` and `file_changes` (2026-12-22)
+
+- Built and tested on Linux only. On Windows they were type-checked; macOS was not compiled.
+- A write that keeps the size and the modified time isn't seen (two saves of one length within the file system's
+  time step). Comparing contents would find it.
+- A watch whose callback panics ends without a word, except that `file_changes` gives `None`. There is no
+  `is_running`.
+- `FAST` tests wait 600 ms of real time for "nothing is reported"; the 30 s and 10 s waits use a made-up clock.

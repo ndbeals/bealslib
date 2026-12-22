@@ -56,3 +56,13 @@ The plan was written against windows 0.62. Names that differ, or needed a new Ca
   0.101.0 source still has it (checked 2026-12-17). Check it again on every `windows` bump.
 - Features added to the crate: `Win32_System_Diagnostics_ToolHelp`, `Win32_System_Memory`, `Wdk_Graphics_Direct3D`, `Win32_Graphics_Dwm`, `Win32_UI_Accessibility`, `Win32_System_Com`, `Win32_UI_Shell`, `Win32_UI_Shell_PropertiesSystem`, `Win32_Storage_EnhancedStorage`, `Win32_System_LibraryLoader`, `Win32_System_Power`, `Win32_System_RemoteDesktop`, `Win32_System_StationsAndDesktops`, `Win32_System_SystemServices`.
 - Everything else compiled unchanged (`OpenProcessToken`, `GetTokenInformation`, `ConvertSidToStringSidW`, `LocalFree`, `GetStdHandle`, `AttachConsole`, `OpenProcess`, `GetProcessTimes`, `QueryFullProcessImageNameW`, ToolHelp, the `D3DKMT*` calls).
+
+## `FactsReader` (2026-12-22)
+
+- **Not tried with a real Explorer restart**, nor run on Windows at all: it was type-checked there, and `kept.rs`
+  (when to make the object again) is tested on Linux. Its two Windows tests run first on CI.
+- Which errors mean "the server is gone" (`kept::server_gone`) comes from the codes' names and Microsoft's
+  text for `RPC_E_DISCONNECTED`, not from watching one. If the desktop stays `None` after a real restart, log
+  the `HRESULT` there and add it.
+- alt-tab also reads each window's desktop ID (`GetWindowDesktopId`), which `Facts` doesn't have, so it still
+  needs an object of its own for that.

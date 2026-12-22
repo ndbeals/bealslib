@@ -46,7 +46,7 @@ The owner uses the OTLP data that alt-tab sends to the server and wants the same
   - spool: `<data>/spool/<unix ms>-<pid>-<n>.<signal>.json` and `spool/rejected/`
   - `install-id` and `telemetry-notice-seen` in the data folder
 
-  alt-tab's per-run folders are the exception: alt-tab moves to daily files when it switches (see Known limits).
+  alt-tab's per-run folders are the exception: alt-tab moves to daily files when it switches (see Known limits). Changed on 2026-12-22: it keeps them with `Files::PerRun`.
 - **Losing a batch silently.** Every loss is either bounded and documented (Known limits) or logged and counted.
 - **Sending when the app says no:** delivery off, the env off-switch set, or the endpoint not `https://`. That includes batches recorded before the user turned it off.
 - **A token in any output:** logs, `Debug`, error messages.
@@ -232,7 +232,7 @@ New workspace dependencies go in the root `Cargo.toml` during implementation, in
 
 - **A crash** loses up to one export interval: 2 s of spans and logs, 60 s of metrics.
 - **Windows logoff in GPUI apps:** GPUI exits the process at `WM_ENDSESSION` before any flush runs (alt-tab, PCPanel-rs GUI). That is #8 and #9's to fix.
-- **Old alt-tab run folders** aren't pruned by the daily-file pruning. alt-tab cleans them up when it switches.
+- **Old alt-tab run folders** aren't pruned by the daily-file pruning. alt-tab cleans them up when it switches. Since 2026-12-22 `Files::PerRun` prunes them: the names are the same.
 - **The copied exporter** is pinned to one upstream commit. Each OTel upgrade checks whether upstream has published and, if so, deletes the copy. `tracing-opentelemetry` 0.34 needs OTel 0.33.
 - **Upstream status:** the exporter's configuration API is marked Development upstream. Its output (OTLP JSON) is stable.
 - **Duplicates:** delivery is at-least-once, and a restart after a failed delete can resend a batch.

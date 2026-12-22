@@ -8,7 +8,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
   - It can sit on top of the same compile-time check function, so nothing is thrown away.
 - ~~**beals-files uses beals-instance's user SID**~~ Done: both use `beals-platform` (candidate #8).
 - **alt-tab switches** from its `Local\\` mutexes to the file lock, with one stem per role: switcher and settings.
-  - Its folders (`%APPDATA%\\alt-tab`, `%LOCALAPPDATA%\\alt-tab`) are not the `directories` layout (`...\\alt-tab\\config`, `...\\data`). It needs a folder override in `beals-instance`, or a one-time move.
+  - Its folders (`%APPDATA%\\alt-tab`, `%LOCALAPPDATA%\\alt-tab`) are not the `directories` layout (`...\\alt-tab\\config`, `...\\data`). Done (2026-12-22): it keeps them with `WindowsLayout::Flat`, so nothing moves.
   - It treats an admin-held mutex as running. Check that the file lock gives the same result.
 - **Plan durations at runtime** (from config), if an app ever needs them. It would be a runtime-checked builder next to the macro.
 
@@ -97,3 +97,4 @@ Process shortcuts taken (lighter review, as asked):
 - Only the checks you listed were reviewed per task. Style and nits were skipped.
 - Four small fixes skipped a scoped re-review: the Task 2 symlink tests, the Task 8 `Clone` bound, and the two CI-only fixes (Windows lock test, loud live test).
 - Task 11 had no per-task review; the whole-branch review covered it.
+- **`WindowsLayout::Flat` (2026-12-22)** was type-checked for Windows on Linux and tested with made-up base folders, not run on Windows.

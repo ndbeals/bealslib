@@ -47,8 +47,48 @@ with the move, or start with the lints at `warn`.
 ## alt-tab
 
 Its folders (`%APPDATA%\alt-tab`, `%LOCALAPPDATA%\alt-tab`) are not laid out as `beals-instance` does it
-(`...\alt-tab\config`, `...\data`). The owner's choice: alt-tab moves its files once when it switches; the
-crate gets no folder override.
+(`...\alt-tab\config`, `...\data`) by default. alt-tab keeps its folders with
+`windows_layout: WindowsLayout::Flat` and moves nothing. (This replaces the choice of 2026-12-17, to move the
+files once and give the crate no override.) Its other settings are in the next section.
+
+## Options added on 2026-12-22
+
+Design: [the options an app needs to switch](../specs/2026-12-22-app-switch-options-design.md). An app that
+sets none of them sees no change.
+
+**Stops compiling:** only a struct literal that lists every field. Add the field, or end the literal with
+`..X::new(..)`:
+
+| struct | new fields | as before |
+|---|---|---|
+| `beals_instance::App` | `windows_layout` | `WindowsLayout::Split` |
+| `beals_telemetry::Options` | `files`, `keep_days` | `Files::Daily`, `Some(14)` |
+| `beals_telemetry::Delivery` | `keep_rejected`, `keep_unsent` | `Some(Duration::from_hours(336))`, `false` |
+| `beals_telemetry::Readable` | `file`, `level_var` | `true`, `"RUST_LOG"` |
+
+**New calls:**
+
+- `beals-files`: `Timing`, `Quiet::new`, `watch_files` (a thread and a callback) and `file_changes`
+  (`changed().await` on any engine).
+- `beals-platform`: `windows::FactsReader`, for a thread that reads many windows.
+- `beals-telemetry`: `Telemetry::run_dir`.
+- `beals-config`: `#[file(tag_after = "..")]` and `TableShape::tag_after`.
+
+What alt-tab sets, and what to look at when it does:
+
+- **Folders:** `WindowsLayout::Flat`. One lock per session: put the session ID in the lock's stem.
+- **Config watch:** `Timing { quiet: Duration::from_millis(200), longest: None }`.
+- **Telemetry:** `Files::PerRun`, `level_var: "ALT_TAB_LOG"`, `keep_unsent: true`; in the distributed build
+  `local_files: false` and `Readable { file: false, .. }`.
+- **`Files::PerRun` deletes old run folders**, those alt-tab made before the switch too, since their names are
+  the same. It never deleted any: `keep_days: None` keeps that.
+- **`ALT_TAB_LOG=alt_tab=debug`** shows only alt-tab's own messages here. alt-tab adds `info` for everything
+  else, and skips a directive it can't read; here one such directive makes the whole value count as invalid,
+  and the default level is used.
+- **Turning telemetry off deletes the spool** (`delivery: None`). alt-tab keeps it, unsent, until telemetry is
+  on again.
+- **Shortcuts:** `#[file(tag = "action", tag_after = "keys")]`. The first item of a list that the file doesn't
+  have is written as `shortcut = [{ .. }]`, not `[[shortcut]]`, as every tagged list is.
 
 ## tavo
 

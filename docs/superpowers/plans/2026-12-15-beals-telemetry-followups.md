@@ -10,7 +10,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
 - **Delete `beals-otlp-file` once upstream publishes it.** The copy must stay byte-identical until then, so it can be swapped for the crate without a diff.
 - **Shared pacing across apps on one PC.** Each daemon paces its own requests; a shared limit needs a lock or a service between processes, which one app on a PC doesn't justify yet.
 - **PCPanel-rs trims its stop plan to fit the flush stage.** Its chain is over the budget once a 1 s telemetry stage is added; that is a change in its repo, made when it adopts the tag.
-- **alt-tab cleans up its old run folders and drops its `local-telemetry` feature.** Both only make sense once alt-tab runs on this crate.
+- **alt-tab drops its `local-telemetry` feature** once it runs on this crate. Its old run folders are pruned by `Files::PerRun` (2026-12-22), as the names are the same.
 - **Root in a folder another user can change.** beals-instance and beals-files can act for a user; this crate opens its log and data folders by plain path, so root follows symlinks the user planted. Fix it before an app first uses `ActFor::Invoker`; until then `Options::log_dir` warns about it. The same holds for an app started with `sudo` while `HOME` is kept; which systems keep it wasn't checked. Nor was an elevated Windows daemon with junctions in the user's folder. Found by reading, not tried:
     - A planted file name: both log writers append to any file, `mark_notice_seen` empties one, and the drain sends one to the collector.
     - A planted folder: since `bd751b6`, `prune_rejected` and `purge` (also when telemetry is off) delete only files with the spool's own names there, such as another user's unsent batches.
@@ -30,3 +30,13 @@ looked at and left as they are.
 - **`install_id` can still replace a valid id in one race.** A process that stalls between its last read of a stuck file and the removal can delete an id another process wrote in that gap; plain files can't close it, and it needs a file stuck for 200 ms and a stalled reader at once.
 - **A test is still named after an app:** `put_names_match_alt_tab` in `delivery/spool.rs`. The
   2026-12-17 renames covered only beals-config's tests; give it a neutral name in a later pass.
+
+## Run folders and the other options (2026-12-22)
+
+- Tested on Linux. On Windows the crate was type-checked without `delivery` (its TLS library needs a C compiler
+  for Windows), and not run. How junctions are treated there was read in std's docs, not tried.
+- With `keep_days: None`, nothing limits how much the log folder grows.
+- After `start` fails, an app that goes on with `Telemetry::off` logs as `Files::Daily` does, in `log_dir`.
+- The tests start a file at local midnight with a made-up clock; no run was left going past a real one.
+- An invalid value in the level's variable is ignored silently, as with `RUST_LOG` before. Saying so on stderr
+  would help.

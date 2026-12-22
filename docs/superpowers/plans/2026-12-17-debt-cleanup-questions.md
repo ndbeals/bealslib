@@ -81,7 +81,7 @@ The owner answered all of them on 2026-12-17; each answer is below its question.
 11. **Where do alt-tab's folders go when it switches?** (D275) They are not laid out as these crates do it.
     - (a) A folder override in beals-instance; (b) alt-tab moves its files once.
     - Recommended: (b).
-   - **Answer (2026-12-17):** (b): alt-tab moves its files once; see the upgrade notes.
+   - **Answer (2026-12-17):** (b): alt-tab moves its files once; see the upgrade notes. Changed on 2026-12-22 to (a), as a flat Windows layout: `WindowsLayout::Flat`.
 12. **Should a root daemon accept a user's own symlinked config folder?** (D280) Dotfile managers make them.
     - (a) Keep refusing; (b) an allow-list.
     - Recommended: (a).
