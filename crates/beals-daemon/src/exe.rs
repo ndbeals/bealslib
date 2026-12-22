@@ -59,7 +59,7 @@ pub(crate) fn file_name(name: &str) -> String {
 }
 
 /// The folder to look for `file` in: the one `exe` was started from, or, when `file` isn't there, the
-/// one of the file `exe` links to. Only Linux resolves the link in `current_exe` itself.
+/// one of the file `exe` links to: on macOS and Windows `current_exe` can be the link.
 fn sibling_dir(exe: &Path, file: &str) -> Option<PathBuf> {
     let started = exe.parent()?;
     if !started.join(file).is_file()
@@ -73,8 +73,8 @@ fn sibling_dir(exe: &Path, file: &str) -> Option<PathBuf> {
 }
 
 /// Finds a sibling program: `env_var`'s path when set and not empty, else `name` next to the
-/// current executable (or next to the file it links to). `None` when that file doesn't exist. An elevated process ignores
-/// `env_var`: it is user-writable, and whatever it names would run as admin.
+/// current executable (or next to the file it links to). `None` when that file doesn't exist. An
+/// elevated process ignores `env_var`: it is user-writable, and whatever it names would run as admin.
 pub fn find_exe(env_var: &str, name: &str) -> Option<PathBuf> {
     let file = file_name(name);
     let exe = std::env::current_exe().ok();
@@ -96,13 +96,20 @@ fn find_exe_from(
         Some(v) => PathBuf::from(v),
         None => exe_dir?.join(file),
     };
-    path.is_file().then_some(path)
+    path.is_file().then(|| absolute(path))
+}
+
+/// `path` as it is from this process's working directory. A bare `appd` that is a file here would
+/// otherwise be looked up on `PATH` when it's run, and could be another program.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 /// Resolves the daemon executable: `explicit`, then the environment variable's path, then next to
-/// the current executable (or the file it links to), then the bare name on `PATH`. A variable that's set and not empty is the
-/// only place looked in, so a mistyped path is an error and never another daemon. When elevated, the
-/// variable and `PATH` are skipped: a user can write both, and the daemon would run as admin.
+/// the current executable (or the file it links to), then the bare name on `PATH`. A variable that's
+/// set and not empty is the only place looked in, so a mistyped path is an error and never another
+/// daemon. When elevated, the variable and `PATH` are skipped: a user can write both, and the daemon
+/// would run as admin. The path is absolute, except an `explicit` one, which is returned as it is.
 ///
 /// # Errors
 ///
@@ -142,7 +149,7 @@ fn daemon_exe_from(
     if let (Some(v), false) = (&env_value, elevated) {
         let path = PathBuf::from(v);
         return if path.is_file() {
-            Ok(path)
+            Ok(absolute(path))
         } else {
             let var = spec.env_var;
             Err(ExeError::NotAtVariable { var, path })
@@ -159,7 +166,7 @@ fn daemon_exe_from(
     }
     if !elevated {
         if let Some(p) = path_lookup(&file) {
-            return Ok(p);
+            return Ok(absolute(p)); // `PATH` can hold relative folders
         }
         tried.push(PathBuf::from(&file));
     }
@@ -225,6 +232,21 @@ mod tests {
         // One next to the link wins.
         touch(bin.path(), "appd");
         assert_eq!(sibling_dir(&link, "appd").unwrap(), bin.path());
+    }
+
+    /// A bare name would be looked up again, on `PATH`, when it's run. `Cargo.toml` is a file in the
+    /// folder the tests run in.
+    #[test]
+    fn a_file_found_by_a_relative_path_is_returned_absolute() {
+        let want = std::env::current_dir().unwrap().join("Cargo.toml");
+        let var = || Some("Cargo.toml".into());
+        let found = daemon_exe_from(&SPEC, None, var(), false, None, |_| None);
+        assert_eq!(found.unwrap(), want);
+        let found = daemon_exe_from(&SPEC, None, None, false, None, |_| {
+            Some("Cargo.toml".into())
+        });
+        assert_eq!(found.unwrap(), want);
+        assert_eq!(find_exe_from(var(), false, None, "appd"), Some(want));
     }
 
     #[test]

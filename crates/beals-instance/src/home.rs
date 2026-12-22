@@ -226,7 +226,8 @@ impl Home {
     }
 
     /// The paths of `instance`, creating its folder (and any missing parents, which go to the
-    /// owner too). On Unix a new instance folder is `0700`: it holds the logs and the IPC socket. One
+    /// owner too). On Unix a new instance folder is `0700`: it holds the logs and the IPC socket.
+    /// Missing parents are too, except above the data folder when acting for another user. A folder
     /// that exists keeps its mode.
     ///
     /// # Errors
@@ -237,6 +238,12 @@ impl Home {
         paths.owner = self.owner;
         #[cfg(unix)]
         if paths.owner.is_some() {
+            if !instance.is_default() {
+                // The default instance's own folder, above this one, must be made private too.
+                let mut above = paths.clone();
+                above.instance_dir.clone_from(&self.bases.data);
+                above.open_dir(true)?;
+            }
             paths.open_dir(true)?;
             return Ok(paths);
         }
@@ -626,18 +633,22 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let mut home = test_home(tmp.path());
-        let mode = |home: &Home, name: &str| {
-            let dir = home.paths(&Instance::new(name).unwrap()).unwrap();
-            let meta = std::fs::metadata(dir.instance_dir).unwrap();
-            meta.permissions().mode() & 0o777
+        // A named instance first: its folder is inside the default one's.
+        let private = |home: &Home| {
+            for instance in [Instance::new("x").unwrap(), Instance::default_instance()] {
+                let dir = home.paths(&instance).unwrap().instance_dir;
+                let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+            }
         };
-        assert_eq!(mode(&home, "x"), 0o700);
+        private(&home);
         if !crate::is_elevated() {
+            home.bases.data = tmp.path().join("for-user");
             home.owner = Some(Owner {
                 uid: rustix::process::geteuid().as_raw(),
                 gid: rustix::process::getegid().as_raw(),
             });
-            assert_eq!(mode(&home, "y"), 0o700);
+            private(&home);
         }
     }
 

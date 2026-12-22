@@ -64,10 +64,11 @@ pub fn compare(a: &Version, b: &Version) -> Ordering {
 
 const KEY: &str = "[workspace.package] version";
 
-/// The parse of `<dir>/Cargo.toml`, its text and its path.
+/// The parse of `<dir>/Cargo.toml`, its text and its path for messages.
 fn manifest(dir: &Path) -> Result<(DocumentMut, Text, String)> {
-    let path = dir.join("Cargo.toml").display().to_string();
-    let bytes = std::fs::read(&path).with_context(|| format!("reading {path}"))?;
+    let file = dir.join("Cargo.toml");
+    let path = file.display().to_string();
+    let bytes = std::fs::read(&file).with_context(|| format!("reading {path}"))?;
     let text = Text::decode(bytes).ok_or_else(|| anyhow!("{path} is not UTF-8"))?;
     let doc = text
         .body
@@ -114,7 +115,8 @@ pub fn write_version(dir: &Path, version: &Version) -> Result<()> {
     let mut new = Value::from(version.to_string());
     *new.decor_mut() = decor;
     *item = Item::Value(new);
-    std::fs::write(&path, old.encode(&doc.to_string())).with_context(|| format!("writing {path}"))
+    std::fs::write(dir.join("Cargo.toml"), old.encode(&doc.to_string()))
+        .with_context(|| format!("writing {path}"))
 }
 
 /// Runs `program args` in `dir`; a non-zero exit becomes an error carrying its stderr.

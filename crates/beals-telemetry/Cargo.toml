@@ -35,6 +35,8 @@ serde_json.workspace = true
 temp-env.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt"] }
+# As in an app that uses its default features: without it no test could see a colour code.
+tracing-subscriber = { workspace = true, features = ["ansi"] }
 
 [[test]]
 name = "take_traceparent"

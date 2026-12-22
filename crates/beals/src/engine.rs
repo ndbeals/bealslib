@@ -536,7 +536,9 @@ impl Kind {
 ///
 /// Fails if a path is planned as both a file and a directory, a target is not writable or git
 /// cannot restore it, a target changed since it was planned (it holds other bytes than `plan.seen`
-/// says) or since it was checked, or writing a file or creating a folder fails.
+/// says) or since it was checked, or writing a file or creating a folder fails. Only that last one
+/// can come after some files were written. On Windows a folder that forbids new files is found out
+/// only then.
 pub fn execute(dir: &Path, plan: &Plan) -> Result<()> {
     let lock = plan.lock.to_toml()?;
     let writes = plan.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));

@@ -485,7 +485,11 @@ mod tests {
         } else {
             String::new()
         };
-        (file, stderr.text())
+        let stderr = stderr.text();
+        if !io::stderr().is_terminal() {
+            assert!(!stderr.contains('\x1b'), "{stderr}");
+        }
+        (file, stderr)
     }
 
     /// One event each: for the file, for telemetry, for stderr only, for another crate, and for metrics.
