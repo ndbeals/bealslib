@@ -777,7 +777,7 @@ mod tests {
         let dacl = crate::platform::windows::dacl_of(&lock_file(&paths, "appd")).unwrap();
         drop(held);
         let _ = std::fs::remove_dir_all(&tmp);
-        let sid = crate::user_sid().unwrap();
+        let sid = beals_platform::user_id().unwrap();
         // Rights as an access mask: SDDL tokens (FA, FR, FW) or a hex number.
         let mask = |rights: &str| -> u32 {
             match rights.strip_prefix("0x") {

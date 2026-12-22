@@ -225,6 +225,7 @@ dependencies = [
  "beals-daemon",
  "beals-golden",
  "beals-instance",
+ "beals-platform",
  "futures-lite",
  "interprocess",
  "jsonrpsee",

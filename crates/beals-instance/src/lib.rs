@@ -18,16 +18,6 @@ pub use lock::{
     probe, read_pid,
 };
 
-/// The current user's SID (`S-1-5-...`), the per-user part of the endpoint names from
-/// `Home::endpoint_name`. Looked up once. Windows only; `Home::user_id` is there on every OS.
-///
-/// # Errors
-/// The OS error when the process token or its SID can't be read.
-#[cfg(windows)]
-pub fn user_sid() -> std::io::Result<String> {
-    beals_platform::user_id()
-}
-
 /// Whether this process is elevated (administrator on Windows, root on Unix). A failed check
 /// counts as not elevated.
 #[must_use]
