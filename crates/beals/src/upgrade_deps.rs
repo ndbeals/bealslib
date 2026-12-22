@@ -2,7 +2,7 @@
 //! their rules allow, as one commit.
 
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -40,6 +40,34 @@ pub struct Upgraded {
     pub to: Version,
 }
 
+/// The throwaway worktree of a run.
+struct Site<'a> {
+    /// The project itself, where version lookups run.
+    dir: &'a Path,
+    /// The worktree's root.
+    top: &'a Path,
+    /// The project's folder in the repository: empty, or ending in '/'.
+    prefix: &'a str,
+    beals: &'a str,
+}
+
+impl Site<'_> {
+    /// The project in the worktree.
+    fn tree(&self) -> PathBuf {
+        self.top.join(self.prefix)
+    }
+
+    /// The file of a place, from the repository's root.
+    fn path_of(&self, template: &str, file: &Target) -> String {
+        match file {
+            Target::Template(file) => {
+                format!("{}templates/{template}/files/{file}.jinja", self.prefix)
+            }
+            Target::Repo(file) => file.clone(),
+        }
+    }
+}
+
 /// Upgrades what the templates in `<dir>/templates` pin, and the project's own copies, for the beals
 /// version `beals`. No file or branch of the project changes.
 ///
@@ -54,7 +82,13 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     let worktree = Worktree::add(dir)?;
     // `dir` can be a folder inside the repository.
     let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
-    let tree = worktree.path().join(prefix);
+    let site = Site {
+        dir,
+        top: worktree.path(),
+        prefix: &prefix,
+        beals,
+    };
+    let tree = site.tree();
     let root = tree.join("templates");
     ensure!(
         root.is_dir(),
@@ -78,7 +112,7 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     };
     for t in &templates {
         for dep in &t.deps {
-            upgrade(dir, &tree, &t.name, dep, beals, &mut done)
+            upgrade(&site, &t.name, dep, &mut done)
                 .with_context(|| format!("{}: {}", t.name, dep.tool))?;
         }
     }
@@ -101,11 +135,11 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     run(&tree, "git", &["add", "-A"])?;
     run(&tree, "git", &["commit", "-q", "-m", &done.subject])?;
     let commit = run(&tree, "git", &["rev-parse", "HEAD"])?;
-    let no_lock = format!(":(exclude){LOCK_PATH}");
+    let no_lock = format!(":(exclude){prefix}{LOCK_PATH}");
     let plain = ["diff", "--no-color", "--no-ext-diff"];
     let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
     let range = [done.start.as_str(), &commit, "--", ".", &no_lock];
-    done.diff = output(&tree, "git", &[&plain[..], &sides, &range].concat())?;
+    done.diff = output(site.top, "git", &[&plain[..], &sides, &range].concat())?;
     done.commit = Some(commit);
     Ok(done)
 }
@@ -172,16 +206,9 @@ fn update(tree: &Path, beals: &str) -> Result<()> {
 }
 
 /// Upgrades one tool in all its places, or notes why it stays.
-fn upgrade(
-    dir: &Path,
-    tree: &Path,
-    template: &str,
-    dep: &Dep,
-    beals: &str,
-    done: &mut Prepared,
-) -> Result<()> {
-    let from = pinned(tree, template, dep)?;
-    let picked = list(dir, dep, &from).and_then(|list| {
+fn upgrade(site: &Site, template: &str, dep: &Dep, done: &mut Prepared) -> Result<()> {
+    let from = pinned(site, template, dep)?;
+    let picked = list(site.dir, dep, &from).and_then(|list| {
         let allow = render(&dep.allow, &dep.tool, Some(&from), None)?;
         pick(&list, &from, &allow)
     });
@@ -201,11 +228,12 @@ fn upgrade(
     let Some(to) = picked.to else {
         return Ok(());
     };
-    let before = replace(tree, template, dep, &to)?;
-    if let Err(e) = guard(tree, template, dep, &from, &to, beals) {
+    let before = replace(site, template, dep, &to)?;
+    if let Err(e) = guard(site, template, dep, &from, &to) {
         // Backwards, so a file with two places ends as it began.
         for (path, bytes) in before.iter().rev() {
-            std::fs::write(tree.join(path), bytes).with_context(|| format!("restoring {path}"))?;
+            std::fs::write(site.top.join(path), bytes)
+                .with_context(|| format!("restoring {path}"))?;
         }
         done.failed.push((dep.tool.clone(), format!("{to}: {e:#}")));
         return Ok(());
@@ -214,29 +242,21 @@ fn upgrade(
     Ok(())
 }
 
-/// The file of a place, relative to the project.
-fn path_of(template: &str, file: &Target) -> String {
-    match file {
-        Target::Template(file) => format!("templates/{template}/files/{file}.jinja"),
-        Target::Repo(file) => file.clone(),
-    }
-}
-
-/// The bytes and text of the file at `path` in the project.
-fn read(tree: &Path, path: &str) -> Result<(Vec<u8>, Text)> {
+/// The bytes and text of the file at `path` in the worktree.
+fn read(top: &Path, path: &str) -> Result<(Vec<u8>, Text)> {
     // Also refuses a link, which could lead out of the worktree.
-    ensure!(exists(tree, path)?, "{path} does not exist");
-    let bytes = std::fs::read(tree.join(path)).with_context(|| format!("reading {path}"))?;
+    ensure!(exists(top, path)?, "{path} does not exist");
+    let bytes = std::fs::read(top.join(path)).with_context(|| format!("reading {path}"))?;
     let text = Text::decode(bytes.clone()).with_context(|| format!("{path} is not UTF-8"))?;
     Ok((bytes, text))
 }
 
 /// The version `dep` is pinned to, the same in all its places.
-fn pinned(tree: &Path, template: &str, dep: &Dep) -> Result<Version> {
+fn pinned(site: &Site, template: &str, dep: &Dep) -> Result<Version> {
     let mut pinned: Option<(String, Version)> = None;
     for place in &dep.places {
-        let path = path_of(template, &place.file);
-        let (_, text) = read(tree, &path)?;
+        let path = site.path_of(template, &place.file);
+        let (_, text) = read(site.top, &path)?;
         let (_, version) =
             locate(&text.body, &place.find, &dep.tool).with_context(|| path.clone())?;
         match &pinned {
@@ -251,15 +271,15 @@ fn pinned(tree: &Path, template: &str, dep: &Dep) -> Result<Version> {
 }
 
 /// Writes `to` in every place; returns what each file held before, in order.
-fn replace(tree: &Path, template: &str, dep: &Dep, to: &Version) -> Result<Vec<(String, Vec<u8>)>> {
+fn replace(site: &Site, template: &str, dep: &Dep, to: &Version) -> Result<Vec<(String, Vec<u8>)>> {
     let mut before = Vec::new();
     for place in &dep.places {
-        let path = path_of(template, &place.file);
-        let (bytes, text) = read(tree, &path)?;
+        let path = site.path_of(template, &place.file);
+        let (bytes, text) = read(site.top, &path)?;
         let (range, _) = locate(&text.body, &place.find, &dep.tool)?;
         let mut body = text.body.clone();
         body.replace_range(range, &to.to_string());
-        std::fs::write(tree.join(&path), text.encode(&body))
+        std::fs::write(site.top.join(&path), text.encode(&body))
             .with_context(|| format!("writing {path}"))?;
         before.push((path, bytes));
     }
@@ -278,21 +298,14 @@ fn list(dir: &Path, dep: &Dep, current: &Version) -> Result<String> {
 }
 
 /// Runs the tests of `dep` in a new project made from the changed template.
-fn guard(
-    tree: &Path,
-    template: &str,
-    dep: &Dep,
-    from: &Version,
-    to: &Version,
-    beals: &str,
-) -> Result<()> {
+fn guard(site: &Site, template: &str, dep: &Dep, from: &Version, to: &Version) -> Result<()> {
     if dep.test.is_empty() {
         return Ok(());
     }
-    let templates = from_dir(&tree.join("templates"))?;
+    let templates = from_dir(&site.tree().join("templates"))?;
     let engine = Engine {
         templates: &templates,
-        version: beals,
+        version: site.beals,
     };
     let project = tempfile::tempdir().context("making a temporary folder")?;
     let plan = engine.plan_apply(project.path(), template, &[])?;

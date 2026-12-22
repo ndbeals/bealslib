@@ -364,3 +364,45 @@ fn land_refuses_a_dirty_tree() {
     assert!(land(p.path(), &done).is_err());
     assert_eq!(p.read(PINS_PATH), "mine");
 }
+
+/// Git sets `GIT_DIR` for an alias or a `rebase -x` in a linked worktree. It must not lead the
+/// throwaway worktree's commit onto the user's branch.
+#[test]
+fn an_inherited_git_dir_is_ignored() {
+    let p = repo("");
+    p.commit();
+    let start = git(&p, &["rev-parse", "HEAD"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        .args(["template", "upgrade-deps", "--dry-run"])
+        .current_dir(p.path())
+        .env("GIT_DIR", p.path().join(".git"))
+        .env("GIT_INDEX_FILE", p.path().join(".git/index"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), start);
+    assert_eq!(git(&p, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_repo_file_is_found_from_a_subfolder() {
+    let p = Proj::new();
+    p.git_init();
+    let also = "[upgrade.override.jq]
+also = [{ repo_file = 'ci.yml', find = 'jq: {{ version }}' }]";
+    let manifest = format!("{MANIFEST}{also}");
+    p.write("sub/templates/demo/template.toml", &manifest);
+    p.write(&format!("sub/{PINS_PATH}"), PINS);
+    p.write("versions/jq", "1.1.0\n");
+    p.write("versions/uv", "1.0.0\n");
+    p.write("ci.yml", "jq: 1.0.0\n");
+    p.commit();
+    let done = prepare(&p.path().join("sub"), BEALS).unwrap();
+    assert_eq!(committed(&p, &done, "ci.yml"), "jq: 1.1.0\n");
+    assert!(committed(&p, &done, &format!("sub/{PINS_PATH}")).contains("jq = \"1.1.0\""));
+    assert!(done.diff.contains("+jq: 1.1.0"), "{}", done.diff);
+}

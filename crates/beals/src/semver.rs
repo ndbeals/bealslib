@@ -149,9 +149,25 @@ pub(crate) fn output(dir: &Path, program: &str, args: &[&str]) -> Result<String>
     checked(&mut command, &format!("{program} {}", args.join(" ")))
 }
 
+/// Makes a command go by its folder alone. Git sets these for an alias or a `rebase -x` in a linked
+/// worktree, and they would lead the git commands of another worktree back to that one.
+fn ignore_git_env(command: &mut Command) -> &mut Command {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// Runs `command`, named `shown` in messages; a non-zero exit becomes an error carrying its stderr.
 pub(crate) fn checked(command: &mut Command, shown: &str) -> Result<String> {
-    let out = command
+    let out = ignore_git_env(command)
         .output()
         .with_context(|| format!("running {}", command.get_program().to_string_lossy()))?;
     if !out.status.success() {
@@ -165,7 +181,7 @@ const LOCK: &str = "Cargo.lock";
 /// Stages the manifest and, unless git ignores it, the lockfile: nothing else.
 fn stage(dir: &Path) -> Result<()> {
     run(dir, "git", &["add", "--", "Cargo.toml"])?;
-    let check = Command::new("git")
+    let check = ignore_git_env(&mut Command::new("git"))
         .args(["check-ignore", "-q", LOCK])
         .current_dir(dir)
         .output()
@@ -371,7 +387,7 @@ pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
 /// Checks that the release tag can be made, by preparing it and then calling it off. Worktrees share
 /// their tags, so really making it, even for a moment, would show in the project.
 fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
-    let mut git = Command::new("git")
+    let mut git = ignore_git_env(&mut Command::new("git"))
         .args(NO_HOOKS)
         .args(["update-ref", "--stdin"])
         .current_dir(dir)
