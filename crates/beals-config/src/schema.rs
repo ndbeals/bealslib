@@ -289,6 +289,7 @@ fn node(generator: &mut SchemaGenerator, shape: &Shape) -> Map<String, Json> {
             }
         }
         Shape::List { item, .. } => {
+            shape.check_shipped();
             schema.insert("type".into(), json!("array"));
             schema.insert("items".into(), Json::Object(node(generator, item)));
         }
@@ -505,6 +506,7 @@ mod tests {
             id_key: None,
             kind_key: None,
             fixed: false,
+            shipped: None,
         }
     }
 

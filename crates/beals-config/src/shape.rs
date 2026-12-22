@@ -37,6 +37,14 @@ pub enum Shape {
         /// Each item means something by its place, as in `[min, max]`: an edit that keeps the
         /// length never moves or matches items, it changes each one where it is.
         fixed: bool,
+        /// The items that the program ships, for a list where a missing one means "as shipped":
+        /// [`merge`](crate::merge) then takes it as that, and not as deleted. It leaves the ones
+        /// that are as shipped out of its result.
+        ///
+        /// Only the merge knows of it. The field's own kind fills the shipped items in when it
+        /// reads, and leaves unchanged ones out when it writes. The list needs an `id_key`, and
+        /// can't be `fixed`: using the shape panics otherwise.
+        shipped: Option<fn() -> Vec<Value>>,
     },
     Table(TableShape),
     /// A table whose keys aren't fixed.
@@ -373,6 +381,22 @@ impl Shape {
 }
 
 impl Shape {
+    /// Panics if this is a list with `shipped` items that can't be told apart.
+    pub(crate) fn check_shipped(&self) {
+        if let Shape::List {
+            shipped: Some(_),
+            id_key,
+            fixed,
+            ..
+        } = self
+        {
+            assert!(
+                id_key.is_some() && !fixed,
+                "a list with `shipped` items needs an `id_key` and can't be `fixed`"
+            );
+        }
+    }
+
     /// For a [`Shape::Map`]: the shape of the entry under `key`, or `None` if the key isn't spelled
     /// like one of the map's keys or isn't in its [`MapOptions::all_keys`] (or this isn't a map). It sees through [`Shape::Named`], and
     /// [`Shape::Any`] has any key.

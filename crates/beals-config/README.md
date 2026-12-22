@@ -259,6 +259,46 @@ assert_eq!(settings.patch(text).unwrap(), format!("{text}{added}"));
   made if its fields are another type's.
 - A hand-written `Shape::Tagged` says it with `TableShape::tag_after` on each variant.
 
+## A list where a missing item means "as shipped"
+
+A program can ship items of a list (presets, response curves) that the file only has once they're
+changed. To the merge, one that's missing would look deleted. `shipped` on the `Shape::List` names them:
+
+```rust
+use beals_config::{MergeRules, Shape, Value, merge};
+
+fn curve(id: &str, gain: i64) -> Value {
+    Value::Table(vec![("id".into(), Value::Str(id.into())), ("gain".into(), Value::Int(gain))])
+}
+
+let shape = Shape::List {
+    item: Box::new(Shape::Any),
+    id_key: Some("id"),
+    kind_key: None,
+    fixed: false,
+    shipped: Some(|| vec![curve("linear", 1), curve("soft", 2)]),
+};
+let (base, draft) = (Value::List(vec![curve("soft", 9)]), Value::List(vec![]));
+let current = Value::List(vec![curve("soft", 9), curve("mine", 5)]);
+// The draft reset `soft`, and the file got `mine` by hand.
+let merged = merge(&base, &draft, &current, &shape, &MergeRules::default());
+assert_eq!(merged.value, Value::List(vec![curve("mine", 5)]));
+assert!(merged.notes.is_empty());
+```
+
+- Each version is merged as if it had every shipped item, those first. So a hand edit of one field of a
+  shipped item and the draft's change to another are both kept, and a shipped item that's missing from
+  the draft is reset and never reported as deleted. The result leaves out what is as shipped.
+- **It's for a field kind of your own** (`#[file(with = ..)]`) that fills in the shipped items when it
+  reads and leaves unchanged ones out when it writes: `tests/shipped.rs` has one. The derive has no
+  attribute for it, because a plain `Vec` does neither, and would lose the items that the merge leaves out.
+- **A file may list an unchanged shipped item**, and it should stay there. The patcher wants every item that
+  the file has in the values it compares, so the file's type also overrides
+  `ConfigFile::values_to_patch`, as that test does. Without it, saving another change to such a file is
+  `PatchError::Layout`.
+- The list needs an `id_key` and can't be `fixed`. The first merge, patch, `check_field` or schema that
+  gets to such a list panics.
+
 ## Reading, strictly and leniently
 
 `ConfigFile::read` is strict: any error fails the read, and every problem comes back with its line

@@ -49,8 +49,12 @@ pub(crate) fn resolve(shape: &Shape, value: &Value) -> Shape {
             id_key: None,
             kind_key: None,
             fixed: false,
+            shipped: None,
         },
-        _ => shape.clone(),
+        _ => {
+            shape.check_shipped();
+            shape.clone()
+        }
     }
 }
 

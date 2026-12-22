@@ -485,6 +485,7 @@ impl Patcher {
             id_key,
             kind_key,
             fixed,
+            ..
         } = shape
         else {
             return Err(self.refuse());

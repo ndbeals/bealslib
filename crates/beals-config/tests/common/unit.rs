@@ -182,6 +182,7 @@ impl FileType for Trim {
             id_key: None,
             kind_key: None,
             fixed: true,
+            shipped: None,
         }
     }
 
