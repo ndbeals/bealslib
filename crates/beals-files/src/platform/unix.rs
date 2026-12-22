@@ -5,6 +5,14 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use rustix::fd::BorrowedFd;
+use rustix::fs::{AtFlags, CWD, linkat, unlinkat};
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+use rustix::fs::{RenameFlags, renameat_with};
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+use rustix::io::Errno;
+use rustix::path::Arg;
+
 /// Creates a new file, open for writing, that only the owner can open (`0600`). Fails if it exists.
 pub(crate) fn create_private_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
@@ -21,12 +29,27 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists.
-// shortcut: hard link plus remove needs a file system with hard links (not FAT or exFAT); switch
-// to renameat2(RENAME_NOREPLACE) / renamex_np(RENAME_EXCL) if that bites.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    fs::hard_link(from, to)?;
+    rename_no_replace_in(CWD, from, to)
+}
+
+/// [`rename_no_replace`], with both paths relative to the open folder `dir`.
+pub(crate) fn rename_no_replace_in(
+    dir: BorrowedFd<'_>,
+    from: impl Arg + Copy,
+    to: impl Arg + Copy,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+    match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
+        // This kernel or file system can't: the hard link below may work.
+        // (NOTSUP and OPNOTSUPP are one number on Linux and two on macOS.)
+        Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {}
+        done => return done.map_err(io::Error::from),
+    }
+    linkat(dir, from, dir, to, AtFlags::empty())?;
     // If this fails the caller gets `Err` although `to` now exists (carried over from the apps).
-    fs::remove_file(from)
+    unlinkat(dir, from, AtFlags::empty())?;
+    Ok(())
 }
 
 /// Gives `to` the permission bits of `from`, so a replaced file keeps the mode the user chose. A

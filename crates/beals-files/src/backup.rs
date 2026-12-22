@@ -30,6 +30,9 @@ const BACKUP_INTERVAL: Duration = Duration::from_mins(10);
 const KEEP_ROLLING: usize = 10;
 /// Names tried (`-2`, `-3`, …) when several backups of a file share a second.
 const MAX_NAMES: u32 = 1000;
+/// Whether two names that differ only in case are one file, as they normally are on Windows and
+/// macOS. On Linux they are two files, and neither may count as the other's backup.
+const IGNORE_CASE: bool = cfg!(any(windows, target_vendor = "apple"));
 /// The length of `YYYYMMDD-HHMMSS`.
 const STAMP_LEN: usize = 15;
 
@@ -333,10 +336,13 @@ impl Naming {
         })
     }
 
-    /// What the in-memory record of the last backup is filed under. Windows ignores case in
-    /// filenames, so this does too.
+    /// What the in-memory record of the last backup is filed under (see [`IGNORE_CASE`]).
     fn key(&self) -> String {
-        format!("{}.{}", self.stem, self.ext.as_deref().unwrap_or("")).to_ascii_lowercase()
+        let mut key = format!("{}.{}", self.stem, self.ext.as_deref().unwrap_or(""));
+        if IGNORE_CASE {
+            key.make_ascii_lowercase();
+        }
+        key
     }
 
     /// `<stem>-<stamp>[-<n>][.<label>][.<ext>]`; `n` is 1 for the first name tried. A kept
@@ -359,9 +365,9 @@ impl Naming {
     /// `<stem>-YYYYMMDD-HHMMSS[-<n>][.<ext>]` and nothing more: another file whose name merely
     /// starts with this one's (`AB` and `AB-1`), a kept copy and anything else don't match.
     fn rank(&self, name: &str) -> Option<(String, u32)> {
-        let rest = strip_prefix_ignore_case(name, &format!("{}-", self.stem))?;
+        let rest = strip_file_prefix(name, &format!("{}-", self.stem))?;
         let rest = match &self.ext {
-            Some(ext) => strip_suffix_ignore_case(rest, &format!(".{ext}"))?,
+            Some(ext) => strip_file_suffix(rest, &format!(".{ext}"))?,
             None => rest,
         };
         let bytes = rest.as_bytes();
@@ -405,16 +411,19 @@ fn is_stamp(bytes: &[u8]) -> bool {
         })
 }
 
-fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let head = text.get(..prefix.len())?;
-    head.eq_ignore_ascii_case(prefix)
-        .then(|| &text[prefix.len()..])
+/// Whether two names are the same file's (see [`IGNORE_CASE`]).
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || (IGNORE_CASE && a.eq_ignore_ascii_case(b))
 }
 
-fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
-    let at = text.len().checked_sub(suffix.len())?;
-    let tail = text.get(at..)?;
-    tail.eq_ignore_ascii_case(suffix).then(|| &text[..at])
+fn strip_file_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let (head, rest) = text.split_at_checked(prefix.len())?;
+    same_name(head, prefix).then_some(rest)
+}
+
+fn strip_file_suffix<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (rest, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    same_name(tail, suffix).then_some(rest)
 }
 
 /// `t` in UTC as `YYYYMMDD-HHMMSS`. A time before 1970 counts as 1970.
@@ -626,6 +635,24 @@ mod tests {
             .name("20261130-142501", 1, None);
         assert_eq!(odd, "%2E%2E-x%20y-20261130-142501.toml");
         assert!(Naming::of("").is_err());
+    }
+
+    /// Two files on Linux, one on Windows and macOS: the second must not go without a backup because
+    /// the first has one.
+    #[test]
+    fn names_that_differ_in_case_are_one_file_only_where_the_os_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut backups = Backups::new(tmp.path().join("b"), lghub_rules());
+        let mut roll = |file, bytes: &[u8]| backups.rolling(&FS, file, bytes, at(T0), false);
+        assert!(roll("profiles/AB.toml", b"1").unwrap());
+        assert_eq!(roll("profiles/ab.toml", b"2").unwrap(), !IGNORE_CASE);
+        let naming = Naming::of("profiles/AB.toml").unwrap();
+        for name in [
+            "profiles-ab-20261130-142501.toml",
+            "profiles-AB-20261130-142501.TOML",
+        ] {
+            assert_eq!(naming.rank(name).is_some(), IGNORE_CASE, "{name}");
+        }
     }
 
     #[test]

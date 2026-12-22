@@ -239,9 +239,11 @@ assert!(fs.replace(&path, None, Some(b"x"), false).is_ok());
 ## Known limits
 
 - Another program can change a file in the instant between the compare and the rename.
-- Windows: watching a folder whose path is over 260 characters fails; read-only files are refused.
-- The no-clobber move uses a hard link on Unix, which needs a file system that has them (not FAT or
-  exFAT).
+- A read-only file is refused, on every OS.
+- Windows: watching a folder whose path is over 260 characters fails.
+- The no-clobber move needs a file system that can rename without replacing, or on Unix one with hard
+  links. On Unix systems other than Linux and macOS only hard links are tried (so not FAT or exFAT).
+- On the BSDs a change made in place is noticed only by the regular rescan, not at once.
 - The watcher on macOS relies on `FSEvents`; it is tested only in CI.
 
 MIT licensed.

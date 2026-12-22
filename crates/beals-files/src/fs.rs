@@ -41,7 +41,8 @@ pub trait Fs: Send + 'static {
     /// Creates `dir` and any missing parents (they go to the owner too, see
     /// [`RealFs::with_owner`]). Does nothing if `dir` exists, whatever its
     /// permissions. A `private` folder is created with permissions that admit only the current
-    /// user and SYSTEM, and what's created inside inherits them; parents are made normally.
+    /// user and SYSTEM, and what's created inside inherits them; parents are made normally. On Unix
+    /// it is `0700` and nothing is inherited, so ask for `private` files too.
     ///
     /// # Errors
     ///
