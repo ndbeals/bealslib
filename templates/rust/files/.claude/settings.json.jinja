@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/mise-path-pwsh.sh"
+            "command": "mise -C \"$CLAUDE_PROJECT_DIR\" exec -- beals hooks ai run mise-path-pwsh"
           }
         ]
       }

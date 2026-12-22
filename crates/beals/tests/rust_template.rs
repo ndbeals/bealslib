@@ -32,20 +32,12 @@ fn renders_both_ways() {
             .iter()
             .find(|e| e["matcher"] == "PowerShell")
             .unwrap();
-        // The file has no execute bit outside Windows, so the hook runs it through sh, which is
-        // dash on Debian and Ubuntu: the script must stay POSIX.
-        assert!(
-            pwsh["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .starts_with("sh ")
-        );
+        // Through mise, whose tools are often not on a hook's PATH.
         assert_eq!(
-            files[".claude/hooks/mise-path-pwsh.sh"],
-            include_str!("../../../templates/rust/files/.claude/hooks/mise-path-pwsh.sh.jinja")
-                .replace("{% raw %}\n", "")
-                .replace("{% endraw %}\n", "")
+            pwsh["hooks"][0]["command"],
+            r#"mise -C "$CLAUDE_PROJECT_DIR" exec -- beals hooks ai run mise-path-pwsh"#
         );
+        assert!(files["mise.toml"].contains("\"github:ndbeals/bealslib\" = "));
         let all: String = files.values().map(|s| s.to_lowercase()).collect();
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);

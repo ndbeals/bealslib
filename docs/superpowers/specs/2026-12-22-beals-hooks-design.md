@@ -23,12 +23,13 @@ Not now: the path guard, `mise-env` and other hooks stay as they are; no `list`,
 
 ## Order
 
-The template can only pin a release that has binaries, and v0.2.2 has none:
+A pin only works once that release has binaries, and v0.2.2 has none:
 
-1. The command and the release workflow land on `main`.
-2. The owner releases v0.3.0.
-3. The branch `hooks-pwsh-template` (the template and this repo's own copy, pinned to 0.3.0) lands, and
-   the next release carries it to the apps.
+1. The command, the release workflow and the template, pinned to 0.3.0, land on `main`. This repo's own
+   copy keeps the old script: with the pin, every `mise exec` here would fail.
+2. The owner releases v0.3.0, which carries the template to the apps.
+3. Once its binaries are published, `beals update` here moves this repo's own copy. The old script and
+   the jq pin are then deleted by hand, as in the apps.
 
 ## Approaches
 
