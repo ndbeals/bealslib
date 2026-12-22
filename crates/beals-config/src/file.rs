@@ -410,9 +410,10 @@ pub(crate) fn rebase_text<T: ConfigFile>(
 
 /// Whether each of `new`'s problems is one of `old`'s, by path and message, counting each old one
 /// once. Indexes in paths don't count, since a list's items move when one before them is deleted.
-// shortcut: two things pass. A raw item replaced by a copy of another one with the same problem:
+// Two things pass, on purpose. A raw item replaced by a copy of another one with the same problem:
 // the app asked for that, since the caller also checks that the result reads back as its value.
-// And an unreadable field left on another item, as `ConfigFile::patch_with` says.
+// And an unreadable field left on another item, as `ConfigFile::patch_with` says: an `id_key`
+// prevents that, and rewriting the item instead would lose the field on ordinary edits.
 fn has_no_new_problems(new: &[Diagnostic], old: &[Diagnostic]) -> bool {
     let key = |diagnostic: &Diagnostic| {
         let keys = diagnostic

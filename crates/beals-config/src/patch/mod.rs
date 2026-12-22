@@ -41,8 +41,10 @@ pub fn patch(text: &str, old: &Value, new: &Value, shape: &Shape) -> Result<Stri
 }
 
 /// Like [`patch`]. A key that the patch adds is copied from `new_text`, such as a template, with
-/// its comments and formatting, if `new_text` has the same value at the same key path. Otherwise,
-/// or if `new_text` isn't TOML, it's written as [`patch`] would.
+/// its comments and formatting, if `new_text` has the same value at the same key path. So is a new
+/// `[[…]]` block, or a new key in one: the block in `new_text` is the one with the same id if the
+/// list has an `id_key`, else one with the same value. Otherwise, inside a `[ ]` or `{ }`, or if
+/// `new_text` isn't TOML, it's written as [`patch`] would.
 ///
 /// # Errors
 ///
@@ -86,6 +88,7 @@ pub(crate) fn patch_around(
             path: KeyPath::default(),
             opaque: opaque.to_vec(),
             draft: new_text.and_then(Draft::parse),
+            draft_items: Vec::new(),
             edits_variants,
             new_variant: None,
         };
@@ -264,6 +267,8 @@ struct Patcher {
     opaque: Vec<KeyPath>,
     /// What new keys are copied from, as [`patch_from`] says.
     draft: Option<Draft>,
+    /// The [`Draft::item`] of each `[[…]]` block that `path` is in.
+    draft_items: Vec<Option<usize>>,
     /// Whether lists may edit an item into another variant, as their [`VariantMatch`] says.
     edits_variants: bool,
     /// The last list item that was edited into another variant.
@@ -286,19 +291,61 @@ impl Draft {
         Some(Draft { doc, root, value })
     }
 
-    /// Where `key` of the table at `path` is, if it has `value` there, with that table.
-    fn find(&self, path: &KeyPath, key: &str, value: &Value) -> Option<(&TablePlace, &Place)> {
-        let (mut table, mut at) = (&self.root, &self.value);
-        for seg in &path.0 {
-            // shortcut: nothing inside a list is copied; match items by index if that's needed.
-            let Seg::Key(name) = seg else { return None };
-            let Some(Place::Table(inner)) = table.get(name) else {
-                return None;
-            };
-            (table, at) = (inner, get(at, name)?);
-        }
+    /// Where `key` of the table at `path` is, if it has `value` there, with that table. `items` has
+    /// the [`Draft::item`] of each list item in `path`.
+    fn find(
+        &self,
+        path: &KeyPath,
+        items: &[Option<usize>],
+        key: &str,
+        value: &Value,
+    ) -> Option<(&TablePlace, &Place)> {
+        let (table, at) = self.table(&path.0, items)?;
         (get(at, key)? == value).then_some(())?;
         Some((table, table.get(key)?))
+    }
+
+    fn table(&self, path: &[Seg], items: &[Option<usize>]) -> Option<(&TablePlace, &Value)> {
+        let (mut table, mut at) = (&self.root, &self.value);
+        let (mut path, mut items) = (path.iter(), items.iter());
+        while let Some(seg) = path.next() {
+            let Seg::Key(name) = seg else { return None };
+            at = get(at, name)?;
+            table = match (table.get(name)?, at) {
+                (Place::Table(inner), _) => inner,
+                (Place::Blocks(blocks), Value::List(list)) => {
+                    path.next()?;
+                    let index = (*items.next()?)?;
+                    at = list.get(index)?;
+                    blocks.get(index)?
+                }
+                _ => return None,
+            };
+        }
+        Some((table, at))
+    }
+
+    /// The `[[…]]` blocks of the list at `path`, with their values.
+    fn blocks(&self, path: &KeyPath, items: &[Option<usize>]) -> Option<(&[TablePlace], &[Value])> {
+        let (Seg::Key(name), path) = path.0.split_last()? else {
+            return None;
+        };
+        let (table, at) = self.table(path, items)?;
+        match (table.get(name)?, get(at, name)?) {
+            (Place::Blocks(blocks), Value::List(values)) => Some((blocks, values)),
+            _ => None,
+        }
+    }
+
+    /// Which of the draft's `values` the list item `new` is: the one with its id if the list has an
+    /// `id_key`, else the first with the same value.
+    fn item(values: &[Value], new: &Value, item: &Shape, id_key: Option<&str>) -> Option<usize> {
+        if let Some(key) = id_key {
+            let id = get(new, key)?;
+            return values.iter().position(|value| get(value, key) == Some(id));
+        }
+        let new = minimal(new, item);
+        values.iter().position(|value| minimal(value, item) == new)
     }
 }
 
@@ -696,7 +743,8 @@ impl Patcher {
                 _ => continue,
             };
             let draft = self.draft.as_ref();
-            let found = draft.and_then(|draft| draft.find(&self.path, &step.key, value));
+            let found =
+                draft.and_then(|draft| draft.find(&self.path, &self.draft_items, &step.key, value));
             let key = key_text(&step.key);
             let name = format!("{}{key}", place.header_prefix);
             let inside = form.in_entries(shape, layout);
@@ -820,8 +868,19 @@ impl Patcher {
         let reordered = self.doc.reorder_blocks(&sections, &order);
         reordered.ok_or_else(|| self.refuse())?;
 
+        let id_key = match list {
+            Shape::List { id_key, .. } => *id_key,
+            _ => None,
+        };
+        let draft = self.draft.as_ref();
+        let draft = draft.and_then(|d| Some((&d.doc, d.blocks(&self.path, &self.draft_items)?)));
+        let in_draft: Vec<Option<usize>> = new
+            .iter()
+            .map(|value| Draft::item(draft?.1.1, value, item, id_key))
+            .collect();
+
         let mut previous = None;
-        for (value, from) in new.iter().zip(&plan) {
+        for ((value, from), in_draft) in new.iter().zip(&plan).zip(&in_draft) {
             if let Some(old) = *from {
                 previous = self.doc.last_section(&sections[old]);
                 continue;
@@ -831,7 +890,14 @@ impl Patcher {
             let after = previous.map(SectionPlace::After);
             let at = after.or_else(|| first().map(SectionPlace::Before));
             let at = at.ok_or_else(|| self.refuse())?;
-            previous = self.doc.add_sections(at, block);
+            let copied = draft
+                .zip(*in_draft)
+                .and_then(|((doc, (blocks, values)), index)| {
+                    let same = minimal(&values[index], item) == minimal(value, item);
+                    (same && blocks[index].name == *name)
+                        .then(|| self.doc.copy_sections(at, doc, &blocks[index].sections()))?
+                });
+            previous = copied.or_else(|| self.doc.add_sections(at, block));
         }
         for (index, sections) in sections.iter().enumerate() {
             if !plan.contains(&Some(index)) {
@@ -839,15 +905,17 @@ impl Patcher {
             }
         }
 
-        for (value, from) in new.iter().zip(&plan) {
+        for ((value, from), in_draft) in new.iter().zip(&plan).zip(in_draft) {
             if let Some(from) = *from
                 && old[from] != *value
             {
                 let shape = resolve(item, value);
+                self.draft_items.push(in_draft);
                 self.within(Seg::Index(from), |patcher| {
                     patcher.note_variant(&old[from], value, list);
                     patcher.table(&blocks[from], &old[from], value, &shape, form, Layout::Auto)
                 })?;
+                self.draft_items.pop();
             }
         }
         Ok(())
