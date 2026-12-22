@@ -1,10 +1,10 @@
 //! `beals`: apply project templates and keep them up to date, and version and tag releases.
 
-use std::io::{IsTerminal, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode, Stdio};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use beals::engine::{AllDecisions, Engine, NeedsVars, Plan, check, execute};
 use beals::list::table;
 use beals::merge::NoteKind;
@@ -30,7 +30,7 @@ struct Cli {
 enum Commands {
     /// Add a template to a project, never changing what is already there
     Apply(ApplyArgs),
-    /// Show how the project differs from its templates
+    /// Show how the project differs from its templates (through `delta`, if it is installed)
     Diff(ProjectArgs),
     /// Merge template changes into the project
     Update(UpdateArgs),
@@ -200,8 +200,12 @@ fn diff(a: ProjectArgs) -> Result<()> {
     let dir = a.dir.unwrap_or_else(here);
     let diff = engine(&templates).diff(&dir, a.template.as_deref())?;
     let mut out = std::io::stdout().lock();
-    if !out.is_terminal() {
+    if diff.is_empty() || !out.is_terminal() {
         out.write_all(diff.as_bytes())?;
+        return Ok(());
+    }
+    // `delta` colours even with NO_COLOR set.
+    if std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()) && delta(&diff)? {
         return Ok(());
     }
     for line in diff.lines() {
@@ -223,6 +227,32 @@ fn diff(a: ProjectArgs) -> Result<()> {
     }
     out.flush()?;
     Ok(())
+}
+
+/// Shows `diff` through `delta`; false if it is not installed.
+fn delta(diff: &str) -> Result<bool> {
+    let child = Command::new("delta")
+        .args(["--minus-style", "syntax auto"])
+        .args(["--minus-emph-style", "syntax auto"])
+        .arg("--keep-plus-minus-markers")
+        .stdin(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        child => child.context("starting delta")?,
+    };
+    let sent = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(diff.as_bytes()));
+    let status = child.wait().context("waiting for delta")?;
+    ensure!(status.success(), "delta failed ({status})");
+    match sent {
+        // Its pager was closed before the end.
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => {}
+        sent => sent.context("sending the diff to delta")?,
+    }
+    Ok(true)
 }
 
 fn update(a: UpdateArgs, dry_run: bool) -> Result<ExitCode> {
