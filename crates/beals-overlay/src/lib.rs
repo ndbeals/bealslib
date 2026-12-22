@@ -9,7 +9,8 @@
 pub mod mount;
 mod sandfs;
 
-use std::io;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 pub use sandfs::SandfsEngine;
@@ -53,6 +54,9 @@ pub struct Change {
 ///
 /// It has no hard links, which programs do without, and no open files: a writer hands over whole files,
 /// so buffering is the caller's and every engine shares it.
+///
+/// What is written goes to disk, except for small files the engine was told may be in memory: a build
+/// writes gigabytes. Files nobody wrote are not copied at all.
 #[allow(
     clippy::missing_errors_doc,
     reason = "the errors are the same for all: see above"
@@ -65,8 +69,10 @@ pub trait Engine: Send + Sync {
     fn read(&self, path: &str, offset: u64, len: u64) -> io::Result<Vec<u8>>;
     fn read_link(&self, path: &str) -> io::Result<String>;
 
+    /// How many bytes of the file at `path` may be in memory while it is written.
+    fn memory_for(&self, path: &str) -> usize;
     /// Creates a file, or replaces its content and keeps its executable bit.
-    fn write(&self, path: &str, bytes: &[u8]) -> io::Result<()>;
+    fn write(&self, path: &str, content: &mut dyn Read) -> io::Result<()>;
     fn set_executable(&self, path: &str, executable: bool) -> io::Result<()>;
     fn set_modified(&self, path: &str, modified: SystemTime) -> io::Result<()>;
     fn make_folder(&self, path: &str) -> io::Result<()>;
@@ -79,6 +85,34 @@ pub trait Engine: Send + Sync {
 
     /// The files and links that differ from the real folder, sorted by path. Folders are not listed.
     fn changes(&self) -> io::Result<Vec<Change>>;
+}
+
+/// Copies the content of the file at `path` to `to`, a piece at a time.
+///
+/// # Errors
+///
+/// Fails if the file cannot be read or `to` cannot be written.
+pub fn copy_out(engine: &dyn Engine, path: &str, to: &mut dyn Write) -> io::Result<()> {
+    let mut offset = 0;
+    loop {
+        let bytes = engine.read(path, offset, 1 << 20)?;
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        to.write_all(&bytes)?;
+        offset += bytes.len() as u64;
+    }
+}
+
+/// Where written files are kept. Not the usual temporary folder, which many Linux systems keep in
+/// memory.
+pub(crate) fn scratch() -> PathBuf {
+    let on_disk = Path::new("/var/tmp");
+    if on_disk.is_dir() {
+        on_disk.to_owned()
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 /// The folder a path is in; the root is its own.

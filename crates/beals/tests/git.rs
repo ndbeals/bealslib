@@ -278,3 +278,28 @@ fn a_name_tracked_in_both_spellings_is_not_a_respelling() {
         Some("README.md")
     );
 }
+
+#[test]
+fn ignores_follows_every_rule_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |path: &str| dir.path().join(path);
+    gix::init(dir.path()).unwrap();
+    std::fs::create_dir_all(at("sub")).unwrap();
+    std::fs::write(at(".gitignore"), "/target/\n*.log\n").unwrap();
+    std::fs::write(at("sub/.gitignore"), "!keep.log\n/made\n").unwrap();
+    std::fs::write(at(".git/info/exclude"), "mine\n").unwrap();
+    let mut ignores = beals::git::ignores(dir.path()).unwrap();
+    // None of these exist: a build is about to write them.
+    for path in [
+        "target/debug/deps/a.o",
+        "x.log",
+        "sub/x.log",
+        "sub/made",
+        "sub/mine",
+    ] {
+        assert!(ignores(path), "{path}");
+    }
+    for path in ["a", "sub/target/a", "sub/keep.log", "made", "new/deep/file"] {
+        assert!(!ignores(path), "{path}");
+    }
+}

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -17,7 +17,9 @@ use fuser::{
     SecurityContext, SetAttr, TimeOrNow, WriteFlags,
 };
 
-use crate::{Engine, Kind, Stat, moved};
+use tempfile::SpooledTempFile;
+
+use crate::{Engine, Kind, Stat, copy_out, moved, scratch};
 
 /// How long the kernel may answer from its own memory. Every change comes through it, so what it
 /// remembers stays right.
@@ -25,7 +27,10 @@ const REMEMBER: Duration = Duration::from_secs(1);
 
 /// A mounted overlay; dropping it unmounts too, without saying whether that worked.
 #[derive(Debug)]
-pub struct Mount(BackgroundSession);
+pub struct Mount {
+    session: BackgroundSession,
+    state: Arc<Mutex<State>>,
+}
 
 impl Mount {
     /// Serves `engine` at the empty folder `at`.
@@ -38,52 +43,74 @@ impl Mount {
         config.mount_options = vec![MountOption::FSName("beals-overlay".to_owned())];
         let files = Files {
             engine,
-            state: Mutex::new(State::new()),
+            state: Arc::new(Mutex::new(State::new())),
         };
-        fuser::spawn_mount(files, at, &config).map(Mount)
+        let state = Arc::clone(&files.state);
+        let session = fuser::spawn_mount(files, at, &config)?;
+        Ok(Mount { session, state })
     }
 
     /// Unmounts. After this the engine has everything that was written.
     ///
     /// # Errors
     ///
-    /// Fails while a program still uses the folder.
+    /// Fails with `ResourceBusy` if a program still uses the folder after a few seconds. The folder is
+    /// gone for others then, and that program can change nothing more.
     pub fn unmount(self) -> io::Result<()> {
-        self.0.umount_and_join()
+        let unmounted = self.session.umount_and_join();
+        lock(&self.state).closed = true;
+        unmounted
     }
 }
 
 struct Files {
     engine: Arc<dyn Engine>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+}
+
+fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The kernel names files by number. shortcut: numbers are kept until the unmount; implement
 /// `forget` if a mount is to live for days.
+#[derive(Debug)]
 struct State {
     nodes: HashMap<u64, Node>,
     numbers: HashMap<String, u64>,
     /// What an open folder listed when it was opened, so removing files does not shift the rest.
     folders: HashMap<u64, Vec<(u64, FileType, String)>>,
     last: u64,
+    /// Unmounted: nothing may change any more.
+    closed: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Node {
     /// `None` once removed, while programs still have it open.
     path: Option<String>,
     /// How many times it is open.
     open: usize,
-    /// The content while it is written to, or has no name. shortcut: whole files in memory; write
-    /// through to a temporary file if programs write files near the size of memory.
+    /// The content while it is written to, or has no name.
     content: Option<Content>,
 }
 
+#[derive(Debug)]
 struct Content {
-    bytes: Vec<u8>,
+    /// In memory only as far as the engine allows.
+    file: SpooledTempFile,
     modified: SystemTime,
     /// The engine does not have it yet.
     unsaved: bool,
+}
+
+impl Content {
+    fn read(&mut self, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        self.file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = Vec::new();
+        (&mut self.file).take(len).read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 type Answer<T> = Result<T, Errno>;
@@ -95,6 +122,7 @@ impl State {
             numbers: HashMap::new(),
             folders: HashMap::new(),
             last: 0,
+            closed: false,
         };
         // The kernel calls the root 1.
         state.number("/");
@@ -140,9 +168,11 @@ impl State {
         let node = self.node(number)?;
         if node.content.is_none() {
             let path = node.path.as_deref().ok_or(Errno::ENOENT)?;
+            let mut file = tempfile::spooled_tempfile_in(engine.memory_for(path), scratch());
+            copy_out(engine, path, &mut file)?;
             node.content = Some(Content {
+                file,
                 modified: engine.stat(path)?.modified,
-                bytes: engine.read(path, 0, u64::MAX)?,
                 unsaved: false,
             });
         }
@@ -151,11 +181,16 @@ impl State {
 
     /// Hands what was written to the engine.
     fn save(&mut self, engine: &dyn Engine, number: u64) -> Answer<()> {
+        let closed = self.closed;
         let node = self.node(number)?;
         if let (Some(path), Some(content)) = (&node.path, &mut node.content)
             && content.unsaved
         {
-            engine.write(path, &content.bytes)?;
+            if closed {
+                return Err(Errno::EROFS);
+            }
+            content.file.rewind()?;
+            engine.write(path, &mut content.file)?;
             engine.set_modified(path, content.modified)?;
             content.unsaved = false;
         }
@@ -240,7 +275,16 @@ fn executable(mode: Mode) -> bool {
 
 impl Files {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
+    }
+
+    /// The state, for a call that changes files.
+    fn changing(&self) -> Answer<MutexGuard<'_, State>> {
+        let state = self.state();
+        if state.closed {
+            return Err(Errno::EROFS);
+        }
+        Ok(state)
     }
 
     fn attr(&self, state: &mut State, number: u64) -> Answer<FileAttr> {
@@ -254,8 +298,8 @@ impl Files {
                 modified: SystemTime::UNIX_EPOCH,
             },
         };
-        if let Some(content) = &node.content {
-            stat.size = content.bytes.len() as u64;
+        if let Some(content) = &mut node.content {
+            stat.size = content.file.seek(SeekFrom::End(0))?;
             stat.modified = content.modified;
         }
         Ok(attributes(number, &stat))
@@ -269,11 +313,10 @@ impl Files {
     }
 
     fn set(&self, number: u64, set: &SetAttr) -> Answer<FileAttr> {
-        let mut state = self.state();
+        let mut state = self.changing()?;
         if let Some(size) = set.size {
-            let size = usize::try_from(size).map_err(|_| Errno::EFBIG)?;
             let content = state.content(&*self.engine, number)?;
-            content.bytes.resize(size, 0);
+            content.file.set_len(size)?;
             content.modified = SystemTime::now();
             content.unsaved = true;
         }
@@ -303,7 +346,7 @@ impl Files {
     }
 
     fn remove(&self, folder: INodeNo, name: &OsStr) -> Answer<()> {
-        let mut state = self.state();
+        let mut state = self.changing()?;
         let path = state.child(folder, name)?;
         state.keep_open(&*self.engine, &path)?;
         self.engine.remove(&path)?;
@@ -390,7 +433,10 @@ impl Filesystem for Files {
         _: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        let mut state = self.state();
+        let mut state = match self.changing() {
+            Ok(state) => state,
+            Err(error) => return reply.error(error),
+        };
         let made = state.child(parent, name).and_then(|path| {
             self.engine.make_folder(&path)?;
             self.entry(&mut state, &path)
@@ -408,7 +454,10 @@ impl Filesystem for Files {
         _: &[SecurityContext<'_>],
         reply: ReplyEntry,
     ) {
-        let mut state = self.state();
+        let mut state = match self.changing() {
+            Ok(state) => state,
+            Err(error) => return reply.error(error),
+        };
         let made = state.child(parent, name).and_then(|path| {
             let target = target.to_str().ok_or(Errno::EINVAL)?;
             self.engine.make_link(&path, target)?;
@@ -441,7 +490,10 @@ impl Filesystem for Files {
         _: Option<Owner>,
         reply: ReplyEmpty,
     ) {
-        let mut state = self.state();
+        let mut state = match self.changing() {
+            Ok(state) => state,
+            Err(error) => return reply.error(error),
+        };
         let renamed = (|| {
             let from = state.child(parent, name)?;
             let to = state.child(new_parent, new_name)?;
@@ -483,10 +535,13 @@ impl Filesystem for Files {
         _: &[SecurityContext<'_>],
         reply: ReplyCreate,
     ) {
-        let mut state = self.state();
+        let mut state = match self.changing() {
+            Ok(state) => state,
+            Err(error) => return reply.error(error),
+        };
         let made = (|| {
             let path = state.child(parent, name)?;
-            self.engine.write(&path, b"")?;
+            self.engine.write(&path, &mut io::empty())?;
             self.engine.set_executable(&path, executable(mode))?;
             let attr = self.entry(&mut state, &path)?;
             state.node(attr.ino.0)?.open += 1;
@@ -514,15 +569,12 @@ impl Filesystem for Files {
             Ok(node) => node,
             Err(error) => return reply.error(error),
         };
-        if let Some(Content { bytes, .. }) = &node.content {
-            let start = usize::try_from(offset)
-                .unwrap_or(usize::MAX)
-                .min(bytes.len());
-            let end = start.saturating_add(size as usize).min(bytes.len());
-            return reply.data(&bytes[start..end]);
-        }
-        let path = node.path.clone().ok_or(Errno::ENOENT);
-        let bytes = path.and_then(|p| Ok(self.engine.read(&p, offset, size.into())?));
+        let bytes = match (&mut node.content, &node.path) {
+            (Some(content), _) => content.read(offset, size.into()),
+            (None, Some(path)) => self.engine.read(path, offset, size.into()),
+            (None, None) => Err(io::ErrorKind::NotFound.into()),
+        };
+        let bytes = bytes.map_err(Errno::from);
         answer!(reply, bytes, |b| reply.data(&b));
     }
 
@@ -538,14 +590,14 @@ impl Filesystem for Files {
         _: Option<LockOwner>,
         reply: ReplyWrite,
     ) {
-        let mut state = self.state();
+        let mut state = match self.changing() {
+            Ok(state) => state,
+            Err(error) => return reply.error(error),
+        };
         let written = state.content(&*self.engine, ino.0).and_then(|content| {
-            let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
-            let end = start.checked_add(data.len()).ok_or(Errno::EFBIG)?;
-            if content.bytes.len() < end {
-                content.bytes.resize(end, 0);
-            }
-            content.bytes[start..end].copy_from_slice(data);
+            // Past the end this leaves a hole, which reads as zeros.
+            content.file.seek(SeekFrom::Start(offset))?;
+            content.file.write_all(data)?;
             content.modified = SystemTime::now();
             content.unsaved = true;
             u32::try_from(data.len()).map_err(|_| Errno::EFBIG)

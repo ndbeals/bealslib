@@ -12,8 +12,10 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
 use beals_overlay::mount::Mount;
-use beals_overlay::{Engine, Kind, SandfsEngine};
+use beals_overlay::{Engine, Kind, SandfsEngine, copy_out};
 use tempfile::TempDir;
+
+use crate::git;
 
 /// Set for git's own hooks, for one: they would send the command's git to the real repository.
 const GIT_VARS: [&str; 5] = [
@@ -34,6 +36,7 @@ pub struct Trial {
     pub ignored: usize,
     /// A program the command started still runs; what it does from now on is lost.
     pub still_used: bool,
+    engine: Arc<SandfsEngine>,
     root: PathBuf,
     started: SystemTime,
     /// Folders the command removed, or put a file in the place of.
@@ -102,8 +105,7 @@ pub struct Change {
 
 #[derive(Debug)]
 pub struct File {
-    /// Of a link, its target.
-    pub bytes: Vec<u8>,
+    pub size: u64,
     pub link: bool,
     pub executable: bool,
     modified: SystemTime,
@@ -147,15 +149,24 @@ impl Trial {
             .and_then(|repo| fs::canonicalize(repo.workdir()?).ok())
             .filter(|root| dir.starts_with(root))
             .unwrap_or_else(|| dir.clone());
-        let git = fs::symlink_metadata(root.join(".git"));
+        let repository = fs::symlink_metadata(root.join(".git"));
         ensure!(
-            git.as_ref().map_or(true, fs::Metadata::is_dir),
+            repository.as_ref().map_or(true, fs::Metadata::is_dir),
             "{}: its git data is elsewhere, as in a linked worktree, so a commit would be real",
             root.display()
         );
 
         let started = SystemTime::now();
-        let engine = Arc::new(SandfsEngine::new(&root)?);
+        let mut engine = SandfsEngine::new(&root)?;
+        // What git ignores is mostly build output: too much for memory, however small each file is.
+        if repository.is_ok() {
+            let mut ignored = git::ignores(&root)?;
+            engine = engine.keep_in_memory(move |path| {
+                let path = path.trim_start_matches('/');
+                path.starts_with(".git/") || !ignored(path)
+            });
+        }
+        let engine = Arc::new(engine);
         let overlay = Overlay::mount(&engine, &root)?;
         let status = overlay
             .command(program, dir.strip_prefix(&root)?)
@@ -170,7 +181,7 @@ impl Trial {
             .into_iter()
             .map(|change| change.path.trim_start_matches('/').to_owned())
             .collect();
-        let ignored = if git.is_ok() {
+        let ignored = if repository.is_ok() {
             let overlay = Overlay::mount(&engine, &root)?;
             let ignored = ignored(overlay.command("git", Path::new("")), &changed)?;
             overlay.unmount()?;
@@ -184,11 +195,11 @@ impl Trial {
             changes: Vec::new(),
             ignored: ignored.len(),
             still_used,
+            engine: Arc::clone(&engine),
             root,
             started,
             removed_folders: BTreeSet::new(),
         };
-        // Read now, so what is approved is what gets written.
         for path in changed.into_iter().filter(|path| !ignored.contains(path)) {
             let after = after(&*engine, &path).with_context(|| path.clone())?;
             if after.is_none() {
@@ -221,6 +232,29 @@ impl Trial {
             });
         }
         Ok(trial)
+    }
+
+    /// What the file held before and holds now. Read when asked for: a change can be of any size.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it cannot be read.
+    pub fn contents(&self, change: &Change) -> Result<[Option<Vec<u8>>; 2]> {
+        let real = self.root.join(&change.path);
+        let before = match &change.before {
+            Some(file) if file.link => {
+                Some(fs::read_link(real)?.into_os_string().into_encoded_bytes())
+            }
+            Some(_) => Some(fs::read(real)?),
+            None => None,
+        };
+        let path = format!("/{}", change.path);
+        let after = match &change.after {
+            Some(file) if file.link => Some(self.engine.read_link(&path)?.into_bytes()),
+            Some(_) => Some(self.engine.read(&path, 0, u64::MAX)?),
+            None => None,
+        };
+        Ok([before, after])
     }
 
     /// Writes the changes to the real files.
@@ -280,6 +314,7 @@ impl Trial {
     }
 
     fn write(&self, path: &str, file: &File) -> Result<()> {
+        let from = format!("/{path}");
         let path = self.root.join(path);
         let folder = path.parent().context("no folder")?;
         fs::create_dir_all(folder)?;
@@ -287,7 +322,7 @@ impl Trial {
         let mut new = tempfile::Builder::new();
         new.prefix(".beals-try-");
         if file.link {
-            let target = str::from_utf8(&file.bytes)?;
+            let target = &self.engine.read_link(&from)?;
             new.make_in(folder, |at| symlink(target, at))?
                 .persist(&path)?;
             return Ok(());
@@ -305,7 +340,7 @@ impl Trial {
         } else {
             mode & !0o111
         };
-        new.write_all(&file.bytes)?;
+        copy_out(&*self.engine, &from, &mut new)?;
         new.as_file()
             .set_permissions(Permissions::from_mode(mode & 0o7777))?;
         new.as_file().set_modified(file.modified)?;
@@ -353,14 +388,9 @@ fn after(engine: &impl Engine, path: &str) -> io::Result<Option<File>> {
         }
         _ => return Ok(None),
     };
-    let link = stat.kind == Kind::Link;
     Ok(Some(File {
-        bytes: if link {
-            engine.read_link(&path)?.into_bytes()
-        } else {
-            engine.read(&path, 0, u64::MAX)?
-        },
-        link,
+        size: stat.size,
+        link: stat.kind == Kind::Link,
         executable: stat.executable,
         modified: stat.modified,
     }))
@@ -376,11 +406,7 @@ fn before(path: &Path) -> io::Result<Option<File>> {
     };
     let link = meta.is_symlink();
     Ok(Some(File {
-        bytes: if link {
-            fs::read_link(path)?.into_os_string().into_encoded_bytes()
-        } else {
-            fs::read(path)?
-        },
+        size: meta.len(),
         link,
         executable: !link && meta.mode() & 0o111 != 0,
         modified: meta.modified()?,

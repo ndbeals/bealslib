@@ -697,8 +697,9 @@ fn show_trial(trial: &beals::trial::Trial) -> Result<()> {
     let mut diff = String::new();
     let mut lines = Vec::new();
     let mut git_files = 0;
+    // Longer ones say little, and each is read whole.
+    let too_large = |file: &beals::trial::File| file.size > 1 << 20;
     for c in &trial.changes {
-        let bytes = [&c.before, &c.after].map(|file| file.as_ref().map(|f| f.bytes.as_slice()));
         let executable =
             [&c.before, &c.after].map(|file| file.as_ref().is_some_and(|f| f.executable));
         // Of git's own files only the branches and tags say something.
@@ -706,6 +707,22 @@ fn show_trial(trial: &beals::trial::Trial) -> Result<()> {
             git_files += 1;
             continue;
         }
+        if let Some(new) = &c.after
+            && [&c.before, &c.after].into_iter().flatten().any(too_large)
+        {
+            let megabytes = new.size.div_ceil(1 << 20);
+            lines.push(format!(
+                "would write {} ({megabytes} MB, too large to show)",
+                c.path
+            ));
+            continue;
+        }
+        if c.before.as_ref().is_some_and(too_large) {
+            lines.push(format!("would delete {}", c.path));
+            continue;
+        }
+        let contents = trial.contents(c)?;
+        let bytes = contents.each_ref().map(Option::as_deref);
         if !c.in_git() && bytes[0] != bytes[1] {
             diff += &git::diff(&c.path, ("a", "b"), bytes[0], bytes[1])?;
         }

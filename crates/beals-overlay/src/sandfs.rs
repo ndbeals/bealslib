@@ -1,20 +1,21 @@
 //! The engine on `sandfs-core`, which keeps the files, links, executable bits and the change list. Added
-//! here: times of what was written, and a temporary folder for large files.
+//! here: times of what was written, and a temporary folder that holds it.
 
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use sandfs_core::{DirSource, Error, Listing, Source, SourceKey, Stored, Workspace};
-use tempfile::TempDir;
+use tempfile::{NamedTempFile, TempDir, TempPath};
 
-use crate::{Change, ChangeKind, Engine, Kind, Stat, moved, parent};
+use crate::{Change, ChangeKind, Engine, Kind, Stat, moved, parent, scratch};
 
-/// Files from this size on are kept on disk instead of in memory.
-const LARGE: usize = 1 << 20;
+/// The most of one written file that is kept in memory, and of all of them together.
+const SMALL: usize = 1 << 20;
+const TOGETHER: usize = 64 << 20;
 
 /// Where the real folder is in the workspace: `sandfs-core` cannot mount one at `/`.
 const ROOT: &str = "/root";
@@ -29,7 +30,20 @@ fn inside(path: &str) -> String {
 pub struct SandfsEngine {
     root: PathBuf,
     state: Mutex<State>,
-    large: Arc<Large>,
+    /// After `state`, whose files are in it.
+    written: TempDir,
+    small: Mutex<Small>,
+    /// How many bytes of written files are in memory.
+    in_memory: Arc<AtomicUsize>,
+}
+
+/// Says which files may be kept in memory while they are small.
+struct Small(Box<dyn FnMut(&str) -> bool + Send>);
+
+impl std::fmt::Debug for Small {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Small")
+    }
 }
 
 #[derive(Debug)]
@@ -56,11 +70,20 @@ impl SandfsEngine {
                 files,
                 times: HashMap::new(),
             }),
-            large: Arc::new(Large {
-                dir: tempfile::tempdir()?,
-                next: AtomicU64::new(0),
-            }),
+            written: tempfile::Builder::new()
+                .prefix("beals-overlay-")
+                .tempdir_in(scratch())?,
+            small: Mutex::new(Small(Box::new(|_| false))),
+            in_memory: Arc::default(),
         })
+    }
+
+    /// Keeps small written files in memory where `may` says so, up to a limit for all of them; without
+    /// this all go to disk. Meant for the files a person edits, not for what a build makes.
+    #[must_use]
+    pub fn keep_in_memory(mut self, may: impl FnMut(&str) -> bool + Send + 'static) -> Self {
+        self.small = Mutex::new(Small(Box::new(may)));
+        self
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -119,25 +142,40 @@ impl Engine for SandfsEngine {
         self.state().files.read_link(&inside(path)).map_err(to_io)
     }
 
-    fn write(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
+    fn memory_for(&self, path: &str) -> usize {
+        let mut small = self.small.lock().unwrap_or_else(PoisonError::into_inner);
+        if (small.0)(path) {
+            SMALL.min(TOGETHER.saturating_sub(self.in_memory.load(Ordering::Relaxed)))
+        } else {
+            0
+        }
+    }
+
+    fn write(&self, path: &str, content: &mut dyn Read) -> io::Result<()> {
+        let limit = self.memory_for(path);
+        let mut start = Vec::new();
+        content.take(limit as u64 + 1).read_to_end(&mut start)?;
+        let mut size = start.len() as u64;
+        let kept = if start.len() <= limit {
+            self.in_memory.fetch_add(start.len(), Ordering::Relaxed);
+            Kept::InMemory(start, Arc::clone(&self.in_memory))
+        } else {
+            let mut file = NamedTempFile::new_in(&self.written)?;
+            file.write_all(&start)?;
+            size += io::copy(content, &mut file)?;
+            Kept::OnDisk(file.into_temp_path())
+        };
+        let stored = Stored {
+            source: Arc::new(kept),
+            key: "".into(),
+            size,
+        };
         let mut state = self.state();
         let new = !state.files.exists(&inside(path));
-        if bytes.len() < LARGE {
-            state
-                .files
-                .write(&inside(path), bytes.to_vec())
-                .map_err(to_io)?;
-        } else {
-            let stored = Stored {
-                source: Arc::clone(&self.large) as Arc<dyn Source>,
-                key: self.large.keep(bytes)?,
-                size: bytes.len() as u64,
-            };
-            state
-                .files
-                .write_stored(&inside(path), stored)
-                .map_err(to_io)?;
-        }
+        state
+            .files
+            .write_stored(&inside(path), stored)
+            .map_err(to_io)?;
         state.times.insert(path.to_owned(), SystemTime::now());
         if new {
             state.touch_parent(path);
@@ -257,27 +295,23 @@ fn to_io(e: Error) -> io::Error {
     io::Error::new(kind, e)
 }
 
-/// The large files, each under a number of its own, until the engine is dropped.
-/// shortcut: a file written again leaves its old copy there; reuse them if a build fills the disk.
+/// The content of one written file. It goes when nothing in the workspace uses it.
 #[derive(Debug)]
-struct Large {
-    dir: TempDir,
-    next: AtomicU64,
+enum Kept {
+    /// With the count it is part of.
+    InMemory(Vec<u8>, Arc<AtomicUsize>),
+    OnDisk(TempPath),
 }
 
-impl Large {
-    fn keep(&self, bytes: &[u8]) -> io::Result<SourceKey> {
-        let key = self.next.fetch_add(1, Ordering::Relaxed).to_string();
-        std::fs::write(self.dir.path().join(&key), bytes)?;
-        Ok(key.into())
-    }
-
-    fn open(&self, key: &str) -> sandfs_core::Result<std::fs::File> {
-        std::fs::File::open(self.dir.path().join(key)).map_err(|e| Error::Source(e.to_string()))
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Kept::InMemory(bytes, count) = self {
+            count.fetch_sub(bytes.len(), Ordering::Relaxed);
+        }
     }
 }
 
-impl Source for Large {
+impl Source for Kept {
     fn root(&self) -> sandfs_core::Result<SourceKey> {
         Ok("".into())
     }
@@ -290,13 +324,74 @@ impl Source for Large {
         self.read_range(key, 0, u64::MAX)
     }
 
-    fn read_range(&self, key: &str, offset: u64, len: u64) -> sandfs_core::Result<bytes::Bytes> {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = self.open(key)?;
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(offset))
-            .and_then(|_| file.take(len).read_to_end(&mut bytes))
-            .map_err(|e| Error::Source(e.to_string()))?;
-        Ok(bytes.into())
+    fn read_range(&self, _key: &str, offset: u64, len: u64) -> sandfs_core::Result<bytes::Bytes> {
+        let read = || {
+            let mut read = Vec::new();
+            match self {
+                Kept::InMemory(bytes, _) => {
+                    let mut bytes = Cursor::new(bytes);
+                    bytes.set_position(offset);
+                    bytes.take(len).read_to_end(&mut read)?;
+                }
+                Kept::OnDisk(path) => {
+                    let mut file = std::fs::File::open(path)?;
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.take(len).read_to_end(&mut read)?;
+                }
+            }
+            io::Result::Ok(read.into())
+        };
+        read().map_err(|e| Error::Source(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaced_and_removed_content_leaves_the_disk() {
+        let real = tempfile::tempdir().unwrap();
+        let engine = SandfsEngine::new(real.path()).unwrap();
+        let kept = || std::fs::read_dir(engine.written.path()).unwrap().count();
+        engine.write("/a", &mut &b"one"[..]).unwrap();
+        engine.write("/a", &mut &b"two"[..]).unwrap();
+        engine.rename("/a", "/b").unwrap();
+        assert_eq!(kept(), 1);
+        engine.remove("/b").unwrap();
+        assert_eq!(kept(), 0);
+    }
+
+    #[test]
+    fn only_small_files_that_may_be_are_kept_in_memory_and_not_too_many() {
+        let real = tempfile::tempdir().unwrap();
+        let engine = SandfsEngine::new(real.path())
+            .unwrap()
+            .keep_in_memory(|path| !path.starts_with("/target/"));
+        let on_disk = || std::fs::read_dir(engine.written.path()).unwrap().count();
+        let write = |path: &str, size: usize| {
+            engine
+                .write(path, &mut vec![b'x'; size].as_slice())
+                .unwrap();
+            assert_eq!(engine.read(path, 0, u64::MAX).unwrap(), vec![b'x'; size]);
+        };
+        engine.make_folder("/target").unwrap();
+        write("/small", SMALL);
+        assert_eq!(on_disk(), 0);
+        write("/target/small", 5);
+        write("/large", SMALL + 1);
+        assert_eq!(on_disk(), 2);
+        for n in 1..70 {
+            write(&format!("/{n}"), SMALL);
+        }
+        assert_eq!(engine.in_memory.load(Ordering::Relaxed), TOGETHER);
+        assert_eq!(on_disk(), 2 + 6);
+        // Room again.
+        engine.remove("/1").unwrap();
+        write("/2", 7);
+        assert_eq!(
+            engine.in_memory.load(Ordering::Relaxed),
+            TOGETHER - 2 * SMALL + 7
+        );
     }
 }

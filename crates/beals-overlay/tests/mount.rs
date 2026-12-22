@@ -203,3 +203,46 @@ fn live_links_and_executable_bits() {
     );
     m.mount.unmount().unwrap();
 }
+
+#[test]
+#[ignore = "mounts a FUSE file system"]
+fn live_what_is_written_is_kept_on_disk_not_in_memory() {
+    let peak = || {
+        let status = fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
+        line.split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<usize>()
+            .unwrap()
+            / 1024
+    };
+    let m = mounted(|_| ());
+    let before = peak();
+    sh(
+        m.at.path(),
+        "head -c 300M /dev/zero > one; mkdir many
+         for n in $(seq 400); do head -c 512K /dev/zero > many/$n; done
+         echo end >> one; cat one many/* | wc -c",
+    );
+    m.mount.unmount().unwrap();
+    assert_eq!(m.engine.stat("/one").unwrap().size, (300 << 20) + 4);
+    let used = peak() - before;
+    assert!(used < 60, "500 MB written took {used} MB of memory");
+}
+
+#[test]
+#[ignore = "mounts a FUSE file system"]
+fn live_nothing_changes_once_an_unmount_gave_up_waiting() {
+    let m = mounted(|_| ());
+    sh(
+        m.at.path(),
+        "echo x > early; (sleep 6; echo x > late; rm early) > /dev/null 2>&1 &",
+    );
+    let error = m.mount.unmount().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::ResourceBusy);
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let changes = m.engine.changes().unwrap();
+    let paths: Vec<_> = changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(paths, ["/early"]);
+}

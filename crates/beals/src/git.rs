@@ -128,6 +128,26 @@ pub fn tracked_as(dir: &Path, path: &str) -> Result<Option<String>> {
     Ok(other)
 }
 
+/// Says whether git ignores a file, given its path from the top of the repository at `root`. Only the
+/// rules on disk now count, and a file whose rules cannot be read counts as ignored.
+///
+/// # Errors
+///
+/// Fails if the repository, its index or its global rules cannot be read.
+pub fn ignores(root: &Path) -> Result<impl FnMut(&str) -> bool + Send + 'static> {
+    let repo = gix::open(root).context("opening the git repository")?;
+    let index = repo.index_or_empty().context("reading the git index")?;
+    let rules = gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped;
+    let mut stack = repo
+        .excludes(&index, None, rules)
+        .context("reading git's ignore rules")?
+        .detach();
+    Ok(move |path: &str| {
+        let found = stack.at_path(Path::new(path), None, &repo.objects);
+        found.map_or(true, |found| found.is_excluded())
+    })
+}
+
 /// `path` as git names it: relative to the work tree, '/' separated, given `dir` inside it.
 fn relative_to(work: &Path, dir: &Path, path: &str) -> Result<BString> {
     // Both sides canonical, so a verbatim (\\?\) or short-name spelling of one cannot hide the other.

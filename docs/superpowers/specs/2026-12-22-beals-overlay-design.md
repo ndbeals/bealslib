@@ -30,9 +30,26 @@ what a wrapper has to get right, such as links and bits that follow a moved fold
 
 The interface has no hard links: git and cargo do without, and `vfs` cannot have them.
 
+## Where written files are kept
+
+A build writes gigabytes, so memory is the exception. Files nobody wrote are read from the real folder and
+never copied.
+
+- What git ignores is always on disk, also while it is being written.
+- The rest is in memory up to 1 MB a file and 64 MB together, then on disk. The second limit is for
+  projects that do not ignore their build folder.
+- Outside a git repository all of it is on disk.
+- "On disk" is `/var/tmp`, as `/tmp` is memory on many Linux systems. A copy goes as soon as its file is
+  replaced or removed.
+- `beals try` names changed files over 1 MB without showing a diff, and copies them a piece at a time.
+
+Only the ignore rules on disk when the command starts count here. Which files are left out of the changes
+is asked of git afterwards, in the overlay.
+
 ## Rules of `beals try`
 
-- What is approved is what is written: the changes are read once, before the question.
+- What is approved is what is written: nothing can change the overlay after the unmount, not even a program
+  that still runs in it.
 - If a file it would write changed on disk since the command started, nothing is written. That includes
   `.git/index`, which a plain `git status` may rewrite.
 - Files git ignores are left out and counted: build output made in the overlay names the overlay's path.

@@ -184,7 +184,10 @@ fn live_git_does_no_maintenance_in_the_overlay() {
     );
     let asked = run(repo.path(), "git config maintenance.auto > seen");
     let seen = asked.changes.iter().find(|c| c.path == "seen").unwrap();
-    assert_eq!(seen.after.as_ref().unwrap().bytes, b"false\n");
+    assert_eq!(
+        asked.contents(seen).unwrap()[1].as_deref(),
+        Some(&b"false\n"[..])
+    );
 }
 
 #[test]
@@ -244,4 +247,31 @@ fn live_the_command_line_shows_changes_and_passes_the_exit_code_on() {
     let (code, out, error) = beals(&["try", "--", "sh", "-c", "echo ran"]);
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(error.contains("terminal"), "{error}");
+}
+
+#[test]
+#[ignore = "mounts a FUSE file system"]
+fn live_a_large_file_is_named_but_not_shown_and_still_applied() {
+    let repo = repo();
+    let script = "yes | head -c 3M > large; yes | head -c 300M > out-of-place; rm out-of-place";
+    let trial = run(repo.path(), script);
+    trial.apply().unwrap();
+    assert_eq!(
+        fs::metadata(repo.path().join("large")).unwrap().len(),
+        3 << 20
+    );
+    assert_eq!(
+        &fs::read(repo.path().join("large")).unwrap()[..4],
+        b"y\ny\n"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        .args(["-n", "try", "--", "sh", "-c", "yes | head -c 4M > large"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        text,
+        "would write large (4 MB, too large to show)\ndry run, nothing changed\n"
+    );
 }
