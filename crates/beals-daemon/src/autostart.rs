@@ -11,7 +11,8 @@ use crate::{Started, platform};
 /// | OS | A plain entry | An elevated one |
 /// |---|---|---|
 /// | Windows | a value of the user's `Run` registry key | a Task Scheduler task |
-/// | others | none yet: every call fails with `Unsupported` | the same |
+/// | macOS | a launchd agent in `~/Library/LaunchAgents` | none: `Unsupported` |
+/// | others | a file in the XDG `autostart` folder, for a desktop that reads it | none: `Unsupported` |
 ///
 /// A name has at most one entry: registering either kind replaces the other. What an OS does is in
 /// `platform`: one function there for each method here.
@@ -21,7 +22,7 @@ pub struct Autostart<'a> {
 }
 
 impl<'a> Autostart<'a> {
-    /// The entry called `name`: on Windows the name of the `Run` value or the task. Doesn't look
+    /// The entry called `name`: the name of the `Run` value, the task or the file, and the agent's label. Doesn't look
     /// whether there is one. Every method fails with `InvalidInput` for a name that can't be a file
     /// name (Windows' rules, on every OS).
     #[must_use]
@@ -44,10 +45,11 @@ impl<'a> Autostart<'a> {
     /// # Errors
     ///
     /// - `InvalidInput`: `program` isn't absolute, or an argument has a control character. On Windows
-    ///   also: a plain entry's command line is over 260 characters, the most the `Run` key takes.
+    ///   also: a plain entry's command line is over 260 characters, the most the `Run` key takes. On
+    ///   Linux also: `program` has a `=` in it, which a desktop entry can't start.
     /// - `NotFound`: `program` isn't a file.
     /// - `PermissionDenied`: it takes an elevated process. The entry that was there is still there.
-    /// - `Unsupported`: this OS has no backend.
+    /// - `Unsupported`: `elevated`, on an OS other than Windows. The entry that was there is still there.
     /// - Anything else: the OS refused. If it did so between the two steps of a replacement, there may
     ///   be no entry or both; registering again puts that right.
     pub fn register(&self, program: &Path, args: &[&str], elevated: bool) -> io::Result<()> {
@@ -75,18 +77,18 @@ impl<'a> Autostart<'a> {
     /// # Errors
     ///
     /// `PermissionDenied` when there is an elevated entry and this process isn't elevated (a plain one
-    /// is removed all the same), `Unsupported` on an OS without a backend, else the OS's error.
+    /// is removed all the same), else the OS's error.
     pub fn unregister(&self) -> io::Result<()> {
         self.check_name()?;
         platform::unregister_entry(self.name)
     }
 
     /// Whether there is an entry, of either kind. One the user turned off in the OS's own settings
-    /// (Task Manager's startup list) still counts.
+    /// (Task Manager's startup list, macOS's Login Items) still counts.
     ///
     /// # Errors
     ///
-    /// `Unsupported` on an OS without a backend, else the OS's error when it can't tell.
+    /// The OS's error when it can't tell.
     pub fn is_registered(&self) -> io::Result<bool> {
         self.check_name()?;
         platform::entry_registered(self.name)
@@ -100,7 +102,7 @@ impl<'a> Autostart<'a> {
     ///
     /// - `NotFound`: there is no elevated entry. A plain one counts as none: it gives the program
     ///   nothing that [`spawn_detached`](crate::spawn_detached) doesn't, so the hook does that instead.
-    /// - `Unsupported`: this OS has no backend; as for `NotFound`.
+    /// - `Unsupported`: this OS has no elevated entries; as for `NotFound`.
     /// - Anything else: there is an elevated entry, and running it failed.
     pub fn start(&self) -> io::Result<Started> {
         self.check_name()?;
@@ -162,19 +164,40 @@ mod tests {
         assert_eq!(kind(exe.parent().unwrap(), &[]), io::ErrorKind::NotFound);
     }
 
-    #[cfg(not(windows))]
+    /// In a home folder of its own, so the user's entries are left alone.
+    #[cfg(unix)]
     #[test]
-    fn every_call_is_unsupported_here() {
-        let entry = Autostart::new("beals-test-no-such-entry");
-        let exe = std::env::current_exe().unwrap();
-        for error in [
-            entry.register(&exe, &["--x"], false).unwrap_err(),
-            entry.register(&exe, &[], true).unwrap_err(),
-            entry.unregister().unwrap_err(),
-            entry.is_registered().unwrap_err(),
-            entry.start().unwrap_err(),
-        ] {
-            assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
-        }
+    fn an_entry_comes_and_goes() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config");
+        let vars = [("HOME", home.path()), ("XDG_CONFIG_HOME", &config)];
+        temp_env::with_vars(vars.map(|(k, v)| (k, Some(v))), || {
+            let entry = Autostart::new("beals-test");
+            let exe = std::env::current_exe().unwrap();
+            assert!(!entry.is_registered().unwrap());
+            entry.unregister().unwrap();
+            for arg in ["first", "second"] {
+                entry.register(&exe, &[arg], false).unwrap();
+                assert!(entry.is_registered().unwrap());
+            }
+            // Neither changes the entry.
+            for error in [
+                entry.register(&exe, &[], true).unwrap_err(),
+                entry.start().unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+            }
+            let file = if cfg!(target_os = "macos") {
+                home.path().join("Library/LaunchAgents/beals-test.plist")
+            } else {
+                config.join("autostart/beals-test.desktop")
+            };
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.contains("second") && !text.contains("first"), "{text}");
+            let folder = std::fs::read_dir(file.parent().unwrap()).unwrap();
+            assert_eq!(folder.count(), 1, "a temporary file stayed");
+            entry.unregister().unwrap();
+            assert!(!entry.is_registered().unwrap());
+        });
     }
 }

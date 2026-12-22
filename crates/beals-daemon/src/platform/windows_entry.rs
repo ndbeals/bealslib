@@ -3,6 +3,8 @@
 
 use std::io;
 
+use super::xml_escaped;
+
 /// The most characters a `Run` value may have (Microsoft's "Run and RunOnce Registry Keys").
 const RUN_LIMIT: usize = 260;
 
@@ -47,22 +49,16 @@ fn quoted(arg: &str) -> String {
     out
 }
 
-fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
 /// The task that starts `program` when `user` (a SID) signs in, with all the rights the user has.
 ///
 /// The settings undo Task Scheduler's defaults, which are for background work: not on battery, ended
 /// after 72 hours, below normal priority (7), and no second start while the first still runs (a
 /// daemon that is on its way out would swallow the start of the next one).
 pub(super) fn task_xml(user: &str, program: &str, args: &[&str]) -> String {
-    let (user, program) = (escaped(user), escaped(program));
+    let (user, program) = (xml_escaped(user), xml_escaped(program));
     let arguments = match args {
         [] => String::new(),
-        args => format!("<Arguments>{}</Arguments>", escaped(&arguments(args))),
+        args => format!("<Arguments>{}</Arguments>", xml_escaped(&arguments(args))),
     };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>

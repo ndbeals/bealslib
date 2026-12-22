@@ -244,6 +244,15 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
     }
 
+    /// `task_found` also takes a plain 1 for "no task", as nothing documents what `/hresult` gives. If
+    /// this passes on the Windows versions that matter, that can go.
+    #[test]
+    fn a_missing_task_has_a_code_of_its_own() {
+        let out = run_schtasks(&["/query", "/tn", NAME, "/hresult"]).unwrap();
+        let code = out.status.code().unwrap();
+        assert_eq!(code.cast_unsigned(), 0x8007_0002, "{code:#x}");
+    }
+
     /// Changes the user's real autostart entries, all under a name of its own. From an elevated
     /// prompt it also makes a real scheduled task.
     #[test]

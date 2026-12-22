@@ -175,6 +175,7 @@ dependencies = [
  "libc",
  "libproc",
  "rustix",
+ "temp-env",
  "tempfile",
  "tokio",
  "tokio-util",

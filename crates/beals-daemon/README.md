@@ -125,9 +125,10 @@ entry.unregister()?; // fine when there is none
 # }
 ```
 
-The API is the same on every OS. So far only Windows has a backend; elsewhere every call fails with
-`Unsupported`. A plain entry is a value of the user's `Run` registry key, an elevated one a Task
-Scheduler task. A name has one entry: registering either kind replaces the other, and
+The API is the same on every OS. A plain entry is a value of the user's `Run` registry key on
+Windows, a launchd agent in `~/Library/LaunchAgents` on macOS, and elsewhere a file in the XDG
+`autostart` folder, which only a desktop reads (not a server without one). Only Windows has elevated
+entries, as Task Scheduler tasks; elsewhere asking for one fails with `Unsupported`. A name has one entry: registering either kind replaces the other, and
 `is_registered` and `unregister` see both. Registering an elevated entry, and replacing or removing
 one, takes an elevated process: it fails with `PermissionDenied` in any other, and never prompts.
 **The program of an elevated entry must be where only administrators can write** (`Program Files`),

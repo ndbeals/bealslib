@@ -1,9 +1,10 @@
-//! Unix process setup, and inspecting and killing a process by PID for `force_stop`.
+//! Unix process setup, and inspecting and killing a process by PID for `force_stop`, and
+//! autostart entries.
 //!
 //! A module that may use `unsafe` (the workspace denies it); every block has a `// SAFETY:` comment.
 #![allow(unsafe_code)]
 
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -156,27 +157,81 @@ pub(crate) fn hangup_ignored() -> bool {
     rc == 0 && old.sa_sigaction == libc::SIG_IGN
 }
 
-// The autostart entry `name`: no backend yet. A systemd user unit (`systemctl --user`) and a launchd
-// agent (`launchctl`) belong here, one function for each method of `Autostart`, which has checked the
-// name, the program and the arguments.
+/// The file that is the autostart entry `name`: a launchd agent on macOS, else an XDG autostart file,
+/// which the desktop starts at sign-in.
+fn entry_file(name: &str) -> io::Result<PathBuf> {
+    let home = std::env::home_dir()
+        .filter(|home| home.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home directory found"))?;
+    if cfg!(target_os = "macos") {
+        return Ok(home.join(format!("Library/LaunchAgents/{name}.plist")));
+    }
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    Ok(config.join(format!("autostart/{name}.desktop")))
+}
 
+/// `Autostart` has checked what this gets.
 pub(crate) fn register_entry(
-    _name: &str,
-    _program: &Path,
-    _args: &[&str],
-    _elevated: bool,
+    name: &str,
+    program: &Path,
+    args: &[&str],
+    elevated: bool,
 ) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+    if elevated {
+        return Err(no_elevated_entries());
+    }
+    let program = program.to_str().ok_or_else(|| {
+        let why = format!("{} is not valid Unicode", program.display());
+        io::Error::new(io::ErrorKind::InvalidInput, why)
+    })?;
+    #[cfg(target_os = "macos")]
+    let text = super::unix_entry::launch_agent(name, program, args);
+    #[cfg(not(target_os = "macos"))]
+    let text = super::unix_entry::desktop_file(name, program, args)?;
+
+    let file = entry_file(name)?;
+    let dir = file.parent().expect("it is in a folder");
+    std::fs::create_dir_all(dir)?;
+    // Renamed into place, so there is never half an entry.
+    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let written = write_entry(&temp, &text).and_then(|()| std::fs::rename(&temp, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
-pub(crate) fn unregister_entry(_name: &str) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+fn write_entry(path: &Path, text: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644) // launchd takes no file that others can write
+        .open(path)?;
+    file.write_all(text.as_bytes())
 }
 
-pub(crate) fn entry_registered(_name: &str) -> io::Result<bool> {
-    Err(io::ErrorKind::Unsupported.into())
+pub(crate) fn unregister_entry(name: &str) -> io::Result<()> {
+    match std::fs::remove_file(entry_file(name)?) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
+pub(crate) fn entry_registered(name: &str) -> io::Result<bool> {
+    entry_file(name)?.try_exists()
+}
+
+/// Runs an elevated entry, and there are none here.
 pub(crate) fn start_entry(_name: &str) -> io::Result<Started> {
-    Err(io::ErrorKind::Unsupported.into())
+    Err(no_elevated_entries())
+}
+
+fn no_elevated_entries() -> io::Error {
+    let why = "elevated autostart entries are not supported on this OS";
+    io::Error::new(io::ErrorKind::Unsupported, why)
 }
