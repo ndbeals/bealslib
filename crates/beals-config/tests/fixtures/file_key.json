@@ -1,0 +1,235 @@
+{
+  "$defs": {
+    "Lights": {
+      "properties": {
+        "levels": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "this model has no such control",
+          "properties": {
+            "k1": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "k2": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "off": {
+          "default": [],
+          "items": {
+            "enum": [
+              "k1",
+              "k2"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Lights_2": {
+      "properties": {
+        "levels": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "this model has no such control",
+          "properties": {
+            "k1": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "s1": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "off": {
+          "default": [],
+          "items": {
+            "enum": [
+              "k1",
+              "s1"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Profile": {
+      "properties": {
+        "controls": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "this model has no such control",
+          "properties": {
+            "k1": {
+              "properties": {
+                "step": {
+                  "default": 0,
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "k2": {
+              "properties": {
+                "step": {
+                  "default": 0,
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "description": "not a valid id: use 1 to 64 of a-z, 0-9, _ and -",
+          "type": "string"
+        },
+        "lights": {
+          "$ref": "#/$defs/Lights",
+          "default": {
+            "levels": {},
+            "off": []
+          }
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Profile_2": {
+      "properties": {
+        "controls": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "this model has no such control",
+          "properties": {
+            "k1": {
+              "properties": {
+                "step": {
+                  "default": 0,
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            },
+            "s1": {
+              "properties": {
+                "curve": {
+                  "default": false,
+                  "type": "boolean"
+                },
+                "step": {
+                  "default": 0,
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "description": "not a valid id: use 1 to 64 of a-z, 0-9, _ and -",
+          "type": "string"
+        },
+        "lights": {
+          "$ref": "#/$defs/Lights_2",
+          "default": {
+            "levels": {},
+            "off": []
+          }
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "model": {
+          "const": "small",
+          "description": "Which gadget this is.\n\nWhich gadget this is."
+        },
+        "name": {
+          "type": "string"
+        },
+        "profiles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Profile"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "The version of this file's format, which only changes when older files need converting. It's always the first line.",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "model",
+        "name"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "model": {
+          "const": "tall",
+          "description": "Which gadget this is.\n\nWhich gadget this is."
+        },
+        "name": {
+          "type": "string"
+        },
+        "profiles": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Profile_2"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "The version of this file's format, which only changes when older files need converting. It's always the first line.",
+          "maximum": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "version",
+        "model",
+        "name"
+      ],
+      "type": "object"
+    }
+  ]
+}

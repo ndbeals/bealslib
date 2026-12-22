@@ -22,6 +22,11 @@
 //! changed by hand. If only the hand edit deleted it, it stays deleted unless the draft changed it,
 //! and then it comes back as the draft has it. An id never appears twice.
 //!
+//! A list with [`shipped`](Shape::List::shipped) items is merged as if each of the three versions had
+//! all of them, the ones it lacks as shipped: first the shipped ones, in their order, then the others.
+//! So a shipped item that's missing from the draft is reset, not deleted. In the result, the ones that
+//! are as shipped are left out.
+//!
 //! **Order:** if the draft didn't reorder the items it shares with `base`, the result keeps
 //! `current`'s order, and each item that isn't in `current` (new in the draft, or brought back)
 //! goes after the item before it in the draft. If it did, the result has the draft's order, and each
@@ -32,6 +37,8 @@
 //! whether the draft's deletions happen. Every value where that mattered gets a [`MergeNote`].
 //! [`Shape::Any`] tables are merged key by key, and a table that both sides added is merged as if
 //! `base` had an empty one.
+
+use std::borrow::Cow;
 
 use crate::patch::layout::{fields, get, resolve};
 use crate::{Field, FileType, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
@@ -174,6 +181,14 @@ impl Merger {
         if draft == base {
             return current.cloned();
         }
+        let versions = [base, draft, current];
+        if versions.contains(&None) && versions.iter().any(Option::is_some) && has_shipped(shape) {
+            // No list at all is one with every item as shipped.
+            let none = Value::List(Vec::new());
+            let [base, draft, current] = versions.map(|version| version.or(Some(&none)));
+            let merged = self.slot(shape, base, draft, current);
+            return merged.filter(|merged| *merged != none);
+        }
         let is_removed = draft.is_none() && self.rules.deletions == Deletions::Report;
         if is_removed && current.is_some() {
             self.note(NoteKind::Removed);
@@ -247,12 +262,16 @@ impl Merger {
                 Shape::List {
                     item,
                     id_key: Some(id_key),
+                    shipped,
                     ..
                 },
                 Value::List(b),
                 Value::List(d),
                 Value::List(c),
-            ) => self.by_id(item, id_key, b, d, c),
+            ) => {
+                let shipped = shipped.map_or_else(Vec::new, |shipped| shipped());
+                self.by_id(item, id_key, &shipped, [b, d, c])
+            }
             // Anything else is one value. So are values of different forms.
             _ => None,
         };
@@ -347,19 +366,24 @@ impl Merger {
     }
 
     /// Merges lists whose items have ids. `None` if it has to be one value. Each item is merged
-    /// like any other value, at its place in `current`, or in the draft if it isn't there.
+    /// like any other value, at its place in `current`, or in the draft if it isn't there. Each
+    /// version is as if it had the `shipped` items, and the result has only the changed ones.
     fn by_id(
         &mut self,
         item: &Shape,
         id_key: &str,
-        base: &[Value],
-        draft: &[Value],
-        current: &[Value],
+        shipped: &[Value],
+        [base, draft, current]: [&[Value]; 3],
     ) -> Option<Value> {
+        // Where the items are in the lists as they were given, for the notes.
+        let (d_places, c_places) = (ids(draft, id_key)?, ids(current, id_key)?);
+        ids(base, id_key)?;
+        let [base, draft, current] =
+            [base, draft, current].map(|list| with_shipped(list, shipped, id_key));
         let (b_ids, d_ids, c_ids) = (
-            ids(base, id_key)?,
-            ids(draft, id_key)?,
-            ids(current, id_key)?,
+            ids(&base, id_key)?,
+            ids(&draft, id_key)?,
+            ids(&current, id_key)?,
         );
 
         // What happens to each item.
@@ -369,12 +393,13 @@ impl Merger {
                 continue;
             }
             let versions = (
-                find(base, &b_ids, id),
-                find(draft, &d_ids, id),
-                find(current, &c_ids, id),
+                find(&base, &b_ids, id),
+                find(&draft, &d_ids, id),
+                find(&current, &c_ids, id),
             );
             let index = |ids: &[&str]| ids.iter().position(|other| other == id);
-            let at = index(&c_ids).or_else(|| index(&d_ids)).unwrap_or_default();
+            let at = index(&c_places).or_else(|| index(&d_places));
+            let at = at.unwrap_or_default();
             merged.push((*id, self.slot_at(Seg::Index(at), item, versions)));
         }
         let kept = |id: &str| {
@@ -408,7 +433,9 @@ impl Merger {
 
         let items = order.iter().filter_map(|id| {
             let found = merged.iter().find(|(done, _)| done == id);
-            found.and_then(|(_, value)| value.clone())
+            let value = found.and_then(|(_, value)| value.clone());
+            // One that is as shipped is the same as a missing one.
+            value.filter(|value| !shipped.contains(value))
         });
         Some(Value::List(items.collect()))
     }
@@ -422,6 +449,38 @@ fn is_choice(fields: &[Field]) -> bool {
 }
 
 // ---- Lists with ids ----
+
+/// Whether `shape` is a list with [`shipped`](Shape::List::shipped) items.
+fn has_shipped(shape: &Shape) -> bool {
+    matches!(
+        resolve(shape, &Value::List(Vec::new())),
+        Shape::List {
+            shipped: Some(_),
+            ..
+        }
+    )
+}
+
+/// `list` with the `shipped` items first, in their order, each as the list has it or else as
+/// shipped. Then the list's others.
+///
+/// # Panics
+///
+/// If the shipped items don't have ids of their own.
+fn with_shipped<'a>(list: &'a [Value], shipped: &[Value], id_key: &str) -> Cow<'a, [Value]> {
+    if shipped.is_empty() {
+        return Cow::Borrowed(list);
+    }
+    let shipped_ids = ids(shipped, id_key).expect("each shipped item has an id of its own");
+    let id = |item| match get(item, id_key) {
+        Some(Value::Str(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    let own = |shipped| list.iter().find(|item| id(item) == id(shipped));
+    let first = shipped.iter().map(|item| own(item).unwrap_or(item));
+    let others = (list.iter()).filter(|item| id(item).is_none_or(|id| !shipped_ids.contains(&id)));
+    first.chain(others).cloned().collect()
+}
 
 /// The ids of a list's items, in order. `None` if an item has none or one is used twice, which no
 /// valid config has.

@@ -14,8 +14,17 @@ pub struct ExeSpec {
 /// Why the daemon executable wasn't found.
 #[derive(Debug)]
 pub enum ExeError {
-    NotFound { tried: Vec<PathBuf> },
-    IgnoredWhileElevated { var: &'static str },
+    NotFound {
+        tried: Vec<PathBuf>,
+    },
+    /// The variable is set, and what it names isn't a file. Nothing else was tried.
+    NotAtVariable {
+        var: &'static str,
+        path: PathBuf,
+    },
+    IgnoredWhileElevated {
+        var: &'static str,
+    },
 }
 
 impl fmt::Display for ExeError {
@@ -27,6 +36,9 @@ impl fmt::Display for ExeError {
                     write!(f, " {}", p.display())?;
                 }
                 Ok(())
+            }
+            Self::NotAtVariable { var, path } => {
+                write!(f, "{var} names {}, which isn't a file", path.display())
             }
             Self::IgnoredWhileElevated { var } => write!(
                 f,
@@ -72,14 +84,16 @@ fn find_exe_from(
     path.is_file().then_some(path)
 }
 
-/// Resolves the daemon executable: `explicit`, then the environment variable, then next to the
-/// current executable, then the bare name on `PATH`. When elevated, the variable and `PATH`
-/// are skipped: a user can write both, and the daemon would run as admin.
+/// Resolves the daemon executable: `explicit`, then the environment variable's path, then next to
+/// the current executable, then the bare name on `PATH`. A variable that's set and not empty is the
+/// only place looked in, so a mistyped path is an error and never another daemon. When elevated, the
+/// variable and `PATH` are skipped: a user can write both, and the daemon would run as admin.
 ///
 /// # Errors
 ///
-/// Fails with `ExeError::NotFound` (listing the paths tried) when no executable is found, or
-/// with `ExeError::IgnoredWhileElevated` when only the ignored variable named one.
+/// Fails with `ExeError::NotAtVariable` when the variable names something that isn't a file, with
+/// `ExeError::NotFound` (listing the paths tried) when no executable is found, or with
+/// `ExeError::IgnoredWhileElevated` when only the ignored variable named one.
 pub fn daemon_exe(spec: &ExeSpec, explicit: Option<&Path>) -> Result<PathBuf, ExeError> {
     let exe = std::env::current_exe().ok();
     daemon_exe_from(
@@ -109,15 +123,17 @@ fn daemon_exe_from(
         return Ok(p.to_owned());
     }
     let env_value = env_value.filter(|v| !v.is_empty());
+    if let (Some(v), false) = (&env_value, elevated) {
+        let path = PathBuf::from(v);
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            let var = spec.env_var;
+            Err(ExeError::NotAtVariable { var, path })
+        };
+    }
     let file = file_name(spec.name);
     let mut tried = Vec::new();
-    if let (Some(v), false) = (&env_value, elevated) {
-        let p = PathBuf::from(v);
-        if p.is_file() {
-            return Ok(p);
-        }
-        tried.push(p);
-    }
     if let Some(dir) = exe_dir {
         let p = dir.join(&file);
         if p.is_file() {
@@ -176,6 +192,27 @@ mod tests {
             None
         );
         assert_eq!(find_exe_from(None, false, None, "appd"), None);
+    }
+
+    #[test]
+    fn a_variable_that_names_a_missing_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let sibling = touch(dir.path(), &file_name("appd"));
+        let missing = dir.path().join("typo");
+        let look_up = |value: &Path| {
+            let on_path = Some(sibling.clone());
+            let value = Some(value.as_os_str().to_owned());
+            daemon_exe_from(&SPEC, None, value, false, Some(dir.path()), |_| on_path)
+        };
+        let err = look_up(&missing).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("APPD_PATH names {}, which isn't a file", missing.display())
+        );
+        // A folder isn't one either.
+        assert!(look_up(dir.path()).is_err());
+        // Empty is not set.
+        assert_eq!(look_up(Path::new("")).unwrap(), sibling);
     }
 
     #[test]

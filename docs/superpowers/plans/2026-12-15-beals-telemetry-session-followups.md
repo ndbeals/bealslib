@@ -29,10 +29,10 @@ Things the build session for candidate #7 deferred, skipped or decided on its ow
   `GUARDS`, `KEEP_ALIVE`, `RUST_LOG`, the start lock). Each has a comment. Plain `cargo test` can fail them.
   `mise run test` runs nextest, so it is fine there.
 - **Because of `KEEP_ALIVE`, a drain thread lives until the process exits.** `flush` no longer stops it, on
-  purpose (a caught panic calls `flush`, and a daemon must keep draining). A second `start` in one process
+  purpose (when a caught panic called `flush`, a daemon had to keep draining). A second `start` in one process
   does not get its own drain.
-- **The telemetry pipeline stops recording after the first panic**, even a caught one, because the panic hook
-  calls `flush`. Documented on `install_panic_hook`, but an app that catches panics will lose telemetry from then on.
+- ~~**The telemetry pipeline stops recording after the first panic**, even a caught one~~ Done (2026-12-22): the
+  panic hook writes what is pending without shutting anything down, and `flush` at the end works as ever.
 
 ## Places the build departs from the plan (the plan text is not updated)
 

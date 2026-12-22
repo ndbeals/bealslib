@@ -1,9 +1,10 @@
-//! Sends panics to the log, then flushes.
+//! Sends panics to the log, and gets them written.
 
+use std::cell::Cell;
 use std::panic::PanicHookInfo;
 use std::time::Duration;
 
-use crate::flush::flush;
+use crate::flush::export;
 
 /// The panic hook's target. Telemetry takes it at `error`, whatever the app's target prefix.
 pub(crate) const PANIC_TARGET: &str = "beals_telemetry::panic";
@@ -17,16 +18,65 @@ pub enum PanicMessages {
     LocationOnly,
 }
 
-/// Replaces the panic hook: each panic is logged at `error`, with its thread, then [`flush`]es
-/// within `flush_limit`, because a panic can end the process right after. Telemetry records
-/// nothing after the first panic, even one that is caught. Delivery goes on: the spool's drain
-/// outlives `flush`.
+/// Replaces the panic hook: each panic is logged at `error`, with its thread, and then everything
+/// pending is written, because a panic can end the process right after: telemetry, and the readable
+/// log's lines that are waiting for its own thread
+/// ([`Readable::off_thread`](crate::Readable::off_thread)). Nothing is shut down, so a process that
+/// catches the panic goes on recording, and its [`flush`](crate::flush) at the end works as ever.
+///
+/// The hook waits for at most `flush_limit`, whatever the exporters do. What isn't written by then
+/// still will be if the process goes on.
+///
+/// If the panic does end the process, this can be lost:
+/// - what wasn't written within `flush_limit`;
+/// - what is recorded after the hook, such as by a `Drop` during the unwinding or by other threads,
+///   and spans that are still open. Call [`flush`](crate::flush) after a `catch_unwind` around
+///   `main`'s work to keep them.
+///
+/// A panic on one of the SDK's export threads (in the callback of an observable instrument, say)
+/// only reaches the readable log, and that signal isn't exported again.
 pub fn install_panic_hook(messages: PanicMessages, flush_limit: Duration) {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
+        let messages = if WITHHELD.get() {
+            PanicMessages::LocationOnly
+        } else {
+            messages
+        };
         tracing::error!(target: PANIC_TARGET, thread = ?thread.name(), "panic: {}", describe(info, messages));
-        flush(flush_limit);
+        export(flush_limit);
     }));
+}
+
+thread_local! {
+    /// Whether this thread is in [`withhold_panic_messages`].
+    static WITHHELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f`, and logs a panic in it as [`PanicMessages::LocationOnly`] does, whatever
+/// [`install_panic_hook`] was given: for code whose panic messages can hold private data, such as a
+/// parser of settings with passwords in them. Calls can be nested, and a panic that leaves `f` ends
+/// it too.
+///
+/// It covers this thread while `f` runs, so not a thread or task that `f` starts, and not a future
+/// that `f` makes: that runs when it's polled, later. Call it inside those instead.
+///
+/// Only the hook's message is withheld. The panic's payload, which `catch_unwind` or a thread's
+/// `join` gives, still has it.
+///
+/// ```
+/// let parsed = beals_telemetry::withhold_panic_messages(|| "42".parse::<u32>());
+/// assert_eq!(parsed, Ok(42));
+/// ```
+pub fn withhold_panic_messages<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WITHHELD.set(self.0);
+        }
+    }
+    let _restore = Restore(WITHHELD.replace(true));
+    f()
 }
 
 /// What a panic says: its message (unless withheld) and where it happened.
@@ -63,10 +113,15 @@ fn short_path(path: &str) -> String {
 mod tests {
     // The panic hook and the global subscriber are process-wide, so each test relies on nextest
     // running it in a process of its own.
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
     use tracing_subscriber::layer::SubscriberExt as _;
 
     use super::*;
-    use crate::{Readable, Telemetry, init_logging};
+    use crate::pipeline::{slow::SLOW_METRICS, start_with};
+    use crate::{FlushReport, METRICS, Options, Readable, Telemetry, flush, init_logging};
 
     #[test]
     fn location_only_panic_hides_the_message() {
@@ -89,6 +144,179 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("secret-123"), "{text}");
+    }
+
+    /// A pipeline and a readable log with a thread of its own, both in `dir`, and the hook.
+    fn start_all(dir: &Path, limit: Duration) {
+        let options = Options::new("appd", "app", "APP", "1.2.3", dir, dir.join("data"));
+        let telemetry = start_with(options, |_| None).unwrap();
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
+        init_logging(&telemetry, readable).unwrap();
+        install_panic_hook(PanicMessages::Full, limit);
+    }
+
+    /// What the file in `dir` with `part` in its name holds.
+    fn text_of(dir: &Path, part: &str) -> String {
+        let mut files = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
+        let file = files.find(|p| p.file_name().unwrap().to_string_lossy().contains(part));
+        std::fs::read_to_string(file.unwrap()).unwrap()
+    }
+
+    fn caught(message: &'static str) {
+        assert!(std::panic::catch_unwind(|| panic!("{message}")).is_err());
+    }
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn everything_is_still_recorded_after_a_caught_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        start_all(dir.path(), LONG);
+        for n in 0..100 {
+            tracing::info!(target: "app::x", "before-{n}");
+        }
+        caught("boom-1");
+        // Written by the time the hook returns, with no final flush.
+        for (file, first) in [("-logs-", "before-0"), ("app.log", "before-0")] {
+            let text = text_of(dir.path(), file);
+            assert!(text.contains(first) && text.contains("before-99"), "{text}");
+            assert!(text.contains("panic: boom-1"), "{file}: {text}");
+        }
+        caught("boom-2");
+        tracing::info_span!(target: "app::x", "later-span").in_scope(|| {});
+        tracing::info!(target: "app::x", "later-log");
+        tracing::event!(target: METRICS, tracing::Level::INFO, monotonic_counter.later = 1_u64);
+        assert_eq!(flush(LONG), FlushReport::Flushed);
+        for (file, expected) in [
+            ("-traces-", "later-span"),
+            ("-logs-", "boom-2"),
+            ("-logs-", "later-log"),
+            ("-metrics-", "\"later\""),
+            ("app.log", "boom-2"),
+            ("app.log", "later-log"),
+        ] {
+            let text = text_of(dir.path(), file);
+            assert!(text.contains(expected), "{file}, {expected}: {text}");
+        }
+        // Nothing can be exported or drained now, so there's nothing to wait for.
+        let started = Instant::now();
+        caught("boom-3");
+        assert!(started.elapsed() < LONG / 2);
+        assert_eq!(flush(LONG), FlushReport::AlreadyFlushed);
+    }
+
+    #[test]
+    fn the_hook_returns_within_its_limit_when_an_exporter_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        SLOW_METRICS.store(true, Ordering::SeqCst);
+        start_all(dir.path(), Duration::from_millis(300));
+        for message in ["boom-1", "boom-2"] {
+            let started = Instant::now();
+            caught(message);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(2), "took {took:?}");
+            // What doesn't block was written.
+            for file in ["-logs-", "app.log"] {
+                let text = text_of(dir.path(), file);
+                assert!(text.contains(message), "{file}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn panics_on_several_threads_at_once_are_all_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        start_all(dir.path(), LONG);
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|s| {
+            for message in ["boom-1", "boom-2", "boom-3", "boom-4"] {
+                let (barrier, dir) = (&barrier, dir.path());
+                s.spawn(move || {
+                    barrier.wait();
+                    caught(message);
+                    // Its own record, whatever the others did meanwhile.
+                    for file in ["-logs-", "app.log"] {
+                        let text = text_of(dir, file);
+                        assert!(text.contains(message), "{file}: {text}");
+                    }
+                });
+            }
+        });
+        assert_eq!(flush(LONG), FlushReport::Flushed);
+    }
+
+    /// A gauge's callback runs on the SDK's own thread, which the hook then can't wait for.
+    #[test]
+    fn a_panic_on_an_export_thread_ends_neither_hook_late() {
+        let dir = tempfile::tempdir().unwrap();
+        start_all(dir.path(), LONG);
+        crate::meter()
+            .u64_observable_gauge("bad")
+            .with_callback(|_| panic!("boom-callback"))
+            .build();
+        let started = Instant::now();
+        caught("boom-1");
+        assert!(started.elapsed() < LONG / 2);
+        let text = text_of(dir.path(), "app.log");
+        assert!(text.contains("boom-1"), "{text}");
+        assert!(text.contains("boom-callback"), "{text}");
+        flush(LONG);
+        assert!(started.elapsed() < LONG / 2);
+    }
+
+    /// Before `start` and with telemetry off there are no exporters, but the log may have a thread.
+    #[test]
+    fn a_panic_without_telemetry_reaches_the_log() {
+        install_panic_hook(PanicMessages::Full, LONG);
+        let started = Instant::now();
+        caught("boom-0");
+        let dir = tempfile::tempdir().unwrap();
+        let telemetry = Telemetry::off(dir.path().to_owned(), "app", vec![]);
+        let readable = Readable {
+            off_thread: true,
+            ..Readable::new("app.log")
+        };
+        init_logging(&telemetry, readable).unwrap();
+        for message in ["boom-1", "boom-2"] {
+            caught(message);
+            let text = text_of(dir.path(), "app.log");
+            assert!(text.contains(message), "{text}");
+        }
+        assert!(started.elapsed() < LONG / 2);
+    }
+
+    #[test]
+    fn a_withheld_message_is_in_no_output() {
+        let dir = tempfile::tempdir().unwrap();
+        start_all(dir.path(), LONG);
+        let quiet = |message: &'static str| withhold_panic_messages(|| caught(message));
+        quiet("secret-1");
+        withhold_panic_messages(|| {
+            quiet("secret-2");
+            // Still withheld after the inner one ends.
+            caught("secret-3");
+        });
+        // The state comes back when the closure itself panics.
+        let escaped = std::panic::catch_unwind(|| withhold_panic_messages(|| panic!("secret-4")));
+        assert!(escaped.is_err());
+        // Only this thread's messages are withheld.
+        withhold_panic_messages(|| std::thread::scope(|s| s.spawn(|| caught("shown-1")).join()))
+            .unwrap();
+        caught("shown-2");
+        assert_eq!(withhold_panic_messages(|| 7), 7);
+        assert_eq!(flush(LONG), FlushReport::Flushed);
+        for file in ["-logs-", "app.log"] {
+            let text = text_of(dir.path(), file);
+            assert!(!text.contains("secret"), "{file}: {text}");
+            assert!(text.contains("message withheld at src/panic.rs:"), "{text}");
+            assert!(
+                text.contains("shown-1") && text.contains("shown-2"),
+                "{text}"
+            );
+        }
     }
 
     #[test]

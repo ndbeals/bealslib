@@ -12,15 +12,28 @@ pub struct Shape {
     pub max: Duration,
     /// `rest_of_limit`: may run past `max`, until the limit.
     pub rest: bool,
+    /// Until this long after the plan's start, it may run past `max`.
+    pub until: Option<Duration>,
     pub after: &'static [usize],
     pub needs: &'static [usize],
 }
 
 const NONE: usize = usize::MAX;
 
+/// The one item of an `until` that's there. Used by `stop_plan!`.
+#[doc(hidden)]
+#[must_use]
+pub const fn until(given: &[Duration]) -> Option<Duration> {
+    if given.is_empty() {
+        None
+    } else {
+        Some(given[0])
+    }
+}
+
 /// Panics (at compile time, from `stop_plan!`) if two stages share a name, the stages have a
-/// cycle, a stage comes after a `rest` one, or the longest chain of max times is over `limit` or
-/// `LOGOFF_LIMIT`.
+/// cycle, a stage comes after a `rest` one, an `until` is over `limit` or `LOGOFF_LIMIT` or on a
+/// `rest` stage, or the longest chain is over one of those limits.
 #[doc(hidden)]
 pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
     let mut i = 0;
@@ -35,11 +48,21 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
         i += 1;
     }
 
+    let logoff = limit.as_nanos() > LOGOFF_LIMIT.as_nanos();
+    let cap = if logoff { LOGOFF_LIMIT } else { limit };
+    let mut i = 0;
+    while i < N {
+        refuse_until(&stages[i], cap, logoff);
+        i += 1;
+    }
+
     // Kahn's sort over `after` and `needs`; a stage ends at the latest end of its
-    // predecessors plus its own max. `pred` keeps the predecessor that set that end.
+    // predecessors plus its own max, or at its `until` if that's later. `pred` keeps the
+    // predecessor that set that end: none for an `until`, which doesn't depend on any.
     let mut placed = [false; N];
     let mut end = [0u128; N];
     let mut pred = [NONE; N];
+    let mut by_until = [false; N];
     let mut count = 0;
     let mut progress = true;
     while progress {
@@ -50,6 +73,13 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
                 let (start, p) = latest(&stages[i], &end);
                 end[i] = start + stages[i].max.as_nanos();
                 pred[i] = p;
+                if let Some(until) = stages[i].until
+                    && until.as_nanos() > end[i]
+                {
+                    end[i] = until.as_nanos();
+                    pred[i] = NONE;
+                    by_until[i] = true;
+                }
                 placed[i] = true;
                 count += 1;
                 progress = true;
@@ -82,8 +112,6 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
     if last == NONE {
         return;
     }
-    let logoff = limit.as_nanos() > LOGOFF_LIMIT.as_nanos();
-    let cap = if logoff { LOGOFF_LIMIT } else { limit };
     if end[last] <= cap.as_nanos() {
         return;
     }
@@ -104,17 +132,53 @@ pub const fn check<const N: usize>(stages: &[Shape; N], limit: Duration) {
     while n > 0 {
         n -= 1;
         len = put(&mut buf, len, stages[chain[n]].name);
+        if by_until[chain[n]] {
+            len = put(&mut buf, len, " until ");
+            len = put_num(&mut buf, len, end[chain[n]] / 1_000_000);
+            len = put(&mut buf, len, " ms");
+        }
         if n > 0 {
             len = put(&mut buf, len, " -> ");
         }
     }
-    len = put(&mut buf, len, "), limit is ");
-    len = put_num(&mut buf, len, cap.as_millis());
-    len = put(&mut buf, len, " ms");
-    if logoff {
-        len = put(&mut buf, len, " (the Windows logoff limit)");
-    }
+    len = put(&mut buf, len, ")");
+    len = put_limit(&mut buf, len, cap, logoff);
     panic_with(&buf, len);
+}
+
+/// Panics if the stage's `until` is past the limit, or can't mean anything beside `rest`.
+const fn refuse_until(stage: &Shape, cap: Duration, logoff: bool) {
+    let Some(until) = stage.until else {
+        return;
+    };
+    if stage.rest {
+        fail(&[
+            "shutdown stage ",
+            stage.name,
+            " has both `until` and `rest_of_limit`: use one",
+        ]);
+    }
+    if until.as_nanos() > cap.as_nanos() {
+        let mut buf = [0u8; 512];
+        let mut len = 0;
+        len = put(&mut buf, len, "shutdown stage ");
+        len = put(&mut buf, len, stage.name);
+        len = put(&mut buf, len, " may run until ");
+        len = put_num(&mut buf, len, until.as_millis());
+        len = put(&mut buf, len, " ms");
+        len = put_limit(&mut buf, len, cap, logoff);
+        panic_with(&buf, len);
+    }
+}
+
+const fn put_limit(buf: &mut [u8; 512], mut len: usize, cap: Duration, logoff: bool) -> usize {
+    len = put(buf, len, ", limit is ");
+    len = put_num(buf, len, cap.as_millis());
+    len = put(buf, len, " ms");
+    if logoff {
+        len = put(buf, len, " (the Windows logoff limit)");
+    }
+    len
 }
 
 /// Panics if stage `i` waits for one that takes the rest of the limit: it could get no time.
@@ -274,6 +338,7 @@ mod tests {
             name,
             max: Duration::ZERO,
             rest: false,
+            until: None,
             after: &[],
             needs: &[],
         };

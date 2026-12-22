@@ -93,6 +93,136 @@ assert_eq!(parsed.value, SettingsFile { icon: Icon::Lucide, dpi: Dpi { shift: 7 
   `JsonSchema`, and every type, field and variant has a doc comment (`file_struct!` and
   `file_enum!` panic when the schema is built if one doesn't).
 
+## A key that decides what the rest of the file allows
+
+In a file where `model = "small"` at the top says which controls exist further down, the file is a
+`Shape::Tagged` on `model`, and the nested types are described once for each model: generically, over a
+marker (the `C` of `FileType<C>`, above) that names the model. The Rust types stay the same for all
+models. `MapOptions::all_keys` lists what a map allows, so that an editor with the JSON Schema flags
+the rest:
+
+```rust
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+
+use beals_config::{
+    ConfigFile, FileType, KeyRule, MapOptions, Node, ReadCx, Shape, TableShape, Value,
+    read_choice, read_map_with, read_table, schema_for,
+};
+
+trait Model: 'static {
+    fn controls() -> Vec<String>;
+}
+struct Small;
+struct Tall;
+/// Every model's controls, to read the rest of a file whose `model` is wrong.
+struct AnyModel;
+impl Model for Small { fn controls() -> Vec<String> { vec!["k1".into(), "k2".into()] } }
+impl Model for Tall { fn controls() -> Vec<String> { vec!["k1".into(), "s1".into()] } }
+impl Model for AnyModel { fn controls() -> Vec<String> { [Small::controls(), Tall::controls()].concat() } }
+
+/// The marker.
+struct On<M>(PhantomData<M>);
+
+/// The level of each control: one type for all models.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Levels(BTreeMap<String, u8>);
+
+fn options<M: Model>() -> MapOptions {
+    MapOptions { all_keys: Some(M::controls), ..MapOptions::default() }
+}
+
+impl<M: Model> FileType<On<M>> for Levels {
+    fn shape() -> Shape {
+        fn shape<M: Model>() -> Shape {
+            Shape::Map {
+                keys: KeyRule { rule: "a control of this model", ..KeyRule::ANY },
+                value: Box::new(u8::shape()),
+                options: options::<M>(),
+            }
+        }
+        // One name: the schema has `Levels` and `Levels_2`.
+        Shape::Named("Levels", shape::<M>)
+    }
+    fn to_value(&self) -> Value {
+        Value::Table(self.0.iter().map(|(key, level)| (key.clone(), level.to_value())).collect())
+    }
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        let entry = |key: &beals_config::NodeKey, node: &Node, cx: &mut ReadCx| {
+            Some((key.name.clone(), u8::from_node(node, cx)?))
+        };
+        let entries = read_map_with(node, cx, options::<M>(), entry)?;
+        Some(Levels(entries.into_iter().collect()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct GadgetFile { is_tall: bool, levels: Levels }
+
+fn variant<M: Model>(name: &'static str) -> (&'static str, TableShape) {
+    let levels = beals_config::Field {
+        name: "levels",
+        doc: String::new(),
+        shape: <Levels as FileType<On<M>>>::shape(),
+        presence: beals_config::Presence::Default(Value::Table(Vec::new())),
+        labels: beals_config::Labels::default(),
+        layout: beals_config::Layout::Auto,
+    };
+    TableShape::variant("model", name, "Which gadget this is.", vec![levels])
+}
+
+impl FileType for GadgetFile {
+    fn shape() -> Shape {
+        let variants = vec![variant::<Small>("small"), variant::<Tall>("tall")];
+        Shape::Tagged { tag: "model", variants }
+    }
+    fn to_value(&self) -> Value {
+        let model = if self.is_tall { "tall" } else { "small" };
+        let levels = FileType::<On<AnyModel>>::to_value(&self.levels);
+        Value::Table(vec![
+            ("model".into(), Value::Str(model.into())),
+            ("levels".into(), levels),
+        ])
+    }
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        read_table(node, cx, |table, cx| {
+            let choices = [("small", false), ("tall", true)];
+            let is_tall = table.required("model", cx, |node, cx| read_choice(node, cx, choices));
+            let read = match is_tall {
+                Some(false) => <Levels as FileType<On<Small>>>::from_node,
+                Some(true) => <Levels as FileType<On<Tall>>>::from_node,
+                // Reported already. The file's other mistakes still are.
+                None => <Levels as FileType<On<AnyModel>>>::from_node,
+            };
+            let levels = table.optional("levels", cx, read);
+            Some(GadgetFile { is_tall: is_tall?, levels: levels?.unwrap_or_default() })
+        })
+    }
+}
+
+impl ConfigFile for GadgetFile {}
+
+assert!(GadgetFile::read("model = \"tall\"\nlevels = { s1 = 3 }\n").is_ok());
+let errors = GadgetFile::read("model = \"small\"\nlevels = { s1 = 3 }\n").unwrap_err();
+assert_eq!((errors[0].line, errors[0].column), (2, 12));
+assert_eq!(errors[0].message, "unknown key; use one of `k1`, `k2`");
+
+let schema = schema_for::<GadgetFile>().to_value();
+assert_eq!(schema["$defs"]["Levels"]["additionalProperties"], false);
+assert!(schema["$defs"]["Levels_2"]["properties"]["s1"].is_object());
+```
+
+- `tests/file_key.rs` has the whole pattern: a list of profiles, keys with shapes of their own
+  (`KeyRule::value_for` can be a generic function, `control_shape::<M>`) and references to the keys.
+- **A hand edit that changes the key** makes `rebase` a conflict of the whole file: the draft wins, and
+  the one note has an empty `path`. An app that doesn't want to undo the edit looks for that note and
+  refuses to save.
+- **`all_keys` is optional.** Without it, a map's schema only has the rule as text. Each listed key must be
+  one that `value_for` allows, or making the schema panics: a test that makes it once is enough. A key
+  that `value_for` allows and the list lacks is refused by `read_map_with`, the derive, the merge and
+  `check_field`. Only a reader that uses the bare `read_map` can disagree with it.
+- **In the derive** it is `#[file(all_keys = path)]`, with a `fn() -> Vec<String>`, on a map field.
+
 ## Where a tagged item's tag goes
 
 An enum with `#[file(tag = "..")]` writes its tag first. `tag_after` writes it right after another key:
@@ -128,6 +258,46 @@ assert_eq!(settings.patch(text).unwrap(), format!("{text}{added}"));
 - Every variant needs that field. One without it is a compile error, or a panic when the shape is first
   made if its fields are another type's.
 - A hand-written `Shape::Tagged` says it with `TableShape::tag_after` on each variant.
+
+## A list where a missing item means "as shipped"
+
+A program can ship items of a list (presets, response curves) that the file only has once they're
+changed. To the merge, one that's missing would look deleted. `shipped` on the `Shape::List` names them:
+
+```rust
+use beals_config::{MergeRules, Shape, Value, merge};
+
+fn curve(id: &str, gain: i64) -> Value {
+    Value::Table(vec![("id".into(), Value::Str(id.into())), ("gain".into(), Value::Int(gain))])
+}
+
+let shape = Shape::List {
+    item: Box::new(Shape::Any),
+    id_key: Some("id"),
+    kind_key: None,
+    fixed: false,
+    shipped: Some(|| vec![curve("linear", 1), curve("soft", 2)]),
+};
+let (base, draft) = (Value::List(vec![curve("soft", 9)]), Value::List(vec![]));
+let current = Value::List(vec![curve("soft", 9), curve("mine", 5)]);
+// The draft reset `soft`, and the file got `mine` by hand.
+let merged = merge(&base, &draft, &current, &shape, &MergeRules::default());
+assert_eq!(merged.value, Value::List(vec![curve("mine", 5)]));
+assert!(merged.notes.is_empty());
+```
+
+- Each version is merged as if it had every shipped item, those first. So a hand edit of one field of a
+  shipped item and the draft's change to another are both kept, and a shipped item that's missing from
+  the draft is reset and never reported as deleted. The result leaves out what is as shipped.
+- **It's for a field kind of your own** (`#[file(with = ..)]`) that fills in the shipped items when it
+  reads and leaves unchanged ones out when it writes: `tests/shipped.rs` has one. The derive has no
+  attribute for it, because a plain `Vec` does neither, and would lose the items that the merge leaves out.
+- **A file may list an unchanged shipped item**, and it should stay there. The patcher wants every item that
+  the file has in the values it compares, so the file's type also overrides
+  `ConfigFile::values_to_patch`, as that test does. Without it, saving another change to such a file is
+  `PatchError::Layout`.
+- The list needs an `id_key` and can't be `fixed`. The first merge, patch, `check_field` or schema that
+  gets to such a list panics.
 
 ## Reading, strictly and leniently
 

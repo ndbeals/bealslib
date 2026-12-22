@@ -182,6 +182,7 @@ impl FileType for Trim {
             id_key: None,
             kind_key: None,
             fixed: true,
+            shipped: None,
         }
     }
 
@@ -247,6 +248,7 @@ impl<T: FileType + Default + PartialEq> FileType for PanelMap<T> {
                 missing_is_default: true,
                 order: Some(panel_order),
                 exactly_one: false,
+                all_keys: None,
             },
         }
     }

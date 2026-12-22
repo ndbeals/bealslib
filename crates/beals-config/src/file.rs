@@ -458,8 +458,14 @@ pub(crate) fn file_shape<T: ConfigFile>() -> Shape {
     while let Shape::Named(_, named) = shape {
         shape = named();
     }
-    if let Shape::Table(TableShape { fields, .. }) = &mut shape {
-        fields.insert(0, version_field(version));
+    match &mut shape {
+        Shape::Table(TableShape { fields, .. }) => fields.insert(0, version_field(version)),
+        Shape::Tagged { variants, .. } => {
+            for (_, TableShape { fields, .. }) in variants {
+                fields.insert(0, version_field(version));
+            }
+        }
+        _ => {}
     }
     shape
 }

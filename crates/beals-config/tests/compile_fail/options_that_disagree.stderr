@@ -1,4 +1,4 @@
-error: `exactly_one` can't go with `fixed`: `fixed` is for a list, `missing_is_default`, `order` and `exactly_one` for a map, and `ignore_case` for a choice
+error: `exactly_one` can't go with `fixed`: `fixed` is for a list, `missing_is_default`, `order`, `exactly_one` and `all_keys` for a map, and `ignore_case` for a choice
  --> tests/compile_fail/options_that_disagree.rs:8:19
   |
 8 |     #[file(fixed, exactly_one)]

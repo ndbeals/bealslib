@@ -131,7 +131,7 @@ pub(crate) fn warn(message: &str) {
 }
 
 /// A wake sender kept for the process's life: `flush` shuts the exporters down, which drops
-/// every sink's sender, and the drain must outlive that (a caught panic flushes too).
+/// every sink's sender, and the drain must outlive that.
 static KEEP_ALIVE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 /// How many drains `Sending::start` has started in this process, for tests.

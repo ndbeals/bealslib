@@ -101,9 +101,13 @@ let hook = |mut cmd: std::process::Command| {
 ```
 
 The executable is found by `daemon_exe(&spec, explicit)`: the explicit path, the `env_var`, next
-to the current executable, then `PATH`. When elevated, the variable and `PATH` are ignored,
+to the current executable, then `PATH`. A variable that's set and not empty is the only place
+looked in: if it doesn't name a file, that's an error ("MYAPP_DAEMON_PATH names …, which isn't a
+file"; `StartError::Spawn` with kind `NotFound`), so a mistyped path never starts another daemon.
+When elevated, the variable and `PATH` are ignored,
 since a user can write both, so the daemon must sit next to an elevated client, or the app must
-pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` is the same lookup without the error. After connecting,
+pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find_exe` looks
+in the variable or next to the current executable only, and gives `None` instead of an error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
 change breaks) and gives back the daemon's whole `Info`; `protocol_compatible` is the bare check.
 
@@ -148,8 +152,8 @@ a daemon that runs as that user.
 ## Shut down in order: `stop_plan!`
 
 The stages, their time limits and their order are checked when the app compiles: it fails if two
-stages share a name, they form a cycle, a stage comes after a `rest_of_limit` one, or the longest chain is
-over `limit` or over `LOGOFF_LIMIT` (4.5 s, where Windows ends a process after logoff). PCPanel-rs:
+stages share a name, they form a cycle, a stage comes after a `rest_of_limit` one, or the longest chain
+(or an `until`) is over `limit` or over `LOGOFF_LIMIT` (4.5 s, where Windows ends a process after logoff). PCPanel-rs:
 
 ```rust,no_run
 use beals_daemon::plan::{ms, secs};
@@ -178,9 +182,32 @@ let report = stop.run().await; // report.stages: (name, Outcome) in the order th
   started, so it also gets what earlier stages left. Its own time is what it's sure to get. Any number
   of final stages can have it: `devices (ms(2500), rest_of_limit, after [ipc])` beside
   `store (ms(500), rest_of_limit, after [ipc])`. Nothing can come after one.
+- `until t`, in the same place, is for stages that others come after: the stage may run until `t` has
+  passed since the plan started, so stages in a row can share one point (below).
 - A stage past its time limit is dropped (`TimedOut`); a failure or panic is logged and does not
   stop the other stages.
 - A stage returns `()` or `Result<(), E: Display>`. The limits are constant expressions.
+
+Here `ipc` often ends at once. `devices`, `overlay` and `audio` then have nearly 2 s between them, and
+500 ms when `ipc` takes all its time; `store` has 2 s either way:
+
+```rust
+use beals_daemon::plan::{ms, secs};
+
+let stop = beals_daemon::stop_plan! {
+    limit: secs(4);
+    ipc     (ms(1500))                                => async { /* .. */ },
+    devices (ms(500), until secs(2), after [ipc])     => async { /* .. */ },
+    overlay (ms(0),   until secs(2), after [devices]) => async { /* .. */ },
+    audio   (ms(0),   until secs(2), after [overlay]) => async { /* .. */ },
+    store   (secs(2), rest_of_limit, after [audio])   => async { /* .. */ },
+};
+# drop(stop);
+```
+
+The first time is what a stage is sure to get, and its worst-case end is that time after the stages before
+it, or its `until` if that's later. A stage with `ms(0)` may have nothing left. It's still polled once, so
+work that's done already is `Ok`.
 
 ## Signals: `Shutdown` and `on_os_signals`
 

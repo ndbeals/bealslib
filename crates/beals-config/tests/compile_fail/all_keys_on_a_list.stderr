@@ -1,0 +1,5 @@
+error: `all_keys` doesn't fit this field, which is a list
+  --> tests/compile_fail/all_keys_on_a_list.rs:12:23
+   |
+12 |     #[file(all_keys = keys)]
+   |                       ^^^^

@@ -1,0 +1,28 @@
+error[E0080]: evaluation panicked: shutdown plan takes 5000 ms (devices until 3000 ms -> audio -> store), limit is 4000 ms
+  --> tests/plan_fail/until_chain.rs:5:17
+   |
+ 5 |       let _plan = stop_plan! {
+   |  _________________^
+ 6 | |         limit: secs(4);
+ 7 | |         ipc     (ms(500))                               => async {},
+ 8 | |         devices (ms(500), until secs(3), after [ipc])   => async {},
+ 9 | |         audio   (ms(0), until secs(3), after [devices]) => async {},
+10 | |         store   (secs(2), rest_of_limit, after [audio]) => async {},
+11 | |     };
+   | |_____^ evaluation of `main::_` failed inside this call
+   |
+note: inside `beals_daemon::plan::check::<4>`
+  --> src/plan/check.rs
+   |
+   |     panic_with(&buf, len);
+   |     ^^^^^^^^^^^^^^^^^^^^^
+note: inside `plan::check::panic_with`
+  --> $RUST/core/src/panic.rs
+   |
+   |         $crate::panicking::panic_display(&$arg);
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+   |
+  ::: src/plan/check.rs
+   |
+   |         Ok(s) => panic!("{}", s),
+   |                  --------------- in this macro invocation

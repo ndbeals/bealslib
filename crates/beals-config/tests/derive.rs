@@ -1204,12 +1204,19 @@ mod every {
         /// Panels.
         #[file(missing_is_default, order = panel_order, own_section)]
         pub panels: NamedMap<String>,
+        /// Bar settings.
+        #[file(all_keys = bar_keys)]
+        pub bars: NamedMap<String>,
         /// Just one.
         #[file(exactly_one, inline)]
         pub one: Option<NamedMap<String>>,
         /// A mode.
         #[file(ignore_case)]
         pub mode: RunMode,
+    }
+
+    pub fn bar_keys() -> Vec<String> {
+        vec!["bar.fill".to_owned(), "bar.edge".to_owned()]
     }
 
     impl Everything {
@@ -1228,6 +1235,7 @@ mod every {
                 custom_kind: false,
                 pair: vec![0, 100],
                 panels: NamedMap(std::collections::BTreeMap::default()),
+                bars: NamedMap(std::collections::BTreeMap::default()),
                 one: None,
                 mode: RunMode::AllAtOnce,
             }
@@ -1294,6 +1302,7 @@ fn every_attribute_is_in_the_shape() {
         "custom-kind",
         "pair",
         "panels",
+        "bars",
         "one",
         "mode",
     ];
@@ -1368,6 +1377,10 @@ fn every_attribute_is_in_the_shape() {
         panic!("{panels:?}")
     };
     assert!(options.missing_is_default && options.order.is_some() && !options.exactly_one);
+    let Shape::Map { options, .. } = &field("bars").shape else {
+        panic!("a map")
+    };
+    assert_eq!(options.all_keys.map(|all| all()), Some(every::bar_keys()));
     let one = field("one");
     assert_eq!(
         (one.layout, one.presence.clone()),
@@ -1413,6 +1426,7 @@ fn every_attribute_reads_and_writes() {
         "custom-kind",
         "pair",
         "panels",
+        "bars",
         "one",
         "mode",
     ];
@@ -1493,6 +1507,46 @@ mod newtype {
             (Layout::OwnSection, Layout::OwnSection)
         );
     }
+}
+
+#[test]
+fn all_keys_is_what_a_derived_map_field_reads() {
+    use beals_config::{Diagnostic, FileType, KeyPath, KeyRule, Shape, check_field};
+    use every::Everything;
+
+    let messages = |found: Vec<Diagnostic>| -> Vec<(String, String)> {
+        let parts = |d: Diagnostic| (d.path.to_string(), d.message);
+        found.into_iter().map(parts).collect()
+    };
+    let read = |bars: &str| {
+        let text = format!("name = \"Ab\"\nbars = {{ {bars} }}\n");
+        Everything::read(&text)
+    };
+    let everything = read("\"bar.fill\" = \"red\"").unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(everything.value.bars.0.len(), 1);
+    // A key that isn't listed, one that the map's own rule refuses (reported once), and a bad value.
+    let found = read("\"bar.fil\" = \"a\", nope = \"b\", \"bar.edge\" = 3").unwrap_err();
+    let mut found = messages(found);
+    found.sort();
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(
+        found[1].1, "unknown key; did you mean `bar.fill`?",
+        "{found:?}"
+    );
+    assert_eq!(found[2].1, common::unit::RULE_TARGET.rule);
+
+    // A check without a file agrees.
+    let map = |keys: KeyRule| Shape::Map {
+        keys,
+        value: Box::new(String::shape()),
+        options: beals_config::MapOptions {
+            all_keys: Some(every::bar_keys),
+            ..beals_config::MapOptions::default()
+        },
+    };
+    let value = beals_config::Value::Table(vec![("a.b".into(), "x".to_owned().to_value())]);
+    let found = check_field(&map(KeyRule::ANY), &KeyPath::default(), &value).unwrap_err();
+    assert_eq!(found.len(), 1, "{found:?}");
 }
 
 mod misfit {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 #[doc(hidden)]
-pub use check::{Shape, check};
+pub use check::{Shape, check, until};
 
 /// The longest a plan may take: Windows ends a process this long after logoff (the same on
 /// every OS, so all builds agree).
@@ -109,10 +109,12 @@ impl<'a> Plan<'a> {
     }
 
     /// Runs the stages in the calling task: each starts once its `after` and `needs` stages
-    /// have ended, and is dropped past its max (or, for `rest_of_limit`, once the limit has
-    /// passed since this was first polled). A failure, time-out or panic is logged.
+    /// have ended, and is dropped past its max (or later, for `until` and `rest_of_limit`: once
+    /// that point or the limit has passed since this was first polled). A failure, time-out or
+    /// panic is logged.
     pub async fn run(self) -> Report {
-        let deadline = Instant::now() + self.limit.min(LOGOFF_LIMIT);
+        let start = Instant::now();
+        let limit = self.limit.min(LOGOFF_LIMIT);
         let shapes = self.shapes;
         let mut states: Vec<State<'a>> = self.futures.into_iter().map(State::Waiting).collect();
         let mut report = Report {
@@ -141,8 +143,11 @@ impl<'a> Plan<'a> {
                             tracing::warn!(stage = shape.name, "shutdown stage skipped: a stage it needs did not succeed");
                             report.stages.push((shape.name, Outcome::Skipped));
                         } else {
-                            let left = deadline.saturating_duration_since(Instant::now());
-                            let max = if shape.rest { shape.max.max(left) } else { shape.max };
+                            // The check keeps every `until` within the limit, and each end too.
+                            let until = if shape.rest { Some(limit) } else { shape.until };
+                            let left = until.unwrap_or_default().saturating_sub(start.elapsed());
+                            let max = shape.max.max(left);
+                            // With no time at all, the future is still polled once.
                             states[i] = State::Running(max, Box::pin(tokio::time::timeout(max, f)));
                         }
                         changed = true;
@@ -203,9 +208,29 @@ impl<'a> Plan<'a> {
 /// the plan started, so it also gets whatever the stages before it left. Its max time is then
 /// what it's sure to get. Any number of stages can have it, but none can come after one that does.
 ///
-/// The build fails if two stages share a name, the stages have a cycle, or
-/// the longest chain of max times is over `limit` or [`LOGOFF_LIMIT`], or a stage comes after a
-/// `rest_of_limit` one. A misspelt stage name
+/// `until` (in the same place) is for a stage that others come after. It lets the stage run until
+/// that long after the plan's start, so stages in a row can share one point:
+///
+/// ```
+/// # use beals_daemon::plan::{ms, secs};
+/// let stop = beals_daemon::stop_plan! {
+///     limit: secs(4);
+///     ipc     (ms(1500))                              => async {},
+///     devices (ms(500), until secs(2), after [ipc])   => async {},
+///     overlay (ms(0),   until secs(2), after [devices]) => async {},
+///     store   (secs(2), rest_of_limit, after [overlay]) => async {},
+/// };
+/// # drop(stop);
+/// ```
+///
+/// Here `devices` has 2 s if `ipc` ends at once, and 500 ms if it takes all its time. `overlay` has
+/// what `devices` leaves. With `ms(0)` that can be nothing: it's then polled once, so work that's
+/// done already is `Ok`. In the worst case a stage ends at its `until`, or at its max time after the
+/// stages before it if that's later, and the stages after it count from there.
+///
+/// The build fails if two stages share a name, the stages have a cycle, the longest chain is over
+/// `limit` or [`LOGOFF_LIMIT`], a stage comes after a `rest_of_limit` one, or an `until` is past
+/// one of those limits or beside `rest_of_limit`. A misspelt stage name
 /// in `after` or `needs` is a compile error at the typo. Max times and `limit` must be
 /// constant expressions.
 #[macro_export]
@@ -213,7 +238,7 @@ macro_rules! stop_plan {
     (
         limit: $limit:expr;
         $(
-            $name:ident ( $max:expr $(, rest_of_limit $($rest:lifetime)?)? $(, after [$($a:ident),* $(,)?])? $(, needs [$($n:ident),* $(,)?])? )
+            $name:ident ( $max:expr $(, until $until:expr)? $(, rest_of_limit $($rest:lifetime)? $(, until $rest_until:expr)?)? $(, after [$($a:ident),* $(,)?])? $(, needs [$($n:ident),* $(,)?])? )
                 => $fut:expr
         ),* $(,)?
     ) => {{
@@ -226,6 +251,8 @@ macro_rules! stop_plan {
                 // One item if `rest_of_limit` is there. A repetition needs a variable to count, so
                 // `$rest` is one that never matches anything.
                 rest: !<[&[&str]]>::is_empty(&[$(&[$(stringify!($rest))?])?]),
+                // Two places, so that either order beside `rest_of_limit` gets the check's message.
+                until: $crate::plan::until(&[$($until)? $($($rest_until)?)?]),
                 after: &[$($(__Stage::$a as usize),*)?],
                 needs: &[$($(__Stage::$n as usize),*)?],
             }
@@ -383,6 +410,66 @@ mod tests {
         .await;
         assert_eq!(outcome(&report, "devices"), Outcome::TimedOut);
         assert_eq!(start.elapsed(), LOGOFF_LIMIT);
+    }
+
+    /// The plan in the docs. `ipc` and `devices` are how long those stages take.
+    async fn stop_with_until(ipc: Duration, devices: Duration) -> (super::Report, Vec<Duration>) {
+        let start = Instant::now();
+        let ended = std::cell::RefCell::new(Vec::new());
+        let end = || ended.borrow_mut().push(start.elapsed());
+        let report = stop_plan! {
+            limit: secs(4);
+            ipc     (ms(1500))                                => async { sleep(ipc).await; },
+            devices (ms(500), until secs(2), after [ipc])     => async { end(); sleep(devices).await; },
+            overlay (ms(0), until secs(2), after [devices])   => async { end(); },
+            audio   (ms(0), until secs(2), after [overlay])   => pending::<()>(),
+            store   (secs(2), rest_of_limit, after [audio])   => async { end(); sleep(ms(1999)).await; },
+        }
+        .run()
+        .await;
+        (report, ended.into_inner())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn until_takes_the_time_an_early_stage_left() {
+        let (report, starts) = stop_with_until(ms(0), ms(1900)).await;
+        assert_eq!(outcome(&report, "devices"), Outcome::Ok);
+        assert_eq!(outcome(&report, "overlay"), Outcome::Ok);
+        // `audio` hangs, and is dropped at the shared point.
+        assert_eq!(outcome(&report, "audio"), Outcome::TimedOut);
+        assert_eq!(starts, [ms(0), ms(1900), secs(2)]);
+        assert_eq!(outcome(&report, "store"), Outcome::Ok);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn until_never_gives_less_than_the_stages_own_time() {
+        // `ipc` uses all its time: 500 ms are left, and they are enough.
+        let (report, _) = stop_with_until(secs(60), ms(499)).await;
+        assert_eq!(outcome(&report, "ipc"), Outcome::TimedOut);
+        assert_eq!(outcome(&report, "devices"), Outcome::Ok);
+
+        // The point has passed when `late` starts, so it has its own time.
+        let start = Instant::now();
+        let report = stop_plan! {
+            limit: secs(4);
+            first (secs(2)) => pending::<()>(),
+            late  (ms(500), until secs(1), after [first]) => pending::<()>(),
+        }
+        .run()
+        .await;
+        assert_eq!(outcome(&report, "late"), Outcome::TimedOut);
+        assert_eq!(start.elapsed(), ms(2500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stage_that_hangs_until_its_point_leaves_the_next_its_time() {
+        let (report, starts) = stop_with_until(ms(0), secs(60)).await;
+        assert_eq!(outcome(&report, "devices"), Outcome::TimedOut);
+        // No time is left for these, but they are polled: what is done already is `Ok`.
+        assert_eq!(outcome(&report, "overlay"), Outcome::Ok);
+        assert_eq!(outcome(&report, "audio"), Outcome::TimedOut);
+        assert_eq!(starts, [ms(0), secs(2), secs(2)]);
+        assert_eq!(outcome(&report, "store"), Outcome::Ok);
     }
 
     #[tokio::test(start_paused = true)]
