@@ -132,7 +132,7 @@ fn parse_color(text: &str) -> Option<Hsla> {
             .find_map(parse_color);
     }
     // The kit's parser drops a scale or opacity that isn't a number ("blue-ish" is blue-500). It reads the
-    // scale as a whole number and the opacity as a decimal one.
+    // scale as a whole number and the opacity as a decimal one, of which it lets negative ones and "NaN" through.
     let (name, opacity) = text
         .split_once('/')
         .map_or((text, None), |(name, opacity)| (name, Some(opacity)));
@@ -140,7 +140,11 @@ fn parse_color(text: &str) -> Option<Hsla> {
         && (name
             .split_once('-')
             .is_some_and(|(_, scale)| scale.parse::<usize>().is_err())
-            || opacity.is_some_and(|opacity| opacity.parse::<f32>().is_err()));
+            || opacity.is_some_and(|opacity| {
+                !opacity
+                    .parse()
+                    .is_ok_and(|o: f32| (0. ..=100.).contains(&o))
+            }));
     (!junk).then(|| try_parse_color(text).ok()).flatten()
 }
 
@@ -287,6 +291,9 @@ mod tests {
             json!("blue?"),
             json!("blue-ish"),
             json!("pink/lots"),
+            json!("blue/NaN"),
+            json!("blue/-5"),
+            json!("blue/200"),
             json!("#12"),
             json!("#\u{20ac}\u{20ac}"),
             json!("rgb(1, 2, 3)"),

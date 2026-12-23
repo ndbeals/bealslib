@@ -1,6 +1,7 @@
 //! Reads gpui-kit theme files: `*.json` directly in a themes folder.
 //! The kit's registry loads the same files but drops an app's own keys.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::ThemeMode;
@@ -23,13 +24,13 @@ pub struct ThemeFile {
 /// A file (or a theme in it) that could not be used.
 #[derive(Clone, Debug)]
 pub struct ThemeError {
-    /// The file that failed to load or had an invalid theme.
+    /// The file that failed to load or had an invalid theme, or the folder if that can't be listed.
     pub path: PathBuf,
     /// The 1-based line number of a parse error, if known.
     pub line: Option<usize>,
     /// A plain description of the failure.
     pub message: String,
-    /// The file gave no themes at all: it couldn't be read or parsed.
+    /// The file or folder gave no themes at all: it couldn't be read or parsed.
     unread: bool,
 }
 
@@ -73,7 +74,7 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<ThemeFile>, ThemeError> {
 }
 
 /// Reads every `*.json` file directly in `dir`, in sorted path order.
-/// A missing folder gives two empty lists.
+/// A missing folder gives two empty lists. One that can't be listed is an error with its own path.
 ///
 /// Names in `taken`, `"Default Dark"`, `"Default Light"`, and names used before are
 /// reported as errors. Files that cannot be read are reported with no line number.
@@ -81,14 +82,25 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<ThemeFile>, ThemeError> {
 pub fn scan(dir: &Path, taken: &[&str]) -> (Vec<ThemeFile>, Vec<ThemeError>) {
     let mut themes: Vec<ThemeFile> = Vec::new();
     let mut errors = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return (themes, errors);
+    let listed = std::fs::read_dir(dir).and_then(|entries| {
+        entries
+            .map(|e| Ok(e?.path()))
+            .collect::<io::Result<Vec<_>>>()
+    });
+    let mut paths = match listed {
+        Ok(paths) => paths,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (themes, errors),
+        Err(e) => {
+            errors.push(ThemeError {
+                path: dir.to_path_buf(),
+                line: None,
+                message: e.to_string(),
+                unread: true,
+            });
+            return (themes, errors);
+        }
     };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "json"))
-        .collect();
+    paths.retain(|p| p.is_file() && p.extension().is_some_and(|e| e == "json"));
     paths.sort();
     for path in paths {
         let text = match std::fs::read_to_string(&path) {
@@ -136,7 +148,7 @@ pub fn scan(dir: &Path, taken: &[&str]) -> (Vec<ThemeFile>, Vec<ThemeError>) {
     (themes, errors)
 }
 
-/// Returns `themes`, followed by clones of entries in `old` whose file `errors` says couldn't be read or
+/// Returns `themes`, followed by clones of entries in `old` whose file or folder `errors` says couldn't be read or
 /// parsed, unless `themes` already has an entry with the same path or name.
 ///
 /// Keeps themes from a file that temporarily cannot be read (such as one being saved), while
@@ -152,7 +164,9 @@ pub fn keep_broken(
     let kept: Vec<ThemeFile> = old
         .iter()
         .filter(|item| {
-            errors.iter().any(|e| e.unread && e.path == item.path)
+            let is_in =
+                |e: &ThemeError| e.path == item.path || Some(&*e.path) == item.path.parent();
+            errors.iter().any(|e| e.unread && is_in(e))
                 && !themes
                     .iter()
                     .any(|t| t.path == item.path || t.name == item.name)
@@ -267,6 +281,28 @@ mod tests {
         let (themes, errors) = scan(&missing, &[]);
         assert!(themes.is_empty());
         assert!(errors.is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_an_error_and_keeps_its_themes() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("themes");
+        std::fs::create_dir(&folder).unwrap();
+        let one = r#"{"themes":[{"name":"One","mode":"dark"}]}"#;
+        std::fs::write(folder.join("a.json"), one).unwrap();
+        let (initial, _) = scan(&folder, &[]);
+
+        std::fs::remove_dir_all(&folder).unwrap();
+        // It can't be listed, for any user.
+        std::fs::write(&folder, "").unwrap();
+        let (themes, errors) = scan(&folder, &[]);
+        assert_eq!(error_files(&errors), ["themes"]);
+        assert_eq!(names(&keep_broken(&initial, themes, &errors)), ["One"]);
+
+        // One that is gone has none.
+        std::fs::remove_file(&folder).unwrap();
+        let (themes, errors) = scan(&folder, &[]);
+        assert!(keep_broken(&initial, themes, &errors).is_empty());
     }
 
     #[test]
