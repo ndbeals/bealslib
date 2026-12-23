@@ -120,6 +120,9 @@ Every setting has a control without a line of code, by its shape:
 | enum without data | dropdown, with each variant's doc comment |
 | list of such enums | a checkbox for each |
 | list of texts or numbers | tags, with an input to add one |
+| list or map of structs, list of enums with data | the items, with the settings of the chosen one beside them |
+| map of single values | a row for each key |
+| enum with data | a dropdown for its kind, and that kind's settings |
 | anything else | "Edited in the file", with a button if the app gives `on_open_file` |
 
 `custom = ".."` in the derive picks another by name: `slider` (a number with a range), `password`, `multiline`, `colour`
@@ -156,6 +159,11 @@ let controls = Controls::new()
     // Hints for a type that the derive isn't on. `*` is any one key or index.
     .hint("profiles.*.id", |hints| hints.advanced = true);
 ```
+
+In a list, an item is called by the field that `item_title = ".."` names in the derive, or else by its `name`, `title`,
+`label`, id or key. Items can be added, copied, moved and removed as far as the shape allows it, and
+`Controls::list("profiles", ListOptions { remove: false, ..ListOptions::default() })` allows less. A control for
+`profiles.*.name` is used in each item.
 
 Text and numbers are written while typing with `SaveMode::Draft`, and on Enter or on leaving the input with `SaveMode::Each`.
 An input that has the focus is never overwritten, but for a reset or a discard.

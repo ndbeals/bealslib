@@ -19,8 +19,9 @@ use gpui_kit::{
 use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
+use super::items::{Entry, entries};
 use super::layouts::flat;
-use super::row::{extra_row, named_icon, row_with};
+use super::row::{Around, extra_row, named_icon, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
 use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
@@ -181,6 +182,10 @@ impl SettingsView {
             path: item.path.clone(),
             focus: cx.focus_handle(),
         });
+        if path.0.len() > item.path.0.len() {
+            let asked = Some(path.clone());
+            self.form.update(cx, |form, _| form.asked = asked);
+        }
         self.jumped = true;
         cx.notify();
     }
@@ -229,13 +234,14 @@ impl SettingsView {
             return;
         }
         let path = if self.is_list() {
-            let results = self.results();
-            results.first().map(|found| found.item.path.clone())
+            let results = self.results(cx);
+            let first = results.first();
+            first.map(|found| self.target(&found.item, cx))
         } else {
             let first = flat(&self.shown)
                 .into_iter()
                 .find_map(|section| section.groups.first()?.items.first());
-            first.map(|item| item.path.clone())
+            first.map(|item| self.target(item, cx))
         };
         if let Some(path) = path {
             self.show(&path, window, cx);
@@ -251,8 +257,8 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn results(&self) -> Vec<Found> {
-        self.with_filter(|filter| filter::results(&self.sections, filter))
+    pub(super) fn results(&self, cx: &App) -> Vec<Found> {
+        self.with_filter(cx, |filter| filter::results(&self.sections, filter))
     }
 
     pub(super) fn has_advanced(&self) -> bool {
@@ -273,12 +279,37 @@ impl SettingsView {
         groups.flat_map(|group| &group.items)
     }
 
-    fn with_filter<R>(&self, run: impl FnOnce(&Filter) -> R) -> R {
+    /// The items of a list or map, if `item` is one that the crate draws.
+    fn entries(&self, item: &Item, cx: &App) -> Vec<Entry> {
+        if !self.controls.is_list(item) {
+            return Vec::new();
+        }
+        let list = self.form.read(cx).get(&item.path);
+        list.map(|list| entries(item, &list)).unwrap_or_default()
+    }
+
+    /// Where a search leads to for `item`: to the first item of a list that is called so, or else to the setting.
+    pub(super) fn target(&self, item: &Item, cx: &App) -> KeyPath {
+        let mut path = item.path.clone();
+        if !self.query.is_empty() {
+            let mut entries = self.entries(item, cx).into_iter();
+            let found = entries.find(|entry| self.query.matches([&*entry.title]));
+            path.0.extend(found.map(|entry| entry.at));
+        }
+        path
+    }
+
+    fn with_filter<R>(&self, cx: &App, run: impl FnOnce(&Filter) -> R) -> R {
+        let entries = |item: &Item| {
+            let entries = self.entries(item, cx).into_iter();
+            entries.map(|entry| entry.title).collect()
+        };
         let changed = |path: &KeyPath| self.kept.contains(path);
         run(&Filter {
             query: &self.query,
             advanced: self.advanced,
             changed: self.only_changed.then_some(&changed),
+            entries: &entries,
         })
     }
 
@@ -296,7 +327,7 @@ impl SettingsView {
             let changed: Vec<_> = changed.cloned().collect();
             self.kept.extend(changed);
         }
-        let shown = self.with_filter(|filter| {
+        let shown = self.with_filter(cx, |filter| {
             filter::visible(&self.sections, filter, &|section| self.has_rows(section))
         });
         self.shown = Rc::new(shown);
@@ -515,6 +546,8 @@ pub struct Page {
     controls: Controls,
     query: Query,
     only_changed: bool,
+    /// Also inside a list's items.
+    shows_advanced: bool,
     scroll: ScrollHandle,
     reveal: Option<Reveal>,
     view: WeakEntity<SettingsView>,
@@ -530,6 +563,7 @@ impl SettingsView {
             controls: self.controls.clone(),
             query: self.query.clone(),
             only_changed: self.only_changed,
+            shows_advanced: self.advanced || !self.query.is_empty(),
             scroll: self.scroll.clone(),
             reveal: self.reveal.clone(),
             view: cx.weak_entity(),
@@ -672,6 +706,13 @@ impl Page {
             .into_any_element()
     }
 
+    /// Whether a section is one list with a detail pane, which gets the whole width.
+    pub(super) fn is_list(&self, section: &Section) -> bool {
+        let mut items = section.groups.iter().flat_map(|group| &group.items);
+        let is_list = items.next().is_some_and(|item| self.controls.is_list(item));
+        is_list && items.next().is_none()
+    }
+
     /// The rows that the app added to a section, as far as they are shown. They have no default.
     pub(super) fn rows(&self, section: &Section) -> Vec<Row> {
         match self.only_changed {
@@ -718,14 +759,21 @@ impl Page {
     }
 
     pub(super) fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let field = SettingField::new(&self.form, item, &self.controls);
+        let mut field = SettingField::new(&self.form, item, &self.controls);
+        field.look.advanced = self.shows_advanced;
         let descriptions = self.options.descriptions;
         // A search finds advanced ones whatever the switch says.
         let advanced = item.hints.advanced && !self.query.is_empty();
         let reveal = self.reveal.as_ref();
         let reveal = reveal.filter(|reveal| reveal.path == item.path);
         let focus = reveal.map(|reveal| &reveal.focus);
-        let row = row_with(&field, descriptions, focus, advanced, window, cx);
+        let around = Around {
+            descriptions,
+            focus,
+            advanced,
+            control: None,
+        };
+        let row = row_with(&field, around, window, cx);
         if reveal.is_none() {
             return row;
         }
