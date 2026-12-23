@@ -31,30 +31,53 @@ enum Kind {
     /// An optional table of the kind `k` or `w`.
     Tagged(Fields, Fields),
     /// A list without ids.
-    Plain,
+    Loose(Box<Kind>),
+    /// A list whose two items mean something by their place.
+    Fixed(Fields),
+    /// An optional map with exactly one entry, `e` or `f`.
+    One(Fields),
+    /// A map from `e` and `f` in which a missing entry is one with every default.
+    Sparse(Fields),
 }
 
-use Kind::{List, Map, Maybe, MaybeTable, Number, Plain, Required, Table, Tagged};
+use Kind::{
+    Fixed, List, Loose, Map, Maybe, MaybeTable, Number, One, Required, Sparse, Table, Tagged,
+};
 
 // ---- Shapes and values ----
 
 fn shape(kind: &Kind) -> Shape {
-    let list = |item, id_key| Shape::List {
+    let map = |value, options| Shape::Map {
+        keys: KeyRule::ANY,
+        value: Box::new(value),
+        options,
+    };
+    let list = |item, id_key, fixed| Shape::List {
         item: Box::new(item),
         id_key,
         kind_key: None,
-        fixed: false,
+        fixed,
         shipped: None,
         variants: None,
     };
     match kind {
         Number | Maybe | Required => Shape::Int(0..=9),
         Table(fields) | MaybeTable(fields) => Shape::Table(table(fields)),
-        Map(_, value) => Shape::Map {
-            keys: KeyRule::ANY,
-            value: Box::new(shape(value)),
-            options: MapOptions::default(),
-        },
+        Map(_, value) => map(shape(value), MapOptions::default()),
+        One(fields) => map(
+            Shape::Table(table(fields)),
+            MapOptions {
+                exactly_one: true,
+                ..MapOptions::default()
+            },
+        ),
+        Sparse(fields) => map(
+            Shape::Table(table(fields)),
+            MapOptions {
+                missing_is_default: true,
+                ..MapOptions::default()
+            },
+        ),
         List(_, fields) => {
             let mut item = table(fields);
             item.fields.insert(
@@ -65,7 +88,7 @@ fn shape(kind: &Kind) -> Shape {
                     Presence::Required,
                 ),
             );
-            list(Shape::Table(item), Some("id"))
+            list(Shape::Table(item), Some("id"), false)
         }
         Tagged(k, w) => Shape::Tagged {
             tag: "kind",
@@ -73,7 +96,8 @@ fn shape(kind: &Kind) -> Shape {
                 .map(|(name, fields)| TableShape::variant("kind", name, "", table(fields).fields))
                 .into(),
         },
-        Plain => list(Shape::Int(0..=9), None),
+        Loose(item) => list(shape(item), None, false),
+        Fixed(fields) => list(Shape::Table(table(fields)), None, true),
     }
 }
 
@@ -93,10 +117,17 @@ fn table(fields: &Fields) -> TableShape {
         let presence = match kind {
             Number => Presence::Default(Value::Int(0)),
             Required => Presence::Required,
-            Maybe | MaybeTable(_) | Map(true, _) | List(true, _) | Tagged(..) => Presence::Optional,
+            Maybe | MaybeTable(_) | Map(true, _) | List(true, _) | Tagged(..) | One(_) => {
+                Presence::Optional
+            }
             Table(_) => Presence::Default(shape(kind).default_value().expect("nothing required")),
-            Map(false, _) => Presence::Default(Value::Table(Vec::new())),
-            List(false, _) | Plain => Presence::Default(Value::List(Vec::new())),
+            Map(false, _) | Sparse(_) => Presence::Default(Value::Table(Vec::new())),
+            List(false, _) | Loose(_) => Presence::Default(Value::List(Vec::new())),
+            Fixed(fields) => {
+                let item = Shape::Table(table(fields)).default_value();
+                let item = item.expect("nothing required");
+                Presence::Default(Value::List(vec![item.clone(), item]))
+            }
         };
         field(name, shape(kind), presence)
     });
@@ -173,9 +204,34 @@ fn values(kind: &Kind) -> Vec<Option<Value>> {
             });
             with_none(variants.collect(), true)
         }
-        Plain => [&[][..], &[1], &[2]]
-            .map(|list| Some(Value::List(list.iter().map(|n| Value::Int(*n)).collect())))
-            .into(),
+        // Of any length up to two.
+        Loose(kind) => {
+            let some: Vec<Value> = values(kind).into_iter().flatten().collect();
+            let one = some.iter().map(|item| vec![item.clone()]);
+            let two = some
+                .iter()
+                .flat_map(|a| some.iter().map(|b| vec![a.clone(), b.clone()]));
+            let lists = [Vec::new()].into_iter().chain(one).chain(two);
+            lists.map(|list| Some(Value::List(list))).collect()
+        }
+        // Most have two items, as they should.
+        Fixed(fields) => {
+            let some: Vec<Value> = tables(fields).into_iter().flatten().collect();
+            let two = some
+                .iter()
+                .flat_map(|a| some.iter().take(3).map(|b| vec![a.clone(), b.clone()]));
+            let lists = two.chain([some[..1].to_vec()]);
+            lists.map(|list| Some(Value::List(list))).collect()
+        }
+        One(fields) => {
+            let some = tables(fields).into_iter().flatten();
+            let one = some.flat_map(|table| ["e", "f"].map(|key| (key.to_owned(), table.clone())));
+            with_none(
+                one.map(|entry| Some(Value::Table(vec![entry]))).collect(),
+                true,
+            )
+        }
+        Sparse(fields) => values(&Map(false, Box::new(Table(fields.clone())))),
     }
 }
 
@@ -236,6 +292,33 @@ impl Rule {
         }
     }
 
+    /// A list without ids, or a map with one entry, whose parts can't always be told apart.
+    fn by_place(&mut self, kind: &Kind, sides: Four) {
+        let items = |side: Slot| match side {
+            Some(Value::List(items)) => items.clone(),
+            // Its default, or in a table that isn't there.
+            _ => Vec::new(),
+        };
+        let [base, draft, now, merged] = sides.map(items);
+        let is_same_length = base.len() == draft.len() && base.len() == now.len();
+        let is_mixed = |at: usize| draft[at] != base[at] && now[at] != base[at];
+        let is_fixed = matches!(kind, Fixed(_));
+        if !is_same_length || (!is_fixed && (0..base.len()).any(is_mixed)) {
+            let none = Value::List(Vec::new());
+            return self.one_value(four_or(sides, &none));
+        }
+        assert_eq!(merged.len(), base.len(), "the length: {}", self.path);
+        for at in 0..base.len() {
+            let four = [&base, &draft, &now, &merged].map(|side| Some(&side[at]));
+            self.path.0.push(Seg::Index(at));
+            match kind {
+                Fixed(fields) => self.fields(fields, four),
+                _ => self.one_value(four),
+            }
+            self.path.0.pop();
+        }
+    }
+
     fn inside(&mut self, seg: Seg, kind: &Kind, four: Four) {
         self.path.0.push(seg);
         self.check(kind, four);
@@ -286,9 +369,30 @@ impl Rule {
         match kind {
             Number => {
                 let zero = Value::Int(0);
-                self.one_value(four.map(|side| side.or(Some(&zero))).each_ref().map(|s| *s));
+                self.one_value(four_or(four, &zero));
             }
-            Maybe | Required | Plain => self.one_value(four),
+            Maybe | Required => self.one_value(four),
+            Loose(_) | Fixed(_) => self.by_place(kind, four),
+            One(fields) => {
+                let is_same = |key: &&str| {
+                    [base, draft, now]
+                        .iter()
+                        .all(|side| get(*side, key).is_some())
+                };
+                match ["e", "f"].into_iter().find(is_same) {
+                    Some(key) => {
+                        let seg = Seg::Key(key.to_owned());
+                        self.inside(seg, &Table(fields.clone()), four.map(|side| get(side, key)));
+                    }
+                    None => self.one_value(four),
+                }
+            }
+            Sparse(fields) => {
+                for key in ["e", "f"] {
+                    let seg = Seg::Key(key.to_owned());
+                    self.inside(seg, &Table(fields.clone()), four.map(|side| get(side, key)));
+                }
+            }
             // Without the required field there is no table.
             MaybeTable(fields) if is_lost(fields) => self.one_value(four),
             Table(fields) | MaybeTable(fields) => {
@@ -360,6 +464,10 @@ impl Rule {
     }
 }
 
+fn four_or<'a>(four: Four<'a>, default: &'a Value) -> Four<'a> {
+    four.map(|side| side.or(Some(default)))
+}
+
 /// Whether nothing is set in the table.
 fn is_start(fields: &Fields, table: &Value) -> bool {
     fields
@@ -368,8 +476,8 @@ fn is_start(fields: &Fields, table: &Value) -> bool {
             (_, None) => true,
             (Number, Some(value)) => *value == Value::Int(0),
             (Table(fields), Some(value)) => is_start(fields, value),
-            (Map(false, _), Some(value)) => *value == Value::Table(Vec::new()),
-            (List(false, _) | Plain, Some(value)) => *value == Value::List(Vec::new()),
+            (Map(false, _) | Sparse(_), Some(value)) => *value == Value::Table(Vec::new()),
+            (List(false, _) | Loose(_), Some(value)) => *value == Value::List(Vec::new()),
             _ => false,
         })
 }
@@ -414,7 +522,11 @@ fn what_the_draft_did_not_change_is_as_it_is_now() {
     let mixed = || vec![("a", Maybe), ("n", Number)];
     let deep = || vec![("a", Maybe), ("deep", MaybeTable(vec![("q", Maybe)]))];
     let shapes: Vec<Fields> = vec![
-        vec![("n", Number), ("a", Maybe), ("list", Plain)],
+        vec![
+            ("n", Number),
+            ("a", Maybe),
+            ("list", Loose(Box::new(Required))),
+        ],
         vec![("t", Table(two()))],
         vec![("t", Table(mixed()))],
         vec![("t", MaybeTable(two()))],
@@ -447,10 +559,25 @@ fn what_the_draft_did_not_change_is_as_it_is_now() {
             "l",
             List(true, vec![("deep", MaybeTable(vec![("q", Number)]))]),
         )],
+        vec![("m", Map(false, Box::new(Map(false, Box::new(Number)))))],
+        vec![("m", Sparse(two()))],
+        vec![("m", Sparse(mixed()))],
+        // What can't always be told apart.
+        vec![("l", Loose(Box::new(Number)))],
+        vec![("l", Loose(Box::new(Table(vec![("a", Maybe)]))))],
+        vec![("l", Fixed(mixed()))],
+        vec![("l", Fixed(vec![("deep", MaybeTable(vec![("q", Maybe)]))]))],
+        vec![(
+            "t",
+            MaybeTable(vec![("l", Loose(Box::new(Required))), ("a", Maybe)]),
+        )],
+        vec![("m", One(two()))],
+        vec![("m", One(mixed()))],
         // Kinds, with a field that both have.
         vec![("k", Tagged(mixed(), vec![("a", Maybe), ("w", Number)]))],
         vec![("m", Map(false, Box::new(Tagged(vec![("a", Maybe)], two()))))],
     ];
+    println!("{} shapes", shapes.len());
     let all: usize = shapes.into_iter().map(check_all).sum();
     println!("{all} merges");
 }
