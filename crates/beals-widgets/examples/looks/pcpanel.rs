@@ -1,10 +1,10 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook,
-    Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
-    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
-    TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
+    InputLook, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook,
+    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
+    SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -137,6 +137,8 @@ pub fn style() -> Style {
     style.tag = tags(p);
     style.row = row(p);
     style.input = inputs(p);
+    style.card = Looks::new(card(p));
+    style.banner = Looks::new(hint(p));
     style
 }
 
@@ -791,4 +793,44 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
     field.label_color = Some(p.text_3);
     field.label_gap = px(2.);
     Looks::new(line).with(MONO, mono).with(FIELD, field)
+}
+
+fn card(p: &Palette) -> CardLook {
+    CardLook {
+        surface: Surface {
+            fill: Some(p.panel.into()),
+            border: Some(p.line),
+            border_width: px(1.),
+            radius: px(14.),
+            padding: Edges::all(px(18.)),
+            ..Surface::default()
+        },
+        ..CardLook::default()
+    }
+}
+
+/// `.pc-hint`.
+fn hint(p: &Palette) -> BannerLook {
+    BannerLook {
+        surface: Surface {
+            fill: Some(p.accent_tint_soft.into()),
+            text: Some(p.hint_text),
+            border: Some(p.accent.opacity(0.18)),
+            border_width: px(1.),
+            radius: px(9.),
+            padding: Edges {
+                top: px(12.),
+                right: px(14.),
+                bottom: px(12.),
+                left: px(14.),
+            },
+            font: Font {
+                size: Some(px(12.)),
+                line: Some(px(18.)),
+                ..Font::default()
+            },
+            ..Surface::default()
+        },
+        ..BannerLook::default()
+    }
 }

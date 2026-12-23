@@ -2,7 +2,9 @@
 // Empty on macOS: CI builds the macOS tests on Linux, which can't link GPUI there.
 #![cfg(not(target_os = "macos"))]
 
+mod banner;
 mod button;
+mod card;
 mod checkbox;
 mod colour;
 mod dimmed;
@@ -20,7 +22,9 @@ mod switch;
 mod tag;
 mod tooltip;
 
+pub use banner::{Banner, BannerLook};
 pub use button::Button;
+pub use card::{Card, CardLook};
 pub use checkbox::{Checkbox, CheckboxFace, CheckboxLook};
 pub use colour::{Hsv, Rgba8};
 pub use dimmed::Dimmed;

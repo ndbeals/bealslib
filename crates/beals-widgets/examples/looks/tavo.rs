@@ -1,10 +1,10 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook,
-    Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
-    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
-    TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
+    InputLook, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook,
+    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
+    SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -160,6 +160,8 @@ pub fn style() -> Style {
     style.tag = tags(p);
     style.row = row(p);
     style.input = inputs(p);
+    style.card = Looks::new(card(p));
+    style.banner = Looks::new(banner(p));
     style
 }
 
@@ -961,4 +963,50 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
     Looks::new(text)
         .with(SUNKEN, sunken)
         .with(Kind::NUMBER, number)
+}
+
+fn card(p: &Palette) -> CardLook {
+    CardLook {
+        surface: Surface {
+            border: Some(p.border),
+            border_width: px(1.),
+            radius: px(6.),
+            padding: Edges::all(px(16.)),
+            ..Surface::default()
+        },
+        gap: Some(px(16.)),
+        title: Font {
+            family: None,
+            size: Some(px(15.)),
+            line: Some(px(20.)),
+            weight: Some(FontWeight::SEMIBOLD),
+        },
+        title_gap: px(8.),
+    }
+}
+
+fn banner(p: &Palette) -> BannerLook {
+    BannerLook {
+        surface: Surface {
+            fill: Some(p.banner_background.into()),
+            border: Some(p.banner_border),
+            border_width: px(1.),
+            radius: px(6.),
+            padding: Edges::all(px(8.)),
+            font: Font {
+                size: Some(px(13.)),
+                line: Some(px(18.)),
+                ..Font::default()
+            },
+            ..Surface::default()
+        },
+        gap: px(8.),
+        icon_size: px(16.),
+        icon_color: Some(p.red),
+        detail: Font {
+            weight: None,
+            ..mono()
+        },
+        detail_color: Some(p.muted_text),
+    }
 }

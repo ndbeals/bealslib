@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, InputLook, LineLook, MenuLook, PopoverLook,
-    RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook,
-    SwitchFace, SwitchLook, TagLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, InputLook, LineLook,
+    MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw,
+    SpinnerLook, SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -278,6 +278,8 @@ pub struct Style {
     pub tag: Looks<TagLook>,
     pub row: RowLook,
     pub input: Looks<InputLook>,
+    pub card: Looks<CardLook>,
+    pub banner: Looks<BannerLook>,
 }
 
 impl Style {
@@ -393,6 +395,8 @@ impl Style {
             tag: Looks::new(plain_tag(theme)),
             row: plain_row(theme),
             input: Looks::new(plain_input(theme)).with(Kind::NUMBER, plain_input(theme)),
+            card: Looks::new(plain_card(theme)),
+            banner: Looks::new(plain_banner(theme)),
         }
     }
 }
@@ -775,6 +779,48 @@ fn plain_input(theme: &Theme) -> InputLook {
             ..Face::default()
         },
         ..InputLook::default()
+    }
+}
+
+fn plain_card(theme: &Theme) -> CardLook {
+    CardLook {
+        surface: Surface {
+            border: Some(theme.colors.border),
+            border_width: px(1.),
+            radius: theme.radius,
+            padding: Edges::all(px(16.)),
+            ..Surface::default()
+        },
+        gap: Some(px(16.)),
+        title: Font {
+            size: Some(px(14.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        title_gap: px(8.),
+    }
+}
+
+fn plain_banner(theme: &Theme) -> BannerLook {
+    let c = &theme.colors;
+    let font = |size| Font {
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    BannerLook {
+        surface: Surface {
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius,
+            padding: sides(px(10.), px(16.)),
+            font: font(14.),
+            ..Surface::default()
+        },
+        gap: px(12.),
+        icon_size: px(16.),
+        icon_color: None,
+        detail: font(12.),
+        detail_color: Some(c.muted_foreground),
     }
 }
 
