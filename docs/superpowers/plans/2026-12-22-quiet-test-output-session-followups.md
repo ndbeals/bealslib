@@ -4,8 +4,8 @@ What was left on 2026-12-22, after `a65ed2c` made `mise run test` print only fai
 
 ## Open
 
-- [ ] **`templates/rust` is still noisy**, so the apps that use it are too. The part to copy is `[profile.default]`
-  in `.config/nextest.toml`, and `--cargo-quiet` in the template's `test` task.
+- [x] **`templates/rust` was still noisy.** It has the same settings now; the apps get them when they next update from
+  the template with a `beals` that has it.
 - [ ] **A failing run may not list every failure:** nextest stops starting tests after the first one. `--no-fail-fast`
   on the two nextest lines in `mise.toml` would list them all. The second line (`beals`) and the doc tests would
   still not run after a failure in the first.

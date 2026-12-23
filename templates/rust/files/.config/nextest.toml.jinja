@@ -2,6 +2,11 @@
 [test-groups]
 live = { max-threads = 1 }
 
+# Passing tests print nothing: only failures (with their output) and the summary.
+[profile.default]
+status-level = "fail"
+final-status-level = "fail"
+
 [[profile.default.overrides]]
 filter = 'test(/(^|::)live_/)'
 test-group = "live"

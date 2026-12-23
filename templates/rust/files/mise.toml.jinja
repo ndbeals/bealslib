@@ -59,7 +59,7 @@ run = "cargo check --workspace --all-targets"
 
 [tasks.test]
 description = "Run all tests with nextest"
-run = "cargo nextest run --workspace --no-tests=pass"
+run = "cargo nextest run --cargo-quiet --workspace --no-tests=pass"
 
 [tasks.fmt]
 description = "Format all crates"
