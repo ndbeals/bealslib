@@ -2,6 +2,9 @@
 
 For whoever changes the apps; nothing there has been changed or tried. Read at alt-tab `f379aab`, tavo `ae0ef50`, PCPanel-rs `9b7cd6c`.
 
+Their widgets: see the notes on [tavo](2026-12-23-beals-widgets-migration-tavo.md) and [PCPanel-rs](2026-12-23-beals-widgets-migration-pcpanel-rs.md). What gpui-kit 1.1 changes for
+[PCPanel-rs](2026-12-23-gpui-kit-1.1-upgrade-pcpanel-rs.md) and [alt-tab](2026-12-23-gpui-kit-1.1-upgrade-alt-tab.md).
+
 ## First
 
 | App | Needs |
