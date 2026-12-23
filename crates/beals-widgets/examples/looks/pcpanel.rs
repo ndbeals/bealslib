@@ -3,7 +3,7 @@
 use beals_widgets::{
     CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
     MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TextLook,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -133,6 +133,7 @@ pub fn style() -> Style {
     style.context_menu = menu(p);
     style.slider = slider(p);
     style.checkbox = Looks::new(checkbox(p));
+    style.tag = tags(p);
     style
 }
 
@@ -645,4 +646,66 @@ fn ui(size: f32, color: Hsla) -> TextLook {
         color: Some(color),
         ..TextLook::default()
     }
+}
+
+fn tags(p: &Palette) -> Looks<TagLook> {
+    let chip = |size, border, ink| TagLook {
+        look: Look {
+            shape: Shape {
+                padding: Edges {
+                    top: px(6.),
+                    right: px(10.),
+                    bottom: px(6.),
+                    left: px(10.),
+                },
+                border: Edges::all(px(1.)),
+                radius: px(8.),
+                gap: px(7.),
+                font: ui(size, ink).font,
+                icon: px(12.),
+                focus: focus(p),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.input.into()),
+                text: Some(ink),
+                border: Some(border),
+                ..Face::default()
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                cursor: Some(CursorStyle::OperationNotAllowed),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        suffix: Some(p.text_3),
+        remove: ("icons/pc/x.svg".into(), px(11.), Some(p.text_3)),
+        ..TagLook::default()
+    };
+    let plain = chip(12.5, p.raised_line, p.text_1);
+    let mut mono = plain.clone();
+    mono.look.shape.font.family = Some(MONO_FONT.into());
+    let mut drag = plain.clone();
+    drag.look.shape.gap = px(5.);
+    drag.icon_margin = px(-1.);
+    drag.look.rest.icon = Some(p.text_3);
+    drag.look.rest.cursor = Some(CursorStyle::OpenHand);
+    let mut add = chip(12.5, p.line_2, p.text_2);
+    add.look.shape.dashed = true;
+    add.look.rest.cursor = Some(CursorStyle::PointingHand);
+    add.look.disabled.icon = Some(p.text_3);
+    let mut toggle = chip(12., p.line, p.text_2);
+    toggle.look.rest.cursor = Some(CursorStyle::PointingHand);
+    toggle.look.selected = Face {
+        fill: Some(p.accent_tint.into()),
+        text: Some(p.accent_text),
+        border: Some(p.accent_border_2),
+        ..Face::default()
+    };
+    Looks::new(plain)
+        .with(MONO, mono)
+        .with(DRAG, drag)
+        .with(ADD, add)
+        .with(TOGGLE, toggle)
 }

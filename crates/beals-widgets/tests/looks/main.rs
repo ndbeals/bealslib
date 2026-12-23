@@ -20,6 +20,7 @@ mod popover;
 mod select;
 mod slider;
 mod switch_segmented;
+mod tag;
 
 #[path = "../../examples/looks/pcpanel.rs"]
 mod pcpanel;

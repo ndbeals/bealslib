@@ -3,7 +3,7 @@
 use beals_widgets::{
     CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
     MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TextLook,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -156,6 +156,7 @@ pub fn style() -> Style {
     style.context_menu = menu(p, 12.25);
     style.slider = slider(p);
     style.checkbox = Looks::new(checkbox(p));
+    style.tag = tags(p);
     style
 }
 
@@ -804,4 +805,76 @@ fn line(size: f32, line: f32) -> TextLook {
         },
         ..TextLook::default()
     }
+}
+
+fn tags(p: &Palette) -> Looks<TagLook> {
+    // Its height, the room at its sides, its corners, its fill and its text.
+    let tag = |height: f32, side: f32, radius: f32, back: Hsla, ink: Hsla, font: Font| {
+        let mut look = Look::default();
+        look.shape.height = Some(px(height));
+        look.shape.padding = across(side);
+        look.shape.radius = px(radius);
+        look.shape.font = font;
+        look.rest.fill = Some(back.into());
+        look.rest.text = Some(ink);
+        TagLook {
+            look,
+            dot: px(6.),
+            ..TagLook::default()
+        }
+    };
+    let bordered = |mut tag: TagLook, color| {
+        tag.look.shape.border = Edges::all(px(1.));
+        tag.look.rest.border = Some(color);
+        tag
+    };
+    let font = |size: f32, height: f32, weight| Font {
+        weight: Some(weight),
+        ..line(size, height).font
+    };
+    // The kit's tag, which has a border that isn't seen.
+    let pill = |height, side, back, ink, font| {
+        let mut tag = tag(height, side, 9999., back, ink, font);
+        tag.look.shape.gap = px(4.);
+        tag.look.shape.icon = px(12.);
+        bordered(tag, transparent_black())
+    };
+    let normal = |back, ink| pill(20., 8., back, ink, font(12., 15., FontWeight::MEDIUM));
+    let small_mono = |back, ink| {
+        let family = Some(MONO_FONT.into());
+        let font = line(11., 13.75).font;
+        pill(16., 4., back, ink, Font { family, ..font })
+    };
+    let strong = |height| font(11., height, FontWeight::SEMIBOLD);
+    let boxed = |height, side, radius, back, ink| {
+        let mut tag = tag(height, side, radius, back, ink, mono());
+        tag.look.shape.gap = px(6.);
+        tag
+    };
+    let from = |ink| bordered(boxed(22., 8., 4., p.frame, ink), p.panel);
+    let in_list = |back, ink| tag(18., 6., 2., back, ink, strong(14.));
+    let runs = |back, ink: Hsla| {
+        let tag = tag(20., 8., 2., back, ink, strong(14.));
+        bordered(tag, ink.opacity(0.3))
+    };
+    let used_by = bordered(boxed(22., 8., 2., p.frame, p.accent), p.panel);
+    Looks::new(normal(p.panel, p.muted_text))
+        .with(TAG_MONO, small_mono(p.panel, p.muted_text))
+        .with(ACCENT, normal(p.accent_tint, p.accent))
+        .with(Kind::SUCCESS, normal(p.success_tint, p.green))
+        .with(Kind::WARNING, normal(p.warning_tint, p.yellow))
+        .with(WARNING_MONO, small_mono(p.warning_tint, p.yellow))
+        .with(Kind::DANGER, normal(p.danger_tint, p.red))
+        .with(SET_HERE, pill(18., 8., p.selected, p.accent, strong(13.75)))
+        .with(SET_IN, from(p.text))
+        .with(INHERITED_FROM, from(p.muted_text))
+        .with(ACTIVE_NOW, boxed(20., 6., 4., p.success_tint, p.green))
+        .with(LIST_KIND, in_list(p.panel.opacity(0.6), p.muted_text))
+        .with(
+            LIST_KIND_SELECTED,
+            in_list(p.accent.opacity(0.15), p.accent),
+        )
+        .with(ON_MOUSE, runs(p.success_tint, p.green))
+        .with(IN_SOFTWARE, runs(p.panel, p.list_text))
+        .with(USED_BY, used_by)
 }

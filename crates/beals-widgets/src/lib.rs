@@ -15,6 +15,7 @@ mod slider;
 mod spinner;
 mod style;
 mod switch;
+mod tag;
 mod tooltip;
 
 pub use button::Button;
@@ -32,4 +33,5 @@ pub use style::{
     set_style, style,
 };
 pub use switch::{Switch, SwitchFace, SwitchLook};
+pub use tag::{Tag, TagLook};
 pub use tooltip::tooltip;

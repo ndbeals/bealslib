@@ -13,6 +13,7 @@ use gpui_kit::{
 use crate::{
     CheckboxFace, CheckboxLook, DotLook, LineLook, MenuLook, PopoverLook, SearchLook,
     SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
+    TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -274,6 +275,7 @@ pub struct Style {
     pub context_menu: MenuLook,
     pub slider: SliderLook,
     pub checkbox: Looks<CheckboxLook>,
+    pub tag: Looks<TagLook>,
 }
 
 impl Style {
@@ -386,6 +388,7 @@ impl Style {
             context_menu: plain_menu(theme),
             slider: plain_slider(theme),
             checkbox: Looks::new(plain_checkbox(theme)),
+            tag: Looks::new(plain_tag(theme)),
         }
     }
 }
@@ -668,6 +671,39 @@ fn plain_checkbox(theme: &Theme) -> CheckboxLook {
         gap: px(8.),
         focus: plain_focus(theme, false),
         focus_radius: theme.radius * 0.5,
+    }
+}
+
+fn plain_tag(theme: &Theme) -> TagLook {
+    let c = &theme.colors;
+    let mut look = Look {
+        rest: face(c.secondary, c.secondary_foreground),
+        selected: face(c.primary, c.primary_foreground),
+        ..Look::default()
+    };
+    look.shape = Shape {
+        padding: sides(px(4.), px(10.)),
+        border: Edges::all(px(1.)),
+        radius: theme.radius,
+        gap: px(4.),
+        font: Font {
+            size: Some(px(12.)),
+            line: Some(px(15.)),
+            ..Font::default()
+        },
+        icon: px(12.),
+        focus: plain_focus(theme, false),
+        ..Shape::default()
+    };
+    look.rest.border = Some(c.border);
+    look.selected.border = Some(c.primary);
+    look.disabled.opacity = Some(0.5);
+    TagLook {
+        look,
+        icon_margin: px(0.),
+        dot: px(6.),
+        suffix: Some(c.muted_foreground),
+        remove: ("icons/close.svg".into(), px(12.), Some(c.muted_foreground)),
     }
 }
 
