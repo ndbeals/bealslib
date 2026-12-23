@@ -11,6 +11,7 @@ use semver::Version;
 
 use crate::deps::{Dep, Target, locate, pick, render};
 use crate::engine::{DISK, Engine, Text, execute, exists};
+use crate::git;
 use crate::lock::{LOCK_PATH, Lock};
 use crate::merge::NoteKind;
 use crate::semver::{NO_HOOKS, Worktree, checked, ensure_clean, output, run};
@@ -81,11 +82,11 @@ impl Site<'_> {
 /// A tool whose versions cannot be listed or whose test fails is only left out.
 pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     ensure_clean(dir)?;
-    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
-    let branch = run(dir, "git", &BRANCH)?;
+    let start = git::head(dir)?;
+    let branch = head_name(dir)?;
     let worktree = Worktree::add(dir)?;
     // `dir` can be a folder inside the repository.
-    let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
+    let prefix = git::prefix(dir)?;
     let site = Site {
         dir,
         top: worktree.path(),
@@ -143,7 +144,7 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     done.subject = format!("chore(templates): {}", names.join(", "));
     run(&tree, "git", &["add", "-A"])?;
     run(&tree, "git", &["commit", "-q", "-m", &done.subject])?;
-    let commit = run(&tree, "git", &["rev-parse", "HEAD"])?;
+    let commit = git::head(&tree)?;
     let no_lock = format!(":(exclude){prefix}{LOCK_PATH}");
     let plain = ["diff", "--no-color", "--no-ext-diff"];
     let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
@@ -153,8 +154,10 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     Ok(done)
 }
 
-/// The arguments with which git prints the checked out branch as its full ref, or `HEAD` for none.
-const BRANCH: [&str; 3] = ["rev-parse", "--symbolic-full-name", "HEAD"];
+/// The full name of the checked out branch, or `HEAD` for none.
+fn head_name(dir: &Path) -> Result<String> {
+    Ok(git::branch(dir)?.unwrap_or_else(|| "HEAD".to_owned()))
+}
 
 /// Moves the checked out branch to the prepared commit.
 ///
@@ -167,14 +170,14 @@ pub fn land(dir: &Path, prepared: &Prepared) -> Result<()> {
         return Ok(());
     };
     ensure_clean(dir)?;
-    let branch = run(dir, "git", &BRANCH)?;
+    let branch = head_name(dir)?;
     ensure!(
         branch == prepared.branch,
         "{branch} was checked out in place of {} while the upgrades were made; run it again",
         prepared.branch
     );
     ensure!(
-        run(dir, "git", &["rev-parse", "HEAD"])? == prepared.start,
+        git::head(dir)? == prepared.start,
         "the branch moved while the upgrades were made; run it again"
     );
     // Its commit hooks ran when it was made.

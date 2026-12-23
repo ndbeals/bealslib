@@ -1,4 +1,5 @@
-//! Repository helpers, in process (no `git` binary needed).
+//! Reads from repositories, in process (no `git` binary needed). What writes to one runs `git`, for its
+//! hooks and signing.
 
 use std::fmt::Write as _;
 use std::io;
@@ -9,6 +10,129 @@ use gix::bstr::{BStr, BString, ByteSlice, ByteVec};
 use gix::diff::blob::unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader};
 use gix::diff::blob::{Algorithm, InternedInput, UnifiedDiff, diff_with_slider_heuristics};
 use gix::index::entry::{Flags, Mode, Stage};
+
+fn open(dir: &Path) -> Result<gix::Repository> {
+    gix::discover(dir).with_context(|| format!("{}: opening the git repository", dir.display()))
+}
+
+/// The id of the commit checked out in `dir`.
+pub(crate) fn head(dir: &Path) -> Result<String> {
+    let repo = open(dir)?;
+    let id = repo.head_id().context("reading HEAD")?;
+    Ok(id.to_string())
+}
+
+/// The full name of the branch checked out in `dir`, or None for a detached HEAD.
+pub(crate) fn branch(dir: &Path) -> Result<Option<String>> {
+    let name = open(dir)?.head_name().context("reading HEAD")?;
+    Ok(name.map(|name| name.as_bstr().to_string()))
+}
+
+/// The folder `dir` inside its work tree, as git names it: empty for the root, else ending in '/'.
+pub(crate) fn prefix(dir: &Path) -> Result<String> {
+    let repo = open(dir)?;
+    Ok(relative_to(work_tree(&repo)?, dir, "")?.to_string())
+}
+
+fn work_tree(repo: &gix::Repository) -> Result<&Path> {
+    repo.workdir().context("the repository has no work tree")
+}
+
+/// True if nothing is uncommitted in the work tree `dir` is in; untracked files count.
+pub(crate) fn is_clean(dir: &Path) -> Result<bool> {
+    let repo = open(dir)?;
+    work_tree(&repo)?;
+    let mut changes = repo
+        .status(gix::progress::Discard)
+        .context("preparing git status")?
+        .untracked_files(gix::status::UntrackedFiles::Files)
+        .into_iter(None)
+        .context("starting git status")?;
+    match changes.next() {
+        None => Ok(true),
+        Some(change) => change.map(|_| false).context("reading git status"),
+    }
+}
+
+pub(crate) fn has_tag(dir: &Path, tag: &str) -> Result<bool> {
+    let repo = open(dir)?;
+    let found = repo
+        .try_find_reference(format!("refs/tags/{tag}").as_str())
+        .with_context(|| format!("looking for the tag {tag}"))?;
+    Ok(found.is_some())
+}
+
+/// The names of the tags, with the commit each leads to; a tag of anything else is left out.
+pub(crate) fn tags(dir: &Path) -> Result<Vec<(String, String)>> {
+    let repo = open(dir)?;
+    let refs = repo.references().context("reading the tags")?;
+    let mut tags = Vec::new();
+    for tag in refs.tags().context("reading the tags")? {
+        let mut tag = tag.context("reading a tag")?;
+        let name = tag.name().shorten().to_string();
+        if let Ok(commit) = tag.peel_to_commit() {
+            tags.push((name, commit.id.to_string()));
+        }
+    }
+    Ok(tags)
+}
+
+/// True if HEAD is the commit `id` or comes after it.
+pub(crate) fn head_contains(dir: &Path, id: &str) -> Result<bool> {
+    let repo = open(dir)?;
+    let head = repo.head_id().context("reading HEAD")?;
+    repo.is_ancestor(object_id(id)?, head)
+        .context("reading the history")
+}
+
+fn object_id(id: &str) -> Result<gix::ObjectId> {
+    gix::ObjectId::from_hex(id.as_bytes()).with_context(|| format!("{id} is not a git id"))
+}
+
+/// True if git tracks the file `name` in `dir`.
+pub(crate) fn is_tracked(dir: &Path, name: &str) -> Result<bool> {
+    let repo = open(dir)?;
+    let rel = relative_to(work_tree(&repo)?, dir, name)?;
+    let index = repo.index_or_empty().context("reading the git index")?;
+    Ok(index.entry_by_path(rel.as_ref()).is_some())
+}
+
+/// True if git ignores the file `name` in `dir`; it never ignores a tracked one.
+pub(crate) fn is_ignored(dir: &Path, name: &str) -> Result<bool> {
+    if is_tracked(dir, name)? {
+        return Ok(false);
+    }
+    let repo = open(dir)?;
+    let rel = relative_to(work_tree(&repo)?, dir, name)?;
+    let index = repo.index_or_empty().context("reading the git index")?;
+    let mut rules = repo
+        .excludes(&index, None, Default::default())
+        .context("reading the ignore rules")?;
+    let at = rules
+        .at_entry(rel.as_bstr(), Some(Mode::FILE))
+        .with_context(|| format!("{name}: checking the ignore rules"))?;
+    Ok(at.is_excluded())
+}
+
+/// The files that differ between two commits, sorted; a renamed one under its new name.
+pub(crate) fn changed_files(dir: &Path, from: &str, to: &str) -> Result<Vec<String>> {
+    let repo = open(dir)?;
+    let tree = |id: &str| -> Result<gix::Tree<'_>> {
+        let commit = repo
+            .find_commit(object_id(id)?)
+            .with_context(|| format!("reading the commit {id}"))?;
+        commit.tree().context("reading a commit's files")
+    };
+    let mut files: Vec<String> = repo
+        .diff_tree_to_tree(&tree(from)?, &tree(to)?, None)
+        .context("comparing two commits")?
+        .iter()
+        .filter(|change| !change.entry_mode().is_tree())
+        .map(|change| change.location().to_string())
+        .collect();
+    files.sort();
+    Ok(files)
+}
 
 /// True if `dir` is inside a git work tree (not inside its `.git` folder).
 #[must_use]
@@ -244,5 +368,84 @@ impl ConsumeHunk for Hunks {
 
     fn finish(self) -> String {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(["-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    #[test]
+    fn answers_as_git_does() {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path();
+        let sub = top.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(top.join(name), text).unwrap();
+        git(top, &["init", "-q"]);
+        write(".gitignore", "*.lock\n!keep.lock\n");
+        write("sub/tracked.lock", "1\n");
+        write("old.txt", "one\ntwo\nthree\nfour\n");
+        git(top, &["add", "-A"]);
+        git(top, &["add", "-f", "sub/tracked.lock"]);
+        git(top, &["commit", "-q", "-m", "one"]);
+        git(top, &["tag", "-a", "v1.0.0", "-m", "annotated"]);
+        let first = git(top, &["rev-parse", "HEAD"]);
+
+        assert_eq!(head(&sub).unwrap(), first);
+        assert_eq!(
+            branch(&sub).unwrap().unwrap(),
+            git(top, &["symbolic-ref", "HEAD"])
+        );
+        assert_eq!(prefix(&sub).unwrap(), "sub/");
+        assert_eq!(prefix(top).unwrap(), "");
+        assert_eq!(
+            tags(top).unwrap(),
+            [("v1.0.0".to_owned(), first.clone())],
+            "an annotated tag leads to its commit"
+        );
+        assert!(has_tag(top, "v1.0.0").unwrap());
+        assert!(!has_tag(top, "v1.0").unwrap());
+
+        // The rules match a tracked file too, but git does not ignore it.
+        assert!(is_tracked(&sub, "tracked.lock").unwrap());
+        assert!(!is_ignored(&sub, "tracked.lock").unwrap());
+        assert!(is_ignored(&sub, "new.lock").unwrap());
+        assert!(!is_ignored(&sub, "keep.lock").unwrap());
+
+        assert!(is_clean(&sub).unwrap());
+        write("sub/new.lock", "");
+        assert!(is_clean(top).unwrap(), "ignored");
+        write("sub/new.txt", "");
+        assert!(!is_clean(top).unwrap(), "untracked");
+        git(top, &["add", "sub/new.txt"]);
+        assert!(!is_clean(top).unwrap(), "staged");
+
+        git(top, &["mv", "old.txt", "sub/moved.txt"]);
+        git(top, &["commit", "-q", "-m", "two"]);
+        let second = head(top).unwrap();
+        assert_eq!(
+            changed_files(top, &first, &second).unwrap(),
+            ["sub/moved.txt", "sub/new.txt"]
+        );
+        assert!(head_contains(top, &first).unwrap());
+        git(top, &["checkout", "-q", &first]);
+        assert!(!head_contains(top, &second).unwrap());
+        assert_eq!(branch(top).unwrap(), None, "detached");
+        write("old.txt", "changed\n");
+        assert!(!is_clean(top).unwrap(), "modified");
     }
 }
