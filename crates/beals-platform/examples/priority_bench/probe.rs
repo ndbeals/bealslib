@@ -20,6 +20,15 @@ fn gap(rng: &mut Rng) -> Duration {
     SHORTEST_GAP + rng.below(GAP_RANGE)
 }
 
+/// Waits for `time` to the microsecond. Windows ends a sleep on its timer tick, every 0.5 to 1 ms, and
+/// MMCSS follows that tick too: signals sent on it would hit only a few moments of its cycle.
+fn wait_exactly(time: Duration) {
+    let until = Instant::now() + time;
+    // More than a late sleep takes.
+    sleep(time.saturating_sub(Duration::from_millis(2)));
+    spin_for(until.saturating_duration_since(Instant::now()));
+}
+
 /// Delays a test adds, to check who gets the blame.
 #[derive(Clone, Copy, Default)]
 struct Delays {
@@ -117,7 +126,7 @@ pub fn measure(kind: Kind, target: Target, time: Duration, start: &Barrier, seed
     let clock = Clock(Instant::now());
     let mut rng = Rng(seed);
     match kind {
-        Kind::Event | Kind::Message | Kind::Hook => {
+        Kind::Event | Kind::Message | Kind::Hook | Kind::Send => {
             pair(kind, target, time, start, rng, Delays::default())
         }
         Kind::Timer => {
@@ -137,16 +146,6 @@ pub fn measure(kind: Kind, target: Target, time: Duration, start: &Barrier, seed
                 }
             })
         }
-        Kind::Send => alone(target, time, start, move || {
-            sleep(gap(&mut rng));
-            let t0 = clock.now();
-            os::send_harmless_input();
-            Sample {
-                t0,
-                t1: t0,
-                t2: clock.now(),
-            }
-        }),
     }
 }
 
@@ -181,6 +180,8 @@ struct Shared {
     /// The waiter has written `woke`.
     ack: OwnedHandle,
     woke: AtomicU64,
+    /// When the waiter called `SendInput`.
+    called: AtomicU64,
     stop: AtomicBool,
 }
 
@@ -208,6 +209,7 @@ fn pair(
         signal: os::event().expect("an event"),
         ack: os::event().expect("an event"),
         woke: AtomicU64::new(0),
+        called: AtomicU64::new(0),
         stop: AtomicBool::new(false),
     });
     let (ready, is_ready) = mpsc::channel();
@@ -223,7 +225,7 @@ fn pair(
             });
             let _ = ready.send(os::thread_id());
             loop {
-                if kind == Kind::Event {
+                if matches!(kind, Kind::Event | Kind::Send) {
                     os::wait(&shared.signal);
                 } else {
                     os::next_post();
@@ -232,13 +234,17 @@ fn pair(
                     return [before, os::own_priorities()];
                 }
                 delay(delays.waiter);
+                if kind == Kind::Send {
+                    shared.called.store(shared.clock.now(), Ordering::Release);
+                    os::send_harmless_input();
+                }
                 shared.stamp();
             }
         })
     };
     let id = is_ready.recv().expect("the waiter starts");
     let wake = || {
-        if kind == Kind::Event {
+        if matches!(kind, Kind::Event | Kind::Send) {
             os::set(&shared.signal);
         } else {
             os::post(id);
@@ -251,7 +257,7 @@ fn pair(
             start.wait();
             let end = Instant::now() + time;
             while Instant::now() < end {
-                sleep(gap(&mut rng));
+                wait_exactly(gap(&mut rng));
                 delay(delays.before);
                 let t0 = shared.clock.now();
                 delay(delays.during);
@@ -263,8 +269,16 @@ fn pair(
                 let t1 = shared.clock.now();
                 os::wait(&shared.ack);
                 let t2 = shared.woke.load(Ordering::Acquire);
-                // `SendInput` returns after the hook ran, so its end says nothing about its start.
-                let t1 = if kind == Kind::Hook { t0 } else { t1 };
+                let (t0, t1) = match kind {
+                    // `SendInput` returns after the hook ran, so its end says nothing about its start.
+                    Kind::Hook => (t0, t0),
+                    // Only the call itself, not the wake-up before it.
+                    Kind::Send => {
+                        let called = shared.called.load(Ordering::Acquire);
+                        (called, called)
+                    }
+                    _ => (t0, t1),
+                };
                 samples.push(Sample { t0, t1, t2 });
             }
             shared.stop.store(true, Ordering::Release);
