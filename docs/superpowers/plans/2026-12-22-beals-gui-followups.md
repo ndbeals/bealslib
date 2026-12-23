@@ -33,6 +33,9 @@
 - With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
 - In a list without an `id_key`, an item is known by its place. If the file changes while something is typed there and not
   entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
+- Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
+  belong to a place, and the places have changed. The settings keep their last good value.
+- With `SaveMode::Each`, a name that is typed and not entered goes to the original, not to the copy, when "Duplicate" is clicked.
 - `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
 - Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
 

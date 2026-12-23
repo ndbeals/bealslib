@@ -19,7 +19,6 @@ use gpui_kit::{
 };
 
 use super::{Anchor, SettingField};
-use crate::settings::Item;
 use crate::settings::items::{
     self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
 };
@@ -27,6 +26,7 @@ use crate::settings::layouts::flat;
 use crate::settings::row::{Around, paragraphs, row_with};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
+use crate::settings::{FormEvent, Item};
 
 /// What is open in a list. The list itself is the form's.
 #[derive(Default)]
@@ -45,6 +45,7 @@ struct List {
     inner: Vec<Seg>,
     removed: Option<Removed>,
     is_wide: bool,
+    _form: Option<Subscription>,
 }
 
 struct Removed {
@@ -131,22 +132,31 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     rules.add &= options.add;
     rules.remove &= options.remove;
     rules.reorder &= options.reorder;
-    let mut entries = entries(item, &value);
-    if let Some(title) = &options.title {
-        for entry in &mut entries {
-            if let Some(value) = at(&value, std::slice::from_ref(&entry.at)) {
-                (entry.title, entry.is_titled) = (title(value), true);
-            }
-        }
-    }
+    let entries = field.controls.entries(item, &value);
     let depth = item.path.0.len();
     let asked = field.form().read(cx).asked.clone();
     let asked = asked.filter(|asked| asked.0.len() > depth && asked.0.starts_with(&item.path.0));
-    let state = window.use_keyed_state(field.id("items"), cx, |_, _| List::default());
+    let state = window.use_keyed_state(field.id("items"), cx, |_, cx| List {
+        // Another id in the same place is then another item, and not a new id of the chosen one.
+        _form: Some(cx.subscribe(field.form(), |list: &mut List, _, event, _| {
+            if matches!(event, FormEvent::Reloaded(_)) {
+                list.names.clear();
+            }
+        })),
+        ..List::default()
+    });
+    let is_asked = |entry: &Entry| {
+        asked
+            .as_ref()
+            .is_some_and(|asked| entry.at == asked.0[depth])
+    };
+    let asked_index = entries.iter().position(is_asked);
+    if asked.is_some() && asked_index.is_none() {
+        // It is gone. Asking on would keep opening the items around it.
+        field.form().update(cx, |form, _| form.asked = None);
+    }
     state.update(cx, |list, _| {
-        if let Some(asked) = &asked
-            && let Some(index) = entries.iter().position(|entry| entry.at == asked.0[depth])
-        {
+        if let Some(index) = asked_index {
             if index != list.index {
                 list.choose(index);
             }
@@ -185,14 +195,15 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         .w_full()
         .items_start()
         .gap_4()
-        .when(reorder, |all| {
-            all.on_key_down(move |event: &KeyDownEvent, _, cx| {
-                let keystroke = &event.keystroke;
-                if keystroke.modifiers.alt && matches!(&*keystroke.key, "up" | "down") {
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            let keystroke = &event.keystroke;
+            if keystroke.modifiers.alt && matches!(&*keystroke.key, "up" | "down") {
+                if reorder {
                     moved(keystroke.key == "down", cx);
-                    cx.stop_propagation();
                 }
-            })
+                // Never on to a list around this one.
+                cx.stop_propagation();
+            }
         })
         .on_prepaint(move |bounds, _, cx| {
             let is_wide = bounds.size.width >= px(640.);
@@ -320,7 +331,7 @@ impl Shown<'_> {
         let path = self.path_of(entry);
         let (choice, anchor) = {
             let list = self.state.read(cx);
-            (list.choice as u64, list.anchor.clone())
+            (list.choice, list.anchor.clone())
         };
         let value = at(&self.value, std::slice::from_ref(&entry.at));
         let (table, kind) = value.and_then(|value| detail(&entry.shape, value)).unzip();
@@ -351,8 +362,10 @@ impl Shown<'_> {
             .flat_map(|group| &group.items)
             .find(|item| !inner.is_empty() && item.path.0[path.0.len()..] == inner)
             .cloned();
-        // What the controls keep belongs to this item only.
-        let id = ElementId::NamedInteger("item".into(), choice);
+        let kind = kind.flatten();
+        // What the controls keep belongs to this item only, and to its kind: another one can have the same fields.
+        let id = format!("item:{choice}:{}", kind.as_deref().unwrap_or_default());
+        let id = ElementId::Name(id.into());
         window.with_id(id, |window| {
             if let Some(inner) = inner {
                 let title = SharedString::from(inner.title.clone());
@@ -375,7 +388,7 @@ impl Shown<'_> {
                 }
                 _ => None,
             };
-            let kind = kind.flatten().map(|kind| {
+            let kind = kind.map(|kind| {
                 let button = Button::new(self.id("kind"))
                     .outline()
                     .small()
@@ -575,7 +588,7 @@ impl Shown<'_> {
     fn name(&self, anchor: &Rc<Anchor>, window: &mut Window, cx: &mut App) -> AnyElement {
         let (field, anchor) = (self.field.clone(), anchor.clone());
         let name = anchor.name.borrow().clone();
-        let commit = move |to: &str, cx: &mut App| {
+        let commit = move |to: &str, _: bool, cx: &mut App| {
             let from = anchor.name.borrow().clone();
             if let Some(map) = field.value(cx)
                 && from != to
@@ -587,15 +600,7 @@ impl Shown<'_> {
             }
             Ok(())
         };
-        let input = key_input(
-            self.id("name"),
-            "Name",
-            Some(&name),
-            commit,
-            self.read_only,
-            window,
-            cx,
-        );
+        let input = key_input(self.field, "name", "Name", Some(&name), commit, window, cx);
         v_flex()
             .py_2()
             .gap_1()
@@ -761,8 +766,11 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .value(cx)
         .and_then(|value| detail(&item.shape, &value));
     let (table, kind) = shown.unzip();
-    let kind = kind.flatten().map(|kind| words(&kind));
-    let label = kind.unwrap_or_else(|| "Not set".to_owned());
+    let kind = kind.flatten();
+    let label = kind
+        .as_deref()
+        .map(words)
+        .unwrap_or_else(|| "Not set".to_owned());
     let button = Button::new(field.id("control"))
         .outline()
         .small()
@@ -790,7 +798,11 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     });
     let tree = table.map(|table| field.controls.tree_at(&table, &item.path).sections);
     let tree = tree.unwrap_or_default();
-    let rows = rows(field, &tree, None, &item.path, None, window, cx);
+    // Another kind can have the same fields.
+    let id = ElementId::Name(format!("kind:{}", kind.unwrap_or_default()).into());
+    let rows = window.with_id(id, |window| {
+        rows(field, &tree, None, &item.path, None, window, cx)
+    });
     v_flex()
         .w_full()
         .child(h_flex().child(menu))
@@ -798,7 +810,8 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .into_any_element()
 }
 
-/// Adds an entry to a map: one of the keys that it lists, or the one that is typed.
+/// Adds an entry to a map: one of the keys that it lists, or the one that is typed. `then` isn't called for one that was
+/// typed and left: the user is somewhere else by then.
 fn add_key(
     field: &SettingField,
     rules: &Rules,
@@ -807,14 +820,16 @@ fn add_key(
     cx: &mut App,
 ) -> AnyElement {
     let writer = field.clone();
-    let add = move |key: &str, cx: &mut App| {
+    let add = move |key: &str, is_entered: bool, cx: &mut App| {
         let shape = &writer.item().shape;
         let map = writer.value(cx).unwrap_or_else(|| empty(shape));
         items::check_key(shape, &map, key)?;
         let new = new_item(shape, &map, None, key);
         let map = items::add(&map, new, Some(key));
         writer.set(map.clone(), cx);
-        then(&map, cx);
+        if is_entered {
+            then(&map, cx);
+        }
         Ok(())
     };
     let title = &field.item().title;
@@ -826,15 +841,15 @@ fn add_key(
             .label("Add")
             .accessibility_label(format!("Add to {title}"));
         return menu(button, keys.clone(), move |key, cx| {
-            let _ = add(key, cx);
+            let _ = add(key, true, cx);
         });
     }
     let label = format!("Add to {title}");
-    let add = move |key: &str, cx: &mut App| match key.is_empty() {
+    let add = move |key: &str, is_entered: bool, cx: &mut App| match key.is_empty() {
         true => Ok(()),
-        false => add(key, cx),
+        false => add(key, is_entered, cx),
     };
-    key_input(field.id("add"), &label, None, add, false, window, cx)
+    key_input(field, "add", &label, None, add, window, cx)
 }
 
 /// A button that asks for one of `names`. An empty one is "Not set".
@@ -858,31 +873,53 @@ struct KeyInput {
     input: Entity<InputState>,
     is_typed: bool,
     refused: Option<String>,
-    _subscriptions: [Subscription; 2],
+    /// After a reset or discard, even an input with the focus shows the key as it is.
+    is_restored: bool,
+    _subscriptions: [Subscription; 3],
 }
 
 /// `name`: the key as it is. `None`: for a new one, and the input is empty again after it. `commit` gets what is typed
-/// on Enter and when the input is left.
+/// on Enter and when the input is left, and whether it was Enter.
 fn key_input(
-    id: ElementId,
+    field: &SettingField,
+    part: &'static str,
     label: &str,
     name: Option<&str>,
-    commit: impl Fn(&str, &mut App) -> Result<(), String> + 'static,
-    read_only: bool,
+    commit: impl Fn(&str, bool, &mut App) -> Result<(), String> + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let (id, read_only) = (field.id(part), field.read_only(cx));
     let is_new = name.is_none();
     let placeholder = if is_new { "Add" } else { "" };
     let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
+        let path = field.item().path.clone();
         let commit = Rc::new(commit);
         let last = commit.clone();
         // The page changed under it, so there is no blur.
         let dropped = cx.on_release(move |this: &mut KeyInput, cx| {
             if this.is_typed {
-                let _ = last(this.input.read(cx).value().trim(), cx);
+                let _ = last(this.input.read(cx).value().trim(), false, cx);
             }
         });
+        let restored = cx.subscribe_in(
+            field.form(),
+            window,
+            move |this: &mut KeyInput, _, event: &FormEvent, window, cx| {
+                if let FormEvent::Restored(at) = event
+                    && path.0.starts_with(&at.0)
+                {
+                    this.is_typed = false;
+                    this.refused = None;
+                    this.is_restored = true;
+                    if is_new {
+                        let input = &this.input;
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    cx.notify();
+                }
+            },
+        );
         let text = name.unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -893,12 +930,17 @@ fn key_input(
             &input,
             window,
             move |this: &mut KeyInput, input, event: &InputEvent, window, cx| {
+                // Another app coming to the front blurs too, but the input keeps the focus then.
+                let is_left = !input.read(cx).focus_handle(cx).is_focused(window);
+                let is_entered = matches!(event, InputEvent::PressEnter { .. });
                 match event {
                     InputEvent::Change => this.is_typed = true,
-                    InputEvent::PressEnter { .. } | InputEvent::Blur if this.is_typed => {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur
+                        if this.is_typed && (is_entered || is_left) =>
+                    {
                         this.is_typed = false;
                         let text = input.read(cx).value().trim().to_owned();
-                        this.refused = commit(&text, cx).err();
+                        this.refused = commit(&text, is_entered, cx).err();
                         if is_new && this.refused.is_none() {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
@@ -912,18 +954,19 @@ fn key_input(
             input,
             is_typed: false,
             refused: None,
-            _subscriptions: [typed, dropped],
+            is_restored: false,
+            _subscriptions: [typed, dropped, restored],
         }
     });
-    let (input, refused) = {
-        let state = state.read(cx);
-        (state.input.clone(), state.refused.clone())
-    };
+    let (input, refused, is_restored) = state.update(cx, |state, _| {
+        let is_restored = std::mem::take(&mut state.is_restored);
+        (state.input.clone(), state.refused.clone(), is_restored)
+    });
     // The key can change elsewhere, such as by Undo.
     let is_idle = refused.is_none() && !state.read(cx).is_typed;
     if let Some(name) = name
         && is_idle
-        && !input.focus_handle(cx).is_focused(window)
+        && (is_restored || !input.focus_handle(cx).is_focused(window))
         && input.read(cx).value() != name
     {
         input.update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
@@ -982,7 +1025,7 @@ mod tests {
     };
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{Entity, TestAppContext};
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
     use crate::settings::testing::{Memory, Page, open_store, open_view};
     use crate::settings::{
@@ -1118,6 +1161,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn what_is_typed_does_not_go_to_an_item_that_took_the_place(cx: &mut TestAppContext) {
+        let (page, _) = open_view(&settings(), WIDE, Controls::new(), Preset::Live, cx);
+        click(&page, "entry:1:profiles", cx);
+        page.type_into("Name", "Typed", cx);
+        let mut other = settings();
+        other.profiles[1].id = "c".to_owned();
+        page.form
+            .update(cx, |form, cx| form.reload(other.to_value(), cx));
+        page.settle(cx);
+        page.blur(cx);
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["a", "c"]);
+        assert_eq!(all(&page, "name", cx), ["First", "Second"]);
+    }
+
+    #[gpui_kit::test]
     fn an_id_can_be_typed_letter_by_letter(cx: &mut TestAppContext) {
         let (page, _) = open(cx);
         click(&page, "entry:1:profiles", cx);
@@ -1207,6 +1266,33 @@ mod tests {
             assert!(!page.has(&format!("{part}:profiles"), cx), "{part}");
         }
         assert!(page.shows("An item", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_path_to_an_item_that_is_gone_holds_nothing_up(cx: &mut TestAppContext) {
+        let (page, view) = open(cx);
+        let mut path = key_path("profiles");
+        path.0
+            .extend([Seg::Index(0), Seg::Key("rules".into()), Seg::Index(5)]);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.show(&path, window, cx));
+        });
+        page.settle(cx);
+        click(&page, "entry:1:profiles", cx);
+        assert!(page.has("setting:profiles[1].name", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_search_finds_an_item_by_the_apps_title(cx: &mut TestAppContext) {
+        let options = ListOptions {
+            title: Some(std::rc::Rc::new(|_| "Lamp".to_owned())),
+            ..ListOptions::default()
+        };
+        let controls = Controls::new().list("profiles", options);
+        let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+        page.type_into("Search settings", "lamp", cx);
+        page.settle(cx);
+        assert!(page.has("setting:profiles", cx));
     }
 
     #[gpui_kit::test]
@@ -1309,6 +1395,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_key_that_was_only_typed_does_not_take_over(cx: &mut TestAppContext) {
+        let rule = Rule::default().to_value();
+        let value = Value::Table(vec![("one".into(), rule.clone()), ("two".into(), rule)]);
+        let store = root(map(Rule::shape()), value);
+        let (page, _) = open_store(store, NARROW, Controls::new(), Preset::Desktop, cx);
+        page.type_into("Add to All", "three", cx);
+        click(&page, "entry:0:all", cx);
+        page.type_into("Limit", "4", cx);
+        assert_eq!(keys(&page, cx), ["one", "two", "three"]);
+        assert_eq!(page.get("all.one.limit", cx), Some(Value::Int(4)));
+    }
+
+    #[gpui_kit::test]
+    fn a_key_waits_while_another_window_is_in_front(cx: &mut TestAppContext) {
+        let page = open_root(root(map(Shape::Bool), Value::Table(Vec::new())), cx);
+        page.type_into("Add to All", "thr", cx);
+        VisualTestContext::from_window(page.window, cx).deactivate_window();
+        page.settle(cx);
+        assert!(keys(&page, cx).is_empty());
+        // Nor is it added after a discard.
+        page.form.update(cx, |form, cx| form.discard(cx));
+        page.update(cx, |window, _| window.activate_window());
+        page.settle(cx);
+        page.blur(cx);
+        page.settle(cx);
+        assert!(keys(&page, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
     fn a_map_of_values_has_a_row_for_each(cx: &mut TestAppContext) {
         let value = Value::Table(vec![("one".into(), Value::Bool(false))]);
         let page = open_root(root(map(Shape::Bool), value), cx);
@@ -1357,8 +1472,15 @@ mod tests {
     #[derive(Clone, Debug, PartialEq, FileType)]
     #[file(tag = "type")]
     enum Action {
-        Volume { step: i64, device: String },
-        OpenApp { device: String },
+        Volume {
+            step: i64,
+            device: String,
+            amount: i64,
+        },
+        OpenApp {
+            device: String,
+            amount: String,
+        },
     }
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1389,6 +1511,11 @@ mod tests {
         page.click("kind:all", cx);
         pick(&page, "Open app", cx);
         assert!(!page.has("setting:all[0].step", cx));
+        // The other kind has a text there, not a number.
+        page.type_into("Amount", "much", cx);
+        let mut amount = key_path("all");
+        amount.0.extend([Seg::Index(0), Seg::Key("amount".into())]);
+        assert_eq!(device(&page, &amount, cx), Some(Value::Str("much".into())));
         let mut path = key_path("all");
         path.0.extend([Seg::Index(0), Seg::Key("device".into())]);
         assert_eq!(device(&page, &path, cx), Some(Value::Str("speaker".into())));

@@ -11,8 +11,8 @@ use std::rc::Rc;
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
-use super::items::id_of;
-use super::values::resolved;
+use super::items::{Entry, entries, id_of};
+use super::values::{at, resolved};
 use super::{Descriptions, Form, Item, Problem, SaveMode, Tree, TreeOptions};
 
 type Draw = Rc<dyn Fn(&SettingField, &mut Window, &mut App) -> AnyElement>;
@@ -254,6 +254,19 @@ impl Controls {
         let mut lists = self.0.lists.iter().rev();
         let own = lists.find(|(pattern, _)| pattern.fits(path));
         own.map(|(_, options)| options.clone()).unwrap_or_default()
+    }
+
+    /// What is in the list or map `item`, with the app's own titles.
+    pub(super) fn entries(&self, item: &Item, value: &Value) -> Vec<Entry> {
+        let mut entries = entries(item, value);
+        if let Some(title) = self.list_options(&item.path).title {
+            for entry in &mut entries {
+                if let Some(value) = at(value, std::slice::from_ref(&entry.at)) {
+                    (entry.title, entry.is_titled) = (title(value), true);
+                }
+            }
+        }
+        entries
     }
 
     /// Whether the crate draws `item` as a list with a detail pane.

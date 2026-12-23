@@ -19,7 +19,7 @@ use gpui_kit::{
 use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
-use super::items::{Entry, entries};
+use super::items::Entry;
 use super::layouts::flat;
 use super::row::{Around, extra_row, named_icon, row_with};
 use super::save_bar::save_bar;
@@ -331,7 +331,8 @@ impl SettingsView {
             return Vec::new();
         }
         let list = self.form.read(cx).get(&item.path);
-        list.map(|list| entries(item, &list)).unwrap_or_default()
+        list.map(|list| self.controls.entries(item, &list))
+            .unwrap_or_default()
     }
 
     /// Where a search leads to for `item`: to the first item of a list that is called so, or else to the setting.
