@@ -31,7 +31,8 @@ gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch, Back]);
 const CONTEXT: &str = "SettingsView";
 
 /// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. In
-/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it, only the keys are missing.
+/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it only the keys are missing, but
+/// `Controls::with_widgets` needs it, or a style of the app's own.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
@@ -39,6 +40,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", ClearSearch, Some(CONTEXT)),
         KeyBinding::new("alt-left", Back, Some(CONTEXT)),
     ]);
+    #[cfg(feature = "widgets")]
+    beals_widgets::init(cx);
 }
 
 /// A settings page for a [`Form`], in the layout that its [`Options`] say.

@@ -870,6 +870,7 @@ dependencies = [
  "beals-config",
  "beals-files",
  "beals-platform",
+ "beals-widgets",
  "gpui-kit",
  "image",
  "raw-window-handle",

@@ -8,6 +8,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
+| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app |
 
 ## Settings from a config struct
 

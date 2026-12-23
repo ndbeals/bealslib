@@ -104,6 +104,8 @@ pub struct Row<V> {
     pub label: SharedString,
     pub icon: Option<Icon>,
     pub dot: Option<Hsla>,
+    /// Under the label, with the look of a detail. It can take several lines.
+    pub doc: Option<SharedString>,
     /// Dim text at the end. A search looks at it too.
     pub detail: Option<SharedString>,
     pub badge: Option<SharedString>,
@@ -120,6 +122,7 @@ impl<V> Row<V> {
             label: label.into(),
             icon: None,
             dot: None,
+            doc: None,
             detail: None,
             badge: None,
             family: None,
@@ -910,7 +913,11 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 .min_w_0()
                 .truncate()
                 .when_some(row.family.clone(), Styled::font_family)
-                .child(row.label.clone());
+                .child(row.label.clone())
+                .children(row.doc.clone().map(|doc| {
+                    let doc = look.detail.draw(doc);
+                    doc.whitespace_normal()
+                }));
             let detail = row.detail.clone().map(|text| look.detail.draw(text));
             let badge = row.badge.clone().map(|text| {
                 let badge = div().flex_none().whitespace_nowrap();

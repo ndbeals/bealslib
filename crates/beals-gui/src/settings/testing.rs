@@ -18,6 +18,15 @@ use super::{
     Stored, key_path,
 };
 
+/// The crate's controls, and the same drawn with `beals-widgets` if they are there.
+pub fn both() -> Vec<Controls> {
+    vec![
+        Controls::new(),
+        #[cfg(feature = "widgets")]
+        Controls::new().with_widgets(),
+    ]
+}
+
 /// Keeps every value that was saved.
 pub struct Memory {
     value: Value,
@@ -144,6 +153,8 @@ impl Page {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             gpui_kit::init(cx);
+            #[cfg(feature = "widgets")]
+            beals_widgets::init(cx);
             let task = gpui_kit::open_window(options, cx, view);
             let opened = opened.clone();
             cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())

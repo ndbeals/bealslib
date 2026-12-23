@@ -4,6 +4,8 @@ mod choice;
 mod lists;
 mod tags;
 mod text;
+#[cfg(feature = "widgets")]
+mod widgets;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -46,6 +48,8 @@ struct Inner {
     panes: Vec<(String, DrawPane)>,
     badges: Vec<(String, DrawPane)>,
     open_file: Option<OpenFile>,
+    #[cfg(feature = "widgets")]
+    widgets: bool,
 }
 
 /// What the user can do with a list or map of tables, as far as its shape allows it.
@@ -85,6 +89,15 @@ impl Controls {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Draws the crate's own controls with `beals-widgets`, in the style that the app gave those. An app's own
+    /// controls still win.
+    #[cfg(feature = "widgets")]
+    #[must_use]
+    pub fn with_widgets(mut self) -> Self {
+        self.inner().widgets = true;
+        self
     }
 
     /// The control of the setting at `path`.
@@ -469,6 +482,12 @@ impl Kind {
     }
 
     fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+        #[cfg(feature = "widgets")]
+        if field.controls.0.widgets
+            && let Some(control) = widgets::draw(self, field, window, cx)
+        {
+            return control;
+        }
         match self {
             Kind::Switch => choice::switch(field, window, cx),
             Kind::OptionalSwitch | Kind::Select => choice::select(field, window, cx),

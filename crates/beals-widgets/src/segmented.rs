@@ -38,6 +38,7 @@ pub struct Segment<V> {
     /// Also a part of its id, so each has its own.
     pub label: SharedString,
     pub icon: Option<Icon>,
+    pub tooltip: Option<SharedString>,
     /// Why it can't be chosen now: its tooltip.
     pub refused: Option<SharedString>,
 }
@@ -48,6 +49,7 @@ impl<V> Segment<V> {
             value,
             label: label.into(),
             icon: None,
+            tooltip: None,
             refused: None,
         }
     }
@@ -163,7 +165,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Segmented<V> {
                 .when_some(segment.icon, Button::icon)
                 .toggled(active)
                 .disabled(off || segment.refused.is_some())
-                .when_some(segment.refused, Button::tooltip)
+                .when_some(segment.refused.or(segment.tooltip), Button::tooltip)
                 .when(self.fill, Styled::flex_1)
                 .when_some(handler, |button, handler| {
                     button.on_click(move |_, window, cx| handler(value.clone(), window, cx))
