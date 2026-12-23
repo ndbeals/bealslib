@@ -188,8 +188,10 @@ impl Engine<'_> {
             own.push(pair.clone());
         }
         let mut vars = vars::defaults(&t.vars, dir)?;
-        let earlier = answered.iter().rev().map(|(_, vars)| vars);
-        vars.extend(shared(t, earlier.chain(stored(&lock))));
+        // A list an earlier apply used is done: its folders may be renamed or deleted since.
+        let stored = shared(t, stored(&lock)).into_iter();
+        vars.extend(stored.filter(|(k, _)| !t.apply_only(k)));
+        vars.extend(shared(t, answered.iter().rev().map(|(_, vars)| vars)));
         vars.extend(read_set(&t.vars, &own)?);
         Ok(vars)
     }
@@ -947,8 +949,13 @@ fn plan_repeated(
 ) -> Result<()> {
     for (folder, files) in folders {
         check_path(&folder)?;
-        let inside = format!("{folder}/");
-        if plan.writes.keys().any(|path| path.starts_with(&inside)) || !is_free(&dir.join(&folder))?
+        // Ignoring case, as some disks do.
+        let inside = format!("{folder}/").to_lowercase();
+        if plan
+            .writes
+            .keys()
+            .any(|path| path.to_lowercase().starts_with(&inside))
+            || !is_free(&dir.join(&folder))?
         {
             plan.notes.push(Note {
                 kind: NoteKind::Kept,

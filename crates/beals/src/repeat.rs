@@ -127,15 +127,16 @@ impl Repeat {
     }
 
     fn full_name(&self, env: &Environment, vars: &toml::Table, typed: &str) -> Result<String> {
-        let full = if vars.get(NAME_VAR).and_then(Value::as_str) == Some(typed) {
-            typed.to_owned()
-        } else {
-            let pattern = vars.get(&self.pattern).and_then(Value::as_str);
-            let mut vars = vars.clone();
-            vars.insert(self.item.clone(), typed.into());
-            env.render_str(pattern.unwrap_or_default(), Serde(&vars))
-                .with_context(|| format!("variable {}", self.pattern))?
-        };
+        let pattern = vars.get(&self.pattern).and_then(Value::as_str);
+        let mut with_item = vars.clone();
+        with_item.insert(self.item.clone(), typed.into());
+        // Also for the project's own name, so a broken pattern never gets into the lock.
+        let mut full = env
+            .render_str(pattern.unwrap_or_default(), Serde(&with_item))
+            .with_context(|| format!("variable {}", self.pattern))?;
+        if vars.get(NAME_VAR).and_then(Value::as_str) == Some(typed) {
+            typed.clone_into(&mut full);
+        }
         name_var("", None)
             .parse(&full)
             .map_err(|message| anyhow::anyhow!("{typed} gives the name {full:?}: {message}"))?;

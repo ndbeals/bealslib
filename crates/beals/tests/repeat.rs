@@ -113,6 +113,8 @@ fn bad_names_and_patterns_are_errors() {
         (&["mods=a", "pattern={{ m"], "variable pattern"),
         (&["mods=a", "pattern=../{{ m }}"], "../a"),
         (&["mods=con", "pattern={{ m }}"], "con"),
+        // Its name does not go through the pattern, but the lock keeps the pattern.
+        (&["mods=app", "pattern={{ m"], "variable pattern"),
         (&["mods=a b"], "app-a b"),
     ] {
         let e = error(apply(&p, &[template()], set));
@@ -264,4 +266,35 @@ fn a_bad_repeat_is_a_manifest_error() {
         let e = format!("{:#}", e.unwrap_or_else(|| panic!("{to} should fail")));
         assert!(e.contains(want), "{to}: {e}");
     }
+}
+
+#[test]
+fn a_second_template_shares_the_lists_only_within_one_apply() {
+    let second = Template::new("u", &format!("{VARS}{REPEAT}"), &FILES).unwrap();
+    let mut upper = Template::new("v", &format!("{VARS}{REPEAT}"), &FILES).unwrap();
+    upper.repeats[0].folder = "SRC/{{ full }}".into();
+    upper.files = upper
+        .files
+        .into_iter()
+        .map(|(path, text)| (path.replace("src/", "SRC/"), text))
+        .collect();
+    let templates = [template(), second, upper];
+    let e = engine(&templates);
+    let set = ["project_name=app", "mods=core"].map(str::to_owned);
+
+    // Together: one answer, and the folder is the first template's, also if only the case differs.
+    let p = Proj::new();
+    let plan = e.plan_apply(p.path(), "t,u,v", &set).unwrap();
+    assert_eq!(
+        paths(&plan),
+        ["src/app-core/a.toml", "src/app-core/mod.txt", "top.txt"]
+    );
+    let kept = plan.notes.iter().filter(|n| n.kind == NoteKind::Kept);
+    assert_eq!(kept.count(), 2, "{:?}", plan.notes);
+
+    // Later: a folder deleted since does not come back.
+    p.put(&e.plan_apply(p.path(), "t", &set).unwrap());
+    std::fs::remove_dir_all(p.path().join("src")).unwrap();
+    let plan = e.plan_apply(p.path(), "u", &[]).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
 }
