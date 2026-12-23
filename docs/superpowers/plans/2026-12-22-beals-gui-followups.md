@@ -18,6 +18,9 @@
   maximized), and signing out with the window open. On Wayland, where the compositor places windows: size and
   maximized, over several restarts, with the kit's own window border and with a fractional scale. The window must
   neither grow nor shrink. Closing it while fullscreen may still make it larger by its shadow.
+- On Windows with the taskbar at the top or left: a window is now noted from `Window::bounds`, by reading GPUI's code. To
+  see: move it, close and open it twice, and it must not move. Then close it from the taskbar while it is minimized, try
+  a snapped window, and monitors with different scales.
 - The new crates weren't built for Windows from slice 3 on, nor for macOS (where they are empty). CI does both.
 - The overlay's `remove_frame` and `click_through` were neither compiled nor run on Windows: the code comes from
   PCPanel-rs, adapted by reading from `windows` 0.62 to 0.101. To see by eye: no border or shadow around the overlay,
@@ -36,6 +39,15 @@
 - Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
   belong to a place, and the places have changed. The settings keep their last good value.
 - With `SaveMode::Each`, a name that is typed and not entered goes to the original, not to the copy, when "Duplicate" is clicked.
+- On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
+  by a taskbar at the top or left. `Window::bounds` doesn't have that place.
+- A table whose fields are all optional is merged by field where the user changed only fields of it, but not inside a list:
+  there one side's whole table wins, as in beals-config. The items may have moved.
+- An optional table that a change made goes again when a reset leaves nothing set in it. It stays if the setting is put back
+  by hand (a switch on and off), if it is in a list's item, and once the form was opened anew.
+- With "Advanced" off, a top section with only advanced settings has no heading or tab, so nothing marks a problem in it. The
+  save bar says it.
+- A theme without a `mode` rejects its whole file, as in the apps today. The kit takes it as light.
 - `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
 - Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
 

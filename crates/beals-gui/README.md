@@ -120,7 +120,8 @@ fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
 ```
 
 A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
-itself, give it to `Form::reload`: the user's unsaved changes stay on top.
+itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
+`Store::edited`, which tells a table that was written as a whole from one with a changed field.
 
 ```rust
 use beals_config::{FileType, Shape, Value};
@@ -298,8 +299,9 @@ through `theme::keep_broken`: a file that an editor is halfway through saving th
 
 ## Overlay windows
 
-A window that floats over the others and never takes the focus. `remove_frame` and `click_through` act on Windows only:
-elsewhere they do nothing, so the window takes the clicks.
+A window that floats over the others and doesn't take the focus when it opens. On Windows a click on it still
+activates it, unless it is click-through. `remove_frame` and `click_through` act on Windows only: elsewhere they do
+nothing, so the window takes the clicks.
 
 ```rust,no_run
 use beals_gui::{click_through, overlay_options, remove_frame};

@@ -1,12 +1,13 @@
 //! One place that holds, checks, resets and saves the settings, for every control and layout.
 
 use beals_config::{
-    KeyPath, MergeNote, MergeRules, NoteKind, Presence, Seg, Shape, Value, changed_paths,
+    KeyPath, MergeNote, MergeRules, Merged, NoteKind, Presence, Seg, Shape, Value, changed_paths,
     check_field, merge,
 };
 use gpui_kit::{Context, EventEmitter, SharedString};
 
 use super::items::plain;
+use super::merge::by_field;
 use super::values::{Child, at, child_at, put, tag_of};
 use super::{Failure, Store, Stored};
 
@@ -63,8 +64,14 @@ pub struct Form {
     draft: Value,
     problems: Vec<Problem>,
     unsaved: Vec<KeyPath>,
+    /// What was changed and isn't saved: a table here was written as a whole.
+    edited: Vec<KeyPath>,
+    /// Optional tables that are only there because something in them was changed.
+    made: Vec<KeyPath>,
     mode: SaveMode,
     status: Status,
+    /// What is being saved.
+    sent: Option<Value>,
     /// Another save was asked for while one runs.
     again: bool,
     /// The draft was discarded while a save runs, so it is based on `saved`, not on what is being saved.
@@ -89,8 +96,11 @@ impl Form {
             saved,
             problems: Vec::new(),
             unsaved: Vec::new(),
+            edited: Vec::new(),
+            made: Vec::new(),
             mode: SaveMode::default(),
             status: Status::default(),
+            sent: None,
             again: false,
             discarded: false,
             rejected: Vec::new(),
@@ -240,6 +250,7 @@ impl Form {
         self.draft = self.saved.clone();
         self.problems.clear();
         self.rejected.clear();
+        self.edited.clear();
         if self.status == Status::Saving {
             self.again = false;
             self.discarded = true;
@@ -284,12 +295,14 @@ impl Form {
             return;
         }
         self.status = Status::Saving;
+        self.store.edited(&self.edited);
         let task = self.store.save(&self.saved, &sent, cx);
+        self.sent = Some(sent);
         // Strong, or a remembered save is lost when the window closes.
         let form = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = task.await;
-            form.update(cx, |form, cx| form.finish_save(&sent, result, cx));
+            form.update(cx, |form, cx| form.finish_save(result, cx));
         })
         .detach();
         cx.notify();
@@ -297,11 +310,18 @@ impl Form {
 
     /// The file or the daemon has a new value. The user's own unsaved changes stay, on top of it.
     pub fn reload(&mut self, value: Value, cx: &mut Context<Self>) {
+        self.store.reloaded();
+        self.read_only = self.store.read_only();
         if value == self.saved {
+            // What is wrong with the file may still have changed.
+            self.check();
+            cx.notify();
             return;
         }
         self.rejected.clear();
         let base = std::mem::replace(&mut self.saved, value);
+        // In what is being saved too, or it would look like the user's when that is done.
+        self.sent = self.sent.take().map(|sent| self.merged(&base, &sent).value);
         let notes = self.merge_saved(&base);
         cx.emit(FormEvent::Reloaded(notes));
         cx.notify();
@@ -332,7 +352,7 @@ impl Form {
         if self.read_only.is_some() {
             return;
         }
-        put(&mut self.draft, &self.shape, &path.0, value);
+        self.put(path, value, matches!(event, FormEvent::Restored(_)));
         self.problems
             .retain(|problem| !is_within(&problem.path, path));
         self.rejected
@@ -348,8 +368,49 @@ impl Form {
         }
     }
 
+    fn put(&mut self, path: &KeyPath, value: Option<Value>, is_reset: bool) {
+        let tables = || (1..path.0.len()).rev().map(|len| &path.0[..len]);
+        let is_missing = tables()
+            .next()
+            .is_some_and(|table| at(&self.draft, table).is_none());
+        if is_missing && value == self.get(path) {
+            // It already is that, and its table isn't made for it.
+            return;
+        }
+        let new = tables().filter(|table| {
+            let child = child_at(&self.shape, &self.draft, table);
+            at(&self.draft, table).is_none()
+                && child.is_some_and(|child| child.presence == Some(Presence::Optional))
+                && table.iter().all(|seg| matches!(seg, Seg::Key(_)))
+        });
+        let new: Vec<_> = new.map(|table| KeyPath(table.to_vec())).collect();
+        self.made.extend(new);
+        put(&mut self.draft, &self.shape, &path.0, value);
+        if !self.edited.contains(path) {
+            self.edited.push(path.clone());
+        }
+        if !is_reset {
+            return;
+        }
+        // A table that was made for a setting goes when nothing is set in it any more, the inner one first.
+        for table in tables() {
+            let child = child_at(&self.shape, &self.draft, table);
+            let is_as_made =
+                child.is_some_and(|child| at(&self.draft, table) == Some(&child.start()));
+            if is_as_made && self.made.iter().any(|made| made.0 == table) {
+                put(&mut self.draft, &self.shape, table, None);
+            }
+        }
+    }
+
     /// Finds the draft's problems and unsaved changes. Refused texts stay.
     fn check(&mut self) {
+        self.made.retain(|path| at(&self.draft, &path.0).is_some());
+        // While a save runs, `saved` is not yet what it is compared with after it.
+        if self.status != Status::Saving {
+            self.edited
+                .retain(|path| at(&self.draft, &path.0) != at(&self.saved, &path.0));
+        }
         self.problems.retain(|problem| problem.text.is_some());
         self.add_problems(self.rejected.clone());
         self.add_problems(self.found());
@@ -418,20 +479,16 @@ impl Form {
         tag_of(&shape, draft) != tag_of(&shape, saved)
     }
 
-    fn finish_save(
-        &mut self,
-        sent: &Value,
-        result: Result<Stored, Failure>,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_save(&mut self, result: Result<Stored, Failure>, cx: &mut Context<Self>) {
         self.status = Status::Idle;
+        let sent = self.sent.take().unwrap_or_else(|| self.saved.clone());
         let discarded = std::mem::take(&mut self.discarded);
         match result {
             Ok(stored) => {
                 let before = self.draft.clone();
                 let old = std::mem::replace(&mut self.saved, stored.value);
                 // What was edited meanwhile stays.
-                self.merge_saved(if discarded { &old } else { sent });
+                self.merge_saved(if discarded { &old } else { &sent });
                 if self.draft != before {
                     cx.emit(FormEvent::Reloaded(Vec::new()));
                 }
@@ -441,12 +498,12 @@ impl Form {
             Err(Failure { message, problems }) => {
                 if self.mode == SaveMode::Each {
                     // Not one that was changed meanwhile.
-                    let is_same = |p: &Problem| at(&self.draft, &p.path.0) == at(sent, &p.path.0);
+                    let is_same = |p: &Problem| at(&self.draft, &p.path.0) == at(&sent, &p.path.0);
                     self.rejected.extend(problems.into_iter().filter(is_same));
                     self.check();
                     // The others can go without it. If that is the same again, it would never end.
                     let rest = self.without_problems();
-                    self.again |= !self.rejected.is_empty() && rest != self.saved && rest != *sent;
+                    self.again |= !self.rejected.is_empty() && rest != self.saved && rest != sent;
                 } else {
                     self.add_problems(problems);
                 }
@@ -466,11 +523,26 @@ impl Form {
 
     /// Puts what the draft changed since `base` on top of what is saved now.
     fn merge_saved(&mut self, base: &Value) -> Vec<String> {
-        let rules = MergeRules::default();
-        let merged = merge(base, &self.draft, &self.saved, &self.shape, &rules);
+        let merged = self.merged(base, &self.draft);
         self.draft = merged.value;
         self.check();
         merged.notes.iter().map(note_text).collect()
+    }
+
+    /// What changed from `base` to `draft`, on top of what is saved now.
+    fn merged(&self, base: &Value, draft: &Value) -> Merged {
+        let (mut base, mut draft) = (base.clone(), draft.clone());
+        let notes = by_field(
+            &mut base,
+            &mut draft,
+            &self.saved,
+            &self.shape,
+            &self.edited,
+        );
+        let rules = MergeRules::default();
+        let mut merged = merge(&base, &draft, &self.saved, &self.shape, &rules);
+        merged.notes.extend(notes);
+        merged
     }
 }
 
@@ -1095,6 +1167,75 @@ mod tests {
             .form
             .update(cx, |form, cx| form.reload(new.to_value(), cx));
         assert_eq!(bench.events(), []);
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_during_a_save_is_not_the_users_change(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Draft, cx);
+        bench.set("delay", 9, cx);
+        bench.form.update(cx, |form, cx| form.save(cx));
+        let outside = |nick: &str| Settings {
+            nick: Some(nick.into()),
+            ..Settings::default()
+        };
+        let reload = |nick: &str, cx: &mut TestAppContext| {
+            let new = outside(nick).to_value();
+            bench.form.update(cx, |form, cx| form.reload(new, cx));
+        };
+        reload("al", cx);
+        // The store has a newer one still by the time it saves.
+        bench.form.update(cx, |form, cx| {
+            let stored = Stored {
+                value: outside("bo").to_value(),
+                notes: Vec::new(),
+            };
+            form.finish_save(Ok(stored), cx);
+        });
+        assert_eq!(bench.get("nick", cx), value("bo"));
+    }
+
+    #[gpui_kit::test]
+    fn a_reset_makes_no_table(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Draft, cx);
+        let port = key_path("server.port");
+        bench.form.update(cx, |form, cx| {
+            form.refuse(&port, "abc".into(), "not a number".into(), cx);
+            assert!(form.can_reset(&port));
+            form.reset(&port, cx);
+            assert!(!form.is_dirty() && !form.can_reset(&port));
+        });
+        assert_eq!(bench.get("server", cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_table_made_for_a_setting_goes_with_its_reset(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Draft, cx);
+        let reset = |path: &str, cx: &mut TestAppContext| {
+            let path = key_path(path);
+            bench.form.update(cx, |form, cx| form.reset(&path, cx));
+        };
+        bench.set("server.port", 9, cx);
+        reset("server.port", cx);
+        assert_eq!(bench.get("server", cx), None);
+        // Something else is set in it.
+        bench.set("server.host", "here", cx);
+        bench.set("server.port", 9, cx);
+        reset("server.port", cx);
+        assert_eq!(bench.get("server.host", cx), value("here"));
+        // The user's own stays.
+        let bench = Bench::new(SaveMode::Draft, cx);
+        let own = Settings {
+            server: Some(Server {
+                port: 9,
+                ..Server::default()
+            }),
+            ..Settings::default()
+        };
+        bench.form.update(cx, |form, cx| {
+            form.reload(own.to_value(), cx);
+            form.reset(&key_path("server.port"), cx);
+        });
+        assert!(bench.get("server", cx).is_some());
     }
 
     #[gpui_kit::test]

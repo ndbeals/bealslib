@@ -1,6 +1,6 @@
 //! Where a form's values come from and go to.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use beals_config::{
@@ -12,6 +12,7 @@ use gpui_kit::{App, Task};
 
 use super::Problem;
 use super::form::note_text;
+use super::merge::by_field;
 
 const PKL: &str = "a .pkl file is only changed by hand";
 const RAW_ITEM: &str = "the file has an item that can't be read; fix it by hand first";
@@ -35,6 +36,15 @@ pub trait Store: 'static {
     fn read_only(&self) -> Option<String> {
         None
     }
+
+    /// Told before each save: every path that the user changed and that isn't saved yet. A table here was written as a
+    /// whole. For a store that merges, as `saved` and `draft` don't say that.
+    fn edited(&mut self, paths: &[KeyPath]) {
+        let _ = paths;
+    }
+
+    /// Told on [`Form::reload`](super::Form::reload), for a store that keeps something about what it holds.
+    fn reloaded(&mut self) {}
 
     /// Saves what changed from `saved` to `draft`.
     ///
@@ -70,9 +80,10 @@ pub struct FileStore<T, F = RealFs> {
     bytes: Option<Vec<u8>>,
     lenient: bool,
     private: bool,
-    /// What was wrong with the file when it was opened.
+    /// What was wrong with the file when it was last looked at.
     warnings: Vec<Diagnostic>,
     read_only: Option<String>,
+    edited: Vec<KeyPath>,
 }
 
 /// Why a file couldn't be opened.
@@ -110,15 +121,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
     pub fn with_fs(fs: F, path: PathBuf, lenient: bool) -> Result<Self, OpenError> {
         let loaded = beals_config::load::<T>(&fs, &path, &mode(lenient)).map_err(OpenError::Io)?;
         let Parsed { value, problems } = loaded.read.map_err(OpenError::Bad)?;
-        let is_pkl = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("pkl"));
-        let read_only = if is_pkl {
-            Some(PKL.to_owned())
-        } else {
-            // A raw item can't be made from a `Value` again.
-            (lenient && T::check(&value).is_err()).then(|| RAW_ITEM.to_owned())
-        };
+        let read_only = why_read_only(&path, lenient, &value);
         Ok(FileStore {
             fs,
             path,
@@ -128,6 +131,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
             private: false,
             warnings: problems,
             read_only,
+            edited: Vec::new(),
         })
     }
 
@@ -140,9 +144,33 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
         }
     }
 
+    /// Reads the file again for what is wrong with it: that may be fixed by now, or new. `None` if it can't be read,
+    /// which a save says.
+    fn look(&mut self) -> Option<T> {
+        let loaded = beals_config::load::<T>(&self.fs, &self.path, &mode(self.lenient)).ok()?;
+        let Parsed { value, problems } = loaded.read.ok()?;
+        self.warnings = problems;
+        self.read_only = why_read_only(&self.path, self.lenient, &value);
+        Some(value)
+    }
+
     fn write(&mut self, saved: &Value, draft: &Value) -> Result<Stored, Failure> {
+        let now = self.fs.read(&self.path);
+        let now = now.map_err(|error| self.failure(SaveError::Io(error), saved, draft))?;
+        let (mut base, mut new) = (saved.clone(), draft.clone());
+        let mut settled = Vec::new();
+        if now != self.bytes
+            && let Some(current) = self.look()
+        {
+            if let Some(message) = self.read_only.clone() {
+                let problems = Vec::new();
+                return Err(Failure { message, problems });
+            }
+            let current = current.to_value();
+            settled = by_field(&mut base, &mut new, &current, &T::shape(), &self.edited);
+        }
         // The merge's base is `saved`, not `self.value`: after a reload they differ.
-        let (base, new) = (read_back::<T>(saved)?, read_back::<T>(draft)?);
+        let (base, new) = (read_back::<T>(&base)?, read_back::<T>(&new)?);
         let failed = |error| self.failure(error, saved, draft);
         let io_failed = |error| failed(SaveError::Io(error));
         if let Some(folder) = self
@@ -156,7 +184,6 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
         }
         // `save` patches `seen` before it looks at the file, and that can fail for a file that was fixed by hand
         // since. So bytes that are out of date aren't passed: it then merges with what is there.
-        let now = self.fs.read(&self.path).map_err(io_failed)?;
         let seen = self
             .bytes
             .as_deref()
@@ -166,7 +193,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
             .map_err(failed)?;
         let stored = Stored {
             value: file.value.to_value(),
-            notes: file.notes.iter().map(note_text).collect(),
+            notes: file.notes.iter().chain(&settled).map(note_text).collect(),
         };
         self.value = file.value;
         self.bytes = Some(file.bytes);
@@ -239,10 +266,27 @@ impl<T: ConfigFile + 'static, F: Fs> Store for FileStore<T, F> {
         self.read_only.clone()
     }
 
+    fn edited(&mut self, paths: &[KeyPath]) {
+        self.edited = paths.to_vec();
+    }
+
+    fn reloaded(&mut self) {
+        self.look();
+    }
+
     fn save(&mut self, saved: &Value, draft: &Value, _: &mut App) -> Task<Result<Stored, Failure>> {
         // Right here: config files are small.
         Task::ready(self.write(saved, draft))
     }
+}
+
+fn why_read_only<T: ConfigFile>(path: &Path, lenient: bool, value: &T) -> Option<String> {
+    let ext = path.extension();
+    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("pkl")) {
+        return Some(PKL.to_owned());
+    }
+    // A raw item can't be made from a `Value` again.
+    (lenient && T::check(value).is_err()).then(|| RAW_ITEM.to_owned())
 }
 
 fn mode(lenient: bool) -> Mode<'static> {
@@ -563,6 +607,104 @@ mod tests {
         let store = FileStore::<List>::lenient("test", &path).unwrap();
         let form = cx.new(|_| Form::new(store));
         form.read_with(cx, |form, _| assert_eq!(form.read_only(), Some(RAW_ITEM)));
+    }
+
+    #[gpui_kit::test]
+    fn an_item_that_cannot_be_read_by_now_is_said(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, "items = [{ size = 1 }]\n").unwrap();
+        let store = FileStore::<List>::lenient("test", &path).unwrap();
+        let form = cx.new(|_| Form::new(store));
+        let by_hand = "items = [{ size = 1 }, \"big\"]\n";
+        fs::write(&path, by_hand).unwrap();
+        set(&form, "items", Value::List(Vec::new()), cx);
+        assert_eq!(save(&form, cx), Status::Failed(RAW_ITEM.into()));
+        assert_eq!(read(&path), by_hand);
+    }
+
+    #[gpui_kit::test]
+    fn a_warning_goes_when_the_file_is_fixed(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        for by_reload in [true, false] {
+            fs::write(&path, "version = 1\ndelay = \"soon\"\n").unwrap();
+            let store = FileStore::<Config>::lenient("test", &path).unwrap();
+            let form = cx.new(|_| Form::new(store));
+            assert!(form.read_with(cx, |form, _| !form.problems().is_empty()));
+            fs::write(&path, "version = 1\ndelay = 5\n").unwrap();
+            if by_reload {
+                // The value is the same: a bad field has its default.
+                let value = Config::default().to_value();
+                form.update(cx, |form, cx| form.reload(value, cx));
+            } else {
+                set(&form, "title", text("x"), cx);
+                assert_eq!(save(&form, cx), Status::Idle);
+            }
+            assert!(form.read_with(cx, |form, _| form.problems().is_empty()));
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Look {
+        accent: Option<String>,
+        font: Option<String>,
+    }
+
+    impl ConfigFile for Look {}
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Themed {
+        look: Look,
+    }
+
+    impl ConfigFile for Themed {}
+
+    /// Its fields are all optional, so beals-config takes the table as one value.
+    #[gpui_kit::test]
+    fn an_edit_of_one_field_keeps_the_others_hand_edit(cx: &mut TestAppContext) {
+        fn check<T: ConfigFile + 'static>(
+            (table, prefix): (&str, &str),
+            by_reload: bool,
+            cx: &mut TestAppContext,
+        ) {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("config.toml");
+            let file = |font: &str| format!("{table}accent = \"red\"\nfont = \"{font}\"\n");
+            fs::write(&path, file("Old")).unwrap();
+            let form = form::<T>(&path, cx);
+            set(&form, &format!("{prefix}accent"), text("blue"), cx);
+            fs::write(&path, file("New")).unwrap();
+            if by_reload {
+                let now = FileStore::<T>::open("test", &path)
+                    .unwrap()
+                    .value
+                    .to_value();
+                form.update(cx, |form, cx| form.reload(now, cx));
+                assert_eq!(get(&form, &format!("{prefix}font"), cx), Some(text("New")));
+            }
+            assert_eq!(save(&form, cx), Status::Idle);
+            assert_eq!(read(&path), file("New").replace("red", "blue"));
+            assert_eq!(get(&form, &format!("{prefix}font"), cx), Some(text("New")));
+        }
+        for by_reload in [true, false] {
+            check::<Look>(("", ""), by_reload, cx);
+            check::<Themed>(("[look]\n", "look."), by_reload, cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_table_written_as_a_whole_wins_as_a_whole(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, "[look]\naccent = \"red\"\n").unwrap();
+        let form = form::<Themed>(&path, cx);
+        let whole = Value::Table(vec![("accent".into(), text("blue"))]);
+        set(&form, "look", whole, cx);
+        fs::write(&path, "[look]\nfont = \"New\"\n").unwrap();
+        assert_eq!(save(&form, cx), Status::Idle);
+        assert_eq!(get(&form, "look.accent", cx), Some(text("blue")));
+        assert_eq!(get(&form, "look.font", cx), None);
     }
 
     #[gpui_kit::test]

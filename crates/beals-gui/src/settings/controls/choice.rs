@@ -122,6 +122,13 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
                 writer.set(Value::List(list), cx);
             })
     });
+    // No box is on for an empty list either.
+    let optional = field.item().presence == Presence::Optional;
+    let unset = (optional && field.value(cx).is_none()).then(|| {
+        let muted = cx.theme().muted_foreground;
+        let text = div().text_sm().text_color(muted).child("Not set");
+        text.test_text("Not set")
+    });
     h_flex()
         .id(field.id("control"))
         .role(Role::Group)
@@ -130,6 +137,7 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .flex_wrap()
         .gap_4()
         .children(boxes)
+        .children(unset)
         .into_any_element()
 }
 
@@ -158,21 +166,20 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
             field.set(number(&shape, value.start(), step), cx);
         },
         move |state, value, window, cx| {
-            let value = match value {
-                Some(Value::Int(value)) => *value as f32,
-                Some(Value::Float(value)) => *value as f32,
-                _ => min,
-            };
-            state.set_value(value, window, cx);
+            state.set_value(value.and_then(position).unwrap_or(min), window, cx);
         },
     );
-    // The slider's, not the form's, so that it follows a drag that writes on release.
-    let shown = match number(&item.shape, state.read(cx).value().start(), step) {
+    // The slider's, so that it follows a drag that writes on release. Until it moves, the form's: a file can have
+    // what the slider would clamp or round.
+    let value = field.value(cx);
+    let at = state.read(cx).value().start();
+    let own = value.clone().filter(|own| position(own) == Some(at));
+    let shown = match own.unwrap_or_else(|| number(&item.shape, at, step)) {
         Value::Int(value) => value.to_string(),
-        Value::Float(value) => value.to_string(),
+        Value::Float(value) => super::text::float_text(value),
         _ => String::new(),
     };
-    let text = SharedString::from(match (field.value(cx), item.hints.unit) {
+    let text = SharedString::from(match (value, item.hints.unit) {
         (None, _) => "Not set".to_owned(),
         (Some(_), Some(unit)) => format!("{shown} {unit}"),
         (Some(_), None) => shown,
@@ -253,7 +260,7 @@ fn kept<T: EventEmitter<E> + 'static, E: 'static>(
     write: impl Fn(&SettingField, &E, &mut App) + 'static,
     show: impl FnOnce(&mut T, Option<&Value>, &mut Window, &mut Context<T>),
 ) -> Entity<T> {
-    let state = window.use_keyed_state(field.id(part), cx, |window, cx| {
+    let state = window.use_keyed_state(field.state_id(part), cx, |window, cx| {
         let widget = cx.new(|cx| make(window, cx));
         let field = field.clone();
         let events = cx.subscribe(&widget, move |_, _, event: &E, cx| write(&field, event, cx));
@@ -373,16 +380,29 @@ fn number(shape: &Shape, value: f32, step: f64) -> Value {
     match shape {
         Shape::Int(range) => Value::Int((value.round() as i64).clamp(*range.start(), *range.end())),
         Shape::Float(range) => {
-            Value::Float(rounded(value, step).clamp(*range.start(), *range.end()))
+            Value::Float(rounded(value, step, *range.start()).clamp(*range.start(), *range.end()))
         }
-        _ => Value::Float(rounded(value, step)),
+        _ => Value::Float(rounded(value, step, 0.0)),
     }
 }
 
-/// `value` to the decimals of `step`, through text: a file is to get `0.3`, not `0.30000001192092896`.
-fn rounded(value: f32, step: f64) -> f64 {
-    let step = step.to_string();
-    let decimals = step.split_once('.').map_or(0, |(_, after)| after.len());
+/// Where the slider stands for this value.
+fn position(value: &Value) -> Option<f32> {
+    match value {
+        Value::Int(value) => Some(*value as f32),
+        Value::Float(value) => Some(*value as f32),
+        _ => None,
+    }
+}
+
+/// `value` to the decimals of `step`, or of `start`, which the steps are counted from, if it has more. Through text:
+/// a file is to get `0.3`, not `0.30000001192092896`.
+fn rounded(value: f32, step: f64, start: f64) -> f64 {
+    let decimals = |number| {
+        let text = super::text::float_text(number);
+        text.split_once('.').map_or(0, |(_, after)| after.len())
+    };
+    let decimals = decimals(step).max(decimals(start));
     let text = format!("{value:.decimals$}");
     text.parse().unwrap_or_else(|_| f64::from(value))
 }
@@ -406,12 +426,12 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use beals_config::{FileType, Value};
+    use beals_config::{FileType, Shape, Value};
     use gpui_kit::component::color_picker::ColorPickerState;
     use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{ElementId, Entity, MouseButton, Pixels, Point, TestAppContext, point, px, rgb};
 
-    use super::{Kept, colour, hex, rounded};
+    use super::{Kept, colour, hex, number, rounded};
     use crate::settings::testing::{Page, both};
     use crate::settings::{Controls, SaveMode, key_path};
 
@@ -565,6 +585,18 @@ mod tests {
         }
     }
 
+    #[gpui_kit::test]
+    fn optional_checkboxes_say_that_they_are_not_set(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Maybe {
+            modes: Option<Vec<Mode>>,
+        }
+        let page = Page::open(&Maybe::default(), SaveMode::Draft, Controls::new(), cx);
+        assert!(page.shows("Not set", cx));
+        page.click("control:modes:slow", cx);
+        assert!(!page.shows("Not set", cx));
+    }
+
     /// Presses the mouse at the right end of the slider, and says where.
     fn press_at_the_end(page: &Page, cx: &mut TestAppContext) -> Point<Pixels> {
         page.update(cx, |window, cx| {
@@ -587,6 +619,7 @@ mod tests {
         let end = press_at_the_end(&page, cx);
         assert_eq!(page.get("level", cx), Some(Value::Int(0)));
         assert_eq!(page.saves(), 0);
+        assert!(page.shows("10", cx), "follows the drag");
         release(&page, end, cx);
         assert_eq!(page.get("level", cx), Some(Value::Int(10)));
         assert_eq!(page.saves(), 1);
@@ -603,10 +636,27 @@ mod tests {
 
     #[test]
     fn a_float_has_the_decimals_of_its_step() {
-        assert_eq!(rounded(0.3, 0.1), 0.3);
-        assert_eq!(rounded(0.1 + 0.2, 0.01), 0.3);
-        assert_eq!(rounded(0.105, 0.007), 0.105);
-        assert_eq!(rounded(7.0, 1.0), 7.0);
+        assert_eq!(rounded(0.3, 0.1, 0.0), 0.3);
+        assert_eq!(rounded(0.1 + 0.2, 0.01, 0.0), 0.3);
+        assert_eq!(rounded(0.105, 0.007, 0.0), 0.105);
+        assert_eq!(rounded(7.0, 1.0, 0.0), 7.0);
+    }
+
+    #[test]
+    fn a_float_has_the_decimals_of_where_its_steps_start() {
+        let stop = |range, value, step| number(&Shape::Float(range), value, step);
+        assert_eq!(stop(0.5..=10.5, 1.5, 1.0), Value::Float(1.5));
+        assert_eq!(stop(0.25..=1.25, 0.75, 0.5), Value::Float(0.75));
+        // An `f32`'s range, without the digits that `f64` adds to it.
+        let low = f64::from(0.1_f32);
+        assert_eq!(stop(low..=1.0, 0.3, 0.1), Value::Float(0.3));
+    }
+
+    #[gpui_kit::test]
+    fn a_slider_says_the_value_that_the_file_has(cx: &mut TestAppContext) {
+        let value = Level { level: 50 };
+        let page = Page::open(&value, SaveMode::Draft, Controls::new(), cx);
+        assert!(page.shows("50", cx));
     }
 
     #[gpui_kit::test]
@@ -616,7 +666,7 @@ mod tests {
         let controls = Controls::new().at("accent", move |field, window, cx| {
             let drawn = colour(field, window, cx);
             // The same state as the control's: it has the same id.
-            let kept = window.use_keyed_state(field.id("picker"), cx, |_, _| unreachable!());
+            let kept = window.use_keyed_state(field.state_id("picker"), cx, |_, _| unreachable!());
             *keep.borrow_mut() = Some(kept);
             drawn
         });

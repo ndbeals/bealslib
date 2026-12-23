@@ -29,6 +29,8 @@ pub struct ThemeError {
     pub line: Option<usize>,
     /// A plain description of the failure.
     pub message: String,
+    /// The file gave no themes at all: it couldn't be read or parsed.
+    unread: bool,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +68,7 @@ pub fn parse(text: &str, path: &Path) -> Result<Vec<ThemeFile>, ThemeError> {
             path: path.to_path_buf(),
             line: Some(e.line()),
             message: e.to_string(),
+            unread: true,
         })
 }
 
@@ -95,6 +98,7 @@ pub fn scan(dir: &Path, taken: &[&str]) -> (Vec<ThemeFile>, Vec<ThemeError>) {
                     path,
                     line: None,
                     message: e.to_string(),
+                    unread: true,
                 });
                 continue;
             }
@@ -123,6 +127,7 @@ pub fn scan(dir: &Path, taken: &[&str]) -> (Vec<ThemeFile>, Vec<ThemeError>) {
                     path: path.clone(),
                     line: None,
                     message,
+                    unread: false,
                 }),
                 None => themes.push(theme),
             }
@@ -131,8 +136,8 @@ pub fn scan(dir: &Path, taken: &[&str]) -> (Vec<ThemeFile>, Vec<ThemeError>) {
     (themes, errors)
 }
 
-/// Returns `themes`, followed by clones of entries in `old` whose path is in `errors`, unless
-/// `themes` already has an entry with the same path or name.
+/// Returns `themes`, followed by clones of entries in `old` whose file `errors` says couldn't be read or
+/// parsed, unless `themes` already has an entry with the same path or name.
 ///
 /// Keeps themes from a file that temporarily cannot be read (such as one being saved), while
 /// dropping deleted files and themes replaced by a newer read of the same file or name.
@@ -147,7 +152,7 @@ pub fn keep_broken(
     let kept: Vec<ThemeFile> = old
         .iter()
         .filter(|item| {
-            errors.iter().any(|e| e.path == item.path)
+            errors.iter().any(|e| e.unread && e.path == item.path)
                 && !themes
                     .iter()
                     .any(|t| t.path == item.path || t.name == item.name)
@@ -291,6 +296,22 @@ mod tests {
             current = keep_broken(&current, themes, &errors);
             assert_eq!(names(&current), ["One", "Two"]);
         }
+    }
+
+    #[test]
+    fn keep_broken_drops_the_old_name_of_a_theme_renamed_to_a_used_one() {
+        let dir = tempdir().unwrap();
+        let b = dir.path().join("b.json");
+        let one = |name: &str| format!(r#"{{"themes":[{{"name":"{name}","mode":"dark"}}]}}"#);
+        std::fs::write(dir.path().join("a.json"), one("One")).unwrap();
+        std::fs::write(&b, one("Two")).unwrap();
+        let (initial, errors) = scan(dir.path(), &[]);
+        assert!(errors.is_empty());
+
+        std::fs::write(&b, one("One")).unwrap();
+        let (themes, errors) = scan(dir.path(), &[]);
+        assert_eq!(error_files(&errors), ["b.json"]);
+        assert_eq!(names(&keep_broken(&initial, themes, &errors)), ["One"]);
     }
 
     #[test]

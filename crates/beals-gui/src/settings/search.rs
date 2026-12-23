@@ -31,7 +31,7 @@ impl Query {
             Some(Seg::Key(key)) => key.as_str(),
             _ => "",
         };
-        let title = words(&item.title);
+        let title = words_of([&*item.title]);
         let keywords = words_of(item.hints.keywords.iter().copied().chain([key]));
         let choices = choices(&item.shape);
         let rest = sections.iter().copied().chain(group).chain([&*item.doc]);
@@ -59,8 +59,18 @@ fn starts_any(start: &str, words: &[String]) -> bool {
     words.iter().any(|word| word.starts_with(start))
 }
 
+/// The words that a search can find in these texts: their words, and whole each one that capitals split, so that
+/// `GitHub` is found as "github" too.
 fn words_of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    texts.into_iter().flat_map(words).collect()
+    let found = texts.into_iter().flat_map(|text| {
+        let runs = text.split(|letter: char| !letter.is_alphanumeric());
+        let wholes = runs.filter_map(|run| {
+            let parts = words(run);
+            (parts.len() > 1).then(|| parts.concat())
+        });
+        words(text).into_iter().chain(wholes)
+    });
+    found.collect()
 }
 
 /// What a setting can be set to, or a list of them can have.
@@ -221,6 +231,25 @@ mod tests {
         assert_eq!(words("Élève"), ["eleve"]);
         assert_eq!(words("設定 Größe"), ["設定", "große"]);
         assert!(words(" _ ").is_empty());
+    }
+
+    #[test]
+    fn a_word_in_mixed_case_is_found_whole_and_by_its_parts() {
+        let found = |query, text| Query::new(query).matches([text]);
+        for query in ["github", "git", "hub", "GitHub"] {
+            assert!(found(query, "A GitHub token"), "{query}");
+        }
+        for query in ["theme", "mode", "thememode"] {
+            assert!(found(query, "themeMode"), "{query}");
+        }
+        assert!(found("wifi", "WiFi"));
+        assert!(found("openrgb", "(OpenRGB)"));
+        assert!(!found("atoken", "A token"), "only capitals are joined");
+        let item = Item {
+            title: "GitHub".to_owned(),
+            ..item()
+        };
+        assert_eq!(Query::new("github").rank(&[], None, &item, &[]), Some(0));
     }
 
     #[test]

@@ -4,8 +4,8 @@ use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, ClickEvent, Context, ElementId, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use super::super::row::named_icon;
@@ -71,7 +71,14 @@ pub(super) fn section(
                 .children(count)
                 .children(problem.then(|| problem_icon(section, cx))),
         )
-        .on_click(cx.listener(move |view, _, _, cx| view.fold(&id, cx)));
+        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+            // A click leaves the focus where it was, maybe on what now goes, and then no key would do anything.
+            // From the keyboard it is on this button, which stays.
+            if !event.is_keyboard() {
+                window.focus(&view.focus_handle(cx), cx);
+            }
+            view.fold(&id, cx);
+        }));
     let heading = h_flex()
         .id(ElementId::Name(format!("section:{}", section.id).into()))
         .role(Role::Heading)
@@ -175,6 +182,17 @@ mod tests {
         fold(&bench, "look", cx);
         assert_eq!(are_open(&bench, cx), [true, false, false]);
         assert_eq!(current(&view, cx), "group:");
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_work_after_folding_away_the_focused_input(cx: &mut TestAppContext) {
+        let (bench, _) = folded(Open::First, cx);
+        bench.click("control:start", cx);
+        bench.click("control:names", cx);
+        fold(&bench, "group:", cx);
+        bench.press("ctrl-s", cx);
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 1);
     }
 
     #[gpui_kit::test]

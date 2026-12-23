@@ -103,12 +103,17 @@ impl SettingsView {
                 depth: Depth::Subsection
             }
         ) {
-            // One with nothing of its own opens its first.
+            // One with nothing of its own opens its first. If that is for a search or a switch, the user gets back
+            // afterwards.
+            let narrowed = self.is_narrowed();
             while let Some(section) = find(sections, &self.at)
                 && section.groups.is_empty()
                 && !self.has_rows(section)
                 && let Some(first) = section.sections.first()
             {
+                if narrowed {
+                    self.remember();
+                }
                 self.at.clone_from(&first.id);
             }
             return;
@@ -157,12 +162,14 @@ impl SettingsView {
         }
         for section in flat(&sections) {
             for row in page.rows(section) {
-                let id = section.id.clone();
+                let (id, row_id) = (section.id.clone(), row.id);
                 let place = Button::new(ElementId::Name(format!("place:row:{}", row.id).into()))
                     .label(section.title.clone())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.set_query("", window, cx);
                         view.go_to(&id, window, cx);
+                        // In a list still: to the row, not to where its section starts.
+                        view.scroll_in_list(|_, row| row == Some(row_id), cx);
                     }));
                 children.push((place, extra_row(&row, window, cx)));
             }
