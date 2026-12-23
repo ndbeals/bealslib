@@ -85,8 +85,10 @@ pub struct SettingsView {
     places: Vec<(String, Point<Pixels>)>,
     pub(super) returned: Option<Returned>,
     focus: FocusHandle,
+    /// Whether the focus is in the view, in the frame that is being drawn.
+    has_focus: bool,
     reveal: Option<Reveal>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 /// The row of the section that was just left, to focus.
@@ -144,6 +146,12 @@ impl SettingsView {
                 InputEvent::PressEnter { .. } => view.first_match(window, cx),
                 _ => {}
             }),
+            // What had the focus can go with its row, its item or its page, and then no key would do anything.
+            cx.on_focus_lost(window, |view, window, cx| {
+                if view.has_focus {
+                    window.focus(&view.focus, cx);
+                }
+            }),
         ];
         let mut view = SettingsView {
             open: Vec::new(),
@@ -168,6 +176,7 @@ impl SettingsView {
             jumped: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            has_focus: false,
             reveal: None,
             _subscriptions: subscriptions,
         };
@@ -679,6 +688,11 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.has_focus = self.focus.contains_focused(window, cx);
+        if self.has_focus {
+            // Only for this frame: a view that isn't drawn any more must not take the focus from what is.
+            cx.defer_in(window, |view, _, _| view.has_focus = false);
+        }
         let sections = self.shown.clone();
         let body = if sections.is_empty() {
             self.nothing(cx)

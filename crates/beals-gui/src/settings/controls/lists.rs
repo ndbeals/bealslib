@@ -1899,6 +1899,25 @@ mod tests {
         }
     }
 
+    /// An item's inputs go with it, and the focus was in one of them.
+    #[gpui_kit::test]
+    fn the_keys_work_after_the_item_with_the_focus_is_gone(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Name", "Typed", cx);
+            click(&page, "entry:1:profiles", cx);
+            page.press("ctrl-s", cx);
+            page.settle(cx);
+            assert_eq!(page.saves(), 1, "after another item was chosen");
+
+            page.type_into("Name", "Other", cx);
+            click(&page, "remove:profiles", cx);
+            page.press("ctrl-s", cx);
+            page.settle(cx);
+            assert_eq!(page.saves(), 2, "after the item was removed");
+        }
+    }
+
     struct Locked(Memory);
 
     impl Store for Locked {
