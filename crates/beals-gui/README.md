@@ -122,6 +122,8 @@ A store for a daemon sends what changed, and answers with what the daemon then h
 itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
 `Store::edited`, which tells a table that was written as a whole from one with a changed field.
 
+`Form::clear` takes an optional setting out, also a whole table, such as for a button of the app's in a `Controls::row`.
+
 ```rust
 use beals_config::{FileType, Shape, Value};
 use beals_gui::settings::{Failure, Store, Stored};
@@ -292,6 +294,8 @@ assert_eq!(palette.accent, rgb(0xff0000).into());
 assert_eq!(palette.accent_tint.h, palette.accent.h);
 assert_eq!(problems.len(), 1); // myapp.acent
 ```
+
+A name in `slots` or `follows` that isn't in `fields` fails a debug build.
 
 To follow changes, watch the folder with gpui-kit's `ThemeRegistry::watch_dir`, scan again on each, and pass the result
 through `theme::keep_broken`: a file that an editor is halfway through saving then keeps its themes.

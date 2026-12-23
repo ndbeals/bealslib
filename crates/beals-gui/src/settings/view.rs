@@ -430,6 +430,11 @@ impl SettingsView {
         self.home.get_or_insert_with(|| self.at.clone());
     }
 
+    /// The user scrolled to another section, so that is where a search or a switch leaves them.
+    pub(super) fn scrolled_away(&mut self) {
+        self.home = None;
+    }
+
     /// Makes a section the current one. On another page, what was reset on the last one is no longer kept.
     fn enter(&mut self, section: &str, cx: &App) {
         let page = |view: &Self| view.on_page(&view.shown).first().map(|top| top.id.clone());
@@ -1392,6 +1397,7 @@ pub(super) mod tests {
     #[gpui_kit::test]
     fn a_search_or_a_switch_gives_the_page_back(cx: &mut TestAppContext) {
         for layout in [
+            Layout::Scroll,
             Layout::Pages {
                 depth: Depth::Section,
             },
@@ -1422,6 +1428,68 @@ pub(super) mod tests {
             }
             assert_eq!(current(&view, cx), "look");
         }
+    }
+
+    #[gpui_kit::test]
+    fn who_goes_elsewhere_during_a_search_stays_there(cx: &mut TestAppContext) {
+        for layout in [
+            Layout::Scroll,
+            Layout::Pages {
+                depth: Depth::Section,
+            },
+            Layout::Tabs,
+            Layout::DrillDown,
+        ] {
+            let options = Options {
+                layout,
+                ..Options::default()
+            };
+            let (bench, view) = open(Controls::new(), options, cx);
+            // The first that was found, by Enter.
+            go_to(&bench, &view, "look", cx);
+            bench.type_into("Search settings", "delay", cx);
+            bench.settle(cx);
+            bench.press("enter", cx);
+            bench.settle(cx);
+            let found = current(&view, cx);
+            assert_ne!(found, "look");
+            bench.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.set_query("", window, cx));
+            });
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), found);
+
+            // Another page, while the search is on.
+            let other = view.read_with(cx, |view, _| {
+                let mut tops = view.sections.iter().map(|top| top.id.clone());
+                tops.find(|id| *id != found && id != "look").unwrap()
+            });
+            bench.type_into("Search settings", "zz", cx);
+            bench.settle(cx);
+            go_to(&bench, &view, &other, cx);
+            bench.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.set_query("", window, cx));
+            });
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), other);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn who_scrolls_during_a_search_stays_there(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Options::default(), cx);
+        let last = view.read_with(cx, |view, _| view.sections.last().unwrap().id.clone());
+        go_to(&bench, &view, &last, cx);
+        // As a search leaves it that finds nothing in the last one, and then the user scrolls.
+        view.update(cx, |view, _| view.home = Some(last.clone()));
+        view.update(cx, |view, cx| {
+            view.at = view.sections[0].id.clone();
+            view.scroll.scroll_to_top_of_item(1);
+            cx.notify();
+        });
+        bench.settle(cx);
+        assert_ne!(current(&view, cx), last);
+        assert_eq!(view.read_with(cx, |view, _| view.home.clone()), None);
     }
 
     #[gpui_kit::test]

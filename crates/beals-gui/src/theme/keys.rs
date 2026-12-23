@@ -52,7 +52,19 @@ impl<P: Clone> Keys<P> {
     /// Puts a theme's `colors` over `base`. Each field takes its own key, or else its kit key, the field it
     /// follows, or `base`. Skipped keys come back as problems.
     #[must_use]
+    ///
+    /// # Panics
+    ///
+    /// In a debug build, if `slots` or `follows` name something that isn't in `fields`. Otherwise that is a warning in
+    /// the log, and the entry does nothing.
     pub fn resolve(&self, base: &P, colors: &Map<String, Value>) -> (P, Vec<KeyProblem>) {
+        let follows = self.follows.iter().flat_map(|f| [f.field, f.source]);
+        for name in self.slots.iter().map(|(field, _)| *field).chain(follows) {
+            if !self.fields.iter().any(|(field, _)| *field == name) {
+                tracing::warn!(name, prefix = self.prefix, "not a field of the palette");
+                debug_assert!(false, "`{name}` is not a field of the palette");
+            }
+        }
         let mut palette = base.clone();
         let mut problems: Vec<KeyProblem> = colors
             .keys()
@@ -136,7 +148,7 @@ fn parse_color(text: &str) -> Option<Hsla> {
 mod tests {
     use gpui_kit::component::try_parse_color;
     use gpui_kit::{Hsla, Rgba};
-    use serde_json::{Value, json};
+    use serde_json::{Map, Value, json};
 
     use super::{Alpha, Follow, KeyProblem, Keys};
 
@@ -202,6 +214,27 @@ mod tests {
     fn bytes(colour: Hsla) -> [u8; 4] {
         let c = Rgba::from(colour);
         [c.r, c.g, c.b, c.a].map(|v| (v * 255.).round() as u8)
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_name_that_is_no_field_fails_a_debug_build() {
+        let slots = Keys {
+            slots: &[("acent", "primary.background")],
+            ..KEYS
+        };
+        let follows = Keys {
+            follows: &[Follow {
+                field: "line",
+                source: "acent",
+                alpha: Alpha::Source,
+            }],
+            ..KEYS
+        };
+        for keys in [slots, follows] {
+            let resolved = std::panic::catch_unwind(|| keys.resolve(&base(), &Map::new()));
+            assert!(resolved.is_err());
+        }
     }
 
     #[test]
