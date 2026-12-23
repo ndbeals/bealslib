@@ -28,7 +28,9 @@ pub const DISK: RealFs = RealFs::new("beals");
 
 const MISE_PATH: &str = "mise.toml";
 /// The line that pins beals there, as the `rust` template writes it.
-const BEALS_PIN: &str = r#""github:ndbeals/bealslib" = "{{ version }}""#;
+const BEALS_PIN: &str = r#""github:ndbeals/bealslib" = { version = "{{ version }}""#;
+/// The same line as the template wrote it up to v0.3.6.
+const OLD_BEALS_PIN: &str = r#""github:ndbeals/bealslib" = "{{ version }}""#;
 
 pub struct Engine<'a> {
     pub templates: &'a [Template],
@@ -503,7 +505,8 @@ impl Engine<'_> {
     }
 
     /// Plans raising the beals that the project's `mise.toml` pins to this one, if it is older: it would
-    /// refuse the lock this plan writes. Before any merge, so a pin edited by hand is no conflict.
+    /// refuse the lock this plan writes. Before any merge, so a pin edited by hand is no conflict; for the
+    /// same reason a pin in the old form gets the new one, also at this version.
     fn raise_pin(&self, dir: &Path, plan: &mut Plan) -> Result<()> {
         let Some(bytes) = on_disk(dir, MISE_PATH)? else {
             return Ok(());
@@ -511,13 +514,26 @@ impl Engine<'_> {
         let Some(text) = Text::decode(bytes.clone()) else {
             return Ok(());
         };
-        // No such line, or not a full version: the project's own choice.
-        let Ok((range, pinned)) = locate(&text.body, BEALS_PIN, "") else {
+        let ours = Version::parse(self.version)?;
+        let (range, value) = if let Ok((range, pinned)) = locate(&text.body, BEALS_PIN, "") {
+            (range, (pinned < ours).then(|| self.version.to_owned()))
+        } else if let Ok((range, pinned)) = locate(&text.body, OLD_BEALS_PIN, "") {
+            let table = format!(
+                r#"{{ version = "{}", minimum_release_age = "0s" }}"#,
+                self.version
+            );
+            // With the quotes around the version.
+            (
+                range.start - 1..range.end + 1,
+                (pinned <= ours).then_some(table),
+            )
+        } else {
+            // No such line, or not a full version: the project's own choice.
             return Ok(());
         };
-        if pinned < Version::parse(self.version)? {
+        if let Some(value) = value {
             let mut body = text.body.clone();
-            body.replace_range(range, self.version);
+            body.replace_range(range, &value);
             plan.seen.insert(MISE_PATH.to_owned(), Some(bytes));
             write(dir, &mut plan.writes, MISE_PATH, text.encode(&body))?;
         }

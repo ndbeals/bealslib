@@ -14,8 +14,14 @@ fn engine<'a>(templates: &'a [Template], version: &'a str) -> Engine<'a> {
 /// The beals version that the project's `mise.toml` pins.
 fn pin(p: &Proj) -> String {
     let mise: toml::Table = p.read("mise.toml").parse().unwrap();
-    let pin = mise["tools"]["github:ndbeals/bealslib"].as_str();
-    pin.unwrap().to_owned()
+    let pin = &mise["tools"]["github:ndbeals/bealslib"];
+    assert_eq!(pin["minimum_release_age"].as_str(), Some("0s"));
+    pin["version"].as_str().unwrap().to_owned()
+}
+
+/// The pin's line as the template writes it.
+fn table(version: &str) -> String {
+    format!("{PIN}{{ version = \"{version}\", minimum_release_age = \"0s\" }}")
 }
 
 fn put(p: &Proj, plan: &Plan) {
@@ -63,10 +69,9 @@ fn an_update_moves_the_pin_also_one_edited_by_hand() {
                 .plan_apply(p.path(), "rust", &[])
                 .unwrap(),
         );
-        let edited = p.read("mise.toml").replace(
-            &format!("{PIN}\"{}\"", pin(&p)),
-            &format!("{PIN}\"{by_hand}\" # mine"),
-        );
+        let edited = p
+            .read("mise.toml")
+            .replace(&table(&pin(&p)), &format!("{} # mine", table(by_hand)));
         p.write("mise.toml", &edited);
         p.commit();
         let plan = engine(&templates, "0.3.5")
@@ -77,6 +82,36 @@ fn an_update_moves_the_pin_also_one_edited_by_hand() {
         assert!(p.read("mise.toml").contains(" # mine\n"), "{by_hand}");
         // Only a pin newer than this beals is the project's to settle.
         assert_eq!(plan.conflicts.is_empty(), after == "0.3.5", "{by_hand}");
+    }
+}
+
+// Up to v0.3.6 the pin was only a version.
+#[test]
+fn an_update_gives_an_old_pin_the_new_form() {
+    let templates = builtin().unwrap();
+    for by_hand in ["0.3.0", "0.3.4", "0.3.7"] {
+        let p = Proj::new();
+        p.git_init();
+        put(
+            &p,
+            &engine(&templates, "0.3.0")
+                .plan_apply(p.path(), "rust", &[])
+                .unwrap(),
+        );
+        for (path, version) in [("mise.toml", by_hand), (LOCK_PATH, "0.3.0")] {
+            let text = p.read(path);
+            let old = text.replace(&table("0.3.0"), &format!("{PIN}\"{version}\""));
+            assert_ne!(text, old, "{path}");
+            p.write(path, &old);
+        }
+        p.commit();
+        put(
+            &p,
+            &engine(&templates, "0.3.7")
+                .plan_update(p.path(), None)
+                .unwrap(),
+        );
+        assert_eq!(pin(&p), "0.3.7", "{by_hand}");
     }
 }
 
@@ -110,7 +145,10 @@ fn applying_or_updating_another_template_moves_the_pin() {
     assert!(plan.seen["mise.toml"].is_some());
     put(&p, &plan);
     assert_eq!(pin(&p), "0.3.6");
-    assert!(p.read("mise.toml").contains("\"0.3.6\"\r\n"));
+    assert!(
+        p.read("mise.toml")
+            .contains(&format!("{}\r\n", table("0.3.6")))
+    );
     p.commit();
     // The rust template's own update still merges cleanly afterwards.
     put(

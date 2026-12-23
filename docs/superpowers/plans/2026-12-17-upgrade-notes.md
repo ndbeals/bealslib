@@ -291,6 +291,12 @@ Nothing to change in code. Install the new `beals`, run `beals update` with noth
   The next `beals update` removes it from the file, not from git's history. A value set by hand goes too (alt-tab's
   "the alt-tab authors"): with `license` turned on later, pass `--set holder=NAME` or get git's user name.
 
+## Past v0.3.6: projects that use the templates
+
+- **The `beals` pin in `mise.toml` is now a table with `minimum_release_age = "0s"`,** so mise offers a new release at
+  once. `beals update` rewrites the old form. By hand, only
+  `"github:ndbeals/bealslib" = { version = "x.y.z", … }` on one line is still raised.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

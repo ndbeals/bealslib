@@ -17,8 +17,8 @@ cmake = "4.5.2"
 {% endif %}
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
-# beals runs the PowerShell PATH hook in .claude/settings.json.
-"github:ndbeals/bealslib" = "{{ beals_version }}"
+# beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
+"github:ndbeals/bealslib" = { version = "{{ beals_version }}", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
