@@ -38,9 +38,10 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 ## Icons (2026-12-23)
 
 - From alt-tab's `icons.rs`. alt-tab and PCPanel-rs (`pcpanel-overlay/src/win32.rs` `exe_icon`) still have their own.
-- `app_icon` gives at most 48 pixels: above that, Windows 10 draws a small icon on a large tile. The app's package
-  also has images without a tile (`altform-unplated`), up to 256 pixels; not used, because white ones vanish on a
-  light background.
+- `app_icon` gives at most 48 pixels, the largest the shell has without a tile. The app's package has images up to
+  256 pixels (`altform-unplated`); not used.
+- It gives them without the tile, which looked like a border in alt-tab. White ones (Settings) vanish on a light
+  background.
 - Not tried on Windows 11.
 
 ## Review minors, still open
