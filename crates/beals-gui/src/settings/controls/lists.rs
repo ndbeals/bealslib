@@ -1029,7 +1029,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 
-    use crate::settings::testing::{Memory, Page, open_store, open_view};
+    use crate::settings::testing::{Memory, Page, both, open_store, open_view};
     use crate::settings::{
         Controls, FileStore, ListOptions, Options, Preset, SettingsView, key_path,
     };
@@ -1186,44 +1186,46 @@ mod tests {
     /// Its items are known only by their places, and a click on a button is no blur.
     #[gpui_kit::test]
     fn what_is_typed_is_written_before_the_items_move(cx: &mut TestAppContext) {
-        for (button, names) in [
-            ("remove:rules", vec!["b", "c"]),
-            ("down:rules", vec!["b", "Typed", "c"]),
-            ("duplicate:rules", vec!["Typed", "Typed", "b", "c"]),
-        ] {
-            let rule = |name: &str| Rule {
-                name: name.to_owned(),
-                limit: 0,
-            };
-            let rules = Rules {
-                rules: vec![rule("a"), rule("b"), rule("c")],
-            };
-            let (page, _) = open_view(&rules, WIDE, Controls::new(), Preset::Live, cx);
-            let shown = |page: &Page, cx: &mut TestAppContext| -> Vec<String> {
-                let Some(Value::List(items)) = page.get("rules", cx) else {
-                    panic!("a list");
+        for controls in both() {
+            for (button, names) in [
+                ("remove:rules", vec!["b", "c"]),
+                ("down:rules", vec!["b", "Typed", "c"]),
+                ("duplicate:rules", vec!["Typed", "Typed", "b", "c"]),
+            ] {
+                let rule = |name: &str| Rule {
+                    name: name.to_owned(),
+                    limit: 0,
                 };
-                let name = [Seg::Key("name".to_owned())];
-                let names = items
-                    .iter()
-                    .map(|item| crate::settings::values::at(item, &name));
-                names
-                    .map(|name| match name {
-                        Some(Value::Str(name)) => name.clone(),
-                        other => format!("{other:?}"),
-                    })
-                    .collect()
-            };
-            page.type_into("Name", "Typed", cx);
-            click(&page, button, cx);
-            page.blur(cx);
-            page.settle(cx);
-            assert_eq!(shown(&page, cx), names, "{button}");
-            if button == "remove:rules" {
-                page.type_into("Name", "Later", cx);
-                click(&page, "undo:rules", cx);
+                let rules = Rules {
+                    rules: vec![rule("a"), rule("b"), rule("c")],
+                };
+                let (page, _) = open_view(&rules, WIDE, controls.clone(), Preset::Live, cx);
+                let shown = |page: &Page, cx: &mut TestAppContext| -> Vec<String> {
+                    let Some(Value::List(items)) = page.get("rules", cx) else {
+                        panic!("a list");
+                    };
+                    let name = [Seg::Key("name".to_owned())];
+                    let names = items
+                        .iter()
+                        .map(|item| crate::settings::values::at(item, &name));
+                    names
+                        .map(|name| match name {
+                            Some(Value::Str(name)) => name.clone(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect()
+                };
+                page.type_into("Name", "Typed", cx);
+                click(&page, button, cx);
+                page.blur(cx);
                 page.settle(cx);
-                assert_eq!(shown(&page, cx), ["Typed", "Later", "c"]);
+                assert_eq!(shown(&page, cx), names, "{button}");
+                if button == "remove:rules" {
+                    page.type_into("Name", "Later", cx);
+                    click(&page, "undo:rules", cx);
+                    page.settle(cx);
+                    assert_eq!(shown(&page, cx), ["Typed", "Later", "c"]);
+                }
             }
         }
     }
@@ -1322,17 +1324,19 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_advanced_setting_in_an_item_can_be_reached(cx: &mut TestAppContext) {
-        let controls = || Controls::new().hint("profiles.*.level", |hints| hints.advanced = true);
-        let (page, view) = open_view(&settings(), WIDE, controls(), Preset::Desktop, cx);
-        let level = "setting:profiles[0].level";
-        assert!(page.has("settings:advanced", cx) && !page.has(level, cx));
-        let mut path = key_path("profiles");
-        path.0.extend([Seg::Index(0), Seg::Key("level".to_owned())]);
-        page.update(cx, |window, cx| {
-            view.update(cx, |view, cx| view.show(&path, window, cx));
-        });
-        page.settle(cx);
-        assert!(page.has(level, cx));
+        for controls in both() {
+            let controls = controls.hint("profiles.*.level", |hints| hints.advanced = true);
+            let (page, view) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            let level = "setting:profiles[0].level";
+            assert!(page.has("settings:advanced", cx) && !page.has(level, cx));
+            let mut path = key_path("profiles");
+            path.0.extend([Seg::Index(0), Seg::Key("level".to_owned())]);
+            page.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.show(&path, window, cx));
+            });
+            page.settle(cx);
+            assert!(page.has(level, cx));
+        }
         // Without one, there is nothing to switch.
         let (page, _) = open(cx);
         assert!(!page.has("settings:advanced", cx));

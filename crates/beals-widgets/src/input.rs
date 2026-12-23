@@ -1,14 +1,12 @@
 //! The text field and the number field, over the kit's `InputState`.
 
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{
-    Input as KitInput, InputContentType, InputState, Textarea, TextareaState,
-};
+use gpui_kit::component::input::{Input as KitInput, InputContentType, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, Entity, FocusHandle, Focusable, Global, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, TestSupportExt,
-    WeakFocusHandle, Window, div,
+    App, Entity, Focusable, Global, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, RenderOnce, SharedString, Styled, TestSupportExt, WeakFocusHandle,
+    Window, div,
 };
 
 use crate::style::{Drawn, focus_ring};
@@ -187,7 +185,7 @@ impl RenderOnce for NumberField {
 impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state;
-        pass_on_if_disabled(&state.focus_handle(cx), self.disabled, window, cx);
+        pass_on_if_disabled(&state, self.disabled, window, cx);
         let mut look = style(cx).input.get(self.kind).clone();
         if let Some(change) = self.change {
             change(&mut look);
@@ -279,73 +277,6 @@ impl RenderOnce for Input {
     }
 }
 
-/// A text field of several lines, in the look of a one-line [`Input`] without its height and padding: the kit has a
-/// padding inside. It fills its container's width.
-#[derive(IntoElement)]
-pub struct TextArea {
-    state: Entity<TextareaState>,
-    name: Option<SharedString>,
-    disabled: bool,
-}
-
-impl TextArea {
-    pub fn new(state: &Entity<TextareaState>) -> Self {
-        TextArea {
-            state: state.clone(),
-            name: None,
-            disabled: false,
-        }
-    }
-
-    /// For screen readers.
-    #[must_use]
-    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
-
-    #[must_use]
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
-        self
-    }
-}
-
-impl RenderOnce for TextArea {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self.state.focus_handle(cx);
-        pass_on_if_disabled(&focus, self.disabled, window, cx);
-        let look = style(cx).input.get(Kind::DEFAULT);
-        let focused = !self.disabled && focus.is_focused(window);
-        let mut face = look.field.face(State {
-            disabled: self.disabled,
-            ..State::default()
-        });
-        if focused {
-            face = look.focus.clone().over(&face);
-        }
-        let shape = Shape {
-            border: look.field.shape.border,
-            radius: look.field.shape.radius,
-            font: look.field.shape.font.clone(),
-            focus: look.field.shape.focus.clone().filter(|_| focused),
-            ..Shape::default()
-        };
-        let area = Textarea::new(&self.state)
-            .appearance(false)
-            .disabled(self.disabled)
-            .when_some(self.name, Textarea::aria_label)
-            .w_full()
-            .draw_shape(&shape)
-            .draw_face(&face);
-        div()
-            .relative()
-            .w_full()
-            .child(area)
-            .children(focus_ring(&shape))
-    }
-}
-
 /// The disabled ones, for as long as they are there.
 #[derive(Default)]
 struct Disabled(Vec<WeakFocusHandle>);
@@ -353,9 +284,15 @@ struct Disabled(Vec<WeakFocusHandle>);
 impl Global for Disabled {}
 
 /// The kit leaves a disabled input in the Tab order, so focus that lands there goes on, the way it was going.
-fn pass_on_if_disabled(handle: &FocusHandle, disabled: bool, window: &mut Window, cx: &mut App) {
+fn pass_on_if_disabled(
+    state: &Entity<InputState>,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = state.focus_handle(cx);
     let others = &mut cx.default_global::<Disabled>().0;
-    others.retain(|other| other.upgrade().is_some() && *other != *handle);
+    others.retain(|other| other.upgrade().is_some() && *other != handle);
     if !disabled {
         return;
     }
@@ -363,7 +300,6 @@ fn pass_on_if_disabled(handle: &FocusHandle, disabled: bool, window: &mut Window
     if !handle.is_focused(window) {
         return;
     }
-    let handle = handle.clone();
     window.defer(cx, move |window, cx| {
         // Once, however many frames saw it there.
         if !handle.is_focused(window) {

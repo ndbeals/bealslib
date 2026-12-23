@@ -18,11 +18,11 @@ Tests: a page with `with_widgets` in every layout; an app's own `for_kind` after
   `SettingField::default_control` still works. What an app draws itself never changes.
 - One set of states: when a value is written, what is refused, the focus and Reset are the code of slice 6. Only what is drawn differs, so its tests run over both sets (`testing::both`).
 - **Numbers have no step buttons**, as neither app has any. The arrow keys step as before.
-- The password field and the text of several lines are drawn too, though neither app has them: `Input::password` and `TextArea`, in the look of the app's text field. The search
+- The password field is drawn too, though neither app has one: `Input::password`, in the look of the app's text field. The search
   field is `Input::clears` with an icon.
 - `SettingRow` got `icon` and `beside` (Reset, the "Advanced" tag, the icon with the description). What is wrong with a setting is under its row. Rows of a look without padding above
   and below are 14 apart, as in PCPanel-rs.
 - **The colour picker's hex field and a select's search field keep their own drawing.** Both already are a `Look` with the apps' numbers. `Input` has no text before the field
   (PCPanel-rs's `#`) and no colour for the placeholder (tavo's). The hex field now also types after a press on its edge, and a test holds it to tavo's 28 high, its fill and its ring.
-- Still the kit's: the tabs, the sidebar, the headings of folding sections and the rows that open a page (see the follow-ups of `beals-gui`).
+- Still the kit's: the text of several lines, the tabs, the sidebar, the headings of folding sections and the rows that open a page (see the follow-ups of `beals-gui`).
 - Tested on Linux, headless. Nobody has looked at such a page on a screen.

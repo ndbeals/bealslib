@@ -1,14 +1,12 @@
 //! Text and number fields, checkboxes, sliders, tags and the rows of a form.
 
-use beals_widgets::{
-    Checkbox, Input, Kind, NumberField, SettingRow, Slider, Switch, Tag, TextArea,
-};
+use beals_widgets::{Checkbox, Input, Kind, NumberField, SettingRow, Slider, Switch, Tag};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{App, AppContext, Div, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 
-use super::{Look, Paper, group, pcpanel, row, set, state, tavo};
+use super::{Look, Paper, group, judge, pcpanel, row, set, state, tavo};
 
 /// The kit's states, which hold what is typed and where a slider is.
 pub struct Fields {
@@ -17,7 +15,6 @@ pub struct Fields {
     number: Entity<InputState>,
     password: Entity<InputState>,
     off: Entity<InputState>,
-    lines: Entity<TextareaState>,
     slider: Entity<SliderState>,
 }
 
@@ -37,7 +34,6 @@ impl Fields {
                 let state = InputState::new(window, cx).masked(true);
                 state.default_value("secret")
             }),
-            lines: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
             slider: cx.new(|_| SliderState::new().min(0.).max(100.).default_value(40.)),
         }
     }
@@ -68,8 +64,7 @@ impl Fields {
                 NumberField::new(&self.number).name("Number").unit("DPI"),
             ))
             .child(wide(Input::new(&self.password).name("Password").password()))
-            .child(wide(Input::new(&self.off).disabled(true)))
-            .child(wide(TextArea::new(&self.lines).name("Lines")));
+            .child(wide(Input::new(&self.off).disabled(true)));
 
         let on = state("checkbox on", true, window, cx);
         let change = set(&on);
@@ -83,7 +78,11 @@ impl Fields {
                 Checkbox::new("dead checkbox", true)
                     .label("Disabled")
                     .disabled(true),
-            );
+            )
+            .children(judge(
+                paper,
+                "the app has no checkbox: its look is made up from its switch",
+            ));
 
         let slider = |id| Slider::new(id).name("Slider");
         let at = self.slider.read(cx).value().start();
