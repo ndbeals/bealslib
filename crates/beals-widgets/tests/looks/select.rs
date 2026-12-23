@@ -1,0 +1,335 @@
+//! Selects.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use beals_widgets::{Dimmed, Entry, Row, Select, Style};
+use gpui_kit::component::Theme;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, ParentElement, Styled, TestAppContext, div, px};
+
+use super::{Bench, Log, color, fill, open, pcpanel, tavo};
+
+fn part(id: &'static str, name: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new(id.into()), name.into())
+}
+
+fn row(label: &'static str) -> ElementId {
+    part("pick", label)
+}
+
+fn shows(bench: &Bench, id: ElementId, cx: &mut TestAppContext) -> bool {
+    bench.update(cx, |window, _| window.try_find(id).is_some())
+}
+
+fn click(bench: &Bench, id: impl Into<ElementId>, cx: &mut TestAppContext) {
+    bench.update(cx, |window, cx| window.click(id, cx));
+}
+
+/// One that keeps its value, and logs it.
+struct Picks {
+    bench: Bench,
+    log: Log,
+}
+
+impl Picks {
+    fn new(
+        style: Style,
+        entries: Vec<Entry<&'static str>>,
+        change: impl Fn(Select<&'static str>) -> Select<&'static str> + 'static,
+        cx: &mut TestAppContext,
+    ) -> Picks {
+        let log = Log::default();
+        let value = Rc::new(RefCell::new(None));
+        let bench = {
+            let log = log.clone();
+            let build = move || {
+                let (log, set) = (log.clone(), value.clone());
+                let select = Select::new("pick", entries.clone(), *value.borrow());
+                let select = select.on_change(move |value, window, _| {
+                    log.borrow_mut().push(value.to_owned());
+                    *set.borrow_mut() = Some(value);
+                    window.refresh();
+                });
+                div().w(px(200.)).child(change(select))
+            };
+            open(style, build, cx)
+        };
+        Picks { bench, log }
+    }
+
+    fn keys(&self, keys: &str, cx: &mut TestAppContext) {
+        for key in keys.split(' ') {
+            self.bench.press(key, cx);
+        }
+    }
+
+    fn picked(&self) -> Vec<String> {
+        self.log.take()
+    }
+
+    fn is_open(&self, cx: &mut TestAppContext) -> bool {
+        shows(&self.bench, row("list"), cx)
+    }
+}
+
+fn plain() -> Style {
+    Style::plain(&Theme::default())
+}
+
+fn fruit() -> Vec<Entry<&'static str>> {
+    let mut off = Row::new("blueberry", "Blueberry");
+    off.off = true;
+    vec![
+        Entry::new("apple", "Apple"),
+        Entry::new("banana", "Banana"),
+        off.into(),
+        Entry::Line,
+        Entry::new("cherry", "Cherry"),
+        Entry::new("blackberry", "Blackberry"),
+    ]
+}
+
+#[gpui_kit::test]
+fn tavos_selects(cx: &mut TestAppContext) {
+    let build = || {
+        let one =
+            |id| Select::new(id, [Entry::new(1, "One"), Entry::new(2, "Two")], Some(1)).fill();
+        div()
+            .w(px(200.))
+            .child(one("normal"))
+            .child(one("sunken").kind(tavo::SUNKEN))
+            .child(one("flat").kind(tavo::FLAT))
+            .child(one("mini").kind(tavo::MINI))
+            .child(one("off").disabled(true))
+            .child(Dimmed::new(one("dimmed").disabled(true)))
+    };
+    let bench = open(tavo::style(), build, cx);
+    let mut looks = |id: &'static str| {
+        let (width, height) = bench.size(id, cx);
+        assert_eq!(width, 200.);
+        let quad = bench.quad(id, cx);
+        let bounds = bench.update(cx, |window, _| window.find(id).bounds());
+        let quads = bench.painted(bounds, cx);
+        let inside = quads.iter().map(|quad| quad.background);
+        (height, inside.collect::<Vec<_>>(), quad.border_color)
+    };
+    let has = |(height, inside, _): (f32, Vec<_>, _), hex| {
+        assert!(inside.contains(&fill(hex).unwrap()), "{inside:?}");
+        height
+    };
+    assert_eq!(looks("normal").2, color(0x292e42ff));
+    assert_eq!(has(looks("normal"), 0x1a1b26ff), 28.);
+    assert_eq!(has(looks("sunken"), 0x161720ff), 28.);
+    assert_eq!(looks("mini").0, 22.);
+    assert_eq!(looks("off").2, color(0x292e42ff).opacity(0.5));
+    assert_eq!(looks("dimmed").2, color(0x292e42ff));
+    // Nothing is painted for the flat one.
+    assert_eq!(bench.size("flat", cx).1, 24.);
+
+    click(&bench, "normal", cx);
+    let (list, field) = (part("normal", "list"), part("normal", "One"));
+    let bounds = |id: ElementId, cx: &mut TestAppContext| {
+        bench.update(cx, |window, _| window.find(id).bounds())
+    };
+    let trigger = bounds("normal".into(), cx);
+    let list = bounds(list, cx);
+    assert_eq!(list.size.width, px(200.));
+    assert_eq!(list.top(), trigger.bottom() + px(6.));
+    assert_eq!(Some(bench.quad(field, cx).background), fill(0x2c3045ff));
+    let other = part("normal", "Two");
+    bench.hover(other.clone(), cx);
+    let faint = color(0x2c3045ff).opacity(0.7).into();
+    assert_eq!(bench.quad(other, cx).background, faint);
+}
+
+#[gpui_kit::test]
+fn pcpanels_select(cx: &mut TestAppContext) {
+    let entries = || {
+        let mut main = Row::new(1, "Gaming");
+        main.badge = Some("MAIN".into());
+        let mut off = Row::new(3, "Off");
+        off.off = true;
+        [main, Row::new(2, "Work"), off].map(Entry::from)
+    };
+    let build = move || {
+        Select::new("pick", entries(), Some(1))
+            .prefix("PROFILE")
+            .footer("New profile", None, |_, _| {})
+    };
+    let bench = open(pcpanel::style(), build, cx);
+    let quad = bench.quad("pick", cx);
+    assert_eq!(quad.border_color, color(0x2a2e37ff));
+    bench.hover("pick", cx);
+    assert_eq!(bench.quad("pick", cx).border_color, color(0x3a3f4bff));
+    click(&bench, "pick", cx);
+    let mut inside = |label| bench.quad(row(label), cx).background;
+    assert_eq!(inside("Gaming"), color(0xffb020ff).opacity(0.1).into());
+    bench.hover(row("Work"), cx);
+    let mut inside = |label| bench.quad(row(label), cx).background;
+    assert_eq!(Some(inside("Work")), fill(0x14161bff));
+    // At least as wide as the field, and 160.
+    let field = bench.size("pick", cx).0;
+    assert!(bench.size(row("list"), cx).0 >= field.max(160.));
+    assert!(shows(&bench, row("+footer"), cx));
+}
+
+#[gpui_kit::test]
+fn a_click_picks_and_closes(cx: &mut TestAppContext) {
+    let picks = Picks::new(plain(), fruit(), |select| select, cx);
+    let bench = &picks.bench;
+    click(bench, "pick", cx);
+    click(bench, row("Cherry"), cx);
+    assert_eq!(picks.picked(), ["cherry"]);
+    assert!(!picks.is_open(cx));
+    click(bench, "pick", cx);
+    // Off.
+    click(bench, row("Blueberry"), cx);
+    assert!(picks.picked().is_empty());
+    assert!(picks.is_open(cx));
+    click(bench, "field", cx);
+    assert!(!picks.is_open(cx));
+}
+
+#[gpui_kit::test]
+fn the_keys_of_a_list(cx: &mut TestAppContext) {
+    let picks = Picks::new(plain(), fruit(), |select| select, cx);
+    picks.keys("tab tab", cx);
+    let focused = |cx: &mut TestAppContext| picks.bench.update(cx, |window, cx| window.focused(cx));
+    let field = focused(cx);
+    // Down opens it, with nothing chosen yet.
+    picks.keys("down", cx);
+    assert!(picks.is_open(cx));
+    assert_ne!(focused(cx), field);
+    picks.keys("down down enter", cx);
+    assert_eq!(picks.picked(), ["banana"]);
+    assert_eq!(focused(cx), field);
+    // It starts at the value, and passes the one that is off and the line.
+    picks.keys("enter down enter", cx);
+    assert_eq!(picks.picked(), ["cherry"]);
+    picks.keys("space home enter", cx);
+    assert_eq!(picks.picked(), ["apple"]);
+    picks.keys("up end enter", cx);
+    assert_eq!(picks.picked(), ["blackberry"]);
+    // Letters go on from the row before.
+    picks.keys("enter b enter", cx);
+    assert_eq!(picks.picked(), ["banana"]);
+    picks.keys("enter b space", cx);
+    assert_eq!(picks.picked(), ["blackberry"]);
+    picks.keys("enter up escape", cx);
+    assert!(picks.picked().is_empty());
+    assert!(!picks.is_open(cx));
+    assert_eq!(focused(cx), field);
+}
+
+#[gpui_kit::test]
+fn a_search_finds_labels_and_details(cx: &mut TestAppContext) {
+    let mut detailed = Row::new("yeti", "Yeti");
+    detailed.detail = Some("default".into());
+    let entries = vec![
+        Entry::Heading("Fruit".into()),
+        Entry::new("apple", "Apple"),
+        Entry::new("banana", "Banana"),
+        Entry::Line,
+        Entry::Heading("Mics".into()),
+        detailed.into(),
+    ];
+    let picks = Picks::new(plain(), entries, |select| select.searchable(true), cx);
+    let bench = &picks.bench;
+    let typed = |text: &str, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| window.input(text, cx));
+    };
+    let rows = |cx: &mut TestAppContext| {
+        let all = ["Apple", "Banana", "Yeti"];
+        all.map(|label| shows(bench, row(label), cx))
+    };
+    click(bench, "pick", cx);
+    assert_eq!(rows(cx), [true; 3]);
+    typed("DEF", cx);
+    assert_eq!(rows(cx), [false, false, true]);
+    picks.keys("enter", cx);
+    assert_eq!(picks.picked(), ["yeti"]);
+    // The next time it is empty.
+    click(bench, "pick", cx);
+    assert_eq!(rows(cx), [true; 3]);
+    typed("a", cx);
+    picks.keys("down enter", cx);
+    assert_eq!(picks.picked(), ["banana"]);
+    click(bench, "pick", cx);
+    typed("zzz", cx);
+    assert_eq!(rows(cx), [false; 3]);
+    picks.keys("enter", cx);
+    assert!(picks.picked().is_empty() && picks.is_open(cx));
+    picks.keys("escape", cx);
+    assert!(!picks.is_open(cx));
+}
+
+#[gpui_kit::test]
+fn typed_text_and_the_footer(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let change = {
+        let log = log.clone();
+        move |select: Select<&'static str>| {
+            let (opened, more) = (log.clone(), log.clone());
+            select
+                .custom(|text| if text == "kiwi" { "own kiwi" } else { "other" })
+                .footer("More", None, move |_, _| {
+                    more.borrow_mut().push("more".into())
+                })
+                .on_open(move |_, _| opened.borrow_mut().push("open".into()))
+        }
+    };
+    let picks = Picks::new(plain(), fruit(), change, cx);
+    let bench = &picks.bench;
+    let typed = |text: &str, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| window.input(text, cx));
+    };
+    click(bench, "pick", cx);
+    assert!(!shows(bench, row("+custom"), cx));
+    typed("kiwi", cx);
+    assert!(shows(bench, row("+custom"), cx));
+    picks.keys("enter", cx);
+    assert_eq!(picks.picked(), ["own kiwi"]);
+    // What there is isn't offered again.
+    click(bench, "pick", cx);
+    typed("APPLE", cx);
+    assert!(!shows(bench, row("+custom"), cx));
+    click(bench, row("+footer"), cx);
+    assert!(!picks.is_open(cx));
+    assert_eq!(log.take(), ["open", "open", "more"]);
+}
+
+#[gpui_kit::test]
+fn a_long_list_opens_at_its_value(cx: &mut TestAppContext) {
+    let build = || {
+        let entries = (0..100).map(|n| Entry::new(n, format!("Row {n}")));
+        div()
+            .w(px(200.))
+            .child(Select::new("pick", entries, Some(80)))
+    };
+    let bench = open(plain(), build, cx);
+    click(&bench, "pick", cx);
+    let inside = |label, cx: &mut TestAppContext| {
+        bench.update(cx, |window, _| {
+            let list = window.find(row("list")).bounds();
+            let row = window.find(row(label)).bounds();
+            row.top() >= list.top() && row.bottom() <= list.bottom()
+        })
+    };
+    assert!(bench.size(row("list"), cx).1 < 340.);
+    assert!(inside("Row 80", cx));
+    bench.press("home", cx);
+    assert!(inside("Row 0", cx) && !inside("Row 80", cx));
+    bench.press("up", cx);
+    assert!(inside("Row 99", cx));
+}
+
+#[gpui_kit::test]
+fn a_disabled_select_stays_shut(cx: &mut TestAppContext) {
+    let picks = Picks::new(plain(), fruit(), |select| select.disabled(true), cx);
+    click(&picks.bench, "pick", cx);
+    assert!(!picks.is_open(cx));
+    picks.keys("tab tab down", cx);
+    assert!(!picks.is_open(cx));
+}

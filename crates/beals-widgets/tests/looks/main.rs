@@ -14,6 +14,7 @@ use gpui_kit::{
 
 mod button;
 mod popover;
+mod select;
 mod switch_segmented;
 
 #[path = "../../examples/looks/pcpanel.rs"]

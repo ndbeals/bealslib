@@ -5,7 +5,9 @@
 mod button;
 mod dimmed;
 mod popover;
+mod rows;
 mod segmented;
+mod select;
 mod spinner;
 mod style;
 mod switch;
@@ -15,9 +17,11 @@ pub use button::Button;
 pub use dimmed::Dimmed;
 pub use popover::{Popover, PopoverLook, Side};
 pub use segmented::{Segment, Segmented, SegmentedLook};
+pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
 pub use style::{
-    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, Surface, init, set_style, style,
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, Surface, TextLook, init,
+    set_style, style,
 };
 pub use switch::{Switch, SwitchFace, SwitchLook};
 pub use tooltip::tooltip;

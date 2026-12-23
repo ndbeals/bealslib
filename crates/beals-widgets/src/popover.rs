@@ -44,6 +44,7 @@ pub struct Popover {
     at_end: bool,
     gap: Option<Pixels>,
     focus: Option<FocusHandle>,
+    bare: bool,
     change: Option<Change>,
     style: StyleRefinement,
 }
@@ -60,6 +61,7 @@ impl Popover {
             at_end: false,
             gap: None,
             focus: None,
+            bare: false,
             change: None,
             style: StyleRefinement::default(),
         }
@@ -135,6 +137,13 @@ impl Popover {
         self
     }
 
+    /// Without a surface: the content draws its own.
+    #[must_use]
+    pub(crate) fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
     /// Changes the look of this one only.
     #[must_use]
     pub fn look(mut self, change: impl FnOnce(&mut PopoverLook) + 'static) -> Self {
@@ -162,7 +171,7 @@ impl RenderOnce for Popover {
             (Side::Above, false) => Anchor::BottomLeft,
             (Side::Above, true) => Anchor::BottomRight,
         };
-        let surface = look.surface;
+        let (bare, surface) = (self.bare, look.surface);
         let mut popover = Base::new(self.id)
             .anchor(anchor)
             .offset(self.gap.unwrap_or(look.gap))
@@ -175,7 +184,13 @@ impl RenderOnce for Popover {
                 popover.content(move |_, window, cx| {
                     let state = cx.entity();
                     let content = content(&state, window, cx);
-                    div().draw_surface(&surface).child(content)
+                    match bare {
+                        true => content,
+                        false => div()
+                            .draw_surface(&surface)
+                            .child(content)
+                            .into_any_element(),
+                    }
                 })
             });
         popover.style().refine(&self.style);
