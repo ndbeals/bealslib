@@ -35,7 +35,7 @@ fn small() -> Button {
 | Widget | |
 |---|---|
 | `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
-| `Input`, `NumberField` | text fields over the kit's states |
+| `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
 | `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer |
 | `ColourPicker` | with opacity and presets if wanted |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |

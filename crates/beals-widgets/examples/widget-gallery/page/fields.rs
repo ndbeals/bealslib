@@ -1,8 +1,10 @@
 //! Text and number fields, checkboxes, sliders, tags and the rows of a form.
 
-use beals_widgets::{Checkbox, Input, Kind, NumberField, SettingRow, Slider, Switch, Tag};
+use beals_widgets::{
+    Checkbox, Input, Kind, NumberField, SettingRow, Slider, Switch, Tag, TextArea,
+};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{App, AppContext, Div, Entity, IntoElement, ParentElement, Styled, Window, div, px};
 
@@ -15,6 +17,7 @@ pub struct Fields {
     number: Entity<InputState>,
     password: Entity<InputState>,
     off: Entity<InputState>,
+    lines: Entity<TextareaState>,
     slider: Entity<SliderState>,
 }
 
@@ -34,6 +37,7 @@ impl Fields {
                 let state = InputState::new(window, cx).masked(true);
                 state.default_value("secret")
             }),
+            lines: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
             slider: cx.new(|_| SliderState::new().min(0.).max(100.).default_value(40.)),
         }
     }
@@ -64,7 +68,8 @@ impl Fields {
                 NumberField::new(&self.number).name("Number").unit("DPI"),
             ))
             .child(wide(Input::new(&self.password).name("Password").password()))
-            .child(wide(Input::new(&self.off).disabled(true)));
+            .child(wide(Input::new(&self.off).disabled(true)))
+            .child(wide(TextArea::new(&self.lines).name("Lines")));
 
         let on = state("checkbox on", true, window, cx);
         let change = set(&on);
