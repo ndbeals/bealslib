@@ -6,7 +6,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::parts::{Button, Kind};
-use super::row::sentence;
+use super::row::{danger_text, sentence};
 use super::{SaveMode, SettingsView, Status};
 
 /// Nothing, while there is nothing to save and nothing went wrong. With [`SaveMode::Each`] only a failure shows it,
@@ -34,11 +34,11 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     let line = |text: SharedString| div().child(text.clone()).test_text(text);
     let failed = |message: SharedString| {
         let text = line(format!("Not saved: {message}").into());
-        div().text_color(cx.theme().danger).child(text)
+        div().text_color(danger_text(cx)).child(text)
     };
     let problem = |message: &str| {
         let text = line(sentence(message).into());
-        div().text_color(cx.theme().danger).child(text)
+        div().text_color(danger_text(cx)).child(text)
     };
     let needs_fixing = |count| match count {
         1 => "1 setting needs fixing".to_owned(),
@@ -46,7 +46,7 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     };
     let link = |path: &KeyPath, text: String| {
         let path = path.clone();
-        let icon = Icon::new(IconName::TriangleAlert).text_color(cx.theme().danger);
+        let icon = Icon::new(IconName::TriangleAlert).text_color(danger_text(cx));
         let button = Button::new("settings:first-problem", Kind::Ghost, view.controls())
             .medium()
             .icon(icon)

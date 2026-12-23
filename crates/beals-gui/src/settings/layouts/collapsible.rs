@@ -8,7 +8,7 @@ use gpui_kit::{
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use super::super::row::icon_slot;
+use super::super::row::{danger_text, icon_slot};
 use super::super::{Page, Section, SettingsView};
 
 impl SettingsView {
@@ -112,7 +112,7 @@ pub(in crate::settings) fn problem_icon(section: &str, cx: &App) -> AnyElement {
     div()
         .id(ElementId::Name(format!("mark:{section}").into()))
         .test_support()
-        .text_color(cx.theme().danger)
+        .text_color(danger_text(cx))
         .child(Icon::new(IconName::TriangleAlert).small())
         .into_any_element()
 }

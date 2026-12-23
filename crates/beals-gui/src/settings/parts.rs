@@ -19,6 +19,7 @@ use gpui_kit::{
 use gpui_kit::{InteractiveElement, TestSupportExt};
 
 use super::Controls;
+use super::row::danger_text;
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -163,7 +164,7 @@ impl Button {
     /// One of a list: not with a label, which the button would centre.
     fn kit_row(mut self, chosen: bool, cx: &App) -> KitButton {
         let (label, mark) = (self.label.take().unwrap_or_default(), self.icon.take());
-        let mark = mark.map(|mark| mark.small().flex_none().text_color(cx.theme().danger));
+        let mark = mark.map(|mark| mark.small().flex_none().text_color(danger_text(cx)));
         let color = self.color.take().filter(|_| !chosen);
         let title = div().flex_1().min_w_0().truncate().child(label.clone());
         let title = title.test_text(label);
@@ -237,7 +238,7 @@ impl RenderOnce for Button {
         #[cfg(feature = "widgets")]
         if self.widgets {
             // The mark of a problem, in its colour.
-            let mark = self.row.map(|_| cx.theme().danger);
+            let mark = self.row.map(|_| danger_text(cx));
             let button = self.widget();
             let button = button.when_some(mark, beals_widgets::Button::icon_color);
             return button.into_any_element();

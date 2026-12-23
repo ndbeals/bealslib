@@ -7,7 +7,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, rems,
 };
 
@@ -47,6 +47,18 @@ pub(super) fn sentence(text: &str) -> String {
     let mut chars = text.chars();
     let first = chars.next().into_iter().flat_map(char::to_uppercase);
     first.chain(chars).collect()
+}
+
+/// The theme's colour of what is wrong, or its darker red where that can't be read: the kit's light theme.
+pub(super) fn danger_text(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    crate::readable(theme.danger, theme.background, theme.red)
+}
+
+/// The same for a problem that doesn't block. The kit has no yellow that reads on white.
+fn warning_text(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    crate::readable(theme.warning, theme.background, theme.foreground)
 }
 
 /// The next row of a column, with a line above it if what is above it is a row too.
@@ -115,9 +127,9 @@ pub(super) fn row_with(
     said_around.append(&mut said);
     let problem = problem.map(|problem| {
         let colour = if problem.blocks {
-            cx.theme().danger
+            danger_text(cx)
         } else {
-            cx.theme().warning
+            warning_text(cx)
         };
         // One inside a list or a table says where.
         let inside = KeyPath(
@@ -336,9 +348,10 @@ pub(super) fn paragraphs(doc: &str) -> String {
 mod tests {
     use beals_config::{ConfigFile, FileType, Value};
     use gpui_kit::component::button::Button;
+    use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
     use gpui_kit::{AppContext, TestAppContext};
 
-    use super::paragraphs;
+    use super::{danger_text, paragraphs, warning_text};
     use crate::settings::testing::Page;
     use crate::settings::{Controls, FileStore, Form, SaveMode, key_path};
 
@@ -412,6 +425,23 @@ mod tests {
             .update(cx, |form, cx| form.set(&key_path("names"), numbers, cx));
         // Not with a capital: a path comes first.
         assert!(page.shows("[1]: expected a string, found a whole number", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_text_of_a_problem_can_be_read(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                let page = cx.theme().background;
+                for colour in [danger_text(cx), warning_text(cx)] {
+                    assert!(crate::contrast(colour, page) >= 4.5, "{mode:?}: {colour}");
+                }
+            }
+            // Dark, both are the theme's own.
+            assert_eq!(danger_text(cx), cx.theme().danger);
+            assert_eq!(warning_text(cx), cx.theme().warning);
+        });
     }
 
     #[test]

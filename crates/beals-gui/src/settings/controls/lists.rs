@@ -21,7 +21,7 @@ use crate::settings::items::{
 };
 use crate::settings::layouts::{flat, spoken};
 use crate::settings::parts::{Button, Field, Kind as Part};
-use crate::settings::row::{Around, bin, next_row, paragraphs, row_with, sentence};
+use crate::settings::row::{Around, bin, danger_text, next_row, paragraphs, row_with, sentence};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
 use crate::settings::{FormEvent, Item};
@@ -1040,7 +1040,7 @@ fn key_input(
     }
     let refused = refused.map(|refused| {
         let refused = SharedString::from(sentence(&refused));
-        let line = div().text_sm().text_color(cx.theme().danger);
+        let line = div().text_sm().text_color(danger_text(cx));
         line.child(refused.clone()).test_text(refused)
     });
     let is_small = is_new && adds_small(field);
