@@ -22,7 +22,7 @@ Gemini has not seen this conversation and has no sunk-cost bias. Use it for inde
 
 ```bash
 agy -p '## Project
-…multi-line prompt: context header + task, see templates below…' --model gemini-helium-high --mode auto --output-format json --print-timeout 900s --dangerously-skip-permissions
+…multi-line prompt: context header + task, see templates below…' --model gemini-helium-high --mode auto --output-format json --print-timeout 3600s --dangerously-skip-permissions
 ```
 
 Output is one small JSON object on stdout: only the final answer (`response`) with `status`,
@@ -38,13 +38,21 @@ Rules:
   sandbox agy cannot reach its login token (keyring over D-Bus) and hangs on an OAuth prompt.
 - Bash already runs in the project directory (or the current worktree), which becomes Gemini's
   workspace; it reads project files itself, so cite paths relative to the repo root instead of
-  pasting code or diffs. `900s` is longer than Bash's foreground maximum (600000 ms), so use
-  `run_in_background: true` and read the output when it ends; from a REPL script, give `$` a timeout
-  of 960000.
+  pasting code or diffs.
+- **Always run it in the background, with `--print-timeout 3600s`.** The flag is agy's own limit: at the
+  end it stops mid-turn with `status` ERROR and an empty `response`. 15 minutes was too short for a
+  design task, twice. From Bash use `run_in_background: true`. From a REPL script give `$` a short
+  timeout (`$(cmd, 5000).nothrow()`): that moves the command to the background without stopping it, and
+  `running.outputPath` names the file with its output. Don't wait for it: a notification comes when
+  it ends. Then read the JSON from that file (a line of progress text can come before it).
+- While a `task` runs, don't edit the files it works on. Tell it to write files early, so that a timeout
+  loses nothing.
 - `--dangerously-skip-permissions`: headless mode can't ask, so without it Gemini's file reads and
   commands are refused and the answer is empty. Nothing stops Gemini then but the prompt: always say
   which files it may change, and check `git status` afterwards, also in the main checkout.
 - A run that ends at the timeout with 0 tokens used never reached the model: run it once more.
+- A run that ends at the timeout with tokens used keeps its context: check `git status` for what it wrote,
+  then resume it with `-r <conversation_id>` (it is in the error's JSON) instead of starting over.
 - If the output shows "Authentication required" / an OAuth URL, or a D-Bus connection error, and the
   Bash sandbox is on, the call ran sandboxed: retry once with `dangerouslyDisableSandbox: true`. If
   it still asks to log in, or the sandbox is off, stop and ask the user to run `! agy login`.

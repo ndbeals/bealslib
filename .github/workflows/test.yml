@@ -24,7 +24,8 @@ jobs:
       SCCACHE_GHA_ENABLED: "true"
       # Only main writes, as for rust-cache below; other branches and pull requests read main's.
       SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
-      # Proc macros too. Off by default because the key doesn't cover the system libraries they link.
+      # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
+      # cover the system libraries they link.
       SCCACHE_CACHE_PROC_MACROS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
