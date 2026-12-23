@@ -7,15 +7,19 @@ use crate::platform::windows::priority as os;
 /// Whether the OS may hold an urgent thread back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Urgency {
-    /// Held back now and then so other work gets a share: a thread that spins can't take a whole
-    /// core, but on a busy CPU the thread can be some milliseconds late. On Windows, MMCSS.
+    /// Held back now and then so other work gets a share. On Windows, MMCSS: it runs ahead of
+    /// [`Unthrottled`](Self::Unthrottled) threads, but on the PC we measured it dropped below normal ones for
+    /// 2 ms in every 10, even if it only waited. With every CPU busy, 1 wake-up in 6 was over 1 ms late,
+    /// and a thread that spun got 80% of a core.
     Throttled,
-    /// Never held back, so it is the quickest on a busy CPU. Only for threads that mostly wait: one that
-    /// spins can take a whole core. On Windows, `TIME_CRITICAL` in the process's class.
+    /// Without those breaks, so the quickest when normal threads keep the CPU busy. On Windows,
+    /// `TIME_CRITICAL`: priority 15. Threads at 16 or above (MMCSS: games, audio) still run first, and others
+    /// at 15 take turns with it. Only for threads that mostly wait: one that spins takes a whole core.
     Unthrottled,
 }
 
-/// Raises the whole process and the calling thread, so call it on the main thread, once. Failures
+/// Raises the whole process and the calling thread, so call it on the main thread, once. On Windows that
+/// thread gets priority 15, the same as an [`Urgency::Unthrottled`] one, so it must not spin. Failures
 /// are warnings in the report: a slower app still works. `min_memory` bytes are kept in RAM, so
 /// the first use after a long idle doesn't wait for the disk. Windows only so far: elsewhere it does
 /// nothing, and the report has a warning that says so.
@@ -27,7 +31,8 @@ pub fn raise_process(min_memory: usize) -> Report {
     return unsupported(min_memory);
 }
 
-/// Runs the current thread ahead of almost everything else, for threads that must react in time.
+/// Runs the current thread ahead of normal ones, for threads that must react in time. The README says
+/// which [`Urgency`] to use.
 /// Needs no admin rights. If the OS refuses [`Urgency::Throttled`], the thread gets
 /// [`Urgency::Unthrottled`], with a warning. Windows only so far, like [`raise_process`].
 #[must_use]

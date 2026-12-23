@@ -209,6 +209,23 @@ eprintln!("{:?}", report.warnings);
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
 ```
 
+## Which `Urgency`?
+
+| Thread | Use |
+|---|---|
+| Low-level keyboard or mouse hook | `Unthrottled`, on a thread of its own that returns at once |
+| Sends input, or handles a button press | `Unthrottled`, on a thread of its own |
+| Focus watch | Nothing to do: `watch_focus` uses `Throttled` for its thread, since your callback runs there |
+| Works for long, or may spin | Neither: leave it at normal. `Throttled` if it must also keep up, such as audio |
+
+Measured on one Windows 10 PC ([report](../../docs/research/windows-thread-priorities.md)):
+
+- **Every CPU busy with normal threads:** `Unthrottled` threads woke on time. `Throttled` ones were over 1 ms late 1 time in
+  6, up to 3 ms.
+- **Games or audio (MMCSS) on most CPUs:** the other way round. `Unthrottled` threads were up to 9 ms late.
+- **`raise_process`** gives its calling thread the same priority as `Unthrottled`. Don't let that thread spin.
+- **Neither helps** when a call waits for something a normal thread holds.
+
 Icons: the window's own, then its app's, then its exe's. The windows of packaged apps (Calculator, Clock,
 Settings) have none and belong to `ApplicationFrameHost.exe`, so only `app_icon` finds theirs. PCPanel-rs
 needs just the last two. They aren't cached here. Each call initialises COM for itself:

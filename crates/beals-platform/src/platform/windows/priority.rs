@@ -25,8 +25,8 @@ pub(crate) fn raise_process(min_memory: usize) -> Report {
     let mut report = Report::default();
     // SAFETY: a pseudo-handle for our own process, which needs no closing.
     let process = unsafe { GetCurrentProcess() };
-    // Not REALTIME: without admin rights Windows quietly gives HIGH anyway, and with them a busy
-    // loop would sit above the mouse and keyboard input thread.
+    // Not REALTIME: it needs a right that Windows gives administrators, and Microsoft warns that it
+    // interrupts the threads that handle the mouse, the keyboard and disk flushing.
     // SAFETY: changes only our own process's priority.
     if let Err(e) = unsafe { SetPriorityClass(process, HIGH_PRIORITY_CLASS) } {
         report
@@ -55,7 +55,7 @@ pub(crate) fn raise_process(min_memory: usize) -> Report {
     }
     // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
     let thread = unsafe { GetCurrentThread() };
-    // The calling thread, within HIGH, so 15.
+    // Within HIGH that is 15, the same as TIME_CRITICAL.
     // SAFETY: changes only the current thread's priority.
     if let Err(e) = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST) } {
         report
