@@ -169,6 +169,10 @@ impl SettingsView {
         &self.options
     }
 
+    pub(super) fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
     /// The [`Section::id`] of the one that is open, or at the top. Empty on the first page of [`Layout::DrillDown`].
     #[must_use]
     pub fn current(&self) -> &str {
@@ -971,7 +975,7 @@ pub(super) mod tests {
     };
 
     use super::SettingsView;
-    use crate::settings::testing::{Page as Bench, open_view};
+    use crate::settings::testing::{Page as Bench, both, open_view};
     use crate::settings::{
         Controls, Depth, Layout, Open, Options, Preset, SaveMode, Status, key_path,
     };
@@ -1312,8 +1316,37 @@ pub(super) mod tests {
             Preset::Compact,
             Preset::Live,
         ] {
-            let (bench, _) = open(Controls::new(), preset, cx);
-            assert!(bench.has("setting:start", cx), "{preset:?}");
+            for controls in both() {
+                let (bench, _) = open(controls, preset, cx);
+                bench.click("control:start", cx);
+                if preset != Preset::Live {
+                    bench.click("settings:save", cx);
+                }
+                bench.settle(cx);
+                assert_eq!(bench.saves(), 1, "{preset:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_other_layouts_draw_with_both_sets_of_controls(cx: &mut TestAppContext) {
+        for controls in both() {
+            let open_with = |layout, cx: &mut TestAppContext| {
+                let options = Options {
+                    layout,
+                    ..Preset::Desktop.into()
+                };
+                open(controls.clone(), options, cx).0
+            };
+            let folded = open_with(Layout::Collapsible { open: Open::All }, cx);
+            assert!(folded.has("control:start", cx));
+            let steps = open_with(Layout::DrillDown, cx);
+            steps.click("open:look", cx);
+            steps.settle(cx);
+            assert!(steps.has("setting:look.size", cx));
+            steps.click("settings:back", cx);
+            steps.settle(cx);
+            assert!(steps.has("open:look", cx));
         }
     }
 }

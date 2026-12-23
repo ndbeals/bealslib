@@ -1,10 +1,10 @@
 //! What is unsaved, and what is in its way.
 
 use gpui_kit::base::TestTextExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
+use super::parts::{Button, Kind};
 use super::{SaveMode, SettingsView, Status};
 
 /// Nothing, while there is nothing to save and nothing went wrong. With [`SaveMode::Each`] only a failure shows it.
@@ -46,9 +46,7 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
             1 => "1 setting needs fixing".to_owned(),
             count => format!("{count} settings need fixing"),
         };
-        Button::new("settings:first-problem")
-            .link()
-            .small()
+        Button::new("settings:first-problem", Kind::Link, view.controls())
             .label(text)
             .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)))
             .into_any_element()
@@ -61,13 +59,10 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         };
         line(text.into()).into_any_element()
     };
-    let discard = Button::new("settings:discard")
-        .small()
+    let discard = Button::new("settings:discard", Kind::Outline, view.controls())
         .label("Discard")
         .on_click(cx.listener(|view, _, _, cx| view.form.update(cx, |form, cx| form.discard(cx))));
-    let save = Button::new("settings:save")
-        .primary()
-        .small()
+    let save = Button::new("settings:save", Kind::Primary, view.controls())
         .label("Save")
         .disabled(!blocking.is_empty() || unsaved == 0 || saving)
         .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));

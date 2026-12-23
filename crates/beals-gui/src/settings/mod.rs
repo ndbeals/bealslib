@@ -12,6 +12,7 @@ mod header;
 mod items;
 mod layouts;
 mod options;
+mod parts;
 mod row;
 mod save_bar;
 mod search;

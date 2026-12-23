@@ -6,12 +6,8 @@ use std::rc::Rc;
 
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
@@ -23,6 +19,7 @@ use crate::settings::items::{
     self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
 };
 use crate::settings::layouts::flat;
+use crate::settings::parts::{Button, Kind as Part};
 use crate::settings::row::{Around, paragraphs, row_with};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
@@ -234,14 +231,10 @@ impl Shown<'_> {
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
             let has_problem = form.problem(&self.path_of(entry)).is_some();
             let state = self.state.clone();
-            Button::new(self.id(&format!("entry:{index}")))
-                .ghost()
-                .small()
-                .w_full()
-                .justify_start()
+            let id = self.id(&format!("entry:{index}"));
+            Button::new(id, Part::Ghost, &self.field.controls)
                 .label(entry.title.clone())
-                .selected(index == chosen)
-                .when(!entry.is_titled, |button| button.text_color(muted))
+                .row(index == chosen, (!entry.is_titled).then_some(muted))
                 .when(has_problem, |button| button.icon(IconName::TriangleAlert))
                 .on_click(move |_, _, cx| {
                     state.update(cx, |list, cx| {
@@ -265,9 +258,7 @@ impl Shown<'_> {
                 .text_color(muted)
                 .child(div().child(text.clone()).test_text(text))
                 .child(
-                    Button::new(self.id("undo"))
-                        .link()
-                        .small()
+                    Button::new(self.id("undo"), Part::Link, &self.field.controls)
                         .label("Undo")
                         .on_click(move |_, _, cx| field.set(before.clone(), cx)),
                 )
@@ -295,9 +286,7 @@ impl Shown<'_> {
         if matches!(self.field.item().shape, Shape::Map { .. }) {
             return add_key(self.field, &self.rules, added, window, cx);
         }
-        let button = Button::new(self.id("add"))
-            .outline()
-            .small()
+        let button = Button::new(self.id("add"), Part::Outline, &self.field.controls)
             .icon(IconName::Plus)
             .label("Add");
         let field = self.field.clone();
@@ -389,11 +378,9 @@ impl Shown<'_> {
                 _ => None,
             };
             let kind = kind.map(|kind| {
-                let button = Button::new(self.id("kind"))
-                    .outline()
-                    .small()
+                let button = Button::new(self.id("kind"), Part::Outline, &self.field.controls)
                     .label(words(&kind))
-                    .accessibility_label(format!("Kind: {}", words(&kind)))
+                    .name(format!("Kind: {}", words(&kind)))
                     .disabled(self.read_only);
                 let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
                 menu(button, names.collect(), self.change_kind(entry))
@@ -434,12 +421,10 @@ impl Shown<'_> {
 
     fn back(&self, label: String, change: impl Fn(&mut List) + 'static) -> Button {
         let state = self.state.clone();
-        Button::new(self.id("back"))
-            .ghost()
-            .small()
+        Button::new(self.id("back"), Part::Ghost, &self.field.controls)
             .icon(IconName::ChevronLeft)
             .label(label.clone())
-            .accessibility_label(format!("Back to {label}"))
+            .name(format!("Back to {label}"))
             .on_click(move |_, _, cx| {
                 state.update(cx, |list, cx| {
                     change(list);
@@ -456,12 +441,10 @@ impl Shown<'_> {
             Seg::Key(_) => 0,
         };
         let button = |part: &str, icon: IconName, label: &str| {
-            Button::new(self.id(part))
-                .ghost()
-                .small()
+            Button::new(self.id(part), Part::Ghost, &self.field.controls)
                 .icon(icon)
                 .tooltip(label.to_owned())
-                .accessibility_label(format!("{label} {}", entry.title))
+                .name(format!("{label} {}", entry.title))
         };
         let step = |part, icon, label, down| {
             let mover = self.mover();
@@ -666,11 +649,9 @@ fn rows(
                     };
                     let inner = item.path.0[path.0.len()..].to_vec();
                     let state = state.clone();
-                    Button::new(child.id("inside"))
-                        .outline()
-                        .small()
+                    Button::new(child.id("inside"), Part::Outline, &field.controls)
                         .label(label.clone())
-                        .accessibility_label(format!("{}: {label}", item.title))
+                        .name(format!("{}: {label}", item.title))
                         .on_click(move |_, _, cx| {
                             state.update(cx, |list, cx| {
                                 list.inner.clone_from(&inner);
@@ -731,11 +712,9 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         let row = row_with(&child, Around::default(), window, cx);
         let remove = (rules.remove && !read_only).then(|| {
             let field = field.clone();
-            Button::new(child.id("remove"))
-                .ghost()
-                .small()
+            Button::new(child.id("remove"), Part::Ghost, &field.controls)
                 .icon(IconName::Delete)
-                .accessibility_label(format!("Remove {key}"))
+                .name(format!("Remove {key}"))
                 .on_click(move |_, _, cx| {
                     if let Some(map) = field.value(cx) {
                         field.set(items::remove(&map, &Seg::Key(key.clone()), None), cx);
@@ -771,11 +750,9 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .as_deref()
         .map(words)
         .unwrap_or_else(|| "Not set".to_owned());
-    let button = Button::new(field.id("control"))
-        .outline()
-        .small()
+    let button = Button::new(field.id("control"), Part::Outline, &field.controls)
         .label(label.clone())
-        .accessibility_label(format!("{}: {label}", item.title))
+        .name(format!("{}: {label}", item.title))
         .disabled(field.read_only(cx));
     let mut names: Vec<String> = Vec::new();
     names.extend(
@@ -834,12 +811,10 @@ fn add_key(
     };
     let title = &field.item().title;
     if let Some(keys) = &rules.keys {
-        let button = Button::new(field.id("add"))
-            .outline()
-            .small()
+        let button = Button::new(field.id("add"), Part::Outline, &field.controls)
             .icon(IconName::Plus)
             .label("Add")
-            .accessibility_label(format!("Add to {title}"));
+            .name(format!("Add to {title}"));
         return menu(button, keys.clone(), move |key, cx| {
             let _ = add(key, true, cx);
         });
@@ -854,18 +829,12 @@ fn add_key(
 
 /// A button that asks for one of `names`. An empty one is "Not set".
 fn menu(button: Button, names: Vec<String>, pick: impl Fn(&str, &mut App) + 'static) -> AnyElement {
-    let pick = Rc::new(pick);
-    let menu = button.dropdown_menu(move |menu, _, _| {
-        names.iter().fold(menu, |menu, name| {
-            let (pick, picked) = (pick.clone(), name.clone());
-            let label = match name.as_str() {
-                "" => "Not set".to_owned(),
-                name => words(name),
-            };
-            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| pick(&picked, cx)))
-        })
-    });
-    menu.into_any_element()
+    let label = |name: &String| match name.as_str() {
+        "" => "Not set".to_owned(),
+        name => words(name),
+    };
+    let labels = names.iter().map(label).collect();
+    button.menu(labels, move |ix, cx| pick(&names[ix], cx))
 }
 
 /// The input of a map's key, and why the last one was refused.

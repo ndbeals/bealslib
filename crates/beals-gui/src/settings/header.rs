@@ -1,12 +1,12 @@
 //! The search field and the switches above a page.
 
 use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use super::SettingsView;
+use super::parts::switch;
 
 /// Nothing, if the options have none of it.
 pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Option<AnyElement> {
@@ -25,16 +25,25 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
             count if count > 0 && !view.advanced() => format!("Advanced ({count} changed)"),
             _ => "Advanced".to_owned(),
         };
-        Switch::new("settings:advanced")
-            .label(label)
-            .checked(view.advanced())
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_advanced(*on, cx)))
+        let change = cx.listener(|view, on: &bool, _, cx| view.set_advanced(*on, cx));
+        switch(
+            "settings:advanced",
+            label,
+            view.advanced(),
+            view.controls(),
+            change,
+        )
     });
     let changed = options.changed_switch.then(|| {
-        Switch::new("settings:only-changed")
-            .label("Only changed")
-            .checked(view.only_changed())
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_only_changed(*on, cx)))
+        let change = cx.listener(|view, on: &bool, _, cx| view.set_only_changed(*on, cx));
+        let on = view.only_changed();
+        switch(
+            "settings:only-changed",
+            "Only changed",
+            on,
+            view.controls(),
+            change,
+        )
     });
     if search.is_none() && advanced.is_none() && changed.is_none() {
         return None;

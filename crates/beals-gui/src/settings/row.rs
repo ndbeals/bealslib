@@ -2,7 +2,6 @@
 
 use beals_config::KeyPath;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
@@ -14,6 +13,7 @@ use gpui_kit::{
 
 use super::SettingField;
 use super::controls::Row;
+use super::parts::{Button, Kind};
 
 /// Where a page shows the descriptions of its settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,12 +104,11 @@ pub(super) fn row_with(
     });
     let reset = field.can_reset(cx).then(|| {
         let field = field.clone();
-        Button::new(field.id("reset"))
-            .ghost()
-            .xsmall()
+        Button::new(field.id("reset"), Kind::Ghost, &field.controls)
+            .smaller()
             .icon(IconName::Undo2)
             .tooltip("Reset to the default")
-            .accessibility_label(format!("Reset {}", item.title))
+            .name(format!("Reset {}", item.title))
             .on_click(move |_, _, cx| field.reset(cx))
     });
     let icon = item.icon.map(named_icon);

@@ -289,6 +289,12 @@ impl Controls {
         !own && Kind::of_shape(item) == Kind::Items
     }
 
+    /// Whether `beals-widgets` draws the page.
+    #[cfg(feature = "widgets")]
+    pub(super) fn draws_widgets(&self) -> bool {
+        self.0.widgets
+    }
+
     fn inner(&mut self) -> &mut Inner {
         Rc::make_mut(&mut self.0)
     }
@@ -483,7 +489,7 @@ impl Kind {
 
     fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
         #[cfg(feature = "widgets")]
-        if field.controls.0.widgets
+        if field.controls.draws_widgets()
             && let Some(control) = widgets::draw(self, field, window, cx)
         {
             return control;
@@ -556,7 +562,7 @@ impl Anchor {
 pub struct SettingField {
     form: Entity<Form>,
     item: Rc<Item>,
-    controls: Controls,
+    pub(super) controls: Controls,
     level: Level,
     /// The items it is in, the outermost first. Not those of lists without ids: there an item is its place.
     inside: Vec<Rc<Anchor>>,
