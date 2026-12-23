@@ -780,6 +780,65 @@ mod tests {
         assert_eq!(get(&form, "look.font", cx), None);
     }
 
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Maybe {
+        look: Option<Look>,
+        item: Option<Item>,
+        login: Option<Config>,
+    }
+
+    impl ConfigFile for Maybe {}
+
+    /// A change made the table, and a reset takes it away again. The user reset one field, not the table.
+    #[gpui_kit::test]
+    fn a_reset_that_empties_a_table_keeps_a_hand_edit_in_it(cx: &mut TestAppContext) {
+        for by_reload in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("config.toml");
+            let form = form::<Maybe>(&path, cx);
+            set(&form, "look.accent", text("blue"), cx);
+            set(&form, "login.delay", Value::Int(9), cx);
+            set(&form, "item.size", Value::Int(9), cx);
+            assert_eq!(save(&form, cx), Status::Idle);
+            form.update(cx, |form, cx| {
+                for path in ["look.accent", "login.delay", "item.size"] {
+                    form.reset(&key_path(path), cx);
+                }
+            });
+            assert_eq!(get(&form, "look", cx), None);
+            let mut now = Maybe::read(&read(&path)).unwrap().value;
+            now.look.as_mut().unwrap().font = Some("New".to_owned());
+            now.login.as_mut().unwrap().enabled = true;
+            let by_hand = now.to_value();
+            let written = {
+                let store = FileStore::<Maybe>::open("test", &path).unwrap();
+                let other = cx.new(|_| Form::new(store));
+                set(&other, "look.font", text("New"), cx);
+                set(&other, "login.enabled", Value::Bool(true), cx);
+                save(&other, cx)
+            };
+            assert_eq!(written, Status::Idle);
+            if by_reload {
+                form.update(cx, |form, cx| form.reload(by_hand, cx));
+            }
+            assert_eq!(save(&form, cx), Status::Idle);
+            let wanted = Maybe {
+                look: Some(Look {
+                    accent: None,
+                    font: Some("New".to_owned()),
+                }),
+                // Nobody else changed it.
+                item: None,
+                login: Some(Config {
+                    enabled: true,
+                    ..Config::default()
+                }),
+            };
+            let saved = Maybe::read(&read(&path)).unwrap().value;
+            assert_eq!(saved, wanted, "by reload: {by_reload}");
+        }
+    }
+
     #[gpui_kit::test]
     fn a_secret_is_not_written(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();

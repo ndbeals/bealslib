@@ -28,10 +28,20 @@ pub fn by_field(
     tables.sort_by_key(|table| std::cmp::Reverse(table.len()));
     let mut notes = Vec::new();
     for table in tables {
-        let (Some(from), Some(now)) = (at(draft, table), at(current, table)) else {
+        let Some(now @ Value::Table(_)) = at(current, table).cloned() else {
             continue;
         };
         let Some(child) = child_at(shape, draft, table) else {
+            continue;
+        };
+        if at(draft, table).is_none() {
+            // It was made for a setting, and went when that was reset. That is no reason to delete what is new in it.
+            if at(base, table).is_none_or(|base| *base == now) {
+                continue;
+            }
+            put(draft, shape, table, Some(child.start()));
+        }
+        let Some(from) = at(draft, table) else {
             continue;
         };
         let table_shape = child.shape.for_value(from);
@@ -39,10 +49,9 @@ pub fn by_field(
         // None for a map: beals-config merges that by its keys, and so it does a table without fields.
         let fields = table_shape.fields_for(from).unwrap_or_default();
         let is_choice = !fields.is_empty() && fields.iter().all(is_optional);
-        if !is_choice || !matches!(now, Value::Table(_)) {
+        if !is_choice {
             continue;
         }
-        let now = now.clone();
         for field in fields {
             let mut path = table.to_vec();
             path.push(Seg::Key(field.name.to_owned()));
