@@ -1817,6 +1817,69 @@ mod tests {
         }
     }
 
+    /// The file or an app's own button does it, so the input still has the focus and its text.
+    #[gpui_kit::test]
+    fn what_is_typed_does_not_go_into_a_kind_that_the_app_set(cx: &mut TestAppContext) {
+        let volume = Action::Volume {
+            step: 1,
+            device: "speaker".to_owned(),
+            amount: 2,
+        };
+        let app = Action::OpenApp {
+            device: "speaker".to_owned(),
+            amount: "much".to_owned(),
+        };
+        let value = Actions {
+            all: vec![volume.clone()],
+            one: Some(volume),
+            ..Actions::default()
+        };
+        for controls in both() {
+            for (row, path) in [("all[0]", "all"), ("one", "one")] {
+                // The other kind has an `amount` too, which is a text.
+                for setting in ["step", "amount"] {
+                    for to in [Some(app.to_value()), None] {
+                        for reloads in [false, true] {
+                            let case = format!("{row} {setting} {to:?} {reloads}");
+                            let (page, _) =
+                                open_view(&value, WIDE, controls.clone(), Preset::Live, cx);
+                            page.type_into_at(&format!("setting:{row}.{setting}"), "99", cx);
+                            let to = match path {
+                                "all" => Some(Value::List(to.clone().into_iter().collect())),
+                                _ => to.clone(),
+                            };
+                            page.form.update(cx, |form, cx| {
+                                let path = key_path(path);
+                                if reloads {
+                                    let mut all = value.to_value();
+                                    let Value::Table(fields) = &mut all else {
+                                        unreachable!()
+                                    };
+                                    fields.retain(|(key, _)| *key != path.to_string());
+                                    fields.extend(to.clone().map(|to| (path.to_string(), to)));
+                                    form.reload(all, cx);
+                                } else {
+                                    match to.clone() {
+                                        Some(to) => form.set(&path, to, cx),
+                                        None => form.clear(&path, cx),
+                                    }
+                                }
+                            });
+                            cx.run_until_parked();
+                            page.draw(cx);
+                            page.blur(cx);
+                            page.draw(cx);
+                            assert_eq!(page.get(path, cx), to, "{case}");
+                            let problems =
+                                page.form.read_with(cx, |form, _| form.problems().to_vec());
+                            assert_eq!(problems, [], "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[gpui_kit::test]
     fn what_is_typed_stays_when_an_item_is_added(cx: &mut TestAppContext) {
         for controls in both() {

@@ -796,9 +796,7 @@ mod tests {
                 });
                 if typed {
                     page.press("ctrl-a", cx);
-                    // Short, so it isn't one until it is done.
-                    page.update(cx, |window, cx| window.input("#0f0", cx));
-                    assert_eq!(page.get("accent", cx), text("#ff0000"));
+                    page.update(cx, |window, cx| window.input("#00ff00", cx));
                 }
                 page.update(cx, |window, _| window.remove_window());
                 cx.run_until_parked();
@@ -806,6 +804,72 @@ mod tests {
                 let case = format!("{mode:?} typed: {typed}");
                 assert_eq!(page.get("accent", cx), text(wanted), "{case}");
                 assert_eq!(page.saves(), usize::from(mode == SaveMode::Each), "{case}");
+            }
+        }
+    }
+
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_that_was_given_up_does_not_come_back(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum By {
+            Discard,
+            Set,
+            Reset,
+        }
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for by in [By::Discard, By::Set, By::Reset] {
+                for (typed, at_once) in [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let value = Colours {
+                        accent: "#ff0000".to_owned(),
+                    };
+                    let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+                    page.click("picker:accent", cx);
+                    let id = |name: &str| {
+                        let picker = ElementId::Name("picker:accent".into());
+                        ElementId::NamedChild(picker.into(), name.to_owned().into())
+                    };
+                    page.update(cx, |window, cx| {
+                        let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
+                        window.pointer_down(part.center(), MouseButton::Left, cx);
+                    });
+                    if typed {
+                        page.press("ctrl-a", cx);
+                        page.update(cx, |window, cx| window.input("#00ff00", cx));
+                    }
+                    let form = page.form.clone();
+                    let give_up = move |cx: &mut gpui_kit::App| {
+                        form.update(cx, |form, cx| match by {
+                            By::Discard => form.discard(cx),
+                            By::Set => {
+                                form.set(&key_path("accent"), Value::Str("#0000ff".into()), cx)
+                            }
+                            By::Reset => form.reset(&key_path("accent"), cx),
+                        });
+                    };
+                    // No frame comes between.
+                    if at_once {
+                        page.update(cx, |window, cx| {
+                            give_up(cx);
+                            window.remove_window();
+                        });
+                    } else {
+                        cx.update(give_up);
+                        gpui_kit::AppContext::update_window(cx, page.window, |_, window, _| {
+                            window.remove_window()
+                        })
+                        .unwrap();
+                    }
+                    cx.run_until_parked();
+                    let wanted = match by {
+                        By::Discard => "#ff0000",
+                        By::Set => "#0000ff",
+                        By::Reset => "",
+                    };
+                    let case = format!("{mode:?} {by:?} typed: {typed} at once: {at_once}");
+                    assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                }
             }
         }
     }

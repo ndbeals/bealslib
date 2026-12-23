@@ -1,14 +1,19 @@
 //! The controls drawn with `beals-widgets`. They write when the others do.
 
+use std::cell::Cell;
+use std::rc::{Rc, Weak};
+
 use beals_config::{Presence, Value};
 use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Slider, Switch};
 use gpui_kit::component::h_flex;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled,
+    Subscription, Window, div,
 };
 
 use super::choice::{choices, one_line, picks, sliding};
 use super::{Kind, SettingField};
+use crate::settings::form::FormEvent;
 use crate::settings::tree::words;
 
 /// `None` for one that isn't drawn here.
@@ -99,6 +104,37 @@ fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
     div().w_64().child(slider).into_any_element()
 }
 
+/// A colour that is being picked.
+struct Picking {
+    /// The last one that the picker gave.
+    given: Cell<Option<Rgba8>>,
+    /// It, if the form was changed here in another way since.
+    old: Cell<Option<Rgba8>>,
+    _events: Subscription,
+}
+
+impl Picking {
+    fn new(field: &SettingField, cx: &mut App) -> Rc<Picking> {
+        Rc::new_cyclic(|picking: &Weak<Picking>| {
+            let (picking, own) = (picking.clone(), field.clone());
+            // The app's, not an entity's: the handler for a closed window comes after what the form said before.
+            let events = cx.subscribe(field.form(), move |_, event: &FormEvent, cx| {
+                if let FormEvent::Restored(at) | FormEvent::Edited(at) = event
+                    && let Some(picking) = picking.upgrade()
+                    && own.is_in(at, cx)
+                {
+                    picking.old.set(picking.given.get());
+                }
+            });
+            Picking {
+                given: Cell::new(None),
+                old: Cell::new(None),
+                _events: events,
+            }
+        })
+    }
+}
+
 /// The text input of any text, with the picker before it.
 fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     let input = super::text::text(field, window, cx);
@@ -110,21 +146,32 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         let text = format!("#{}", color.hex(false).to_lowercase());
         field.set(Value::Str(text), cx);
     };
+    let picking = window.use_keyed_state(field.state_id("picking"), cx, |_, cx| {
+        Picking::new(field, cx)
+    });
+    let new = picking.read(cx).clone();
+    let (chosen, closed) = (new.clone(), new.clone());
     let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
     let picker = ColourPicker::new(field.id("picker"), value)
         .disabled(field.read_only(cx))
         .on_change(move |color, _, cx| {
+            new.given.set(Some(color));
+            new.old.set(None);
             if dragged.writes_at_once(cx) {
                 write(&dragged, color, cx);
             }
         })
         .on_pick(move |color, _, cx| {
-            if !picked.writes_at_once(cx) {
+            if !picked.writes_at_once(cx) && chosen.old.get() != Some(color) {
                 write(&picked, color, cx);
             }
         })
         // Also in a draft, which can outlive the window.
-        .on_pick_at_close(move |color, cx| write(&last, color, cx));
+        .on_pick_at_close(move |color, cx| {
+            if closed.old.get() != Some(color) {
+                write(&last, color, cx);
+            }
+        });
     h_flex()
         .gap_2()
         .child(div().id(per_form(field)).child(picker))
