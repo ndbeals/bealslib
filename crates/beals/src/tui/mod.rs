@@ -101,18 +101,18 @@ pub fn resolve(
     }
 }
 
-/// Shows the patch `diff` file by file until the user closes the viewer.
+/// Shows the patch `diff` file by file, under a line that names its `sides`, until the user closes the viewer.
 ///
 /// # Errors
 ///
 /// Fails if the terminal does. An error of `delta` shows in the viewer.
-pub fn view(diff: &str) -> Result<()> {
+pub fn view(diff: &str, sides: diff::Sides) -> Result<()> {
     let files = diff::files(diff)
         .into_iter()
         .map(|(name, patch)| (name, patch.to_owned()))
         .collect();
     terminal::run(
-        &mut diff::Viewer::new(files, diff::coloured),
+        &mut diff::Viewer::new(files, diff::coloured, sides),
         |viewer, key| viewer.key(key),
         |viewer, frame| viewer.render(frame),
     )

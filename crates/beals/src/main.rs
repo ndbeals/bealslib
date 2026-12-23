@@ -17,10 +17,12 @@ use beals::merge::{Note, NoteKind};
 use beals::project::{self, NAME_VAR, Place};
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
-use beals::tui::{self, terminal::is_interactive};
+use beals::tui::{self, diff::Sides, terminal::is_interactive};
 use beals::upgrade_deps;
 use ratatui::crossterm::queue;
-use ratatui::crossterm::style::{Color, Print, ResetColor, SetForegroundColor};
+use ratatui::crossterm::style::{
+    Color, Print, PrintStyledContent, ResetColor, SetForegroundColor, Stylize,
+};
 use usage_rs::{Args, Cli, Subcommands};
 
 /// Apply project templates and keep them up to date, and version and tag releases.
@@ -361,15 +363,16 @@ fn diff(a: DiffArgs) -> Result<()> {
     let engine = engine(&templates);
     let dir = a.dir.unwrap_or_else(here);
     let only = a.template.as_deref();
-    let (diff, notes) = if a.mine {
-        (engine.diff(&dir, only)?, Vec::new())
+    let (diff, notes, sides) = if a.mine {
+        (engine.diff(&dir, only)?, Vec::new(), ("template", "yours"))
     } else {
-        engine.diff_update(&dir, only)?
+        let (diff, notes) = engine.diff_update(&dir, only)?;
+        (diff, notes, ("yours now", "after the update"))
     };
     if is_interactive() && !a.no_tui && !diff.is_empty() {
-        tui::view(&diff)?;
+        tui::view(&diff, sides)?;
     } else {
-        print_diff(&diff)?;
+        print_diff(&diff, sides)?;
     }
     // A skipped file is reported on every update, also when there is nothing to do.
     for note in notes.iter().filter(|n| n.kind != NoteKind::Skipped) {
@@ -384,19 +387,33 @@ fn describe(note: &Note) -> String {
     format!("{kind} {}: {}", note.path, note.detail)
 }
 
-/// Prints a patch: on a terminal through `delta` or else coloured, piped as it is.
-fn print_diff(diff: &str) -> Result<()> {
+/// The sides of a diff of what a command would write.
+const WRITES: Sides = ("yours now", "will be written");
+
+/// Prints a patch: on a terminal through `delta` or else coloured, under a line that names its `sides`;
+/// piped as it is.
+fn print_diff(diff: &str, sides: Sides) -> Result<()> {
     let mut out = std::io::stdout().lock();
     if diff.is_empty() || !out.is_terminal() {
         out.write_all(diff.as_bytes())?;
         return Ok(());
     }
     let ctrl_c_ends_us = hold_ctrl_c()?;
-    let shown = delta(diff);
+    let old = format!("- {}", sides.0).dark_red();
+    let new = format!("+ {}", sides.1).dark_green();
+    // In delta's input, as its pager would hide what was printed before. It shows such a line as it is.
+    let shown = delta(&format!("{old}   {new}\n\n{diff}"));
     ctrl_c_ends_us.store(true, Ordering::SeqCst);
     if shown? {
         return Ok(());
     }
+    queue!(
+        out,
+        PrintStyledContent(old),
+        Print("   "),
+        PrintStyledContent(new),
+        Print("\n\n")
+    )?;
     for line in diff.lines() {
         // The `---` and `+++` file names get their side's colour too, as a legend.
         let colour = match line.as_bytes().first() {
@@ -488,7 +505,7 @@ fn upgrade_deps(a: GetArgs, mode: Mode) -> Result<ExitCode> {
     let dir = a.dir.unwrap_or_else(here);
     let prepared = upgrade_deps::prepare(&dir, env!("CARGO_PKG_VERSION"))?;
     if mode != Mode::Write {
-        print_diff(&prepared.diff)?;
+        print_diff(&prepared.diff, WRITES)?;
     }
     for up in &prepared.upgraded {
         println!("{}: {} -> {}", up.tool, up.from, up.to);
@@ -564,7 +581,7 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
             } else {
                 let rehearsal = semver::rehearse(&dir, a.part)?;
                 let version = &rehearsal.version;
-                print_diff(&rehearsal.diff)?;
+                print_diff(&rehearsal.diff, WRITES)?;
                 for file in &rehearsal.files {
                     println!("would write {file}");
                 }
@@ -707,9 +724,14 @@ fn preview(dry: &DryRun) -> Result<bool> {
     let mut diff = String::new();
     // The lock holds every template's text, so its diff would bury the others.
     for c in changes.iter().filter(|c| c.path != LOCK_PATH) {
-        diff += &git::diff(&c.path, ("a", "b"), c.before.as_deref(), Some(&c.after))?;
+        diff += &git::diff(
+            &c.path,
+            ("project", "updated"),
+            c.before.as_deref(),
+            Some(&c.after),
+        )?;
     }
-    print_diff(&diff)?;
+    print_diff(&diff, WRITES)?;
     for change in &changes {
         println!("would write {}", change.path);
     }

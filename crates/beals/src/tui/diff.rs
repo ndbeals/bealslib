@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Text};
+use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 
 use super::resolve::rows;
@@ -29,6 +29,9 @@ pub fn delta_command() -> Option<Command> {
         .arg("--keep-plus-minus-markers");
     Some(delta)
 }
+
+/// What the `-` and the `+` lines of a diff are, such as `("yours now", "after the update")`.
+pub type Sides = (&'static str, &'static str);
 
 /// The files of the patch `diff`: each one's name and its part of the patch.
 #[must_use]
@@ -119,6 +122,7 @@ pub fn coloured(patch: &str, shape: Shape) -> Result<Text<'static>> {
 pub type Colour = fn(&str, Shape) -> Result<Text<'static>>;
 
 pub struct Viewer {
+    sides: Sides,
     /// Each file's name and patch.
     files: Vec<(String, String)>,
     colour: Colour,
@@ -134,8 +138,9 @@ pub struct Viewer {
 
 impl Viewer {
     #[must_use]
-    pub fn new(files: Vec<(String, String)>, colour: Colour) -> Viewer {
+    pub fn new(files: Vec<(String, String)>, colour: Colour, sides: Sides) -> Viewer {
         Viewer {
+            sides,
             files,
             colour,
             at: 0,
@@ -193,8 +198,19 @@ impl Viewer {
 
     /// Draws the viewer.
     pub fn render(&self, frame: &mut Frame) {
-        let [body, footer] =
-            Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(frame.area());
+        let [header, body, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        let (old, new) = self.sides;
+        let legend = Line::from(vec![
+            Span::styled(format!("- {old}"), Color::Red),
+            Span::raw("   "),
+            Span::styled(format!("+ {new}"), Color::Green),
+        ]);
+        frame.render_widget(legend, header);
         let widest = self.files.iter().map(|(name, _)| Line::raw(name).width());
         let list = u16::try_from(widest.max().unwrap_or(0) + 2).unwrap_or(u16::MAX);
         let [left, right] = Layout::horizontal([

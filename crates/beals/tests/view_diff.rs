@@ -4,6 +4,8 @@ use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::Text;
 
+const SIDES: (&str, &str) = ("yours now", "after the update");
+
 fn press(v: &mut Viewer, code: KeyCode) -> Option<()> {
     v.key(KeyEvent::new(code, KeyModifiers::NONE))
 }
@@ -13,7 +15,7 @@ fn screen(v: &Viewer) -> String {
 }
 
 fn sized(v: &Viewer, width: u16) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(width, 13)).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(width, 14)).unwrap();
     terminal.draw(|frame| v.render(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     let row = |y| {
@@ -21,7 +23,7 @@ fn sized(v: &Viewer, width: u16) -> String {
             .map(|x| buffer[(x, y)].symbol())
             .collect::<String>()
     };
-    (0..13).map(row).collect::<Vec<_>>().join("\n")
+    (0..14).map(row).collect::<Vec<_>>().join("\n")
 }
 
 fn viewer() -> Viewer {
@@ -30,7 +32,16 @@ fn viewer() -> Viewer {
         ("a.toml".to_owned(), long.join("\n")),
         ("b.toml".to_owned(), "second file".to_owned()),
     ];
-    Viewer::new(files, |patch, _| Ok(Text::from(patch.to_owned())))
+    Viewer::new(files, |patch, _| Ok(Text::from(patch.to_owned())), SIDES)
+}
+
+#[test]
+fn a_line_above_names_the_sides_also_when_scrolled() {
+    let mut v = viewer();
+    let legend = "- yours now   + after the update";
+    assert!(screen(&v).starts_with(legend));
+    press(&mut v, KeyCode::End);
+    assert!(screen(&v).starts_with(legend));
 }
 
 #[test]
@@ -101,7 +112,7 @@ fn q_esc_and_ctrl_c_close_it() {
 #[test]
 fn the_diff_is_laid_out_for_the_pane_again_when_it_or_the_layout_changes() {
     let show = |_: &str, shape: Shape| Ok(Text::from(format!("{shape:?}")));
-    let mut v = Viewer::new(vec![("a".to_owned(), String::new())], show);
+    let mut v = Viewer::new(vec![("a".to_owned(), String::new())], show, SIDES);
     // The list takes 12 columns and the pane's border 2.
     assert!(sized(&v, 100).contains("width: 86, side_by_side: false"));
     assert!(sized(&v, 80).contains("width: 66, side_by_side: false"));
@@ -111,8 +122,10 @@ fn the_diff_is_laid_out_for_the_pane_again_when_it_or_the_layout_changes() {
 
 #[test]
 fn a_failing_delta_shows_its_error() {
-    let v = Viewer::new(vec![("a".to_owned(), String::new())], |_, _| {
-        anyhow::bail!("delta failed")
-    });
+    let v = Viewer::new(
+        vec![("a".to_owned(), String::new())],
+        |_, _| anyhow::bail!("delta failed"),
+        SIDES,
+    );
     assert!(screen(&v).contains("delta failed"));
 }
