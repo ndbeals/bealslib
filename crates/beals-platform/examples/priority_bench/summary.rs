@@ -340,7 +340,7 @@ pub fn check_controls(folder: &Path) -> Result<()> {
         let samples: Vec<Sample> = records
             .iter()
             .filter(|r| r.get("level") == "normal-no-boost" && r.get("load") == load)
-            .filter_map(|r| r.samples.get("event").or_else(|| r.samples.get("send")))
+            .filter_map(|r| r.samples.get("event"))
             .flatten()
             .copied()
             .collect();

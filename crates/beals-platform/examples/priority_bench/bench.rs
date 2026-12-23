@@ -403,11 +403,13 @@ mod tests {
     fn input_needs_the_opt_in() {
         // Agents and CI never set it.
         if std::env::var_os(LIVE_INPUT).is_none() {
+            // What `run_plan` asks: its controls send nothing, but the plan as a whole is refused.
             assert!(
                 plan("input")
                     .unwrap()
                     .iter()
-                    .all(|j| check_opt_in(j).is_err())
+                    .try_for_each(check_opt_in)
+                    .is_err()
             );
             assert!(
                 plan("main")

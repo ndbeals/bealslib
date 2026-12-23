@@ -260,7 +260,8 @@ pub fn plan(name: &str) -> Option<Vec<Job>> {
                     }
                 }
             }
-            // The control. No hook at this level: a late one would hold up the user's typing.
+            jobs.extend(controls(&[Kind::Event]));
+            // No hook at this level: a late one would hold up the user's typing.
             jobs.push(latency(
                 Class::Normal,
                 Level::NormalNoBoost,
@@ -269,6 +270,7 @@ pub fn plan(name: &str) -> Option<Vec<Job>> {
             ));
         }
         "elevated" => {
+            jobs.extend(controls(&WAKES));
             for (class, level) in [
                 (Class::High, Level::Highest),
                 (Class::High, Level::TimeCritical),
