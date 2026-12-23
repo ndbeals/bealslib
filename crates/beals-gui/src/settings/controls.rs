@@ -191,7 +191,7 @@ impl Controls {
     }
 
     /// Docks a pane, such as a preview, beside a section and those inside it. It stays in view while the settings
-    /// scroll. In a narrow window it is above them.
+    /// scroll. In a narrow window it is above them. The page pads it.
     #[must_use]
     pub fn beside<E: IntoElement>(
         mut self,
@@ -621,6 +621,8 @@ pub struct SettingField {
     /// The items it is in, the outermost first. Not those of lists without ids: there an item is its place.
     inside: Vec<Rc<Anchor>>,
     pub(super) look: Look,
+    /// Where the problems are that the rows inside this one show, in the frame that is drawn now.
+    pub(super) said: Rc<RefCell<Vec<KeyPath>>>,
 }
 
 impl SettingField {
@@ -636,6 +638,7 @@ impl SettingField {
                 descriptions: Descriptions::default(),
                 advanced: true,
             },
+            said: Rc::default(),
         }
     }
 

@@ -96,6 +96,7 @@ pub(super) fn row_with(
         control,
     } = around;
     let mut field = field.clone();
+    let said_around = std::mem::take(&mut field.said);
     field.look.descriptions = descriptions;
     let item = field.item();
     let is_wide = control.is_none() && field.is_wide();
@@ -104,7 +105,15 @@ pub(super) fn row_with(
         Some(focus) => div().track_focus(focus).child(control).into_any_element(),
         None => control,
     };
-    let problem = field.problem(cx).map(|problem| {
+    // Not again what a row inside the control says.
+    let problem = field.problem(cx);
+    let mut said = field.said.take();
+    let problem = problem.filter(|problem| !said.contains(&problem.path));
+    said.extend(problem.as_ref().map(|problem| problem.path.clone()));
+    let mut said_around = said_around.borrow_mut();
+    said.retain(|path| !said_around.contains(path));
+    said_around.append(&mut said);
+    let problem = problem.map(|problem| {
         let colour = if problem.blocks {
             cx.theme().danger
         } else {
@@ -280,7 +289,11 @@ fn frame(
         }
         None => (below, None),
     };
-    let is_empty = first.is_none() && tooltip.is_none() && !advanced && reset.is_none();
+    let is_only_doc = first.is_some() && untitled;
+    let starts_empty = first.is_none() && tooltip.is_none() && !advanced;
+    let is_empty = starts_empty && reset.is_none();
+    // Its icon is in line with the page.
+    let reset = reset.map(|reset| reset.when(starts_empty, |reset| reset.ml_neg_1()));
     let line = h_flex()
         .gap_2()
         .children(icon.map(|icon| icon.small().flex_none()))
@@ -298,6 +311,8 @@ fn frame(
         .child(line)
         .children(second);
     let row = row.py_2().gap_1();
+    // As near to the heading as a section's own description.
+    let row = row.when(is_only_doc, |row| row.pt_0());
     if wide {
         let column = v_flex().w_full().gap_3();
         let column = column.when(!is_empty, |column| column.child(words));

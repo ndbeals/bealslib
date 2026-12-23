@@ -848,11 +848,13 @@ impl Page {
         let is_top = self.sections.iter().any(|top| top.id == section.id);
         let is_first = self.first.as_ref() == Some(&section.id);
         let title = SharedString::from(section.title.clone());
+        let badge = self.badge(section, window, cx);
         let heading = h_flex()
             .id(ElementId::Name(format!("section:{}", section.id).into()))
             .role(Role::Heading)
             .aria_label(title.clone())
             .test_support()
+            .w_full()
             .gap_2()
             .font_semibold()
             .map(|heading| {
@@ -862,8 +864,8 @@ impl Page {
                     heading.text_base()
                 }
             })
-            .child(div().child(title.clone()).test_text(title))
-            .children(self.badge(section, window, cx));
+            .child(div().min_w_0().child(title.clone()).test_text(title))
+            .children(badge.map(|badge| div().flex_none().child(badge)));
         let body = self.body(section, nested, window, cx);
         v_flex()
             .w_full()
@@ -891,8 +893,8 @@ impl Page {
         let mut is_after_row = false;
         for group in &section.groups {
             if let Some(title) = group.title {
-                let title = div().pt_4().text_sm().font_semibold().child(title);
-                parts.push(title.into_any_element());
+                let heading = div().pt_4().text_sm().font_semibold().child(title);
+                parts.push(heading.test_text(title).into_any_element());
                 is_after_row = false;
             }
             for item in &group.items {
@@ -1124,6 +1126,7 @@ pub(super) mod tests {
     use std::rc::Rc;
 
     use beals_config::{FileType, Seg, Value};
+    use gpui_kit::base::TestTextExt;
     use gpui_kit::component::Side;
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt;
@@ -1548,7 +1551,90 @@ pub(super) mod tests {
         let control = bounds("control:look.colours.front", cx);
         assert!(control.left() >= row.left() && control.right() <= row.right());
         assert!(control.bottom() <= row.bottom());
+        let titles = bench.texts("Front", cx);
+        let mut titles = titles.iter().filter(|title| row.contains(&title.origin));
+        assert!(control.top() >= titles.next().expect("its title").bottom());
         assert!(bounds("setting:look.colours.back", cx).top() >= row.bottom());
+    }
+
+    #[gpui_kit::test]
+    fn a_long_heading_stays_in_a_narrow_column(cx: &mut TestAppContext) {
+        const TITLE: &str = "Everything about how the windows of this app look and move";
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            #[file(title = "Everything about how the windows of this app look and move")]
+            look: Colours,
+        }
+        let controls = Controls::new().badge("look", |_, _, _| div().child("3").test_text("3"));
+        let options = Preset::Desktop;
+        let (bench, view) = open_view(&App::default(), (480., 600.), controls, options, cx);
+        let page = view.read_with(cx, |view, _| view.scroll.bounds());
+        let is_in_page = |text: &gpui_kit::Bounds<_>| text.left() >= page.left();
+        let title = bench.texts(TITLE, cx).into_iter().find(is_in_page);
+        let badge = bench.texts("3", cx).into_iter().find(is_in_page);
+        let (title, badge) = (title.expect("the heading"), badge.expect("its badge"));
+        assert!(title.right() <= badge.left() && badge.right() <= page.right() - px(24.));
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_only_between_two_rows(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            one: bool,
+            two: bool,
+            #[file(group = "Sounds")]
+            three: bool,
+        }
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&App::default(), (1000., 600.), Controls::new(), options, cx);
+        let row = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                window.find(ElementId::Name(id.into())).bounds()
+            })
+        };
+        let group = *bench.texts("Sounds", cx).last().expect("the group's title");
+        let (one, two) = (row("setting:one", cx), row("setting:two", cx));
+        assert_eq!(two.top() - one.bottom(), px(1.));
+        assert_eq!(row("setting:three", cx).top(), group.bottom());
+    }
+
+    #[gpui_kit::test]
+    fn an_untitled_row_is_in_line_with_its_heading(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Sound {
+            /// Of the setting.
+            sound: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Names {
+            names: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            sound: Sound,
+            /// Of the section.
+            look: Colours,
+            names: Names,
+        }
+        let mut app = App::default();
+        app.names.names.push(Colours::default());
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&app, (1000., 2000.), Controls::new(), options, cx);
+        let bounds = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                window.find(ElementId::Name(id.into())).bounds()
+            })
+        };
+        let under = |text, heading, cx: &mut TestAppContext| {
+            bench.texts(text, cx)[0].top() - bounds(heading, cx).bottom()
+        };
+        assert_eq!(
+            under("Of the setting.", "section:sound", cx),
+            under("Of the section.", "section:look", cx)
+        );
+        // Its icon is 4 px inside the button.
+        let reset = bounds("reset:names.names", cx);
+        assert_eq!(reset.left() + px(4.), bounds("section:names", cx).left());
     }
 
     #[gpui_kit::test]

@@ -92,7 +92,14 @@ impl SettingsView {
                             .flex_1()
                             .min_w_0()
                             .items_start()
-                            .child(div().font_medium().child(title.clone()).test_text(title))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .truncate()
+                                    .font_medium()
+                                    .child(title.clone())
+                                    .test_text(title),
+                            )
                             .children(doc),
                     )
                     .children(changed_text(mark.changed, cx))
@@ -175,7 +182,7 @@ fn way(
 #[cfg(test)]
 mod tests {
     use beals_config::{FileType, Value};
-    use gpui_kit::test::{TestEventExt, TestWindowExt};
+    use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{
         ElementId, MouseButton, NavigationDirection, ScrollDelta, TestAppContext, point, px,
     };
@@ -348,6 +355,32 @@ mod tests {
             window.find(id).label().map(str::to_owned)
         });
         assert_eq!(label.as_deref(), Some("Look, 1 changed"));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_title_ends_before_what_is_after_it(cx: &mut TestAppContext) {
+        const TITLE: &str = "Everything about how the windows of this app look and move";
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Look {
+            size: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            #[file(title = "Everything about how the windows of this app look and move")]
+            look: Look,
+        }
+        let app = App {
+            look: Look { size: 1 },
+        };
+        let options = Options {
+            layout: Layout::DrillDown,
+            ..Options::default()
+        };
+        let (bench, _) = open_view(&app, (360., 600.), Controls::new(), options, cx);
+        assert!(bench.texts(TITLE, cx)[0].right() <= bench.texts("1 changed", cx)[0].left());
+        bench.update(cx, |window, _| {
+            window.find_by_label(&format!("{TITLE}, 1 changed"));
+        });
     }
 
     #[gpui_kit::test]

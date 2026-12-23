@@ -1237,6 +1237,46 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_problem_in_an_item_is_said_once(cx: &mut TestAppContext) {
+        let mut settings = settings();
+        settings.profiles[0].rules.push(Rule::default());
+        let mut level = key_path("profiles");
+        level.0.push(Seg::Index(0));
+        let mut name = level.clone();
+        level.0.push(Seg::Key("level".to_owned()));
+        let rule = [Seg::Key("rules".to_owned()), Seg::Index(0)];
+        name.0.extend(rule);
+        name.0.push(Seg::Key("name".to_owned()));
+        let outer = "problem:profiles";
+        let open = |size, path: &KeyPath, cx: &mut TestAppContext| {
+            let (page, _) = open_view(&settings, size, Controls::new(), Preset::Desktop, cx);
+            page.form
+                .update(cx, |form, cx| form.set(path, Value::Int(99), cx));
+            page.settle(cx);
+            page
+        };
+
+        let page = open(WIDE, &level, cx);
+        assert!(page.has("problem:profiles[0].level", cx) && !page.has(outer, cx));
+        click(&page, "entry:1:profiles", cx);
+        assert!(page.has(outer, cx));
+
+        // The item isn't open.
+        let page = open(NARROW, &level, cx);
+        assert!(page.has(outer, cx));
+        click(&page, "entry:0:profiles", cx);
+        assert!(!page.has(outer, cx));
+
+        // In a list inside the item: its row says it, and its page only once the rule is open.
+        let page = open(WIDE, &name, cx);
+        assert!(page.has("problem:profiles[0].rules", cx) && !page.has(outer, cx));
+        click(&page, "inside:profiles[0].rules", cx);
+        assert!(page.has(outer, cx));
+        click(&page, "entry:0:profiles[0].rules", cx);
+        assert!(page.has("problem:profiles[0].rules[0].name", cx) && !page.has(outer, cx));
+    }
+
+    #[gpui_kit::test]
     fn what_is_typed_stays_with_its_item(cx: &mut TestAppContext) {
         let (page, _) = open_view(&settings(), WIDE, Controls::new(), Preset::Live, cx);
         click(&page, "entry:1:profiles", cx);

@@ -82,9 +82,10 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
 | `DrillDown` | one section, with the way back above it (`SettingsView::back`, Alt+Left, Escape, the mouse's back button) |
 | `Custom` | what the app draws from the parts of `Page` |
 
-- `Controls::beside` docks a pane, such as a preview, beside a section. `Controls::badge` puts something small after its name,
-  and `Controls::row` adds a row that isn't a setting. Sections are named by path (`"overlay"`), `"group:<name>"` for a group in
-  the root, or `"group:"` for "General". A row whose section isn't there is not shown, with a warning in the log.
+- `Controls::beside` docks a pane, such as a preview, beside a section, and the page pads it. `Controls::badge` puts
+  something small after its name, and `Controls::row` adds a row that isn't a setting. Sections are named by path
+  (`"overlay"`), `"group:<name>"` for a group in the root, or `"group:"` for "General". A row whose section isn't there is
+  not shown, with a warning in the log.
 - `SettingsView::show` opens the page of a setting and focuses it.
 - `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
 - Before a window closes, the app asks `Form::is_dirty` whether something is unsaved.

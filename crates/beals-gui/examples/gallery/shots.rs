@@ -75,7 +75,6 @@ fn shots() -> Vec<Shot> {
             act: Some(|form, view, window, cx| {
                 form.update(cx, |form, cx| {
                     form.set(&key_path("general.delay"), Value::Int(9000), cx);
-                    form.set(&key_path("look.columns"), Value::Int(3), cx);
                 });
                 view.update(cx, |view, cx| view.go_to("general", window, cx));
             }),

@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next()) {
         (Some(flag), Some(folder)) if flag == "--shots" => shots::run(folder.as_ref()),
+        (Some(flag), None) if flag == "--shots" => Err("usage: gallery --shots <folder>".into()),
         _ => window::run(),
     }
 }
