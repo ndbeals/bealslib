@@ -30,7 +30,18 @@ pub fn fill(template: &Template, values: toml::Table, dir: &Path) -> Result<toml
         // Nothing to ask: no screen.
         return Ok(values);
     }
-    fill_vars(&template.name, &template.vars, values, dir)
+    fill_vars(&template.name, &template.vars, values, dir, Vec::new())
+}
+
+/// [`fill`] for `update`: without the variables that only `apply` uses.
+///
+/// # Errors
+///
+/// As [`fill`].
+pub fn fill_update(template: &Template, values: toml::Table, dir: &Path) -> Result<toml::Table> {
+    let names = template.vars.iter().map(|var| var.name.clone());
+    let hidden = names.filter(|name| template.apply_only(name)).collect();
+    fill_vars(&template.name, &template.vars, values, dir, hidden)
 }
 
 /// Asks for the project's name; `initial` can be an invalid one, to be edited.
@@ -44,13 +55,19 @@ pub fn ask_name(title: &str, description: &str, initial: Option<&str>) -> Result
         .map(|name| (NAME_VAR.to_owned(), name.into()))
         .into_iter()
         .collect();
-    let filled = fill_vars(title, &vars, values, Path::new("."))?;
+    let filled = fill_vars(title, &vars, values, Path::new("."), Vec::new())?;
     let name = filled.get(NAME_VAR).and_then(toml::Value::as_str);
     Ok(name.context("no name")?.to_owned())
 }
 
-fn fill_vars(title: &str, vars: &[Var], values: toml::Table, dir: &Path) -> Result<toml::Table> {
-    let mut form = Form::new(title, vars, values, dir)?;
+fn fill_vars(
+    title: &str,
+    vars: &[Var],
+    values: toml::Table,
+    dir: &Path,
+    hidden: Vec<String>,
+) -> Result<toml::Table> {
+    let mut form = Form::new(title, vars, values, dir)?.without(hidden);
     let outcome = terminal::run(
         &mut form,
         |form, key| form.key(key),

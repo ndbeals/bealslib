@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use gix::glob::wildmatch;
 use gix::glob::wildmatch::Mode;
 use minijinja::value::ValueKind;
@@ -14,6 +14,8 @@ pub enum VarType {
     Boolean,
     Integer,
     String,
+    /// An array of text items, typed with commas between them.
+    List,
 }
 
 /// Where a variable's initial value comes from.
@@ -85,14 +87,19 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
             "boolean" => VarType::Boolean,
             "integer" => VarType::Integer,
             "string" => VarType::String,
-            other => bail!("unknown type {other:?} (known: boolean, integer, string)"),
+            "array" => VarType::List,
+            other => bail!("unknown type {other:?} (known: boolean, integer, string, array)"),
         },
         (Some(_), _) => bail!("type must be a string"),
         (None, Default::Value(Value::Boolean(_))) => VarType::Boolean,
         (None, Default::Value(Value::Integer(_))) => VarType::Integer,
         (None, Default::Value(Value::String(_))) => VarType::String,
-        (None, _) => bail!("needs a type (boolean, integer or string)"),
+        (None, Default::Value(Value::Array(_))) => VarType::List,
+        (None, _) => bail!("needs a type (boolean, integer, string or array)"),
     };
+    if kind == VarType::List {
+        text_items(&mut table)?;
+    }
     table.insert(
         "type".to_owned(),
         Value::String(
@@ -100,6 +107,7 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
                 VarType::Boolean => "boolean",
                 VarType::Integer => "integer",
                 VarType::String => "string",
+                VarType::List => "array",
             }
             .to_owned(),
         ),
@@ -110,14 +118,10 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
         Some(Value::Array(values)) => Some(values.clone()),
         Some(_) => bail!("enum must be an array"),
     };
-    let constraints = table
-        .iter()
-        .filter(|(key, _)| !["type", "description", "default", "enum"].contains(&key.as_str()))
-        .map(|(key, value)| match value {
-            Value::String(s) => format!("{key}: {s}"),
-            other => format!("{key}: {other}"),
-        })
-        .collect();
+    let mut constraints = checks(&table, "");
+    if let Some(Value::Table(items)) = table.get("items") {
+        constraints.extend(checks(items, "each "));
+    }
     let schema = serde_json::to_value(&table).context("converting the schema")?;
     // `format` is only an annotation in the default draft; the variable's value must match it.
     let validator = jsonschema::options()
@@ -140,6 +144,35 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
             .map_err(|e| anyhow::anyhow!("default {value}: {e}"))?;
     }
     Ok(var)
+}
+
+/// The schema's checks as lines to read, each starting with `prefix`.
+fn checks(schema: &toml::Table, prefix: &str) -> Vec<String> {
+    let shown_elsewhere = ["type", "description", "default", "enum", "items"];
+    schema
+        .iter()
+        .filter(|(key, _)| !shown_elsewhere.contains(&key.as_str()))
+        .map(|(key, value)| match value {
+            Value::String(s) => format!("{prefix}{key}: {s}"),
+            other => format!("{prefix}{key}: {other}"),
+        })
+        .collect()
+}
+
+/// Makes an array's `items` text, the only kind that can be typed.
+fn text_items(schema: &mut toml::Table) -> Result<()> {
+    let items = schema
+        .entry("items")
+        .or_insert_with(|| toml::Table::new().into());
+    let Value::Table(items) = items else {
+        bail!("items must be a table");
+    };
+    let kind = items.entry("type").or_insert_with(|| "string".into());
+    ensure!(
+        kind.as_str() == Some("string"),
+        "items must be of type string"
+    );
+    Ok(())
 }
 
 /// Compiles `expr` so a syntax error shows when the manifest loads. With `names`, every name it reads
@@ -214,6 +247,12 @@ impl Var {
                     .map_err(|_| "expected a whole number".to_owned())?,
             ),
             VarType::String => Value::String(raw.to_owned()),
+            VarType::List => raw
+                .split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .collect::<Vec<_>>()
+                .into(),
         })
     }
 }

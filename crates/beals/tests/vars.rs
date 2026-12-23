@@ -290,3 +290,30 @@ fn expressions_are_checked_when_the_manifest_loads() {
     );
     assert_eq!(ok.vars.len(), 2);
 }
+
+#[test]
+fn a_list_is_typed_with_commas_and_checked() {
+    let t = tpl(
+        "[vars.names]\ntype = \"array\"\ndefault = []\nuniqueItems = true\nitems.pattern = \"^[a-z]+$\"\n",
+    );
+    let names = &t.vars[0];
+    assert_eq!(names.kind, VarType::List);
+    assert_eq!(
+        names.constraints,
+        ["uniqueItems: true", "each pattern: ^[a-z]+$"]
+    );
+    assert_eq!(
+        names.parse(" a, b ,,").unwrap(),
+        Value::from(vec!["a", "b"])
+    );
+    assert_eq!(names.parse(" ").unwrap(), Value::Array(Vec::new()));
+    assert!(names.parse("a,1").is_err());
+    assert!(names.parse("a,a").is_err());
+    let e = error(
+        "t",
+        "[vars.n]\ntype = \"array\"\nitems.type = \"integer\"\n",
+    );
+    assert!(e.contains("variable n") && e.contains("string"), "{e}");
+    let e = error("t", "[vars]\nn = [1]\n");
+    assert!(e.contains("variable n"), "{e}");
+}

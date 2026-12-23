@@ -224,8 +224,11 @@ impl Engine<'_> {
         let none = Decisions::new();
         // Each template sees the writes planned by those before it.
         for (t, (_, vars)) in templates.into_iter().zip(answers) {
-            ensure_valid(t, &vars, dir)?;
+            let problems = vars::problems(&t.vars, &vars, dir)?;
+            ensure_valid(t, &vars, problems)?;
+            let repeated = repeated(t, &vars, &plan.lock)?;
             self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
+            plan_repeated(dir, repeated, &mut plan)?;
         }
         Ok(plan)
     }
@@ -322,7 +325,8 @@ impl Engine<'_> {
     }
 
     /// Types and checks `name=value` pairs for `update`: each by the first selected applied template
-    /// that declares the name. The project's name is always one of them.
+    /// that declares the name. The project's name is always one of them; a variable that only
+    /// `apply` uses never is.
     ///
     /// # Errors
     ///
@@ -335,12 +339,13 @@ impl Engine<'_> {
         pairs: &[String],
     ) -> Result<toml::Table> {
         let (_, names) = self.applied(dir, only)?;
-        let declared: Vec<&vars::Var> = names
+        let templates = names
             .iter()
             .map(|name| self.find(name))
-            .collect::<Result<Vec<_>>>()?
-            .into_iter()
-            .flat_map(|t| &t.vars)
+            .collect::<Result<Vec<_>>>()?;
+        let declared: Vec<&vars::Var> = templates
+            .iter()
+            .flat_map(|t| t.vars.iter().filter(|v| !t.apply_only(&v.name)))
             .collect();
         let mut set = toml::Table::new();
         for pair in pairs {
@@ -352,6 +357,10 @@ impl Engine<'_> {
                 continue;
             }
             let Some(var) = declared.iter().find(|v| v.name == key) else {
+                ensure!(
+                    !templates.iter().any(|t| t.apply_only(key)),
+                    "only apply uses {key}: update makes no new folders from it, so add them by hand (a crate with cargo new)"
+                );
                 let mut known: Vec<&str> = declared.iter().map(|v| v.name.as_str()).collect();
                 known.dedup();
                 bail!("unknown variable {key} (known: {})", known.join(", "));
@@ -849,14 +858,18 @@ fn stored_vars(
 ) -> Result<toml::Table> {
     let declared = |name: &String| t.vars.iter().any(|v| &v.name == name);
     let mut vars = vars::defaults(&t.vars, dir)?;
-    vars.extend(shared(t, self::stored(lock)));
+    // What only `apply` uses is a record of that apply: no other template's answer, and no `set`.
+    let shared = shared(t, self::stored(lock)).into_iter();
+    vars.extend(shared.filter(|(k, _)| !t.apply_only(k)));
     vars.extend(stored.into_iter().filter(|(k, _)| declared(k)));
     vars.extend(
         set.iter()
-            .filter(|(k, _)| declared(k))
+            .filter(|(k, _)| declared(k) && !t.apply_only(k))
             .map(|(k, v)| (k.clone(), v.clone())),
     );
-    ensure_valid(t, &vars, dir)?;
+    let mut problems = vars::problems(&t.vars, &vars, dir)?;
+    problems.retain(|problem| !t.apply_only(&problem.name));
+    ensure_valid(t, &vars, problems)?;
     Ok(vars)
 }
 
@@ -888,10 +901,30 @@ fn shared<'a>(t: &Template, answers: impl Iterator<Item = &'a toml::Table>) -> t
 
 /// Renders `t` with `vars` and the project's name; [`NeedsVars`] if it reads that and there is none.
 fn rendered(t: &Template, vars: &toml::Table, lock: &Lock) -> Result<BTreeMap<String, String>> {
+    t.render(&with_name(t, vars, lock, t.reads_name()?)?)
+}
+
+/// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
+/// is one and the project has no name.
+fn repeated(
+    t: &Template,
+    vars: &toml::Table,
+    lock: &Lock,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+    let filled = |list: &String| {
+        let items = vars.get(list).and_then(toml::Value::as_array);
+        items.is_some_and(|items| !items.is_empty())
+    };
+    let any = t.repeats.iter().flat_map(|r| &r.lists).any(filled);
+    t.render_repeated(&with_name(t, vars, lock, any)?)
+}
+
+/// `vars` and the project's name; [`NeedsVars`] if it is `needed` and there is none.
+fn with_name(t: &Template, vars: &toml::Table, lock: &Lock, needed: bool) -> Result<toml::Table> {
     let mut all = vars.clone();
     if let Some(project) = &lock.project {
         all.insert(NAME_VAR.to_owned(), project.name.clone().into());
-    } else if t.reads_name()? {
+    } else if needed {
         return Err(NeedsVars {
             template: t.name.clone(),
             vars: vars.clone(),
@@ -902,12 +935,48 @@ fn rendered(t: &Template, vars: &toml::Table, lock: &Lock) -> Result<BTreeMap<St
         }
         .into());
     }
-    t.render(&all)
+    Ok(all)
 }
 
-/// Fails with [`NeedsVars`] if `vars` has any problem.
-fn ensure_valid(t: &Template, vars: &toml::Table, dir: &Path) -> Result<()> {
-    let problems = vars::problems(&t.vars, vars, dir)?;
+/// Plans writing the repeated folders, each only if nothing is there yet. The lock does not record
+/// them, so no update touches them.
+fn plan_repeated(
+    dir: &Path,
+    folders: BTreeMap<String, BTreeMap<String, String>>,
+    plan: &mut Plan,
+) -> Result<()> {
+    for (folder, files) in folders {
+        check_path(&folder)?;
+        let inside = format!("{folder}/");
+        if plan.writes.keys().any(|path| path.starts_with(&inside)) || !is_free(&dir.join(&folder))?
+        {
+            plan.notes.push(Note {
+                kind: NoteKind::Kept,
+                path: folder,
+                detail: "exists; left as it is".into(),
+            });
+            continue;
+        }
+        for (path, text) in files {
+            check_path(&path)?;
+            write(dir, &mut plan.writes, &path, text)?;
+            plan.seen.insert(path, None);
+        }
+    }
+    Ok(())
+}
+
+/// Whether nothing, or an empty folder, is at `path`.
+fn is_free(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Ok(meta) => Ok(meta.is_dir() && project::is_empty(path)?),
+    }
+}
+
+/// Fails with [`NeedsVars`] if there are `problems` with `vars`.
+fn ensure_valid(t: &Template, vars: &toml::Table, problems: Vec<Problem>) -> Result<()> {
     if problems.is_empty() {
         return Ok(());
     }

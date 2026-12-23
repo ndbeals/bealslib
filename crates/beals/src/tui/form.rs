@@ -35,6 +35,8 @@ pub struct Form<'a> {
     highlights: Vec<usize>,
     /// Why each variable's value is not valid; `None` if it is.
     errors: Vec<Option<String>>,
+    /// Never shown, whatever their `when` says.
+    hidden: Vec<String>,
     /// Indexes into `vars` of the variables shown.
     visible: Vec<usize>,
     /// Position of the selected variable in `visible`.
@@ -79,6 +81,7 @@ impl<'a> Form<'a> {
             texts,
             values,
             errors,
+            hidden: Vec::new(),
             visible: Vec::new(),
             at: 0,
         };
@@ -87,6 +90,14 @@ impl<'a> Form<'a> {
         }
         form.refresh();
         Ok(form)
+    }
+
+    /// Leaves the variables `names` out of the form; they keep their values, valid or not.
+    #[must_use]
+    pub fn without(mut self, names: Vec<String>) -> Form<'a> {
+        self.hidden = names;
+        self.refresh();
+        self
     }
 
     /// The name of the selected variable, if any is shown.
@@ -255,6 +266,7 @@ impl<'a> Form<'a> {
         let keep = self.current();
         // A `when` that fails on the values so far shows its variable; `details` says why.
         self.visible = (0..self.vars.len())
+            .filter(|&i| !self.hidden.contains(&self.vars[i].name))
             .filter(|&i| vars::is_visible(&self.vars[i], &self.values, &self.dir).unwrap_or(true))
             .collect();
         self.at = keep
@@ -405,6 +417,7 @@ impl<'a> Form<'a> {
             VarType::Boolean => "boolean",
             VarType::Integer => "integer",
             VarType::String => "string",
+            VarType::List => "list, with commas between the items",
         };
         let mut lines = vec![
             Line::styled(var.name.clone(), Style::new().add_modifier(Modifier::BOLD)),
@@ -484,6 +497,7 @@ impl<'a> Form<'a> {
 fn text_of(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().map(text_of).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
 }
