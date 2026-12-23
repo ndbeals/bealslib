@@ -310,3 +310,29 @@ fn the_keys_scroll_a_menu_that_is_too_tall(cx: &mut TestAppContext) {
     keys(&bench, "left home", cx);
     assert!(in_sight(row("Row 0"), cx));
 }
+
+#[gpui_kit::test]
+fn a_right_click_runs_the_elements_own_handler_first(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let build = {
+        let log = log.clone();
+        move || {
+            let (own, made, outer) = (log.clone(), log.clone(), log.clone());
+            let child = div().id("child").test_support().size(px(40.));
+            let child = child.on_mouse_down(gpui_kit::MouseButton::Right, move |_, _, _| {
+                own.borrow_mut().push("own".into());
+            });
+            let child = with_context_menu(child, move |_| {
+                made.borrow_mut().push("menu".into());
+                vec![MenuItem::new("Item", |_, _| {}).into()]
+            });
+            let parent = div().id("parent").child(child);
+            parent.on_mouse_down(gpui_kit::MouseButton::Right, move |_, _, _| {
+                outer.borrow_mut().push("outer".into());
+            })
+        }
+    };
+    let bench = open(plain(), build, cx);
+    right_click(&bench, "child", cx);
+    assert_eq!(log.take(), ["own", "menu"]);
+}

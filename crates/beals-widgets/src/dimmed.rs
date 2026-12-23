@@ -18,8 +18,9 @@ fn inside<R>(pass: impl FnOnce() -> R) -> R {
     result
 }
 
-/// Whether this is inside a [`Dimmed`].
-pub(crate) fn is_dimmed() -> bool {
+/// Whether this is inside a [`Dimmed`], while it is laid out and drawn. For an app's own widgets.
+#[must_use]
+pub fn is_dimmed() -> bool {
     INSIDE.get()
 }
 

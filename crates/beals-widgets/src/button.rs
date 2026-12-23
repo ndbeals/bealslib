@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring, warn_once};
+use crate::style::{Drawn, focus_ring, on_press, warn_once};
 use crate::{Kind, Look, Spinner, State, style, tooltip};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -309,12 +309,15 @@ impl RenderOnce for Button {
             })
             .when(!self.disabled, |button| {
                 button.on_any_mouse_down(move |event, window, cx| {
-                    // Or the focus leaves a text field for the button.
-                    window.prevent_default();
+                    on_press(window, cx);
                     if event.button == MouseButton::Left {
                         GlobalState::suppress_text_selection(cx);
                     }
                 })
+            })
+            // The base button keeps such a press to itself.
+            .when(self.disabled && style(cx).press_moves_focus, |button| {
+                button.capture_any_mouse_down(move |_, window, cx| focus.focus(window, cx))
             })
             .when_some(self.on_click, |button, on_click| {
                 button.on_click(move |event, window, cx| match blocked {

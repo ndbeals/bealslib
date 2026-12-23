@@ -77,6 +77,8 @@ fn chips_are_clicked_removed_and_opened(cx: &mut TestAppContext) {
     bench.update(cx, |window, cx| window.click(id("App"), cx));
     let took = || std::mem::take(&mut *log.borrow_mut());
     assert_eq!(took(), ["left", "gone"]);
+    // A click leaves the focus there.
+    bench.update(cx, |window, cx| window.blur(cx));
     for key in ["tab", "enter", "tab", "enter"] {
         bench.press(key, cx);
     }

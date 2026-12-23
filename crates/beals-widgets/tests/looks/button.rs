@@ -479,3 +479,36 @@ fn one_button_can_differ(cx: &mut TestAppContext) {
     let left: Pixels = bench.update(cx, |window, _| window.find("round").bounds().left());
     assert_eq!(left, px(27.));
 }
+
+#[gpui_kit::test]
+fn a_press_takes_the_focus_where_the_app_waits_for_that(cx: &mut TestAppContext) {
+    let build = || {
+        div()
+            .child(Button::new("on").label("On"))
+            .child(Button::new("off").label("Off").disabled(true))
+    };
+    for (style, moves) in [(tavo::style(), false), (pcpanel::style(), true)] {
+        let bench = open(style, build, cx);
+        for id in ["on", "off"] {
+            bench.update(cx, |window, cx| window.focus(&bench.field, cx));
+            bench.update(cx, |window, cx| window.click(id, cx));
+            let stayed = bench.update(cx, |window, _| bench.field.is_focused(window));
+            assert_eq!(stayed, !moves, "{id}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn tavos_spinner_in_a_button_is_the_kits(cx: &mut TestAppContext) {
+    let build = || {
+        let button = |id| Button::new(id).label("Apply");
+        div()
+            .flex()
+            .child(button("idle"))
+            .child(button("busy").loading(true))
+    };
+    let bench = open(tavo::style(), build, cx);
+    let wider = bench.size("busy", cx).0 - bench.size("idle", cx).0;
+    // 14 and a gap of 7.
+    assert!((wider - 21.).abs() < 0.6, "{wider}");
+}

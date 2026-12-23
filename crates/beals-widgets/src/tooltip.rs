@@ -3,7 +3,7 @@
 use gpui_kit::base::Tooltip as Base;
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, px,
+    Window, div, rems,
 };
 
 use crate::style;
@@ -16,7 +16,7 @@ impl Render for Tooltip {
         // Away from the pointer, as the kit's is.
         div().child(
             Base::new("tooltip")
-                .m(px(12.))
+                .m(rems(0.75))
                 .draw_surface(&style(cx).tooltip)
                 .child(self.0.clone()),
         )

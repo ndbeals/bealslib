@@ -9,6 +9,7 @@ use gpui_kit::{
     Refineable, RenderOnce, StyleRefinement, Styled, Window, div,
 };
 
+use crate::around::Around;
 use crate::style::Drawn;
 use crate::{Surface, style};
 
@@ -21,6 +22,8 @@ pub struct PopoverLook {
     pub surface: Surface,
     /// Between the trigger and the surface.
     pub gap: Pixels,
+    /// Whether a press outside only closes it, also a menu or a select. Else what is there gets the press too.
+    pub blocks: bool,
 }
 
 /// Where a popover opens. Where it doesn't fit it is moved into the window.
@@ -36,7 +39,7 @@ pub enum Side {
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,
-    trigger: Option<Box<dyn FnOnce(Base) -> Base>>,
+    trigger: Option<Box<dyn FnOnce(Base, bool) -> Base>>,
     content: Option<Content>,
     open: Option<bool>,
     on_open_change: Option<OnOpenChange>,
@@ -70,7 +73,16 @@ impl Popover {
     /// It is selected while the popover is open.
     #[must_use]
     pub fn trigger(mut self, trigger: impl Selectable + IntoElement + 'static) -> Self {
-        self.trigger = Some(Box::new(move |base| base.trigger(trigger)));
+        self.trigger = Some(Box::new(move |base, blocks| {
+            base.trigger_with(move |is_open, _, _| {
+                let open = is_open || trigger.is_open();
+                let trigger = trigger.open(open);
+                match is_open && blocks {
+                    true => Around::covering(trigger).into_any_element(),
+                    false => trigger.into_any_element(),
+                }
+            })
+        }));
         self
     }
 
@@ -171,7 +183,7 @@ impl RenderOnce for Popover {
             (Side::Above, false) => Anchor::BottomLeft,
             (Side::Above, true) => Anchor::BottomRight,
         };
-        let (bare, surface) = (self.bare, look.surface);
+        let (bare, blocks, surface) = (self.bare, look.blocks, look.surface);
         let mut popover = Base::new(self.id)
             .anchor(anchor)
             .offset(self.gap.unwrap_or(look.gap))
@@ -195,7 +207,7 @@ impl RenderOnce for Popover {
             });
         popover.style().refine(&self.style);
         match self.trigger {
-            Some(trigger) => trigger(popover),
+            Some(trigger) => trigger(popover, blocks),
             None => popover,
         }
     }

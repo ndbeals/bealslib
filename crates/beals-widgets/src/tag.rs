@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring};
+use crate::style::{Drawn, focus_ring, on_press};
 use crate::{Kind, Look, Shape, State, style};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -171,7 +171,7 @@ impl RenderOnce for Tag {
                 .when(!self.disabled, |button| {
                     button
                         .cursor_pointer()
-                        .on_any_mouse_down(|_, window, _| window.prevent_default())
+                        .on_any_mouse_down(|_, window, cx| on_press(window, cx))
                 })
                 .on_click(move |_, window, cx| on_remove(window, cx))
                 .child(icon.when_some(color, Styled::text_color));
@@ -229,7 +229,7 @@ impl RenderOnce for Tag {
                 button.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
             .when(!self.disabled, |button| {
-                button.on_any_mouse_down(|_, window, _| window.prevent_default())
+                button.on_any_mouse_down(|_, window, cx| on_press(window, cx))
             })
             .when_some(self.on_click, |button, on_click| {
                 button.on_click(move |event, window, cx| on_click(event, window, cx))

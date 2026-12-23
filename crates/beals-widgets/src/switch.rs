@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring};
+use crate::style::{Drawn, focus_ring, on_press};
 use crate::{FocusRing, Font, Kind, Shape, style};
 
 type OnChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -195,7 +195,7 @@ impl RenderOnce for Switch {
             })
             .when(fades, |switch| switch.opacity(look.disabled_opacity))
             .when(!clicks_focus, |switch| {
-                switch.on_any_mouse_down(|_, window, _| window.prevent_default())
+                switch.on_any_mouse_down(|_, window, cx| on_press(window, cx))
             })
             .when_some(self.name.or(self.label), |switch, name| {
                 switch.accessibility_label(name)

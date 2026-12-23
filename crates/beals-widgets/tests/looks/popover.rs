@@ -140,3 +140,34 @@ fn a_disabled_trigger_opens_nothing(cx: &mut TestAppContext) {
     bench.update(cx, |window, cx| window.click("open", cx));
     assert!(!shows(&bench, "content", cx));
 }
+
+#[gpui_kit::test]
+fn a_press_outside_only_closes_it_in_pcpanel(cx: &mut TestAppContext) {
+    for (style, clicks) in [(tavo::style(), 1), (pcpanel::style(), 0)] {
+        let clicked = Rc::new(Cell::new(0));
+        let count = clicked.clone();
+        let build = move || {
+            let count = count.clone();
+            let other = Button::new("other").label("Other");
+            let other = other.on_click(move |_, _, _| count.set(count.get() + 1));
+            div().flex().gap(px(100.)).child(popover()).child(other)
+        };
+        let bench = open(style, build, cx);
+        let click = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, cx| window.click(id, cx));
+        };
+        click("open", cx);
+        click("inside", cx);
+        assert!(shows(&bench, "content", cx));
+        click("other", cx);
+        assert!(!shows(&bench, "content", cx));
+        assert_eq!(clicked.get(), clicks);
+        click("other", cx);
+        assert_eq!(clicked.get(), clicks + 1);
+        // On its trigger it closes, and doesn't open again.
+        for open in [true, false] {
+            click("open", cx);
+            assert_eq!(shows(&bench, "content", cx), open);
+        }
+    }
+}

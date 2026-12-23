@@ -31,7 +31,7 @@ One `Button` on `gpui_kit::base::Button` that draws PCPanel-rs's five variants a
 
 - Faces are laid over each other: rest, then disabled, then selected, then loading, then hover, then pressed; disabled, or loading that blocks, has no hover or pressed. (Selected is over disabled because tavo's disabled toggled button keeps its accent text.) A field left out keeps what is under it. A selected button can so keep its colour on hover: its look sets `selected_hovers: false`.
 - An icon-only button needs a name: its tooltip, or `name(..)`. In a debug build one without either warns.
-- Enter and Space, Tab, the role and the disabled state are the base button's. The focus ring shows only for the keyboard; `Shape::focus` sets or removes it. A press doesn't move the focus, as in both apps now.
+- Enter and Space, Tab, the role and the disabled state are the base button's. The focus ring shows only for the keyboard; `Shape::focus` sets or removes it. A press doesn't move the focus in tavo; in PCPanel-rs it takes it from a text field, which then saves its text: `Style::press_moves_focus`.
 - `Button` is `Selectable`, so it can open a popover or menu. That `selected` doesn't give the selected face; only `toggled` does. While open, tavo's (the kit's) has no hover, and PCPanel-rs's has: `Look::open_hovers`.
 - A disabled button doesn't look as if it were loading, but shows the spinner.
 - A click handler isn't called while disabled, nor while loading if the look says that blocks.

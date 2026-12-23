@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
-use crate::style::focus_ring;
+use crate::style::{focus_ring, on_press};
 use crate::{FocusRing, Kind, Shape, TextLook, style};
 
 type OnChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -167,8 +167,7 @@ impl RenderOnce for Checkbox {
             .items_start()
             .gap(look.gap)
             .when_some(look.cursor.filter(|_| !disabled), Styled::cursor)
-            // Or a click takes the focus from a text field.
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_any_mouse_down(|_, window, cx| on_press(window, cx))
             .when_some(self.name.or(self.label), Base::accessibility_label)
             .when_some(self.on_change.filter(|_| !disabled), |checkbox, handler| {
                 checkbox.on_change(move |_, _, window, cx| handler(&!on, window, cx))

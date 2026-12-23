@@ -152,6 +152,7 @@ pub fn style() -> Style {
     style.popover = PopoverLook {
         surface: surface(p),
         gap: px(3.5),
+        blocks: false,
     };
     style.select = selects(p);
     style.colour = colour(p);
@@ -226,11 +227,7 @@ fn menu(p: &Palette, text_size: f32) -> MenuLook {
             ..Shape::default()
         },
         rest: text(p.text),
-        hover: Face {
-            // The kit's text on its `accent`, which the app leaves as it is.
-            text: Some(rgba(0xfafafaff).into()),
-            ..fill(p.selected)
-        },
+        hover: fill(p.selected),
         disabled: text(p.muted_text),
         ..Look::default()
     };
@@ -286,7 +283,7 @@ fn colour(p: &Palette) -> ColourLook {
         color: p.accent.opacity(0.5),
         width: px(3.),
         always,
-        edge: always.then_some(p.accent),
+        edge: Some(p.accent),
     };
     let small = |size: f32| Font {
         family: Some(MONO_FONT.into()),
@@ -740,8 +737,12 @@ fn buttons(p: &Palette) -> Looks<Look> {
         selected_hovers: true,
         open_hovers: false,
         loading_blocks: true,
-        spinner: Some(spinner(None)),
-        loading_gap: Some(px(8.)),
+        // The kit's own, in parts of the font size. The app's spinner is another.
+        spinner: Some(SpinnerLook {
+            size: px(14.),
+            ..spinner(None)
+        }),
+        loading_gap: Some(px(7.)),
     };
 
     let mut ghost = button([none, p.text, p.panel, p.panel_hover]);
@@ -758,6 +759,7 @@ fn buttons(p: &Palette) -> Looks<Look> {
     quiet.shape.font.weight = Some(FontWeight::NORMAL);
     quiet.shape.shrinks = true;
     quiet.hover.text = Some(p.accent);
+    quiet.open_hovers = true;
 
     let mut chip = button([p.panel, p.text, p.panel_hover, p.selected]);
     chip.shape.height = Some(px(20.));

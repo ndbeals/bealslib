@@ -134,7 +134,9 @@ pub fn style() -> Style {
     style.popover = PopoverLook {
         surface: panel(p),
         gap: px(6.),
+        blocks: true,
     };
+    style.press_moves_focus = true;
     style.select = Looks::new(select(p));
     style.menu = menu(p);
     style.colour = colour(p);
@@ -215,6 +217,7 @@ fn colour(p: &Palette) -> ColourLook {
     channel.rest.text = Some(p.text_1);
     let mut preset = boxed(Some(18.), 5., None);
     preset.rest.cursor = Some(CursorStyle::PointingHand);
+    preset.shape.focus = focus(p);
     let hues = [
         0xff4d4d, 0xffb020, 0x3be06a, 0x28c8e8, 0x3b6bff, 0xa06bff, 0xff4d4d,
     ];

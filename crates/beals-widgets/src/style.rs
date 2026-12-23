@@ -285,6 +285,9 @@ pub struct Style {
     pub notice: Looks<NoticeLook>,
     pub dialog: DialogLook,
     pub colour: ColourLook,
+    /// Whether a press on a button, a switch, a checkbox or a tag takes the focus from a text field, whose app may wait
+    /// for that to save the text. Also on a disabled button: the text may be what enables it.
+    pub press_moves_focus: bool,
 }
 
 impl Style {
@@ -391,6 +394,7 @@ impl Style {
             popover: PopoverLook {
                 surface: plain_surface(theme),
                 gap: px(4.),
+                blocks: false,
             },
             select: Looks::new(plain_select(theme)),
             menu: plain_menu(theme),
@@ -405,6 +409,7 @@ impl Style {
             notice: plain_notices(theme),
             dialog: plain_dialog(theme),
             colour: plain_colour(theme),
+            press_moves_focus: false,
         }
     }
 }
@@ -1079,6 +1084,13 @@ pub fn style(cx: &App) -> &Style {
     &active
         .expect("call beals_widgets::init or set_style first")
         .style
+}
+
+/// At a press on a widget, which would get the focus.
+pub(crate) fn on_press(window: &mut Window, cx: &App) {
+    if !style(cx).press_moves_focus {
+        window.prevent_default();
+    }
 }
 
 /// Draws with a look. For an element, and for the style of one of its states.

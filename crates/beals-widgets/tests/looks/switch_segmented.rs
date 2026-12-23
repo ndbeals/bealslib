@@ -208,6 +208,8 @@ fn segments_are_painted_and_clicked(cx: &mut TestAppContext) {
     }
     // The one in force too.
     assert_eq!(*log.borrow(), ["2", "1"]);
+    // A click leaves the focus there.
+    bench.update(cx, |window, cx| window.blur(cx));
     bench.press("tab", cx);
     bench.press("tab", cx);
     bench.press("enter", cx);

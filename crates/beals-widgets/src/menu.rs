@@ -14,11 +14,12 @@ use gpui_kit::component::menu::ShowContextMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Context, Edges, ElementId, Entity,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Window, anchored, canvas, deferred, div, point, px,
+    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, canvas, deferred, div, point, px,
 };
 
+use crate::around::Around;
 use crate::rows::{Step, by_letter};
 use crate::select::line;
 use crate::style::Drawn;
@@ -388,11 +389,8 @@ impl<E: InteractiveElement + ParentElement + Styled + IntoElement + 'static> Ren
         if self.element.style().position.is_none() {
             self.element = self.element.relative();
         }
-        self.element
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                cx.stop_propagation();
-                clicked(event.position - at_click.get().origin, false, window, cx);
-            })
+        let element = self
+            .element
             .on_action(move |_: &ShowContextMenu, window, cx| {
                 let corner = point(px(0.), at_press.get().size.height);
                 pressed(corner, true, window, cx);
@@ -404,7 +402,10 @@ impl<E: InteractiveElement + ParentElement + Styled + IntoElement + 'static> Ren
                     .left_0()
                     .size_full(),
             )
-            .child(menu)
+            .child(menu);
+        Around::on_right(element, move |at, window, cx| {
+            clicked(at - at_click.get().origin, false, window, cx);
+        })
     }
 }
 

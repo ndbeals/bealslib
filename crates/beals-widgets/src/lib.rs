@@ -2,6 +2,7 @@
 // Empty on macOS: CI builds the macOS tests on Linux, which can't link GPUI there.
 #![cfg(not(target_os = "macos"))]
 
+mod around;
 mod banner;
 mod button;
 mod card;
@@ -35,7 +36,7 @@ pub use dialog::{
     Body, Confirm, Dialog, DialogFooter, DialogHandle, DialogHeader, DialogLook, DialogNow, Live,
     close_dialogs, dialog_is_open, open_dialog, without_enter,
 };
-pub use dimmed::Dimmed;
+pub use dimmed::{Dimmed, is_dimmed};
 pub use input::{Input, InputLook, NumberField};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
