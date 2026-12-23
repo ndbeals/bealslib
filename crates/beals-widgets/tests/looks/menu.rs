@@ -370,3 +370,17 @@ fn tavos_menus_are_the_kits(cx: &mut TestAppContext) {
     assert!(all > 480., "{all}");
     assert!((scrolls - 393.75).abs() < 0.6, "{scrolls}");
 }
+
+#[gpui_kit::test]
+fn a_held_key_chooses_no_item(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        let (bench, log) = menu(plain(), cx);
+        bench.update(cx, |window, cx| window.focus_next(cx));
+        bench.hold(key, cx);
+        assert!(log.borrow().is_empty(), "{key}");
+        assert!(shows(&bench, row("Copy"), cx), "{key}");
+        // A press of its own does, once.
+        bench.hold(key, cx);
+        assert_eq!(log.take(), ["Copy"], "{key}");
+    }
+}

@@ -1,5 +1,6 @@
 //! A swatch that opens a panel to choose any colour.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -69,6 +70,8 @@ pub struct ColourLook {
     pub hex: Look,
     /// Of a `#` before the field. Else it is in the text.
     pub hex_sign: Option<TextLook>,
+    /// Whether Enter takes a short one, such as "f80", too.
+    pub short_hex: bool,
     /// The red, green and blue.
     pub channel: Look,
     pub channel_gap: Pixels,
@@ -196,7 +199,11 @@ impl Edit {
         (ran && std::mem::take(&mut self.changed)).then(|| self.color())
     }
 
+    /// Nothing for a colour that isn't set.
     fn text(&self, sign: bool) -> String {
+        if self.last.is_none() {
+            return String::new();
+        }
         let digits = self.color().hex(self.with_alpha);
         match sign {
             true => format!("#{digits}"),
@@ -233,6 +240,9 @@ struct Memory {
     panel: Option<Panel>,
     /// Whether the `#` is in the text.
     sign: bool,
+    short_hex: bool,
+    /// A chosen colour that `on_pick` hasn't got yet.
+    on_its_way: Rc<Cell<Option<Rgba8>>>,
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
@@ -253,6 +263,10 @@ impl Memory {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 // Not a drag that took the focus from it.
                 if this.edit.part == Some(Part::Hex) {
+                    let enter = matches!(event, InputEvent::PressEnter { .. });
+                    if enter && this.short_hex {
+                        this.take_short(window, cx);
+                    }
                     this.finish(window, cx);
                 }
             }
@@ -305,15 +319,10 @@ impl Memory {
     }
 
     /// Gives the colour to the app, once this is free again: its handler may draw or close the picker.
-    fn send(&self, to: &Option<Handler>, color: Option<Rgba8>, window: &Window, cx: &mut App) {
-        if let (Some(handler), Some(color)) = (to.clone(), color) {
+    fn change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(color), Some(handler)) = (self.edit.give_out(), self.on_change.clone()) {
             window.defer(cx, move |window, cx| handler(color, window, cx));
         }
-    }
-
-    fn change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let color = self.edit.give_out();
-        self.send(&self.on_change, color, window, cx);
         cx.notify();
     }
 
@@ -343,29 +352,42 @@ impl Memory {
         self.change(window, cx);
     }
 
-    /// What is typed at its end, which can be a short one. The colour to give out, if it is a new one.
-    fn end_typing(&mut self, cx: &App) -> Option<Rgba8> {
-        if self.edit.part != Some(Part::Hex) {
-            return None;
+    /// A colour typed in full was taken when it was.
+    fn take_short(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(color) = self.edit.typed(&self.hex(cx), false) {
+            self.edit.set(color);
+            self.change(window, cx);
         }
-        let color = self.edit.typed(&self.hex(cx), false)?;
-        self.edit.set(color);
-        self.edit.give_out()
+    }
+
+    fn pick(&self, color: Option<Rgba8>, window: &Window, cx: &mut App) {
+        if let (Some(handler), Some(color)) = (self.on_pick.clone(), color) {
+            let on_its_way = self.on_its_way.clone();
+            on_its_way.set(Some(color));
+            window.defer(cx, move |window, cx| {
+                on_its_way.set(None);
+                handler(color, window, cx);
+            });
+        }
     }
 
     /// The window closed. Whatever else takes the picker away closes its panel first.
     fn drop_out(&mut self, cx: &mut App) {
-        self.end_typing(cx);
-        if let (Some(color), Some(handler)) = (self.edit.finish(), &self.on_pick_at_close) {
-            handler(color, cx);
-        }
+        let Some(handler) = self.on_pick_at_close.clone() else {
+            return;
+        };
+        let (color, on_its_way) = (self.edit.finish(), self.on_its_way.clone());
+        // After `on_pick` got one that is on its way, if there is still a window.
+        cx.defer(move |cx| {
+            if let Some(color) = color.or(on_its_way.take()) {
+                handler(color, cx);
+            }
+        });
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let color = self.end_typing(cx);
-        self.send(&self.on_change, color, window, cx);
         let color = self.edit.finish();
-        self.send(&self.on_pick, color, window, cx);
+        self.pick(color, window, cx);
         self.write_hex(window, cx);
         cx.notify();
     }
@@ -380,7 +402,7 @@ impl Memory {
         self.edit.set(color);
         self.change(window, cx);
         if std::mem::take(&mut self.edit.changed) {
-            self.send(&self.on_pick, Some(self.edit.color()), window, cx);
+            self.pick(Some(self.edit.color()), window, cx);
         }
         self.write_hex(window, cx);
     }
@@ -421,7 +443,8 @@ pub struct ColourPicker {
 }
 
 impl ColourPicker {
-    /// With `None` for a colour that isn't set, the swatch is empty and the panel starts at black.
+    /// The id has to name the setting too where another one's picker can come in its place: a colour that is still being
+    /// chosen goes to the handlers of the last frame. With `None` for a colour that isn't set, the swatch is empty and the panel starts at black.
     pub fn new(id: impl Into<ElementId>, value: impl Into<Option<Rgba8>>) -> Self {
         ColourPicker {
             id: id.into(),
@@ -534,6 +557,8 @@ impl RenderOnce for ColourPicker {
                 edit: Edit::new(value, self.alpha),
                 panel: None,
                 sign,
+                short_hex: look.short_hex,
+                on_its_way: Rc::default(),
                 on_change: None,
                 on_pick: None,
                 on_pick_at_close: None,
@@ -542,7 +567,7 @@ impl RenderOnce for ColourPicker {
         let shown = memory.update(cx, |memory, cx| {
             (memory.on_change, memory.on_pick) = (self.on_change, self.on_pick);
             memory.on_pick_at_close = self.on_pick_at_close;
-            memory.sign = sign;
+            (memory.sign, memory.short_hex) = (sign, look.short_hex);
             memory.edit.with_alpha = self.alpha;
             if memory.panel.is_none() {
                 return value;
@@ -577,7 +602,7 @@ impl RenderOnce for ColourPicker {
             .gap(look.gap)
             .side(self.side)
             .open(is_open)
-            .on_open_change(move |open, window, cx| {
+            .on_open_change_at_once(move |open, window, cx| {
                 opened.update(cx, |memory, cx| match open {
                     true => memory.open(value, window, cx),
                     false => memory.close(window, cx),
@@ -1013,7 +1038,8 @@ impl Drawing {
                     "left" | "right" | "up" | "down"
                 );
                 up.update(cx, |memory, cx| {
-                    if is_arrow && memory.edit.part == Some(part) {
+                    let edit = &memory.edit;
+                    if is_arrow && edit.part == Some(part) && !edit.by_pointer {
                         memory.finish(window, cx);
                     }
                 });
@@ -1066,6 +1092,7 @@ impl Drawing {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
                         && edit.part == Some(part)
+                        && edit.by_pointer
                     {
                         memory.update(cx, |memory, cx| memory.finish(window, cx));
                     }

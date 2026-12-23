@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use beals_widgets::{Confirm, Dialog, Entry, Select, open_dialog};
+use beals_widgets::{Confirm, Dialog, Entry, Select, close_dialogs, open_dialog};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{InteractiveElement, Styled, TestAppContext, TestSupportExt, div, px};
 
@@ -98,4 +98,41 @@ fn pcpanels_confirm_is_narrower_than_its_dialog(cx: &mut TestAppContext) {
         let right = window.find("text").bounds().right();
         assert_eq!(window.find("dialog-confirm").bounds().right(), right);
     });
+}
+
+#[gpui_kit::test]
+fn a_list_in_a_dialog_goes_as_the_dialog_closes(cx: &mut TestAppContext) {
+    for way in ["handle", "all", "confirm"] {
+        let log = Log::default();
+        let bench = open(tavo::style(), div, cx);
+        let to = log.clone();
+        let mut dialog = Dialog::new("New profile", move |_, _| {
+            let to = to.clone();
+            let select = Select::new("pick", [Entry::new("a", "A")], Some("a"));
+            select.on_open_change(move |open, _, _| to.borrow_mut().push(open.to_string()))
+        });
+        dialog.confirm = Some(Confirm::new("Create"));
+        let handle = dialog.handle.clone();
+        bench.update(cx, |window, cx| {
+            open_dialog(dialog, window, cx).detach();
+        });
+        bench.settle(cx);
+        bench.update(cx, |window, cx| window.click("pick", cx));
+        let list =
+            || gpui_kit::ElementId::NamedChild(std::sync::Arc::new("pick".into()), "list".into());
+        assert!(bench.update(cx, |window, _| window.try_find(list()).is_some()));
+        match way {
+            "handle" => bench.update(cx, |window, cx| handle.close(window, cx)),
+            "all" => bench.update(cx, close_dialogs),
+            _ => bench.update(cx, |window, cx| window.click("dialog-confirm", cx)),
+        }
+        // The dialog itself is still on its way out.
+        assert!(bench.update(cx, |window, _| window.try_find("dialog-card").is_some()));
+        assert!(
+            bench.update(cx, |window, _| window.try_find(list()).is_none()),
+            "{way}"
+        );
+        bench.settle(cx);
+        assert_eq!(log.take(), ["true", "false"], "{way}");
+    }
 }

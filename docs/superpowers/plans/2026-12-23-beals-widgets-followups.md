@@ -19,9 +19,15 @@ needs it today, unless it says so.
 - A grey or black from a preset or typed text keeps the hue that was there; the apps went back to red.
 - A menu opened by the keyboard starts with its first row lit, so Enter twice chooses it. The kit lights none.
 
+- A picked colour that the app turns down, by passing the one before again, stays in the open panel: that one can as well be a late
+  one.
+- Shift+Tab onto a disabled field goes forward if a key arrives in another window at that very moment: the direction is one for the
+  whole app.
+- Enter held on after it chose a row or an item opens the list or menu again, once. It chooses nothing more.
+- A kit call that closes a dialog (`window.close_dialog`) leaves a list in it open until the dialog is gone. The dialog's own ways of
+  closing don't.
 - A dialog's `handle` is for one opening: a clone of it given to a second dialog while the first is open closes the wrong one.
 - The scrim is one for the window. A dialog over another with a scrim of its own leaves it behind when it closes.
-- A repeat of an Enter that was already held when a dialog opened, with the focus in a one-line field, still confirms it once.
 - A tag that opens a popover and can be removed opens it at Enter on its x. Nothing has both.
 
 ## tavo

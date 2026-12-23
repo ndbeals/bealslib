@@ -243,6 +243,7 @@ fn colour(p: &Palette) -> ColourLook {
         checks: [p.line, p.line_2],
         preview,
         hex,
+        short_hex: true,
         hex_sign: Some(TextLook {
             font: mono(11.),
             color: Some(p.text_3),

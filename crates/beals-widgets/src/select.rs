@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{PopoverState, Selectable};
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Enter, Input, InputState, MoveDown, MoveUp};
+use gpui_kit::component::input::{Input, InputState, MoveDown, MoveUp};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -16,6 +17,7 @@ use gpui_kit::{
     Subscription, TestSupportExt, Window, canvas, div, point, px,
 };
 
+use crate::dialog::{ENTER_AS_KEY, bind_enter_as_key};
 use crate::dimmed::is_dimmed;
 use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
@@ -494,7 +496,10 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
         if is_dimmed() {
             look.trigger.disabled.opacity = None;
         }
-        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| Memory::new(cx));
+        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            bind_enter_as_key(cx);
+            Memory::new(cx)
+        });
 
         let rows = self.entries.iter().filter_map(Entry::row);
         let chosen = self.value.as_ref().and_then(|value| {
@@ -512,13 +517,6 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             shown.iter().position(is_it)
         });
         let tell = tell_later(self.on_open_change);
-        let opens: Action = {
-            let (memory, tell) = (memory.clone(), tell.clone());
-            Rc::new(move |window, cx| {
-                memory.update(cx, |memory, cx| memory.open(start, searches, window, cx));
-                tell(true, window, cx);
-            })
-        };
 
         let trigger = Trigger {
             id: self.id.clone(),
@@ -533,7 +531,6 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             open: false,
             look: look.clone(),
             memory: memory.clone(),
-            opens: opens.clone(),
         };
         if self.disabled {
             // An open list closes, as its popover isn't drawn.
@@ -562,15 +559,15 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             .side(side)
             .focus(&focus)
             .open(is_open)
-            .on_open_change(move |open, window, cx| {
+            .on_open_change_at_once(move |open, window, cx| {
                 if open {
-                    opens(window, cx);
+                    memory.update(cx, |memory, cx| memory.open(start, searches, window, cx));
                     // The search field is new.
                     memory.read(cx).focus(cx).focus(window, cx);
                 } else {
                     memory.update(cx, Memory::close);
-                    tell(false, window, cx);
                 }
+                tell(open, window, cx);
             })
             .when(self.fill, Styled::w_full)
             .trigger(trigger)
@@ -593,7 +590,6 @@ struct Trigger {
     open: bool,
     look: SelectLook,
     memory: Entity<Memory>,
-    opens: Action,
 }
 
 impl Selectable for Trigger {
@@ -694,7 +690,6 @@ impl RenderOnce for Trigger {
             .draw_face(&face)
             .gap(shape.gap)
             .when(!self.disabled, |field| {
-                let opens = self.opens;
                 let own = focus.clone();
                 field
                     .when(!self.open, |field| {
@@ -713,7 +708,8 @@ impl RenderOnce for Trigger {
                             && !event.keystroke.modifiers.modified()
                         {
                             cx.stop_propagation();
-                            opens(window, cx);
+                            // As Enter: its popover opens it.
+                            window.dispatch_action(Box::new(Confirm { secondary: false }), cx);
                         }
                     })
             })
@@ -963,9 +959,17 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 cx.stop_propagation();
                 down(Key::Step(Step::Down), window, cx);
             })
-            .capture_action(move |_: &Enter, window, cx| {
+            .key_context(ENTER_AS_KEY)
+            .capture_key_down(move |event, window, cx| {
+                if event.keystroke.key != "enter" {
+                    return;
+                }
+                window.prevent_default();
                 cx.stop_propagation();
-                enter(Key::Enter, window, cx);
+                // A held one is of the press that opened it.
+                if !event.is_held {
+                    enter(Key::Enter, window, cx);
+                }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if !focus.is_focused(window) {
@@ -974,8 +978,10 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 let typed = &event.keystroke;
                 if let Some(step) = Step::of(&typed.key) {
                     on_key(Key::Step(step), window, cx);
-                } else if matches!(typed.key.as_str(), "enter" | "space") {
-                    on_key(Key::Enter, window, cx);
+                } else if typed.key == "space" {
+                    if !event.is_held {
+                        on_key(Key::Enter, window, cx);
+                    }
                 } else {
                     let labels = letters.iter().map(|(at, label)| (*at, label.as_ref()));
                     let Some(row) = by_letter(typed, lit, labels) else {

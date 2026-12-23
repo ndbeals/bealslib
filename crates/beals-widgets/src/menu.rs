@@ -491,7 +491,7 @@ fn popover(
         .bare()
         .focus(&focus)
         .open(opened.is_some())
-        .on_open_change(move |open, window, cx| match (&entries, open) {
+        .on_open_change_at_once(move |open, window, cx| match (&entries, open) {
             (Some(entries), true) => {
                 let entries = entries(cx);
                 let by_keys = window.last_input_was_keyboard();
@@ -500,10 +500,12 @@ fn popover(
                     tell(true, window, cx);
                 }
             }
-            _ => {
+            // Without entries it never opened.
+            _ if changed.read(cx).entries.is_some() => {
                 changed.update(cx, Memory::close);
                 tell(false, window, cx);
             }
+            _ => {}
         })
         .content_with(move |popover, window, cx| {
             div().children(opened.map(|entries| {
@@ -758,6 +760,10 @@ fn on_key(
     if let Some(step) = Step::of(&typed.key) {
         let row = step.from(lit, &can(&entries));
         memory.update(cx, |memory, cx| memory.step(row, cx));
+        return true;
+    }
+    if event.is_held && matches!(typed.key.as_str(), "enter" | "space") {
+        // Of the press that opened it.
         return true;
     }
     let entry = lit.and_then(|row| entries.get(row));
