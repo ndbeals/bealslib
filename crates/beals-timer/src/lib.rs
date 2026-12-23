@@ -126,6 +126,10 @@ pub async fn sleep_until(deadline: Instant) {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Wake, Waker};
+
     use super::*;
 
     #[tokio::test]
@@ -198,5 +202,62 @@ mod tests {
         timer.sleep(Duration::from_millis(30)).await;
         let elapsed = start.elapsed();
         assert!(elapsed >= Duration::from_millis(29), "{elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_leaked_sleep_does_not_disturb_the_next_one() {
+        let mut timer = Timer::try_new().unwrap();
+        let mut leaked = Box::pin(timer.sleep(Duration::from_millis(10)));
+        tokio::select! {
+            biased;
+            () = &mut leaked => panic!("ended on its first poll"),
+            () = std::future::ready(()) => {}
+        }
+        std::mem::forget(leaked);
+        let start = Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            timer.sleep(Duration::from_millis(40)),
+        )
+        .await
+        .expect("the wait hangs");
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(39), "{elapsed:?}");
+    }
+
+    /// Polls its future inside `wake`, as some executors do.
+    struct PollInWake {
+        future: Mutex<Option<Pin<Box<dyn Future<Output = ()> + Send>>>>,
+        done: tokio::sync::Semaphore,
+    }
+
+    impl Wake for PollInWake {
+        fn wake(self: Arc<Self>) {
+            let waker = Waker::from(self.clone());
+            let mut future = self.future.lock().unwrap();
+            if let Some(running) = future.as_mut()
+                && running
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_ready()
+            {
+                *future = None;
+                self.done.add_permits(1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waker_may_finish_the_sleep_and_drop_the_timer() {
+        let mut timer = Timer::try_new().unwrap();
+        let task = Arc::new(PollInWake {
+            future: Mutex::new(Some(Box::pin(async move {
+                timer.sleep(Duration::from_millis(5)).await;
+            }))),
+            done: tokio::sync::Semaphore::new(0),
+        });
+        task.clone().wake(); // the first poll
+        let done = tokio::time::timeout(Duration::from_secs(5), task.done.acquire()).await;
+        assert!(done.is_ok(), "deadlock");
     }
 }

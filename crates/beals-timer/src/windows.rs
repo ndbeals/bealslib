@@ -3,45 +3,62 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
-use tokio::sync::Notify;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CancelWaitableTimer, CloseThreadpoolWait,
-    CreateThreadpoolWait, CreateWaitableTimerExW, PTP_CALLBACK_INSTANCE, PTP_WAIT,
-    SetThreadpoolWait, SetWaitableTimerEx, TIMER_ALL_ACCESS, WaitForThreadpoolWaitCallbacks,
+    CreateThreadpoolWait, CreateWaitableTimerExW, DisassociateCurrentThreadFromCallback,
+    PTP_CALLBACK_INSTANCE, PTP_WAIT, SetThreadpoolWait, SetWaitableTimerEx, TIMER_ALL_ACCESS,
+    WaitForThreadpoolWaitCallbacks,
 };
 use windows::core::PCWSTR;
 
+/// Not a `Notify`: that would wake a leaked sleep, still in its queue, instead of the current one.
+#[derive(Default)]
 struct WaitState {
-    fired: AtomicBool,
-    notify: Notify,
+    fired: bool,
+    waker: Option<Waker>,
+}
+
+fn lock(state: &Mutex<WaitState>) -> MutexGuard<'_, WaitState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) struct NativeTimer {
     handle: HANDLE,
     wait: PTP_WAIT,
     /// From `Box::into_raw`, shared with `on_wait`. Freed in `Drop`, once no callback can run.
-    state: *mut WaitState,
+    state: *mut Mutex<WaitState>,
 }
 
-// SAFETY: any thread may use and close the timer and the wait object, and `WaitState` is `Send` and
+// SAFETY: any thread may use and close the timer and the wait object, and the state is `Send` and
 // `Sync`.
 unsafe impl Send for NativeTimer {}
 
 unsafe extern "system" fn on_wait(
-    _instance: PTP_CALLBACK_INSTANCE,
+    instance: PTP_CALLBACK_INSTANCE,
     context: *mut c_void,
     _wait: PTP_WAIT,
     _wait_result: u32,
 ) {
     // SAFETY: `context` is `NativeTimer::state`, which `Drop` frees only after the last callback has
-    // returned. Nobody makes a `&mut` to it before that.
-    let state = unsafe { &*context.cast::<WaitState>() };
-    state.fired.store(true, Ordering::Release);
-    state.notify.notify_one();
+    // returned or left with the call below. Nobody makes a `&mut` to it before that.
+    let state = unsafe { &*context.cast::<Mutex<WaitState>>() };
+    let waker = {
+        let mut state = lock(state);
+        state.fired = true;
+        state.waker.take()
+    };
+    // From here on `disarm` doesn't wait for this callback, so a waker that polls or drops the sleep
+    // right here can't deadlock.
+    // SAFETY: `instance` is this callback's own, and `state` isn't used after this.
+    unsafe { DisassociateCurrentThreadFromCallback(instance) };
+    if let Some(waker) = waker {
+        waker.wake();
+    }
 }
 
 impl NativeTimer {
@@ -56,10 +73,7 @@ impl NativeTimer {
             )
         }?;
 
-        let state = Box::into_raw(Box::new(WaitState {
-            fired: AtomicBool::new(false),
-            notify: Notify::new(),
-        }));
+        let state = Box::into_raw(Box::new(Mutex::new(WaitState::default())));
 
         // SAFETY: `on_wait` has the callback's signature, and `state` outlives the wait object (see
         // `Drop`).
@@ -85,9 +99,11 @@ impl NativeTimer {
         let due_time = -ticks;
 
         let armed = Armed(self);
+        // For a sleep that was leaked: its callback must not end this one.
+        armed.0.disarm();
         // SAFETY: `state` is freed only when the `NativeTimer` is dropped, and `armed` borrows it.
         let state = unsafe { &*armed.0.state };
-        state.fired.store(false, Ordering::Relaxed);
+        *lock(state) = WaitState::default();
 
         // Before the wait below: setting the timer also clears an expiry that a cancelled sleep left
         // unseen, which the wait would take for this one.
@@ -96,22 +112,25 @@ impl NativeTimer {
         // SAFETY: both are open, and `Armed` ends the wait before `Drop` can close either.
         unsafe { SetThreadpoolWait(armed.0.wait, Some(armed.0.handle), None) };
 
-        // `notify_one` is kept for the next `notified` if nobody waits yet, so none is missed. One
-        // that a cancelled sleep left behind only costs a turn of this loop.
-        while !state.fired.load(Ordering::Acquire) {
-            state.notify.notified().await;
-        }
+        std::future::poll_fn(|cx| {
+            let mut state = lock(state);
+            if state.fired {
+                return Poll::Ready(());
+            }
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
         Ok(())
     }
 
-    /// Stops the timer. Afterwards no callback runs until the next `SetThreadpoolWait`.
+    /// Stops the timer. Afterwards no callback touches the state until the next `SetThreadpoolWait`.
     ///
-    /// Blocks while a callback runs, which only stores a flag and wakes a task.
+    /// Blocks while a callback stores its flag, but not while it wakes the task.
     fn disarm(&self) {
         // SAFETY: the wait object is open until `Drop` closes it.
         unsafe { SetThreadpoolWait(self.wait, None, None) };
-        // SAFETY: as above. Never called from `on_wait` itself, which would wait forever: waking a
-        // Tokio task only queues it.
+        // SAFETY: as above.
         unsafe { WaitForThreadpoolWaitCallbacks(self.wait, true) };
         // SAFETY: the timer is open until `Drop` closes it.
         let _ = unsafe { CancelWaitableTimer(self.handle) };
@@ -131,7 +150,8 @@ impl Drop for NativeTimer {
     fn drop(&mut self) {
         // Again, for a sleep that was leaked and so never dropped its `Armed`.
         self.disarm();
-        // SAFETY: no callback is running or queued, and nothing uses the wait object after this.
+        // SAFETY: no callback is queued or still tied to the wait object, and nothing uses it after
+        // this.
         unsafe { CloseThreadpoolWait(self.wait) };
         // SAFETY: no wait is left on the timer, and nothing uses the handle after this.
         let _ = unsafe { CloseHandle(self.handle) };
