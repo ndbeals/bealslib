@@ -15,6 +15,10 @@ Their widgets: see the notes on [tavo](2026-12-23-beals-widgets-migration-tavo.m
 
 An app keeps its own `gpui-kit` entry at 1.1, so that cargo gives both one version. Start with tavo: smallest step, longest hand-written page.
 
+Tests that look for a row of `Controls::row` need its section: the ids are `row:<section>:<id>` and, in a list of search results,
+`place:row:<section>:<id>`. In v0.3.12 and v0.3.13 they are
+still `row:<id>` and `place:row:<id>`.
+
 ## tavo
 
 | Now | Then |

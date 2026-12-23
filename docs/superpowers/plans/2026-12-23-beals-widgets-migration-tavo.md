@@ -12,6 +12,7 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 - Keep `bare` (`src/widgets/button.rs:21`) for good: widgets that stay in the app use it (`device.rs`, `radio.rs`, `rail.rs` and more).
 - `src/widgets/dimmed.rs` goes: `radio.rs`, which stays, asks `beals_widgets::is_dimmed()` in `self_dim`'s place. `undim` can go with `select.rs` and `checkbox.rs`.
 - "Save to mouse" stays in the app as a function: `Button::new(id).label("Save to mouse").icon(IconName::Cpu).icon_color(p.yellow)` (`src/pages/header.rs:203`, `src/fake/gallery.rs:144`, `src/widgets/tests.rs:127,238`).
+- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` (0 for a square theme) and `label_disabled`, `Look::open_selects`, `MenuLook::max_height` and `scrollbar`, `CardLook::title_color`.
 
 ## Order
 Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then `Card`, `SettingRow`, `Banner`, `Checkbox`, `Tag`, `Slider`, `TextInput` and `NumberField`, `notice`, `Dialog`. One step per commit.
@@ -21,7 +22,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 - 12 `mono_tooltip(` calls and 1 `open_tooltip(` (`src/widgets/device.rs:299`).
 - Swap: `mono_tooltip(text)` -> `beals_widgets::tooltip(text)`.
 - Differs: keep `open_tooltip` (dev screens) in the app, calling `beals_widgets::tooltip`; in it, set `whitespace_nowrap`, which ours does not. The margin is 0.75 rem, as now.
-- Tests: ours is not in the test registry, so `window.find("tooltip")` fails. Rewrite `disabled_button_still_shows_its_tooltip` (`src/widgets/tests.rs:325`) and the `tooltip()` helper in `src/pages/macros.rs:1146`.
+- Tests: they find ours as `"tooltip"` as now, so `disabled_button_still_shows_its_tooltip` and the `tooltip()` helper in `src/pages/macros.rs` stay.
 
 ## Spinner
 
@@ -57,7 +58,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 
 - 3 `Popover::new` (`src/pages/buttons.rs:516`, `src/widgets/colour_picker.rs:262`, `src/widgets/device.rs:638`), 1 `popover_surface(` (`src/shell/problems.rs:123`).
 - Swap (`src/widgets/device.rs:641-643`): `gap(px(-4.))` only when in a bar and not upward; upward -> `.side(Side::Above)`; not stacked -> `.min_w_0()` (these are its conditions for `offset`, `upward`, `shrinks`). `on_open_change` gets a `bool`, not `&bool`; `content` is `FnOnce`.
-- Missing: app content cannot close the popover (`device.rs` calls `state.dismiss` on a pick). Make `DeviceDropdown` always controlled: `.open(..)` with `.on_open_change(..)`, and call that with `false` on a pick. Uncontrolled use ("a pick closes it", `src/widgets/tests.rs:335`) goes.
+- `DeviceDropdown` can stay uncontrolled: on a pick, call `beals_widgets::close_popover(window, cx)` in place of `state.dismiss`.
 - Keep the app's `popover_surface` for `problems.rs`.
 - Tests: `src/widgets/tests.rs:335,351`.
 

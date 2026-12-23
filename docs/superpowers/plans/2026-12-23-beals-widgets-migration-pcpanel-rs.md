@@ -11,6 +11,7 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 - Copy `style()` and what it needs from `examples/looks/pcpanel.rs`. Take `theme/palette.rs`'s `Palette` instead of `Palette::dark()`, and `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `set_palette` (`theme/palette.rs:287`). `theme::init` calls it, so one call is enough.
 - Add `icon(PcIcon) -> Icon`: `Icon::empty().path(icon.path())`.
+- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` and `label_disabled`, `Look::open_selects`, `MenuLook::max_height` and `scrollbar`, `CardLook::title_color`.
 - The look names the kit's `icons/chevron-down.svg` and `chevron-right.svg`. Put the `PcIcon` paths there, or the kit's chevrons show instead of the app's [suspected: they differ to the eye].
 
 ## Order
@@ -23,7 +24,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 - 16 free `tooltip(` calls, besides `IconButton::tooltip`.
 - Swap: `crate::widgets::tooltip(t)` -> `beals_widgets::tooltip(t)`.
-- Differs: drawn from `Style::tooltip`, not the kit's tooltip. No test depends on it.
+- Differs: drawn from `Style::tooltip`, not the kit's tooltip. Tests find it as `"tooltip"`.
 
 ## Spinner
 
@@ -91,10 +92,10 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Content is made only while open: drop the `is_open` check around it. It is `FnOnce + 'static`.
 - Ours draws a surface, and the app's panels draw their own: `.look(|look| look.surface = Surface::default())`.
 - `width`: set it in the content (there is no "as wide as the trigger"). `on_open(f)` -> `on_open_change`, when `open`. `disabled`: disable the button. `block`: `w_full` on both.
-- Missing: `row(..)` (`assignments/fields/apps.rs:115`, `device.rs:239`): put the button in the row; the panel then hangs at the button.
-- Missing: content cannot close it. Where it does (`activation.rs`, `overlay_icon.rs`, `fields/apps.rs`, `assignments/picker.rs`), keep a flag, pass `.open(flag)` with `.on_open_change`, and clear it.
-- Pages also close popovers from outside, on navigation and profile change (`close_popovers`, `close_all`). Only `Popover` can be closed so; `Select`, `Menu` and `ColourPicker` cannot. Put the profile id into their ids, which drops the kept state [suspected]. Leaving a page drops it with the elements; covering the page does not [suspected].
-- `PopoversEvent::Closed` makes an undo checkpoint (`lighting/mod.rs`, `lighting/control_lighting.rs`) or emits `EditEnded` (`assignments/editor.rs`). Do that in a select's `on_change`, a menu item's action, a colour picker's `on_pick`, or `on_open_change(false)` (not called when the app clears the flag itself). That is one undo step per pick, not per visit.
+- `row(row)` (`assignments/fields/apps.rs:115`, `device.rs:239`) means what the app's does: the trigger goes at the end of `row`, and the panel opens under the whole row and is as wide as it. The trigger can be a `Tag` (`Chip::add`).
+- Content closes its popover (`activation.rs`, `overlay_icon.rs`, `fields/apps.rs`, `assignments/picker.rs`) with `beals_widgets::close_popover(window, cx)`; no flag is needed.
+- `close_popovers(window, cx)` closes every open popover, select, menu, right-click menu and colour picker of the window. It replaces `close_popovers` / `close_all`: on navigation, on a profile change and when a page is covered. No ids with the profile in them. One that is not drawn any more also closes by itself.
+- `PopoversEvent::Closed` makes an undo checkpoint (`lighting/mod.rs`, `lighting/control_lighting.rs`) or emits `EditEnded` (`assignments/editor.rs`). That becomes `on_open_change(false)`, on `Popover`, `Select`, `Menu` and `ColourPicker`. It comes once for every closing: Escape, a press outside, the trigger, a choice, `close_popovers`, the app's own `.open(false)`, or the widget going away. For a select, menu and picker it comes after `on_change`, the item's action and `on_pick`, so one undo step per visit works as now.
 - A press outside only closes it, as now: the look has `PopoverLook::blocks`.
 - `app_picker.rs` stays in the app and takes its query from `Popovers`, as does `assignments/picker.rs`. Give them an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for them. Until then `Popovers` and `search_field` stay.
 - In a kit dialog, Escape and Enter behave as now: Escape closes only the popover, and Enter does not confirm the dialog.
@@ -104,7 +105,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 - 40 calls.
 - Swap: `PcSelect::new(id, &popovers, options, value).micro_label("PROFILE").block(true).placement(Placement::AboveStart)` -> `Select::new(id, entries, value).prefix("PROFILE").fill().side(Side::Above)`.
-- `placeholder`, `searchable`, `disabled`, `on_open`, `on_change` stay. `panel_width` -> `list_width`. `allow_custom(true)` -> `custom(|s| s.to_string())`. `footer(label, f)` with `footer_icon(i)` -> `footer(label, Some(icon(i)), f)` (the default icon is `PcIcon::Plus`).
+- `placeholder`, `searchable`, `disabled`, `on_change` stay. `on_open(f)` -> `on_open_change(move |open, window, cx| if open { f(window, cx) })`. `panel_width` -> `list_width`. `allow_custom(true)` -> `custom(|s| s.to_string())`. `footer(label, f)` with `footer_icon(i)` -> `footer(label, Some(icon(i)), f)` (the default icon is `PcIcon::Plus`).
 - Keep `SelectOption`, `from_choice` and `not_available_option` in the app, with one function from them to `Vec<Entry>`: `hint` -> `Row::detail`, `badge` stays, `font` -> `family`, `disabled` -> `off`, `status(kind)` -> `dot: Some(kind.color(p))`. `group`: add `Entry::Heading` where it changes (uppercase it yourself) and `Entry::Line` where an ungrouped option follows a group.
 - A `String` value no option has: the app shows it as itself, ours shows the placeholder. Pass a non-empty one as `.placeholder(value)`; this look draws it like a value.
 - Differs: search also looks at `detail`; arrows, Home, End and typed letters work.
