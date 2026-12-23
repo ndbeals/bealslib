@@ -268,7 +268,7 @@ fn release_patch_commits_and_tags() {
     assert_eq!(version.to_string(), "0.1.1");
     assert_eq!(
         git_out(&p, &["log", "-1", "--format=%s"]),
-        "release v0.1.1\n"
+        "chore(release): v0.1.1\n"
     );
     assert_eq!(git_out(&p, &["tag"]), "v0.1.1\n");
     assert!(p.read("Cargo.toml").contains("version = \"0.1.1\""));
@@ -668,7 +668,7 @@ fn land_moves_main_to_the_rehearsed_commit() {
     land(p.path(), &rehearsal).unwrap();
     assert_eq!(
         git_out(&p, &["log", "-2", "--format=%s"]),
-        "release v0.1.1\ntest\n"
+        "chore(release): v0.1.1\ntest\n"
     );
     assert_eq!(
         git_out(&p, &["rev-parse", "v0.1.1"]),

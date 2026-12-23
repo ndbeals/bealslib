@@ -276,7 +276,7 @@ fn commit_release(dir: &Path, tree: &Path, version: &Version) -> Result<()> {
         "if cargo's cache of the dependencies is empty, run `cargo fetch` once, then release again",
     )?;
     stage(tree)?;
-    let message = format!("release v{version}");
+    let message = format!("chore(release): v{version}");
     run(tree, "git", &["commit", "-q", "-m", &message]).map(drop)
 }
 

@@ -1,0 +1,8 @@
+description = "Git hook (hk) that rejects commit subjects that aren't conventional commits"
+
+[vars]
+
+# What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
+[[upgrade]]
+from = "mise"
+tools = ["hk"]

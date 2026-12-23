@@ -1,0 +1,11 @@
+amends "hk:/Config.pkl"
+import "hk:/Builtins.pkl"
+
+// Commit subjects must be "type(scope): text".
+hooks {
+  ["commit-msg"] {
+    steps {
+      ["conventional-commit"] = Builtins.check_conventional_commit
+    }
+  }
+}

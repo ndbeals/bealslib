@@ -123,12 +123,12 @@ fn several_templates_make_one_plan() {
     };
     let p = Proj::new();
     p.git_init();
-    let list = "rust,rust-ci,ai-coding,path-guard";
+    let list = "rust,rust-ci,ai-coding,path-guard,hk";
     let plan = e.plan_apply(p.path(), list, &set(&["holder=T"])).unwrap();
     assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
     beals::engine::execute(&beals::engine::DISK, p.path(), &plan).unwrap();
     let lock = Lock::load(p.path()).unwrap().unwrap();
-    assert_eq!(lock.templates.len(), 4);
+    assert_eq!(lock.templates.len(), 5);
     let mise = p.read("mise.toml");
     assert!(
         mise.contains("sccache = ") && mise.contains("uv = "),

@@ -185,7 +185,7 @@ fn applies_with_the_other_templates() {
     };
     let p = Proj::new();
     p.git_init();
-    for name in ["rust", "ai-coding", "path-guard", "rust-ci"] {
+    for name in ["rust", "ai-coding", "path-guard", "rust-ci", "hk"] {
         let plan = engine.plan_apply(p.path(), name, &[]).unwrap();
         assert!(plan.conflicts.is_empty(), "{name}: {:?}", plan.conflicts);
         p.put(&plan);
