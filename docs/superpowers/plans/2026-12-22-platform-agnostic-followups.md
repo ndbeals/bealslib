@@ -38,7 +38,7 @@ runner being free, not a failing test. So `c60b7f1` itself never ran on macOS.
 
 - **`beals update` in a folder with a decomposed accent (macOS)** may say "commit first" although it is committed: git
   stores the composed spelling. Never seen; a folder whose name isn't UTF-8 works now.
-- **Except focus and window lists on Wayland (wlroots compositors and KDE), `beals-platform` has no backend for focus, window lists, session events, idle time, attention, other processes and
+- **Except focus and window lists on Wayland (wlroots compositors and KDE) and session events on Linux, `beals-platform` has no backend for focus, window lists, session events, idle time, attention, other processes and
   priority off Windows**, and `process_stats` none off Windows and Linux. Each neutral call has one function to fill in,
   in `beals-platform/src/platform/unsupported.rs`. Wayland, X11 and macOS each need their own.
 

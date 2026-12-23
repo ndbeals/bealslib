@@ -39,8 +39,10 @@ pub struct Watch {
 #[cfg_attr(
     not(any(
         test,
-        all(windows, any(feature = "session", feature = "windows-list")),
-        all(target_os = "linux", feature = "windows-list")
+        all(
+            any(windows, target_os = "linux"),
+            any(feature = "session", feature = "windows-list")
+        )
     )),
     expect(dead_code, reason = "only a backend's watches make one")
 )]
@@ -76,7 +78,7 @@ impl Watch {
 
     /// Whether the watch can still deliver events. One that ended by itself doesn't start again: drop
     /// it and make a new one. That happens when the app's callback panics, on Wayland when the
-    /// compositor ends, or on Windows when the callback ends the thread's message loop
+    /// compositor ends, on Linux when the system bus does (a session watch), or on Windows when the callback ends the thread's message loop
     /// (`PostQuitMessage`).
     #[must_use]
     pub fn is_running(&self) -> bool {
@@ -128,13 +130,13 @@ pub struct Hold(Released);
 
 /// The OS's side of a `Hold`: waits for it to be dropped.
 #[cfg_attr(
-    not(any(test, all(windows, feature = "session"))),
+    not(any(test, all(any(windows, target_os = "linux"), feature = "session"))),
     expect(dead_code, reason = "only the session watch uses it")
 )]
 pub(crate) struct Release(Released);
 
 #[cfg_attr(
-    not(any(test, all(windows, feature = "session"))),
+    not(any(test, all(any(windows, target_os = "linux"), feature = "session"))),
     expect(dead_code, reason = "only the session watch uses it")
 )]
 impl Hold {
@@ -153,7 +155,7 @@ impl Drop for Hold {
 }
 
 #[cfg_attr(
-    not(any(test, all(windows, feature = "session"))),
+    not(any(test, all(any(windows, target_os = "linux"), feature = "session"))),
     expect(dead_code, reason = "only the session watch uses it")
 )]
 impl Release {
@@ -172,8 +174,10 @@ impl Release {
 #[cfg_attr(
     not(any(
         test,
-        all(windows, any(feature = "session", feature = "windows-list")),
-        all(target_os = "linux", feature = "windows-list")
+        all(
+            any(windows, target_os = "linux"),
+            any(feature = "session", feature = "windows-list")
+        )
     )),
     expect(dead_code, reason = "only a backend's watches call it")
 )]

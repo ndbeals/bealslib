@@ -115,9 +115,9 @@ run = [
     "cargo test -q --workspace --all-features --doc --exclude beals-otlp-file",
 ]
 
-# The focus and window list tests that need a compositor. Never the one you are using.
+# The tests that need a compositor or logind. Never the ones you are using.
 [tasks.test-wayland]
-description = "Test beals-platform's Wayland backends on a headless sway and KWin in Docker"
+description = "Test beals-platform's Wayland backends on a headless sway and KWin, and its session events on a mock of logind, in Docker"
 run = "sh crates/beals-platform/tests/compositors/run.sh"
 
 [tasks.hooks]

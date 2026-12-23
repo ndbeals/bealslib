@@ -2,6 +2,8 @@
 
 #[cfg(all(target_os = "linux", feature = "processes"))]
 mod linux_stats;
+#[cfg(all(target_os = "linux", feature = "session"))]
+mod logind;
 #[cfg(unix)]
 mod unix;
 #[cfg(not(windows))]
@@ -13,12 +15,16 @@ pub mod windows;
 
 #[cfg(all(target_os = "linux", feature = "processes"))]
 pub(crate) use linux_stats::process_stats;
+#[cfg(all(target_os = "linux", feature = "session"))]
+pub(crate) use logind::watch_session;
 #[cfg(unix)]
 pub(crate) use unix::{is_elevated, user_id};
 #[cfg(all(not(windows), feature = "processes"))]
 pub(crate) use unsupported::entries;
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "processes"))]
 pub(crate) use unsupported::process_stats;
+#[cfg(all(not(any(windows, target_os = "linux")), feature = "session"))]
+pub(crate) use unsupported::watch_session;
 #[cfg(not(windows))]
 pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
 #[cfg(all(not(windows), feature = "icons"))]
@@ -28,7 +34,7 @@ pub(crate) use unsupported::{app_windows, watch_windows};
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "focus"))]
 pub(crate) use unsupported::{focused, watch_focus};
 #[cfg(all(not(windows), feature = "session"))]
-pub(crate) use unsupported::{idle_time, watch_attention, watch_session};
+pub(crate) use unsupported::{idle_time, watch_attention};
 #[cfg(all(target_os = "linux", feature = "windows-list"))]
 pub(crate) use wayland::{app_windows, watch_windows};
 #[cfg(all(target_os = "linux", feature = "focus"))]

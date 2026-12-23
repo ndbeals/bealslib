@@ -11,7 +11,7 @@ description = "OS-neutral focus, window lists, session events, icons, processes,
 # None on by default; each builds alone.
 focus = ["windows-list", "priority"]
 icons = []
-session = ["processes"]
+session = ["processes", "dep:futures-lite", "dep:zbus"]
 windows-list = ["processes", "dep:wayland-client", "dep:wayland-protocols-plasma", "dep:wayland-protocols-wlr"]
 processes = []
 priority = []
@@ -50,11 +50,13 @@ windows = { workspace = true, features = [
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "fs", "param", "process"] }
 
-# Pure Rust: they don't load the system's libwayland.
+# Pure Rust: they don't load the system's libwayland or libdbus.
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = { workspace = true, optional = true }
 wayland-client = { workspace = true, optional = true }
 wayland-protocols-plasma = { workspace = true, features = ["client"], optional = true }
 wayland-protocols-wlr = { workspace = true, features = ["client"], optional = true }
+zbus = { workspace = true, features = ["default-rt", "proxy"], optional = true }
 
 # Only session.rs's tests use it. beals-daemon depends on this crate: cargo allows that for tests.
 [target.'cfg(windows)'.dev-dependencies]

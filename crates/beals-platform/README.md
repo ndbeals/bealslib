@@ -2,7 +2,7 @@
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations, and Linux has `focus` and `windows-list` on
-[Wayland](#wayland). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
+[Wayland](#wayland), and `watch_session` from [logind](#session-events-on-linux). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
 `process_stats` on Linux too; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
@@ -40,7 +40,7 @@ drop waits for it, at most 5 s. Past that (a callback that waits for the thread 
 or on Windows a focus watch with `FocusFilter::AppWindows` waiting for a hung Explorer) the drop
 returns, and the thread is left to finish the call, drop the callback and end. A callback must
 return; an app that exits meanwhile skips that cleanup.
-A watch ends by itself if the callback panics, or if the Wayland compositor ends: `watch.is_running()` is false then, and a new
+A watch ends by itself if the callback panics, or if the Wayland compositor or (for a session watch) the system bus ends: `watch.is_running()` is false then, and a new
 watch takes its place. `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
 sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that. A `Hold` can
@@ -75,6 +75,21 @@ On others, such as GNOME, the calls return `Unsupported`, which names what is mi
 To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add it to
 `BACKENDS` (`src/platform/wayland/mod.rs`). `mise run test-wayland` runs the same tests on a headless Sway and
 KWin in Docker.
+
+## Session events on Linux
+
+`watch_session` asks logind (systemd's, or elogind) over the system bus.
+
+- **`Locked`** follows the session's `LockedHint`, which the lock screen sets. KDE's does; swaylock doesn't, so with
+  it no `Locked` comes. logind's `Lock` signal isn't used: it asks for a lock, which needn't follow, and nothing
+  would tell of the unlock.
+- **`Sleeping` and `Ending`** hold a delay lock of logind's, taken before they are needed. logind itself waits at most
+  `InhibitDelayMaxSec`, 5 s unless the PC's owner changed it. If it refuses the lock, the events still come, but
+  their holds keep nothing waiting.
+- **`Ending`** comes for a shutdown or restart. A log-off has no event: the desktop just ends.
+- **Never delivered:** `DisplayOn`, and `Locked` when the user has no session. `missing()` names them.
+
+`mise run test-wayland` also tests this, against python-dbusmock's logind on a bus of its own.
 
 ## lghub-rs: focus into a channel, lights off on lock and sleep
 

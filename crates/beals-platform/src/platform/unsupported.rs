@@ -6,10 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::SystemTime;
 
+#[cfg(feature = "session")]
+use crate::App;
 #[cfg(feature = "processes")]
 use crate::ProcessEntry;
 #[cfg(all(feature = "processes", not(target_os = "linux")))]
 use crate::ProcessStats;
+#[cfg(all(feature = "session", not(target_os = "linux")))]
+use crate::SessionEvent;
 #[cfg(any(feature = "icons", feature = "processes"))]
 use crate::Unsupported;
 #[cfg(any(
@@ -17,8 +21,6 @@ use crate::Unsupported;
     all(feature = "windows-list", not(target_os = "linux"))
 ))]
 use crate::Watch;
-#[cfg(feature = "session")]
-use crate::{App, SessionEvent};
 #[cfg(all(feature = "focus", not(target_os = "linux")))]
 use crate::{FocusFilter, Focused};
 #[cfg(feature = "icons")]
@@ -73,7 +75,7 @@ pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 pub(crate) fn watch_session(
     _on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
@@ -148,11 +150,9 @@ mod tests {
             let watch = crate::watch_windows(|_| {});
             assert_eq!(watch.err().unwrap().to_string(), HERE);
             assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
+            let watch = crate::watch_session(|_| {});
+            assert_eq!(watch.err().unwrap().to_string(), HERE);
         }
-        assert_eq!(
-            crate::watch_session(|_| {}).err().unwrap().to_string(),
-            HERE
-        );
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
         assert_eq!(
             crate::watch_attention(|_| {}).err().unwrap().to_string(),

@@ -57,8 +57,10 @@ impl Choice {
     #[cfg_attr(
         not(any(
             test,
-            all(windows, any(feature = "session", feature = "windows-list")),
-            all(target_os = "linux", feature = "windows-list")
+            all(
+                any(windows, target_os = "linux"),
+                any(feature = "session", feature = "windows-list")
+            )
         )),
         expect(dead_code, reason = "only the watches call it")
     )]

@@ -16,7 +16,14 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
     `.desktop` file with `X-KDE-Wayland-Interfaces`; since, everyone but Flatpaks and snaps.
   - KDE could also give `on_current_desktop` (with `org_kde_plasma_virtual_desktop_management`) and `watch_attention`
     (the state `demands_attention`). Not done.
-  - Not done: session events (logind), idle time (`ext_idle_notifier_v1`), icons from `.desktop` files.
+  - Done (2026-12-23): session events from logind (`src/platform/logind.rs`), tested by `mise run test-wayland`
+    against python-dbusmock's logind. `Locked` follows `LockedHint` only: `Lock` and `Unlock` are requests, and with
+    swaylock an unlock would never have followed. The callback runs outside `zbus::block_on`, which one runtime
+    serves for the whole process if any crate turns on zbus's `tokio` feature.
+    - Not tried: a real logind, sleep or shutdown; zbus with `tokio` on.
+    - Could come later: locks on sway (Hyprland alone has a protocol that tells of them), `DisplayOn` from
+      `wlr-output-power-management`, a log-off.
+  - Not done: idle time (`ext_idle_notifier_v1`), icons from `.desktop` files.
   - Not tried: other wlroots compositors than sway 1.10, several seats, a real desktop, or a real Flatpak or snap.
     `test-wayland` isn't in CI.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.

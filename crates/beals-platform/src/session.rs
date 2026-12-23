@@ -22,15 +22,20 @@ pub enum SessionEvent {
 
 /// Calls `on` with each session event, on the watch's own thread, until the `Watch` is dropped.
 /// The end of the session is never blocked. `missing()` names `Display` when Windows refuses
-/// display events.
+/// display events, and always on Linux.
+///
+/// On Linux it asks logind: `Locked` needs a lock screen that sets the session's `LockedHint`, as KDE's
+/// does and swaylock doesn't. `missing()` names `Lock` if this process's user has no session. `Ending` comes
+/// for a shutdown or restart, not for a log-off.
 ///
 /// # Errors
-/// `Unsupported` off Windows, or when the watch's window or thread can't be created.
+/// `Unsupported` off Windows and Linux, when the watch's window or thread can't be created, or when the
+/// system bus or logind doesn't answer within 1 s.
 pub fn watch_session(on: impl FnMut(SessionEvent) + Send + 'static) -> Result<Watch, Unsupported> {
     platform::watch_session(on)
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, not(any(windows, target_os = "linux"))))]
 mod tests {
     use super::*;
 
