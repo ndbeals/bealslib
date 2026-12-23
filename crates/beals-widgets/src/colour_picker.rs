@@ -736,12 +736,19 @@ impl Drawing {
             .border_2()
             .border_color(white())
             .shadow(vec![outline(px(1.))]);
+        let has_border = look.rest.border.is_some_and(|border| border.a > 0.);
         let (s, v) = (s * 100., v * 100.);
         self.part(Part::Square, look, cx)
             .aria_label("Saturation and brightness")
             .aria_value(format!("Saturation {s:.0} %, brightness {v:.0} %"))
             .cursor_crosshair()
-            .child(layer(90., white(), pure.into()))
+            // GPUI draws the border last, so over this. A clear one has nothing under it.
+            .child(match has_border {
+                true => layer(90., white(), pure.into())
+                    .inset(-look.shape.border.top)
+                    .rounded(look.shape.radius),
+                false => layer(90., white(), pure.into()),
+            })
             .child(layer(0., black(), transparent_black()))
             .child(cursor)
             .child(self.drags(Part::Square))

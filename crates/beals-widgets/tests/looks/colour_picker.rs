@@ -164,6 +164,11 @@ fn both_apps_pickers(cx: &mut TestAppContext) {
         assert_eq!(picking.bench.size(part("alpha"), cx).1, 11.);
         let preset = picking.bounds("preset-0000FF", cx);
         let quads = picking.bench.painted(preset, cx);
+        // PCPanel-rs's square has its colours under the border too, tavo's inside a clear one.
+        let square = picking.bounds("square", cx);
+        let under = picking.bench.painted(square, cx);
+        let has_colours = |quad: &gpui_kit::Quad| quad.background.as_solid().is_none();
+        assert_eq!(under.iter().any(has_colours), width == 280.);
         let blue = color(0x0000ffff).into();
         assert!(quads.iter().any(|quad| quad.background == blue));
     }
