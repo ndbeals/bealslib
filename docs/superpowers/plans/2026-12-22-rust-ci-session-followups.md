@@ -14,6 +14,9 @@ What was left on 2026-12-22, after [the plan](2026-12-22-rust-ci-template.md) wa
 
 ## Not verified
 
+Partly out of date: v0.3.0 passed on all three OSes with this workflow, drop step included. What is known since is in
+[the later follow-ups](2026-12-22-ci-cross-and-gix-session-followups.md).
+
 - **The new workflow has not finished once.** Run `51186756200` (`ff80ce3`) was the first, with empty caches. At
   22:46 UTC: Linux tests passed, but took 912 s (134 s the run before, with a warm `rust-cache`); Windows was
   still testing after 16 minutes. The job stopped at 30 minutes (60 since). If Windows hits that, `rust-cache` saves nothing,
