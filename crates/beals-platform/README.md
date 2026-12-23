@@ -17,7 +17,7 @@ alone:
 | `priority` | `raise_process`, `make_thread_urgent` |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
-| `icons` | `window_icon`, `app_icon` (packaged Store apps, by app id), `exe_icon`, `default_icon`: plain BGRA pixels |
+| `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
 
 No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
@@ -168,7 +168,7 @@ for window in beals_platform::app_windows().unwrap_or_default() {
         .flatten()
         .or_else(|| app_icon(window.app.id.as_deref()?, 48).ok()?)
         .or_else(|| exe_icon(window.app.exe.as_deref()?, 48).ok()?)
-        .or_else(|| default_icon().ok()?);
+        .or_else(|| default_icon(48).ok()?);
     let _ = icon;
 }
 ```

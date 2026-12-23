@@ -25,9 +25,10 @@ impl fmt::Debug for Icon {
     }
 }
 
-/// The icon the window itself has, in the size it has. It asks the window's app, waiting at most
-/// `budget` (and at most 20 ms for each of two questions), and subtracts what it used. `None` if it
-/// has none, as the windows of packaged (Store) apps do: use `app_icon` for those.
+/// The icon the window itself has, in the size it has. Asking can mean waiting for the window's app:
+/// at most `budget`, from which this subtracts what it used. `None` is common, so always try
+/// `app_icon` next: on Windows, packaged (Store) apps' windows have none, and on other OSes windows
+/// often have none, or none that another app can read (Wayland).
 ///
 /// # Errors
 /// `Unsupported` off Windows.
@@ -35,10 +36,12 @@ pub fn window_icon(window: WindowId, budget: &mut Duration) -> Result<Option<Ico
     platform::window_icon(window, budget)
 }
 
-/// The icon of the packaged (Store) app with this id (`App::id`, a Windows AUMID), `side` pixels
-/// square, but at most 48. Often on a tile of the app's colour. `None` for another kind of app: its
-/// exe has the icon. The first call in a process can take a few hundred ms, and later ones tens, so
-/// cache what it gives.
+/// The icon of the app with this id (`App::id`), `side` pixels square, or smaller if the OS has no
+/// such size. `None` if the OS has none for the id: try `exe_icon` next. It can be slow (on Windows a
+/// few hundred ms for a process's first call, then tens), so cache what it gives.
+///
+/// On Windows only packaged (Store) apps have one, at most 48 pixels, often on a tile of the app's
+/// colour. Other apps' icons are in their exes.
 ///
 /// # Errors
 /// `Unsupported` off Windows.
@@ -46,7 +49,8 @@ pub fn app_icon(id: &str, side: u16) -> Result<Option<Icon>, Unsupported> {
     platform::app_icon(id, side)
 }
 
-/// The first icon inside the program, `side` pixels square. `None` if it has none or can't be read.
+/// The program's own icon, `side` pixels square, or smaller if the OS has no such size. `None` if it
+/// has none or can't be read. On Windows it is the first icon inside the exe.
 ///
 /// # Errors
 /// `Unsupported` off Windows.
@@ -54,12 +58,13 @@ pub fn exe_icon(exe: &Path, side: u16) -> Result<Option<Icon>, Unsupported> {
     platform::exe_icon(exe, side)
 }
 
-/// The OS's icon for a program without one.
+/// The OS's icon for a program without one, `side` pixels square, or smaller if the OS has no such
+/// size.
 ///
 /// # Errors
 /// `Unsupported` off Windows.
-pub fn default_icon() -> Result<Option<Icon>, Unsupported> {
-    platform::default_icon()
+pub fn default_icon(side: u16) -> Result<Option<Icon>, Unsupported> {
+    platform::default_icon(side)
 }
 
 #[cfg(all(test, windows))]
@@ -103,6 +108,8 @@ mod tests {
     fn a_closed_window_has_no_icon_but_there_is_a_default() {
         let mut budget = Duration::from_millis(100);
         assert_eq!(window_icon(WindowId(0), &mut budget), Ok(None));
-        assert!(default_icon().unwrap().is_some());
+        for side in [32, 96] {
+            has_picture(&default_icon(side).unwrap().unwrap(), side.into());
+        }
     }
 }
