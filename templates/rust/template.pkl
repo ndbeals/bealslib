@@ -1,0 +1,94 @@
+amends "beals:/Template.pkl"
+
+description = "Rust workspace: toolchain, lints, mise tasks, nextest"
+
+local crateName = "^[A-Za-z][A-Za-z0-9_-]*$"
+
+vars {
+  ["gui"] {
+    type = "boolean"
+    description = "Uses GPUI: adds cmake and optimised hot crates"
+    initial = false
+  }
+  ["license"] {
+    type = "boolean"
+    description = "Add a LICENSE (MIT) and set license in Cargo.toml"
+    default_expr = "not exists('Cargo.toml') and not exists('LICENSE*')"
+  }
+  ["holder"] {
+    type = "string"
+    description = "Name in the LICENSE"
+    default_expr = "git_user_name()"
+    minLength = 1
+    `when` = "license"
+  }
+  ["edition"] {
+    type = "string"
+    description = "Rust edition"
+    enum { "2021"; "2024" }
+    initial = "2024"
+  }
+  ["programs"] {
+    type = "array"
+    description = "Crates to create with a main.rs. A name in both lists gets both files"
+    initial = new Listing {}
+    uniqueItems = true
+    items { pattern = crateName }
+  }
+  ["libraries"] {
+    type = "array"
+    description = "Crates to create with a lib.rs"
+    initial = new Listing {}
+    uniqueItems = true
+    items { pattern = crateName }
+  }
+  ["crate_pattern"] {
+    type = "string"
+    description = "How a crate's full name is made. The project's own name stays as it is"
+    initial = "{{ project_name }}-{{ crate }}"
+    minLength = 1
+    `when` = "programs or libraries"
+  }
+}
+
+// Only `beals apply` writes these; `beals update` never touches a crate.
+repeats {
+  new {
+    folder = "crates/{{ crate_name }}"
+    lists { "programs"; "libraries" }
+    item = "crate"
+    name = "crate_name"
+    pattern = "crate_pattern"
+  }
+}
+
+// Given once, then the project's own: `beals update` and `beals diff --mine` leave them alone.
+once {
+  ["Cargo.toml"] { "workspace.package.version" }
+  ["crates/.gitkeep"] = true
+}
+
+// What `beals template upgrade-deps` moves.
+// Not beals: its pin is the version that applies or updates the template.
+tools {
+  ["sccache"] {
+    // CI's sccache action pins it too.
+    also {
+      new {
+        repo_file = ".github/workflows/test.yml"
+        find = "version: v{{ version }} # the same as in mise.toml"
+      }
+    }
+  }
+  ["cmake"] {}
+  ["aqua:nextest-rs/nextest/cargo-nextest"] {}
+  // Its version is on a line of its own, under its own table.
+  ["github:Canop/bacon"] {
+    find = """
+      [tools."{{ tool }}"]
+      version = "{{ version }}"
+      """
+  }
+  ["rust"] { file = "rust-toolchain.toml"; find = "channel = \"{{ version }}\"" }
+  ["hk"] {}
+}

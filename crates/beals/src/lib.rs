@@ -5,6 +5,7 @@ pub mod git;
 pub mod hooks;
 pub mod list;
 pub mod lock;
+pub mod manifest;
 pub mod merge;
 pub mod once;
 pub mod project;

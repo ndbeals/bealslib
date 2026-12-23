@@ -1,0 +1,111 @@
+/// The manifest of a beals template, `template.pkl`. Start one with `amends "beals:/Template.pkl"`.
+/// `output` turns it into what a `template.toml` holds, with every tool's settings written out.
+module beals.Template
+
+/// One line for the template table.
+description: String = ""
+
+/// What the template asks for, in this order.
+vars: Mapping<String, Var> = new {}
+
+/// The versions `beals template upgrade-deps` moves. A tool starts from `default` and sets only what
+/// differs. `default` can be amended too, for all of a template's tools.
+tools: Mapping<String, Tool> = new {
+  default { name -> find = "\(tomlKey(name)) = \"{{ version }}\"" }
+}
+
+/// Folders `beals apply` renders once for each name in a list.
+repeats: Listing<Repeat> = new {}
+
+/// What a project gets once and then owns: `true` for a whole file, or keys of a TOML or JSON file.
+once: Mapping<String, Boolean|*Listing<String>> = new {}
+
+/// How items of arrays in JSON files are told apart.
+json: Json?
+
+class Var {
+  type: "boolean"|"integer"|"string"|"array"
+  description: String = ""
+  /// `default` in a `template.toml`. Pkl has its own meaning for that name.
+  initial: (Boolean|Int|String|Listing<String>)?
+  /// A minijinja expression that gives the initial value.
+  default_expr: String?(this == null || initial == null)
+  /// A minijinja expression over the other variables. The variable is hidden while it is false.
+  `when`: String?
+  enum: Listing<Int|String>?
+  pattern: String?
+  format: String?
+  minLength: Int?
+  maxLength: Int?
+  minimum: Int?
+  maximum: Int?
+  minItems: Int?
+  maxItems: Int?
+  uniqueItems: Boolean?
+  items: Items?
+}
+
+/// The checks on each item of an `array`.
+class Items {
+  enum: Listing<String>?
+  pattern: String?
+  format: String?
+  minLength: Int?
+  maxLength: Int?
+}
+
+class Tool {
+  /// The file of the template that pins it, without `.jinja`.
+  file: String = "mise.toml"
+  /// The text around the version.
+  find: String
+  /// The versions it may go up to, in Cargo's syntax.
+  allow: String = "^{{ current }}"
+  /// A command that lists the versions, if mise doesn't know the tool.
+  versions: String?
+  /// Commands that must pass with the new version.
+  test: Listing<String> = new {}
+  /// Other places that pin it.
+  also: Listing<Place> = new {}
+}
+
+/// Has either `file` (of the template) or `repo_file` (of the repository the templates are in).
+class Place {
+  file: String?
+  repo_file: String?((this == null) != (file == null))
+  find: String
+}
+
+class Repeat {
+  folder: String
+  lists: Listing<String>
+  item: String
+  name: String
+  pattern: String
+}
+
+class Json {
+  tag: String = "_tag"
+  files: Mapping<String, String> = new {}
+}
+
+/// `name` as a TOML key, quoted if it must be.
+const function tomlKey(name: String): String =
+  if (name.matches(Regex("[A-Za-z0-9_-]+"))) name else "\"\(name)\""
+
+output {
+  value = new Dynamic {
+    description = module.description
+    vars = module.vars.toMap().mapValues((_, v) ->
+      v.toMap().remove("initial") + (if (v.initial == null) Map() else Map("default", v.initial))
+    )
+    upgrade = module.tools.toMap().entries.map((t) -> Map(
+      "from", if (t.value.versions == null) "mise" else "custom",
+      "tools", List(t.key),
+      "override", Map(t.key, t.value)
+    ))
+    `repeat` = module.repeats
+    once = module.once
+    json = module.json
+  }
+}
