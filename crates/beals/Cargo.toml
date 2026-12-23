@@ -10,7 +10,7 @@ ansi-to-tui = "9"
 anyhow = "1"
 beals-config = { path = "../beals-config" }
 beals-files = { path = "../beals-files" }
-gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "index"] }
+gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "index", "revision"] }
 gix-merge = { version = "0.24.0", features = ["sha1"] }
 jiff.workspace = true
 jsonschema = { version = "0.66", default-features = false }

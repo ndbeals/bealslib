@@ -15,7 +15,8 @@ Session of 2026-12-17. Plan: `2026-12-17-beals-semver.md`; spec: `../specs/2026-
 
 ## Shortcuts and choices to revisit
 
-- `release` shells out to `git` and `cargo` instead of using `gix` (`git.rs` is read-only).
+- `release` reads the repository with `gix` (`git.rs`) and runs `git` for what writes: hooks, signing and
+  worktrees need it. The printed diff is also `git`'s, and `cargo` refreshes the lockfile.
 - A failed `release` restores only `Cargo.toml` and `Cargo.lock` (and removes a `Cargo.lock` it created); a file a pre-commit hook rewrote stays as the hook left it.
 - The push hint assumes a remote named `origin`.
 - Leading-`v` input, build metadata ignored in `compare`, and `bump` clearing pre-release (`1.2.3-rc.1` patch gives `1.2.4`) are the assistant's calls, not owner decisions.

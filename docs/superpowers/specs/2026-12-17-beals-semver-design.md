@@ -63,8 +63,8 @@ command.
   prepared and called off (`git update-ref --stdin`). After a yes, `--review` checks that nothing moved,
   fast-forwards `main` to that commit and tags it. A crate that depends on a path outside the
   repository fails there, and a push is not tried. A worktree and not a clone: it shares the
-  repository's hooks, identity and signing settings, and has no `origin` that is the real repository. Git runs by shelling out to `git` (builder's call: the existing `git.rs` is
-  read-only gix, and commit/tag through gix isn't worth it).
+  repository's hooks, identity and signing settings, and has no `origin` that is the real repository. What only
+  reads the repository uses gix (`git.rs`); what writes runs `git`, for its hooks and signing.
 - **Errors:** same style as the rest of `beals`: `error: ...`, exit 2; `check` fails with exit 1.
 - **Tests (builder's call):** unit tests for bump/compare/check in `crates/beals/tests/semver.rs`;
   `release` tested against a temp git repo (the existing `tests/common` helpers), never this repo.

@@ -13,6 +13,7 @@ use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
 
 use crate::engine::{DISK, Text};
+use crate::git;
 
 /// Which part of a version `bump` increments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -180,30 +181,11 @@ const LOCK: &str = "Cargo.lock";
 
 /// Stages the manifest and, unless git ignores it, the lockfile: nothing else.
 fn stage(dir: &Path) -> Result<()> {
-    run(dir, "git", &["add", "--", "Cargo.toml"])?;
-    let check = ignore_git_env(&mut Command::new("git"))
-        .args(["check-ignore", "-q", LOCK])
-        .current_dir(dir)
-        .output()
-        .context("running git")?;
-    let ignored = is_ignored(check.status.code(), &String::from_utf8_lossy(&check.stderr))?;
-    if dir.join(LOCK).exists() && !ignored {
-        run(dir, "git", &["add", "--", LOCK])?;
+    let mut add = vec!["add", "--", "Cargo.toml"];
+    if dir.join(LOCK).exists() && !git::is_ignored(dir, LOCK)? {
+        add.push(LOCK);
     }
-    Ok(())
-}
-
-/// Reads the exit of `git check-ignore -q`: 0 is ignored, 1 is not, and anything else (128 for an
-/// error) is git failing, which must not pass as "not ignored".
-fn is_ignored(code: Option<i32>, stderr: &str) -> Result<bool> {
-    match code {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => bail!(
-            "git check-ignore {LOCK} failed ({code:?}): {}",
-            stderr.trim()
-        ),
-    }
+    run(dir, "git", &add).map(drop)
 }
 
 /// Moves HEAD back to `start` and puts the manifest and lockfile back as it has them. The tree
@@ -211,10 +193,11 @@ fn is_ignored(code: Option<i32>, stderr: &str) -> Result<bool> {
 /// edits to those two files; a file a hook rewrote is left as it is.
 fn restore(dir: &Path, start: &str) -> Result<()> {
     run(dir, "git", &["reset", "-q", start])?;
-    run(dir, "git", &["checkout", "-q", "HEAD", "--", "Cargo.toml"])?;
-    if !run(dir, "git", &["ls-files", "--", LOCK])?.is_empty() {
-        run(dir, "git", &["checkout", "-q", "HEAD", "--", LOCK])?;
+    let mut checkout = vec!["checkout", "-q", "HEAD", "--", "Cargo.toml"];
+    if git::is_tracked(dir, LOCK)? {
+        checkout.push(LOCK);
     }
+    run(dir, "git", &checkout)?;
     // An untracked lockfile that is not ignored can only be the one `cargo update` just made.
     run(dir, "git", &["clean", "-fq", "--", LOCK])?;
     Ok(())
@@ -250,7 +233,7 @@ pub fn push(dir: &Path, version: &Version) -> Result<()> {
 pub fn release(dir: &Path, part: Part) -> Result<Version> {
     let version = bump(&read_version(dir)?, part)?;
     ensure_ready(dir, &version)?;
-    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let start = git::head(dir)?;
     let done = commit_release(dir, dir, &version)
         .and_then(|()| run(dir, "git", &["tag", &format!("v{version}")]));
     match done {
@@ -261,7 +244,7 @@ pub fn release(dir: &Path, part: Part) -> Result<Version> {
 
 /// Fails if anything is uncommitted.
 pub(crate) fn ensure_clean(dir: &Path) -> Result<()> {
-    if !run(dir, "git", &["status", "--porcelain", "-uall"])?.is_empty() {
+    if !git::is_clean(dir)? {
         bail!("uncommitted changes (untracked files count); commit or remove them first");
     }
     Ok(())
@@ -271,11 +254,12 @@ pub(crate) fn ensure_clean(dir: &Path) -> Result<()> {
 fn ensure_ready(dir: &Path, version: &Version) -> Result<()> {
     let tag = format!("v{version}");
     ensure_clean(dir)?;
-    let branch = run(dir, "git", &["branch", "--show-current"])?;
+    let branch = git::branch(dir)?.unwrap_or_default();
+    let branch = branch.strip_prefix("refs/heads/").unwrap_or(&branch);
     if branch != "main" {
         bail!("on branch {branch:?}, not main");
     }
-    if run(dir, "git", &["tag", "--list", &tag])? == tag {
+    if git::has_tag(dir, &tag)? {
         bail!("tag {tag} already exists");
     }
     Ok(())
@@ -357,27 +341,24 @@ impl Drop for Worktree<'_> {
 pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
     let version = bump(&read_version(dir)?, part)?;
     ensure_ready(dir, &version)?;
-    let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let start = git::head(dir)?;
     let worktree = Worktree::add(dir)?;
     // `dir` can be a folder inside the repository.
-    let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
+    let prefix = git::prefix(dir)?;
     let tree = worktree.path().join(prefix);
     // An ignored lockfile is not checked out; without it cargo would pick every version anew.
     if dir.join(LOCK).exists() && !tree.join(LOCK).exists() {
         std::fs::copy(dir.join(LOCK), tree.join(LOCK)).context("copying Cargo.lock")?;
     }
     commit_release(dir, &tree, &version)?;
-    let commit = run(&tree, "git", &["rev-parse", "HEAD"])?;
+    let commit = git::head(&tree)?;
     try_tag(dir, &version, &commit)?;
     let plain = ["diff", "--no-color", "--no-ext-diff"];
     let sides = ["--src-prefix=a/", "--dst-prefix=b/"];
     let range = [start.as_str(), commit.as_str()];
     Ok(Rehearsal {
         diff: output(dir, "git", &[&plain[..], &sides, &range].concat())?,
-        files: run(dir, "git", &[&["diff", "--name-only"][..], &range].concat())?
-            .lines()
-            .map(str::to_owned)
-            .collect(),
+        files: git::changed_files(dir, &start, &commit)?,
         version,
         start,
         commit,
@@ -387,7 +368,7 @@ pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
 /// Checks that the release tag can be made, by preparing it and then calling it off. Worktrees share
 /// their tags, so really making it, even for a moment, would show in the project.
 fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
-    let mut git = ignore_git_env(&mut Command::new("git"))
+    let mut update = ignore_git_env(&mut Command::new("git"))
         .args(NO_HOOKS)
         .args(["update-ref", "--stdin"])
         .current_dir(dir)
@@ -396,14 +377,14 @@ fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
         .stderr(Stdio::piped())
         .spawn()
         .context("running git")?;
-    if let Some(mut stdin) = git.stdin.take() {
+    if let Some(mut stdin) = update.stdin.take() {
         // A git that stopped early says why below.
         let _ = write!(
             stdin,
             "start\ncreate refs/tags/v{version} {commit}\nprepare\nabort\n"
         );
     }
-    let out = git.wait_with_output().context("running git")?;
+    let out = update.wait_with_output().context("running git")?;
     ensure!(
         out.status.success(),
         "git tag v{version}: {}",
@@ -425,7 +406,7 @@ pub fn land(dir: &Path, rehearsal: &Rehearsal) -> Result<()> {
     } = rehearsal;
     ensure_ready(dir, version)?;
     ensure!(
-        run(dir, "git", &["rev-parse", "HEAD"])? == *start,
+        git::head(dir)? == *start,
         "main moved since the release was shown; run it again"
     );
     // Its commit hooks ran in the rehearsal.
@@ -456,16 +437,21 @@ impl std::error::Error for TagDrift {}
 /// the manifest cannot be read or git fails.
 pub fn check_tag(dir: &Path) -> Result<Version> {
     let version = read_version(dir)?;
-    let tags = run(
-        dir,
-        "git",
-        &["tag", "--no-column", "--merged", "HEAD", "--list", "v*"],
-    )?;
-    let newest = tags
-        .lines()
-        .filter_map(|tag| parse(tag).ok())
-        .filter(|v| v.pre.is_empty() && v.build.is_empty())
-        .max_by(compare);
+    let mut tags: Vec<_> = git::tags(dir)?
+        .into_iter()
+        .filter(|(name, _)| name.starts_with('v'))
+        .filter_map(|(name, commit)| Some((parse(&name).ok()?, commit)))
+        .filter(|(v, _)| v.pre.is_empty() && v.build.is_empty())
+        .collect();
+    // Newest first, so the history is read for as few tags as possible.
+    tags.sort_by(|(a, _), (b, _)| compare(b, a));
+    let mut newest = None;
+    for (tag, commit) in tags {
+        if git::head_contains(dir, &commit)? {
+            newest = Some(tag);
+            break;
+        }
+    }
     let Some(newest) = newest else {
         return Err(TagDrift("no vX.Y.Z tag is reachable from HEAD".to_owned()).into());
     };
@@ -476,19 +462,4 @@ pub fn check_tag(dir: &Path) -> Result<Version> {
         return Err(TagDrift(drift).into());
     }
     Ok(version)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_ignored;
-
-    #[test]
-    fn check_ignore_exit_codes() {
-        assert!(is_ignored(Some(0), "").unwrap());
-        assert!(!is_ignored(Some(1), "").unwrap());
-        // 128 is git failing; it must not read as "not ignored".
-        let e = is_ignored(Some(128), "fatal: bad config\n").unwrap_err();
-        assert!(e.to_string().contains("fatal: bad config"), "{e}");
-        assert!(is_ignored(None, "").is_err());
-    }
 }

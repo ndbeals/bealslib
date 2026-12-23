@@ -1,11 +1,15 @@
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
 use beals::engine::Plan;
 use beals::lock::LOCK_PATH;
 use beals::template::Template;
+use gix::ObjectId;
+use gix::bstr::BString;
+use gix::objs::tree::EntryKind;
 use tempfile::TempDir;
 
 /// A project in a temporary directory.
@@ -51,22 +55,77 @@ impl Proj {
         );
     }
 
+    /// A repository on `main`. In process, as is [`Proj::commit`]: starting git is slow on Windows.
     pub fn git_init(&self) {
-        self.git(&["init", "-q"]);
-        for (key, value) in [
-            ("user.name", "Test"),
-            ("user.email", "test@example.com"),
-            ("core.autocrlf", "false"),
-            ("commit.gpgsign", "false"),
-        ] {
-            self.git(&["config", key, value]);
-        }
+        gix::init(self.path()).unwrap();
+        self.write(".git/HEAD", "ref: refs/heads/main\n");
+        let config = self.read(".git/config");
+        self.write(
+            ".git/config",
+            &format!(
+                "{config}[user]\n\tname = Test\n\temail = test@example.com\n\
+                 [core]\n\tautocrlf = false\n[commit]\n\tgpgsign = false\n"
+            ),
+        );
     }
 
+    /// Commits everything, as `git add -A` and `git commit` do, but without hooks and filters.
     pub fn commit(&self) {
-        self.git(&["add", "-A"]);
-        self.git(&["commit", "-q", "-m", "test"]);
+        let repo = gix::open(self.path()).unwrap();
+        let index = repo.index_or_empty().unwrap();
+        let mut files: BTreeMap<BString, (EntryKind, ObjectId)> = index
+            .entries()
+            .iter()
+            .map(|e| {
+                let mode = e.mode.to_tree_entry_mode().unwrap();
+                (e.path(&index).to_owned(), (mode.kind(), e.id))
+            })
+            .collect();
+        let changes = repo
+            .status(gix::progress::Discard)
+            .unwrap()
+            .untracked_files(gix::status::UntrackedFiles::Files)
+            .index_worktree_rewrites(None)
+            .into_index_worktree_iter(None)
+            .unwrap();
+        for change in changes {
+            let path = change.unwrap().rela_path().to_owned();
+            let full = repo.workdir_path(&path).unwrap();
+            let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                files.remove(&path);
+                continue;
+            };
+            assert!(meta.is_file(), "{path}: only plain files are supported");
+            let blob = repo.write_blob(std::fs::read(&full).unwrap()).unwrap();
+            files.insert(path, (kind(&meta), blob.detach()));
+        }
+        let mut tree = repo.edit_tree(repo.empty_tree().id).unwrap();
+        for (path, (kind, id)) in &files {
+            tree.upsert(path, *kind, *id).unwrap();
+        }
+        let tree = tree.write().unwrap().detach();
+        let parent = repo.head_id().ok().map(gix::Id::detach);
+        repo.commit("HEAD", "test", tree, parent).unwrap();
+        repo.index_from_tree(&tree)
+            .unwrap()
+            .write(Default::default(), Default::default())
+            .unwrap();
     }
+}
+
+#[cfg(unix)]
+fn kind(meta: &std::fs::Metadata) -> EntryKind {
+    use std::os::unix::fs::PermissionsExt;
+    if meta.permissions().mode() & 0o100 == 0 {
+        EntryKind::Blob
+    } else {
+        EntryKind::BlobExecutable
+    }
+}
+
+#[cfg(not(unix))]
+fn kind(_: &std::fs::Metadata) -> EntryKind {
+    EntryKind::Blob
 }
 
 /// The fixed defaults of a template's variables.
