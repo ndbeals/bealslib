@@ -54,6 +54,9 @@ jobs:
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install && rustup target add "$TARGET"
+      # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
+      - if: contains(inputs.target, 'windows')
+        run: rustup component add llvm-tools
       # Hands sccache the cache service's token, and prints its hit rate when the job ends.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
