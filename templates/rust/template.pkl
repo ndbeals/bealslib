@@ -71,15 +71,7 @@ once {
 // What `beals template upgrade-deps` moves.
 // Not beals: its pin is the version that applies or updates the template.
 tools {
-  ["sccache"] {
-    // CI's sccache action pins it too.
-    also {
-      new {
-        repo_file = ".github/workflows/test.yml"
-        find = "version: v{{ version }} # the same as in mise.toml"
-      }
-    }
-  }
+  ["sccache"] {}
   ["cmake"] {}
   ["aqua:nextest-rs/nextest/cargo-nextest"] {}
   // Its version is on a line of its own, under its own table.

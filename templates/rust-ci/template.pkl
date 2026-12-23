@@ -13,11 +13,4 @@ vars {
 }
 
 // What `beals template upgrade-deps` moves.
-tools {
-  ["uv"] {}
-  // The rust template pins the tool; this is CI's action for it.
-  ["sccache"] {
-    file = ".github/workflows/test.yml"
-    find = "version: v{{ version }} # the same as in mise.toml"
-  }
-}
+tools { ["uv"] {} }

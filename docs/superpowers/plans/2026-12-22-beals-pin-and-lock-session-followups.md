@@ -38,14 +38,16 @@ in [the upgrade notes](2026-12-17-upgrade-notes.md). `aaec970` later changed the
 
 ## Deferred
 
-- **`rust-ci` pins sccache in the workflow, while `apply` keeps a project's older one in `mise.toml`.** Not fixed: the
-  workflow would have to read the version from `mise.toml`.
+- [x] **`rust-ci` pinned sccache in the workflow, while `apply` keeps a project's older one in `mise.toml`.** Fixed: the
+  workflow reads the version with `mise current sccache`. The new step has not run on GitHub yet.
 
 ## Not verified
 
-- **Windows and macOS,** for both fixes. Tests ran on Linux only.
+- [x] **Windows and macOS,** for both fixes. The tests and lint passed on all three OSes for v0.3.6 (CI run `51226115114`),
+  which has both.
 - **The apply and update forms by hand** with hidden variables; only the engine's tests and `--no-tui` runs cover them.
-- **The full tests and lint on `cb506a0` or later.** They passed on `44ede64`.
+- [x] **The full tests and lint on `cb506a0` or later.** They passed in that run, and on Linux on `8bdf218` plus the
+  sccache fix.
 - **That the pinned `beals` is the one that runs.** On this PC a copy in cargo's bin folder comes first on PATH, also
   under `mise exec`, so an old copy there would still refuse the lock.
 - **"About 15 minutes" and the `MISE_USE_VERSIONS_HOST` advice** in the upgrade notes come from the task and alt-tab's
