@@ -326,6 +326,9 @@ impl Form {
         self.rejected
             .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
         self.check();
+        if matches!(self.status, Status::Failed(_)) {
+            self.status = Status::Idle;
+        }
         cx.emit(event);
         cx.notify();
         if self.mode == SaveMode::Each {
@@ -1046,6 +1049,10 @@ mod tests {
             bench.events().last(),
             Some(&FormEvent::SaveFailed(message.into()))
         );
+        // The next change is unsaved, not failed.
+        bench.set("enabled", true, cx);
+        let status = bench.form.read_with(cx, |form, _| form.status().clone());
+        assert_eq!(status, Status::Idle);
         // It can be tried again.
         bench.form.update(cx, |form, cx| form.save(cx));
         a_second(cx);
