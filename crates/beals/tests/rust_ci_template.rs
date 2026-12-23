@@ -1,9 +1,11 @@
 mod common;
 
+use std::collections::BTreeMap;
 use std::process::{Command, Output};
 
 use beals::deps::{Target, locate};
 use beals::engine::Engine;
+use beals::lock::{Applied, LOCK_PATH, Lock};
 use beals::merge::NoteKind;
 use beals::template::{Template, builtin};
 use common::Proj;
@@ -67,18 +69,51 @@ fn drop_script_needs_units_not_libraries() {
 }
 
 const WORKFLOW: &str = ".github/workflows/test.yml";
+const CROSS_WORKFLOW: &str = ".github/workflows/cross-test.yml";
+const CROSS_ENV: &str = ".github/cross/env.sh";
+const CROSS_ZIGAR: &str = ".github/cross/zigar.sh";
+const CROSS_ZIGCC: &str = ".github/cross/zigcc-macos.sh";
+const CROSS_ZIGRC: &str = ".github/cross/zigrc.sh";
+const CROSS_TOOLS: [&str; 3] = ["zig", "cargo-zigbuild", "github:rust-cross/cargo-xwin"];
 
 fn find<'a>(templates: &'a [Template], name: &str) -> &'a Template {
     templates.iter().find(|t| t.name == name).unwrap()
 }
 
-/// GitHub uses this repo's copies, so a template that renders the same ones is known to work. Its
-/// workflow isn't compared: this repo tries out cross-compiled tests, which the template doesn't have.
+fn without_uses(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !trimmed.starts_with("uses:") && !trimmed.starts_with("- uses:")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Replaces each `(repo_text, template_text)` pair once in `repo`, failing unless every pair
+/// matches exactly once.
+fn replace_once(name: &str, repo: &str, pairs: &[(&str, &str)]) -> String {
+    let mut text = repo.to_owned();
+    for &(here, there) in pairs {
+        let count = text.matches(here).count();
+        assert_eq!(
+            count, 1,
+            "{name}: expected 1 match for {here:?}, found {count}"
+        );
+        text = text.replacen(here, there, 1);
+    }
+    text
+}
+
+/// GitHub uses this repo's copies, so a template that renders the same ones is known to work.
 #[test]
 fn renders_this_repos_ci() {
     let templates = builtin().unwrap();
     let t = find(&templates, "rust-ci");
-    let files = t.render(&common::value_defaults(t)).unwrap();
+    let mut vars = common::value_defaults(t);
+    vars.insert("windows_cross".into(), true.into());
+    let files = t.render(&vars).unwrap();
     for (path, repo) in [
         (
             ".github/drop-sccache-libs.py",
@@ -88,39 +123,215 @@ fn renders_this_repos_ci() {
             ".github/dependabot.yml",
             include_str!("../../../.github/dependabot.yml"),
         ),
+        (CROSS_ENV, include_str!("../../../.github/cross/env.sh")),
+        (CROSS_ZIGAR, include_str!("../../../.github/cross/zigar.sh")),
+        (
+            CROSS_ZIGCC,
+            include_str!("../../../.github/cross/zigcc-macos.sh"),
+        ),
+        (CROSS_ZIGRC, include_str!("../../../.github/cross/zigrc.sh")),
     ] {
         assert_eq!(files[path], repo.replace("\r\n", "\n"), "{path}");
     }
+
+    let test_pairs = [
+        (
+            "  linux:\n    runs-on: ubuntu-latest\n",
+            "  test:\n    strategy:\n      fail-fast: false\n      matrix:\n        os: [ubuntu-latest]\n    runs-on: ${{ matrix.os }}\n",
+        ),
+        (
+            "      # GPUI finds fonts with fontconfig and reads keys with xkbcommon; building and linking it needs the\n      # development files of both.\n      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev\n",
+            "",
+        ),
+        (
+            "      # Needs passwordless sudo, which the runner has.\n      - env:\n          BEALS_SUDO_TESTS: \"1\"\n        run: mise exec -- cargo nextest run -p beals-daemon --features test-daemon --run-ignored only -E 'test(live_root)'\n",
+            "",
+        ),
+        (
+            "      # Clippy with warnings as errors, after the tests so a failed test shows first. cross-test.yml lints\n      # the other OSes' cfg code.\n      - run: mise run lint -- -- -D warnings\n",
+            "      # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its\n      # own cfg code, so a warning only Linux has fails here. bash, so that PowerShell on\n      # Windows can't change how the `--` arguments reach mise.\n      - shell: bash\n        run: mise run lint -- -- -D warnings\n",
+        ),
+    ];
+    let repo_test = replace_once(
+        WORKFLOW,
+        &without_uses(include_str!("../../../.github/workflows/test.yml")),
+        &test_pairs,
+    );
+    assert_eq!(without_uses(&files[WORKFLOW]), repo_test, "{WORKFLOW}");
+
+    let cross_pairs = [
+        (
+            "      - name: Features check\n        shell: bash\n        run: |\n          . .github/cross/env.sh\n          mise run features\n",
+            "",
+        ),
+        (
+            "      # Two archives, because beals is built apart (see mise.toml's test task). Not in them: what only\n      # Linux runs, the tests built for the host (proc macros) and those that need the compiler.\n      - name: Build the tests\n        shell: bash\n        run: |\n          . .github/cross/env.sh\n          mkdir archives\n          cargo nextest archive --cargo-quiet --workspace --exclude beals --all-features \\\n            -E 'platform(target) and not binary(compile_fail) and not binary(plan_fail)' \\\n            --archive-file archives/workspace.tar.zst\n          cargo nextest archive --cargo-quiet -p beals --all-features --archive-file archives/beals.tar.zst\n",
+            "      # The same tests as `mise run test`, without those built for the host (proc macros). One that needs\n      # the compiler can't run from an archive: leave it out with `and not binary(<name>)`.\n      - name: Build the tests\n        shell: bash\n        run: |\n          . .github/cross/env.sh\n          mkdir archives\n          cargo nextest archive --cargo-quiet --workspace -E 'platform(target)' --archive-file archives/tests.tar.zst\n",
+        ),
+        (
+            "          # uv for the test of drop-sccache-libs.py.\n          install_args: aqua:nextest-rs/nextest/cargo-nextest uv\n",
+            "          install_args: aqua:nextest-rs/nextest/cargo-nextest\n",
+        ),
+        (
+            "      # The second archive runs even if the first fails, so one run shows every failure. The test left out\n      # compiles a project: that needs the pinned Rust, and Linux runs it.\n      - name: Tests\n        shell: bash\n        run: |\n          failed=0\n          for archive in archives/*; do\n            cargo-nextest nextest run --archive-file \"$archive\" --workspace-remap . \\\n              -E 'not test(=listed_crates_build)' || failed=1\n          done\n          exit \"$failed\"",
+            "      - name: Tests\n        shell: bash\n        run: cargo-nextest nextest run --archive-file archives/tests.tar.zst --workspace-remap . --no-tests=pass",
+        ),
+    ];
+    let repo_cross = replace_once(
+        CROSS_WORKFLOW,
+        &without_uses(include_str!("../../../.github/workflows/cross-test.yml")),
+        &cross_pairs,
+    );
+    assert_eq!(
+        without_uses(&files[CROSS_WORKFLOW]),
+        repo_cross,
+        "{CROSS_WORKFLOW}"
+    );
+}
+
+/// Minimal structural YAML check that needs no external parser: rejects tabs, CRLF, odd
+/// indentation outside block scalars, unbalanced brackets, and returns the job names under `jobs:`.
+fn check_yaml_jobs(path: &str, text: &str) -> Vec<String> {
+    assert!(!text.contains('\t'), "{path}: contains a tab");
+    assert!(!text.contains('\r'), "{path}: contains CR");
+    let mut jobs = Vec::new();
+    let mut in_jobs = false;
+    let mut block_indent: Option<usize> = None;
+    for (line_no, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        if let Some(base) = block_indent {
+            if indent > base {
+                continue;
+            }
+            block_indent = None;
+        }
+        assert_eq!(indent % 2, 0, "{path}:{}: odd indent {indent}", line_no + 1);
+        if indent == 0 {
+            in_jobs = trimmed == "jobs:";
+        } else if in_jobs && indent == 2 {
+            let name = trimmed
+                .strip_suffix(':')
+                .unwrap_or_else(|| panic!("{path}:{}: bad job header {trimmed:?}", line_no + 1));
+            assert!(
+                !jobs.contains(&name.to_owned()),
+                "{path}: duplicate job {name}"
+            );
+            jobs.push(name.to_owned());
+        }
+        let key_val = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+        if key_val.ends_with('|') {
+            block_indent = Some(indent);
+        }
+        assert!(
+            key_val.contains(':') || trimmed.starts_with("- "),
+            "{path}:{}: unexpected line {trimmed:?}",
+            line_no + 1
+        );
+    }
+    assert!(!jobs.is_empty(), "{path}: no jobs");
+    jobs
 }
 
 #[test]
-fn runs_on_the_chosen_oses() {
+fn all_os_combinations_render_valid_ci() {
     let templates = builtin().unwrap();
     let t = find(&templates, "rust-ci");
-    for bits in 0..8 {
+    for bits in 0..16 {
+        let windows = bits & 1 != 0;
+        let linux = bits & 2 != 0;
+        let macos = bits & 4 != 0;
+        let windows_cross = bits & 8 != 0;
+        let label = format!("w={windows} l={linux} m={macos} wc={windows_cross}");
+
         let mut vars = toml::Table::new();
-        let mut chosen = Vec::new();
-        for (bit, name, runner) in [
-            (1, "windows", "windows-latest"),
-            (2, "linux", "ubuntu-latest"),
-            (4, "macos", "macos-latest"),
-        ] {
-            let on = bits & bit != 0;
-            vars.insert(name.into(), on.into());
-            if on {
-                chosen.push(runner);
-            }
+        vars.insert("windows".into(), windows.into());
+        vars.insert("linux".into(), linux.into());
+        vars.insert("macos".into(), macos.into());
+        if windows {
+            vars.insert("windows_cross".into(), windows_cross.into());
         }
         let files = t.render(&vars).unwrap();
-        if chosen.is_empty() {
-            assert!(!files.contains_key(WORKFLOW));
-            continue;
+
+        let has_native = linux || (windows && !windows_cross);
+        let has_win_cross = windows && windows_cross;
+        let has_cross = macos || has_win_cross;
+        let has_any = windows || linux || macos;
+
+        assert_eq!(files.contains_key(WORKFLOW), has_any, "{label}");
+        assert_eq!(files.contains_key(CROSS_WORKFLOW), has_cross, "{label}");
+        assert_eq!(files.contains_key(CROSS_ENV), has_cross, "{label}");
+        assert_eq!(files.contains_key(CROSS_ZIGAR), macos, "{label}");
+        assert_eq!(files.contains_key(CROSS_ZIGCC), macos, "{label}");
+        assert_eq!(files.contains_key(CROSS_ZIGRC), has_win_cross, "{label}");
+
+        if has_any {
+            let mut expected_jobs = Vec::new();
+            if has_native {
+                expected_jobs.push("test");
+            }
+            if has_cross {
+                expected_jobs.push("cross");
+            }
+            let jobs = check_yaml_jobs(WORKFLOW, &files[WORKFLOW]);
+            assert_eq!(jobs, expected_jobs, "{label}");
+
+            let mut native_os = Vec::new();
+            if windows && !windows_cross {
+                native_os.push("windows-latest");
+            }
+            if linux {
+                native_os.push("ubuntu-latest");
+            }
+            if has_native {
+                let line = format!("        os: [{}]", native_os.join(", "));
+                assert!(
+                    files[WORKFLOW].lines().any(|l| l == line),
+                    "{label}: {line}"
+                );
+            } else {
+                assert!(!files[WORKFLOW].contains("        os:"), "{label}");
+            }
+
+            let wf = &files[WORKFLOW];
+            assert_eq!(
+                wf.contains("target: x86_64-pc-windows-msvc"),
+                has_win_cross,
+                "{label}"
+            );
+            // Without an entry that has a runner, actionlint calls this an undefined property.
+            assert_eq!(wf.contains("matrix.runner"), has_win_cross, "{label}");
+            assert_eq!(
+                wf.contains("runner: windows-latest"),
+                has_win_cross,
+                "{label}"
+            );
+            assert_eq!(
+                wf.contains("target: aarch64-apple-darwin"),
+                macos,
+                "{label}"
+            );
+            assert!(!wf.contains("macos-latest"), "{label}");
         }
-        let line = format!("        os: [{}]", chosen.join(", "));
-        assert!(files[WORKFLOW].lines().any(|l| l == line), "{line}");
-        // Without another OS, a pull request would have no job left, which GitHub reports as an error.
-        let skips_macos = chosen.len() > 1 && chosen.contains(&"macos-latest");
-        assert_eq!(files[WORKFLOW].contains("exclude:"), skips_macos, "{line}");
+
+        if has_cross {
+            let jobs = check_yaml_jobs(CROSS_WORKFLOW, &files[CROSS_WORKFLOW]);
+            assert_eq!(jobs, ["build", "run"], "{label}");
+        }
+
+        let mise: toml::Table = files["mise.toml"].parse().unwrap();
+        let tools = mise["tools"].as_table().unwrap();
+        assert!(tools.contains_key("uv"), "{label}");
+        assert_eq!(tools.contains_key("cargo-zigbuild"), macos, "{label}");
+        assert_eq!(
+            tools.contains_key("github:rust-cross/cargo-xwin"),
+            has_win_cross,
+            "{label}"
+        );
+        assert_eq!(tools.contains_key("zig"), has_cross, "{label}");
     }
 }
 
@@ -159,15 +370,112 @@ fn upgrades_the_tools_it_shares() {
         let Target::Template(file) = &place.file else {
             panic!("{template}: {tool} is not pinned in the template")
         };
-        locate(&t.files[file], &place.find, tool).unwrap().1
+        (
+            locate(&t.files[file], &place.find, tool).unwrap().1,
+            place.find.clone(),
+        )
     };
-    assert_eq!(pin("rust-ci", "uv"), pin("ai-coding", "uv"));
-    assert_eq!(pin("rust", "hk"), pin("ai-coding", "hk"));
-    assert_eq!(pin("rust", "hk"), pin("path-guard", "hk"));
+    assert_eq!(pin("rust-ci", "uv").0, pin("ai-coding", "uv").0);
+    assert_eq!(pin("rust", "hk").0, pin("ai-coding", "hk").0);
+    assert_eq!(pin("rust", "hk").0, pin("path-guard", "hk").0);
+
+    let repo_mise = include_str!("../../../mise.toml").replace("\r\n", "\n");
+    for tool in CROSS_TOOLS {
+        let (tpl_ver, find_pat) = pin("rust-ci", tool);
+        let (_, repo_ver) = locate(&repo_mise, &find_pat, tool).unwrap();
+        assert_eq!(tpl_ver, repo_ver, "{tool}");
+    }
+
     // Each template with hooks ships the same loader, so any of them works alone.
     let loader = |template| &find(&templates, template).files["hk.pkl"];
     assert_eq!(loader("rust"), loader("ai-coding"));
     assert_eq!(loader("rust"), loader("path-guard"));
+}
+
+#[test]
+fn updates_from_the_old_native_workflow() {
+    let templates = builtin().unwrap();
+    let engine = Engine {
+        templates: &templates,
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let old_workflow = include_str!("fixtures/rust-ci-native.yml").replace("\r\n", "\n");
+    let own_step = "      - run: echo custom-step\n";
+    let edited_workflow = old_workflow.replace(
+        "      - run: mise run test\n",
+        &format!("      - run: mise run test\n{own_step}"),
+    );
+    assert_ne!(old_workflow, edited_workflow);
+
+    let t = find(&templates, "rust-ci");
+    let old_mise = "[tools]\n# Runs .github/drop-sccache-libs.py in CI.\nuv = \"0.14.0\"\n";
+    let old_drop = &t.files[".github/drop-sccache-libs.py"];
+    let old_dependabot = &t.files[".github/dependabot.yml"];
+    let mut old_vars = toml::Table::new();
+    old_vars.insert("linux".into(), true.into());
+    old_vars.insert("macos".into(), true.into());
+    old_vars.insert("windows".into(), true.into());
+    let old_files = BTreeMap::from([
+        (".github/dependabot.yml".to_owned(), old_dependabot.clone()),
+        (".github/drop-sccache-libs.py".to_owned(), old_drop.clone()),
+        (WORKFLOW.to_owned(), old_workflow.clone()),
+        ("mise.toml".to_owned(), old_mise.to_owned()),
+    ]);
+    let mut lock = Lock::default();
+    lock.templates.insert(
+        "rust-ci".to_owned(),
+        Applied {
+            beals: "0.3.10".to_owned(),
+            skipped: Vec::new(),
+            vars: old_vars,
+            files: old_files,
+        },
+    );
+    let lock_toml = lock.to_toml().unwrap();
+
+    for (edited, disk_workflow) in [(false, &old_workflow), (true, &edited_workflow)] {
+        let p = Proj::new();
+        p.git_init();
+        p.write(WORKFLOW, disk_workflow);
+        p.write(".github/drop-sccache-libs.py", old_drop);
+        p.write(".github/dependabot.yml", old_dependabot);
+        p.write("mise.toml", old_mise);
+        p.write(LOCK_PATH, &lock_toml);
+        p.commit();
+
+        let plan = engine.plan_update(p.path(), Some("rust-ci")).unwrap();
+        assert!(
+            plan.conflicts.is_empty(),
+            "edited={edited}: {:?}",
+            plan.conflicts
+        );
+        p.put(&plan);
+
+        let workflow = p.read(WORKFLOW);
+        assert!(
+            workflow.contains("        os: [windows-latest, ubuntu-latest]\n"),
+            "edited={edited}:\n{workflow}"
+        );
+        assert!(
+            workflow.contains("          - target: aarch64-apple-darwin\n"),
+            "edited={edited}:\n{workflow}"
+        );
+        assert!(
+            !workflow.contains("x86_64-pc-windows-msvc"),
+            "edited={edited}:\n{workflow}"
+        );
+        assert_eq!(workflow.contains(own_step), edited, "edited={edited}");
+        assert!(p.path().join(CROSS_WORKFLOW).exists());
+        assert!(p.path().join(CROSS_ENV).exists());
+        assert!(p.path().join(CROSS_ZIGAR).exists());
+        assert!(p.path().join(CROSS_ZIGCC).exists());
+        assert!(!p.path().join(CROSS_ZIGRC).exists());
+
+        let mise = p.read("mise.toml");
+        assert!(!mise.contains("cargo-xwin"), "edited={edited}:\n{mise}");
+        assert!(mise.contains("cargo-zigbuild"), "edited={edited}:\n{mise}");
+        assert!(mise.contains("zig = {"), "edited={edited}:\n{mise}");
+    }
 }
 
 #[test]
