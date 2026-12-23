@@ -10,13 +10,14 @@ What was left on 2026-12-22 after a look at how CI does, the merge of Dependabot
   publishes only when every OS built. The tag exists, and v0.3.0 is still the newest release. v0.3.2's run
   (`51211884063`) was queued and can end the same way. Rerun the failed job (`gh run rerun <id> --failed`), or
   decide that a release may go out without macOS.
-- [ ] **`main` and `origin/main` have diverged:** 19 local commits (before this file) against 2 on GitHub
+- [x] **`main` and `origin/main` have diverged** (merged since): 19 local commits (before this file) against 2 on GitHub
   (`c49f221`, `b450527`, release v0.3.2). `git merge-tree` finds no conflict. Merge before pushing. v0.3.2 has none of
   the local commits.
-- [ ] **Cross-compiling needs three yeses:** push a branch, open a draft pull request, and accept Microsoft's SDK
-  licence in CI, which using `cargo-xwin` means.
+- [x] **Cross-compiling needs three yeses:** given on 2026-12-22.
 
-## Ready to start: cross-compile the tests on Linux
+## Cross-compile the tests on Linux
+
+**Done on branch `ci-cross`;** what it left is in `2026-12-22-ci-cross-followups.md`. The proposal and the trial:
 
 The owner's idea: Linux builds the test binaries for every OS, and Windows and macOS runners only run them.
 Release builds stay native. No spec or plan is written; this is the design as last proposed.
@@ -47,9 +48,8 @@ What the trial showed (on Linux, nothing kept in the repo):
 
 ## Not verified
 
-- **The `gix` change has not run on Windows or macOS,** only been linted for both. That it is faster on Windows is
-  expected, not measured. Linux: 1871 to 646 git launches in the `beals` tests, 37 s to 24 s. Compare the `beals` nextest
-  summary with v0.3.0's Windows run (65 s).
+- **The `gix` change on Windows** has since passed there: the `beals` tests take 31 s (378 tests), against 65 s (328
+  tests) in v0.3.0. Linux: 1871 to 646 git launches in the `beals` tests, 37 s to 24 s.
 - **`c8c1c69` (no macOS on pull requests) has not run on GitHub.** It leaves an `exclude` entry with an empty `os` on
   `main`, which should match nothing. `actionlint` wasn't run: mise has no version set for it.
 - **The full `mise run test` was not run** after these changes: the `beals` tests and the workspace's lint were.

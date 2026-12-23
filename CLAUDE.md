@@ -91,6 +91,13 @@ The opt-in environment variables for `live_*` tests (agents never set them) are
 `BEALS_WAYLAND_TESTS` and `BEALS_LOGIND_TESTS` are set only inside the containers of
 `mise run test-wayland`, which agents may run: they can't reach the user's desktop.
 
+CI builds the Windows tests on Linux and runs them on Windows from a nextest archive
+(`.github/workflows/cross-test.yml`). macOS is best effort: CI builds and lints it on Linux, and runs no tests on a
+Mac. So tests read `CARGO_BIN_EXE_*` and `CARGO_MANIFEST_DIR` with
+`std::env::var`, never `env!`, and a test that needs the compiler is left out of the archive, or of the run,
+there. To build for another OS on a Linux PC, source `.github/cross/env.sh` with `TARGET` set, then use the usual
+`mise` tasks; for Windows that downloads Microsoft's SDK and accepts its licence, so agents ask first.
+
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for
 `beals-daemon`'s `plan_fail` and `beals-config`'s `compile_fail`), then review the diff.
