@@ -39,10 +39,21 @@ pub enum Preset {
     Desktop,
     /// As [`Preset::Desktop`], with a page for each section.
     Pages,
-    /// For a small window: a page for each section, descriptions as tooltips.
+    /// For a small window: a page for each section, descriptions as tooltips, no switches.
     Compact,
     /// As [`Preset::Desktop`], saving each change.
     Live,
+}
+
+/// What a search does to the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchStyle {
+    /// The layout stays, with only what is found.
+    Filter,
+    /// What is found is in one list, the best first, instead of the layout.
+    Results,
+    /// There is only that list, with everything in it at first.
+    First,
 }
 
 #[derive(Clone)]
@@ -54,6 +65,14 @@ pub struct Options {
     pub save: SaveMode,
     /// At most this wide, so that lines stay readable.
     pub content_width: Pixels,
+    /// `None`: no search field.
+    pub search: Option<SearchStyle>,
+    /// Whether there is a switch for the advanced settings, if there are any. Without it, only a search finds them.
+    pub advanced_switch: bool,
+    /// Whether the advanced settings are shown at first.
+    pub advanced: bool,
+    /// Whether there is a switch to see only what isn't at its default.
+    pub changed_switch: bool,
 }
 
 impl Default for Options {
@@ -70,6 +89,10 @@ impl From<Preset> for Options {
             descriptions: Descriptions::Below,
             save: SaveMode::Draft,
             content_width: px(720.),
+            search: Some(SearchStyle::Filter),
+            advanced_switch: true,
+            advanced: false,
+            changed_switch: true,
         };
         let pages = Layout::Pages {
             depth: Depth::Section,
@@ -83,6 +106,8 @@ impl From<Preset> for Options {
             Preset::Compact => Options {
                 layout: pages,
                 descriptions: Descriptions::Tooltip,
+                advanced_switch: false,
+                changed_switch: false,
                 ..desktop
             },
             Preset::Live => Options {

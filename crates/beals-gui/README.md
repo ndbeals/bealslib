@@ -65,11 +65,16 @@ fn page(form: &Entity<Form>, window: &mut Window, cx: &mut App) -> Entity<Settin
 | `Compact` | as `Pages`, with descriptions as tooltips |
 | `Live` | as `Desktop`, saving each change |
 
-`Options` has what can be changed in each: `layout`, `sidebar`, `descriptions`, `save` and `content_width`. With
+`Options` has what can be changed in each, such as `layout`, `sidebar`, `descriptions` and `save`. With
 `Layout::Custom` an app draws its own from the parts of `Page`. `Controls::beside` docks a pane, such as a preview, beside a
 section, and `Controls::badge` puts something small after its name. `SettingsView::show` opens the page of a setting and
-focuses it. Call `settings::init(cx)` once at the start for the keys: Ctrl+S saves. Before it closes, the app asks
+focuses it. Call `settings::init(cx)` once at the start for the keys: Ctrl+S saves, Ctrl+F
+searches, Escape ends the search. Before it closes, the app asks
 `Form::is_dirty` whether something is unsaved.
+
+Every layout has a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
+search finds a setting by the starts of the words in its title, description, key, `keywords`, choices, group and sections.
+`SearchStyle::Results` shows what is found in one list instead, and `SearchStyle::First` has only that list.
 
 ### The parts
 

@@ -2,14 +2,19 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{Side, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Side, Sizable, h_flex, h_resizable, resizable_panel, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, container_query, div, px,
 };
 
+use super::filter::Found;
+use super::row::extra_row;
 use super::view::find;
 use super::{Depth, Layout, Page, Section, SettingsView};
 
@@ -53,19 +58,7 @@ impl SettingsView {
             let child = child.when(index == last && index > 0, |child| child.min_h_full());
             children.push(child.flex_none());
         }
-        let scroll = page.scroll_handle();
-        let column = div()
-            .relative()
-            .size_full()
-            .child(
-                v_flex()
-                    .id("settings:page")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .children(children),
-            )
-            .vertical_scrollbar(scroll);
+        let column = scrolled(&page, children);
         let pane = page.current().and_then(|at| page.beside(at, window, cx));
         let content = match pane {
             None => column.into_any_element(),
@@ -122,6 +115,73 @@ impl SettingsView {
     }
 }
 
+impl SettingsView {
+    /// What the search finds, in one list. Above each is where it is: a click ends the search and goes there.
+    pub(super) fn list(
+        &mut self,
+        sections: Rc<Vec<Section>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.jumped = false;
+        let page = self.page(sections.clone(), cx);
+        let mut children = Vec::new();
+        for Found { titles, item } in self.results() {
+            let path = item.path.clone();
+            let place = Button::new(ElementId::Name(format!("place:{path}").into()))
+                .label(titles.join(" › "))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.set_query("", window, cx);
+                    view.show(&path, window, cx);
+                }));
+            children.push((place, page.row(&item, window, cx)));
+        }
+        for section in flat(&sections) {
+            for row in page.rows(section) {
+                let id = section.id.clone();
+                let place = Button::new(ElementId::Name(format!("place:row:{}", row.id).into()))
+                    .label(section.title.clone())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.set_query("", window, cx);
+                        view.go_to(&id, window, cx);
+                    }));
+                children.push((place, extra_row(&row, window, cx)));
+            }
+        }
+        let (width, border) = (page.options.content_width, cx.theme().border);
+        let children = children.into_iter().map(|(place, row)| {
+            let row = v_flex()
+                .w_full()
+                .max_w(width)
+                .mx_auto()
+                .pt_2()
+                .border_b_1()
+                .border_color(border)
+                .child(h_flex().child(place.link().xsmall()))
+                .child(row);
+            div().w_full().flex_none().px_6().child(row)
+        });
+        scrolled(&page, children).into_any_element()
+    }
+}
+
+/// The part of the page that scrolls.
+fn scrolled(page: &Page, children: impl IntoIterator<Item = Div>) -> Div {
+    let scroll = page.scroll_handle();
+    div()
+        .relative()
+        .size_full()
+        .child(
+            v_flex()
+                .id("settings:page")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .children(children),
+        )
+        .vertical_scrollbar(scroll)
+}
+
 /// The content with the list of sections beside it. The user can drag its width.
 fn beside_nav(
     page: &Page,
@@ -144,7 +204,7 @@ fn beside_nav(
 }
 
 /// Every section, each before those inside it.
-fn flat(sections: &[Section]) -> Vec<&Section> {
+pub(super) fn flat(sections: &[Section]) -> Vec<&Section> {
     let mut all = Vec::new();
     for section in sections {
         all.push(section);
