@@ -220,8 +220,8 @@ eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
 
 Measured on one Windows 10 PC ([report](../../docs/research/windows-thread-priorities.md)):
 
-- **Every CPU busy with normal threads:** `Unthrottled` threads woke on time. `Throttled` ones were over 1 ms late 1 time in
-  6, up to 3 ms.
+- **Every CPU busy with normal threads:** `Unthrottled` threads woke on time. `Throttled` ones were 0.5 to 3 ms late 1 time in
+  5.
 - **Games or audio (MMCSS) on most CPUs:** the other way round. `Unthrottled` threads were up to 9 ms late.
 - **`raise_process`** gives its calling thread the same priority as `Unthrottled`. Don't let that thread spin.
 - **Neither helps** when a call waits for something a normal thread holds.

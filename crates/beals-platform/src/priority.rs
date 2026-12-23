@@ -9,8 +9,8 @@ use crate::platform::windows::priority as os;
 pub enum Urgency {
     /// Held back now and then so other work gets a share. On Windows, MMCSS: it runs ahead of
     /// [`Unthrottled`](Self::Unthrottled) threads, but on the PC we measured it dropped below normal ones for
-    /// 2 ms in every 10, even if it only waited. With every CPU busy, 1 wake-up in 6 was over 1 ms late,
-    /// and a thread that spun got 80% of a core.
+    /// 2 ms in every 10, even if it only waited. With every CPU busy, 1 wake-up in 5 was 0.5 to
+    /// 3 ms late, and a thread that spun got 80% of a core.
     Throttled,
     /// Without those breaks, so the quickest when normal threads keep the CPU busy. On Windows,
     /// `TIME_CRITICAL`: priority 15. Threads at 16 or above (MMCSS: games, audio) still run first, and others

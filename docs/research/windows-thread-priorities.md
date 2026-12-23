@@ -11,8 +11,9 @@ elevated runs, REALTIME.
 
 ## In short
 
-- **Normal load on every CPU: `TIME_CRITICAL` is best.** None of its event wake-ups was over 1 ms late; with MMCSS
-  about 1 in 6 was. [M]
+- **Every CPU at 100% with normal-priority threads: `TIME_CRITICAL` is best.** None of its event wake-ups was over 0.5 ms
+  late. With MMCSS about 1 in 5 was, by up to 3 ms. [M]
+- **With a free CPU, the choice makes no practical difference.** [M]
 - **MMCSS holds back every thread it has**, also one that only waits: 2 ms in every 10 at priority 1 to 4. [M]
 - **Load at 16 or above (MMCSS "Games") turns that around:** `TIME_CRITICAL` events were up to 9 ms late, MMCSS "Pro Audio"
   ones rarely over 1 ms. [M]
@@ -25,7 +26,7 @@ elevated runs, REALTIME.
 | # | Hypothesis | Verdict | Evidence |
 |--:|---|---|---|
 | 1 | MMCSS lowers a thread for about `SystemResponsiveness`% of a fixed period, even if it used almost no CPU | **Confirmed**, except the link to the setting | [M] All 72 traces of MMCSS threads: a dip of 2.0 ms every 10.0 ms (18 to 20% of the time), whether waiting or spinning, busy or idle. The setting is 20 here and was not varied, so that it sets the share is [I]. |
-| 2 | Normal load on every core: `TIME_CRITICAL` has the shorter tail | **Confirmed** | [M] Better in all 5 runs under `full`, `double`, `memory` and `disk`, for events and timers, and for messages where there were enough samples. |
+| 2 | Every core busy with normal-priority threads: `TIME_CRITICAL` has the shorter tail | **Confirmed** | [M] Better in all 5 runs under `full`, `double`, `memory` and `disk`, for events and timers, and for messages where there were enough samples. |
 | 3 | Load at 16 or above: `TIME_CRITICAL` loses that lead | **Confirmed** | [M] Pro Audio was better under steady Games load (events) and Games bursts (all three). Against Pro Audio load both are late: events over 1 ms 56.50% and 52.23%. |
 | 4 | In HIGH, HIGHEST and `TIME_CRITICAL` perform the same | **Confirmed** | [M] No difference seen in every comparison that had enough samples. |
 | 5 | Other threads at 15 delay a `TIME_CRITICAL` one | **Confirmed for load on most CPUs, not seen for alt-tab's case** | [M] Bursts at 15 on every CPU it may use: 18.00% over 1 ms. One busy HIGHEST thread in the same process: 0.00%. |
@@ -36,6 +37,11 @@ elevated runs, REALTIME.
 | 10 | MMCSS limits a spinning thread, `TIME_CRITICAL` lets it take a core | **Confirmed on a busy CPU** | [M] With every CPU busy, MMCSS threads got 76 to 81% of a core and `TIME_CRITICAL` 100%. On an idle PC both got 100%: a lowered thread still runs if nothing else wants the CPU. |
 
 ## Results
+
+**Read "over 1 ms" with care.** [M] The signaller wakes on Windows' 1 ms timer tick, so late MMCSS wake-ups clump at 0.5, 1.0 and
+2.0 ms, and many land right on the 1 ms line. Under `full`, with Pro Audio critical, 20.1% of events were over 0.5 ms late, 17.4% over 0.9,
+16.0% over 1.0 and 8.0% over 1.1. The 20% is the solid figure: it is the share of the time that MMCSS lowers the thread. Real input doesn't
+follow that tick, so its delays should spread evenly from 0 to 2 ms. [I]
 
 Each cell: share of wake-ups over 1 ms, p99, max. All runs of a combination together: 5 runs of 14 s.
 
@@ -116,13 +122,13 @@ timer itself fires in steps of about 1 ms. Only differences between settings mea
 
 - **`SetThreadPriority(TIME_CRITICAL)` on an MMCSS thread doesn't last.** [M] It reads back as 15, and then MMCSS puts the
   thread back at 24 and goes on lowering it. In 8 of the 60 latency runs, all with a CPU that was mostly idle, it was still at 15
-  at the end. So this combination has the drawback of MMCSS under normal load.
+  at the end. So this combination has the drawback of MMCSS when every CPU is busy.
 - **`GetThreadPriority` does show an MMCSS dip.** [M] It gave -12 or -11 in the HIGH class (-7 or -6 in NORMAL) while the thread
   was lowered.
 - **A plain NORMAL thread that waits is quick too, but has rare long waits.** [M] With every CPU busy its event p99 was 22 µs.
   Under the `memory` load, though, single events took up to 190 ms and 1.6% of timers were over 5 ms. [D] Windows
   boosts a thread whose wait ends. [M] With that boost off, 99% of events were over 1 ms late.
-- **No priority protects against rare long waits for posted messages.** [M] Even with only normal load, single messages to a
+- **No priority protects against rare long waits for posted messages.** [M] Even with only normal-priority load, single messages to a
   `TIME_CRITICAL` thread took from 0.2 to 3.4 s, about 1 in 1,000 to 1 in 10,000. Events to such a thread never did. [I] The likely cause is a lock
   inside the window system, held by a normal thread that gets no CPU. Hooks and `SendInput` go through the window
   system too, so expect the same there until it is measured.
@@ -146,10 +152,10 @@ No API change is proposed. The input and elevated runs could still change that.
 - **Does `Throttled` still have a use?** Yes: for a thread that may do real work, since it can't take a whole core, and for one
   that must beat games and audio.
 - **Should the focus watch keep it?** Yes. It runs the app's callback, which may be slow. The price is up to about 3 ms
-  under normal load, which no one notices in a focus change. [I]
+  when every CPU is busy, which no one notices in a focus change. [I]
 - **Should `raise_process` keep its calling thread below 15?** Not needed: one busy thread at 15 caused no late wake-ups. [M] The
   docs now say that the two tie.
-- **Is `TIME_CRITICAL` the right fallback when MMCSS refuses?** Yes: it was the better one under normal load. MMCSS never refused in
+- **Is `TIME_CRITICAL` the right fallback when MMCSS refuses?** Yes: it was the better one against normal-priority load. MMCSS never refused in
   these runs. [M]
 - **Another option for load at 16 or above?** No: `Throttled` is that option.
 
@@ -158,7 +164,7 @@ No API change is proposed. The input and elevated runs could still change that.
 - **alt-tab** (v0.3.11, MMCSS for the `hook` and `mask` threads): move to v0.3.13 or later and pass `Urgency::Unthrottled` for both.
   They mostly wait, and a late hook lets the key through.
 - **tavo** (v0.3.13): no change to the code. The comment in `crates/tavo-daemon/src/priority.rs` ("stalled 1 press in 5 for 2 ms")
-  should say what was measured: about 1 wake-up in 6 over 1 ms late, 1 in 16 over 2 ms.
+  should say what was measured: with every CPU busy, about 1 wake-up in 5 was 0.5 to 3 ms late.
 - **lghub-rs** (its own `priority_win.rs`, MMCSS): use `Unthrottled` for `sendinput`. Its `runtime` call raises Tokio's
   workers, which do all kinds of work: give the button path a thread of its own first, as tavo did with `hotpath`, and leave the workers
   at normal. `focus-hook` can stay on MMCSS.
@@ -174,7 +180,8 @@ The tool is `crates/beals-platform/examples/priority_bench/`.
   tests add a delay before the signal, during it and in the waiter, and only the last counts as late.
 - **The signaller has the last logical CPU**, where nothing at 15 or above runs but itself. In a trial without this it starved
   too, and hid most of the late wake-ups.
-- **Gaps** between samples are random, 0.5 to 10.5 ms.
+- **Gaps** between samples are random, 0.5 to 10.5 ms, but the sleep that made them ended on the 1 ms timer tick (see Results).
+  The tool now waits out the last 2 ms on the clock. All figures here are from before that fix.
 - **Three waiters per run**: event, posted message, timer. An early pilot with one at a time (before the signaller had its own CPU) gave the same: 15.6% against 15.4% of
   events over 1 ms with MMCSS, and none with `TIME_CRITICAL`.
 - **Runs**: 146 combinations, 5 rounds, each in a new random order; each run a new process, with its load in another. 730 runs and 108
