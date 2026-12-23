@@ -50,6 +50,9 @@
 - A theme without a `mode` rejects its whole file, as in the apps today. The kit takes it as light.
 - `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
 - Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
+- With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
+  the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
+  than an icon and a label. An app can draw its own with `Layout::Custom`.
 
 ## Left out on purpose
 

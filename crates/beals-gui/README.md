@@ -8,7 +8,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
-| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app |
+| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. The sidebar, the tabs, the headings of folding sections and the rows that open a page stay the kit's and follow its theme; `Layout::Custom` draws others |
 
 ## Settings from a config struct
 
