@@ -134,6 +134,10 @@ run = [
 description = "Test beals-platform's Wayland backends on a headless sway and KWin, and its session events on a mock of logind, in Docker"
 run = "sh crates/beals-platform/tests/compositors/run.sh"
 
+[tasks.test-windows-vm]
+description = "Test this checkout on a real Windows desktop, in a clone of a Proxmox template (scripts/windows-vm/README.md)"
+run = "uv run --no-project scripts/windows-vm/run.py"
+
 [tasks.gui]
 description = "Use and test the galleries of beals-gui and beals-widgets in a real window, on a desktop in Docker: test, open, do, close"
 run = "sh scripts/linux-gui/run.sh"

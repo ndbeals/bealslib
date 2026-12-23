@@ -29,7 +29,7 @@ not pushed by that session). What each part leaves out, and what was tried by ha
 ## Checked less than it may look
 
 - **Windows and macOS were only linted,** from Linux. The Windows code is unchanged, but `session` now builds with
-  `windows-list` there. CI runs it with the next push.
+  `windows-list` there. Built and tested alone on Windows 11 on 2026-12-23.
 - **The run with zbus's `tokio` feature, and the one with KDE's real lock screen, came before the fix for polkit**
   (`DelayLock` in `logind.rs`). Neither was repeated after it. The real logind in the emulated PC was.
 - **The idle inhibitor was tried on Sway only.** What the docs say of KDE 6.3 follows from its protocol version.

@@ -40,8 +40,9 @@ pub fn window_icon(window: WindowId, budget: &mut Duration) -> Result<Option<Ico
 /// such size. `None` if the OS has none for the id: try `exe_icon` next. It can be slow (on Windows a
 /// few hundred ms for a process's first call, then tens), so cache what it gives.
 ///
-/// On Windows only packaged (Store) apps have one, at most 48 pixels, without the tile Windows can put
-/// behind it: a white one (Settings) needs a dark background. Other apps' icons are in their exes.
+/// On Windows only packaged (Store) apps have one, at most 48 pixels (28 to 34 for some on Windows 11),
+/// without the tile Windows can put behind it: a white one (Settings on Windows 10) needs a dark
+/// background. Other apps' icons are in their exes.
 ///
 /// On Linux it is the icon that the app's `.desktop` file names, from the user's icon theme. The file is the
 /// one with the id as its name, or else one that has it as `StartupWMClass`.
@@ -91,8 +92,11 @@ mod tests {
     fn live_packaged_apps_have_icons() {
         let id =
             "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
-        for (asked, side) in [(32, 32), (256, 48)] {
+        for asked in [32, 256] {
             let icon = app_icon(id, asked).unwrap().unwrap();
+            // Its largest is 48 on Windows 10 and 34 on Windows 11.
+            let side = if asked == 32 { 32 } else { icon.width };
+            assert!((32..=48).contains(&side), "{side}");
             has_picture(&icon, side);
             assert_eq!(icon.bgra[3], 0, "the corner is clear, so there is no tile");
         }

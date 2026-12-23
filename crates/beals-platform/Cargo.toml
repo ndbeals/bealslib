@@ -65,7 +65,7 @@ zbus = { workspace = true, features = ["default-rt", "proxy"], optional = true }
 [target.'cfg(unix)'.dev-dependencies]
 tempfile = { workspace = true }
 
-# Only session.rs's tests use it. beals-daemon depends on this crate: cargo allows that for tests.
+# Only session.rs's tests and the example use it. beals-daemon depends on this crate: cargo allows that for tests.
 [target.'cfg(windows)'.dev-dependencies]
 beals-daemon = { path = "../beals-daemon" }
 # More of it for the priority_bench example only.
@@ -79,6 +79,11 @@ windows = { workspace = true, features = [
 name = "priority_bench"
 required-features = ["priority"]
 test = true
+
+# For scripts/windows-vm. Empty on other OSes.
+[[example]]
+name = "windows_probe"
+required-features = ["focus", "session"]
 
 [lints]
 workspace = true

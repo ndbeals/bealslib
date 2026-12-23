@@ -43,6 +43,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
 | `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc`, `beals-telemetry` and `beals-gui` builds alone; library crates build without dev-dependencies |
 | `test-wayland` | `beals-platform`'s Wayland tests on a headless sway and KWin, and its session events on a mock of logind, in Docker (Linux only; not part of `test`) |
+| `test-windows-vm` | the tests and checks that need a real Windows desktop, in a clone of a Proxmox template that is deleted afterwards (`scripts/windows-vm/README.md`; not part of `test`) |
 | `gui` | the galleries of `beals-gui` and `beals-widgets` in a real window, on a desktop in Docker (Linux only; not part of `test`): `gui test` runs the scripted tests, `gui open`, `do` and `close` drive one by hand. Agents may run all of it; the skill `linux-gui` says how |
 | `install` | build `beals` from this checkout into cargo's bin dir, and turn off mise's `github:ndbeals/bealslib` in every project on this machine, so this build is the one that runs (undo: `mise settings unset --override disable_tools`) |
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`) |
@@ -99,6 +100,10 @@ Agents ask before running `priority_bench` too: its plans load the CPU for minut
 
 `BEALS_WAYLAND_TESTS` and `BEALS_LOGIND_TESTS` are set only inside the containers of
 `mise run test-wayland`, which agents may run: they can't reach the user's desktop.
+
+`mise run test-windows-vm` sets `BEALS_LIVE_AUTOSTART` and `BEALS_LIVE_FOCUS` inside its clone, and agents may run it. It builds
+this checkout on Windows, in the clone, so it isn't cross-compiling. Test a change to Windows code with it, naming only
+the checks you need.
 
 CI builds the Windows tests on Linux and runs them on Windows from a nextest archive
 (`.github/workflows/cross-test.yml`). macOS is best effort: CI builds and lints it on Linux, and runs no tests on a

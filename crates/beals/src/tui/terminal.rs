@@ -102,7 +102,7 @@ pub fn run<S, O>(
         keyboard: false,
         paste: false,
     };
-    // An old Windows console has none; the screen works without.
+    // A console without it is fine. (Windows' legacy console mode isn't: ratatui can't draw there.)
     guard.paste = execute!(stdout(), EnableBracketedPaste).is_ok();
     if supports_keyboard_enhancement().unwrap_or(false) {
         execute!(

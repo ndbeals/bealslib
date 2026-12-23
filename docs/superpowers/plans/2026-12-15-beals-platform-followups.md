@@ -2,6 +2,8 @@
 
 Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-beals-platform.md`, spec: `../specs/2026-12-15-beals-platform-design.md`). Check this file before changing the crate.
 
+**The trials on Windows 11 below** can be repeated with `mise run test-windows-vm` (`scripts/windows-vm/`).
+
 ## Not in this build
 
 - **macOS backends, and other processes and priority on Linux**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then those calls return `Unsupported` (`user_id` and `is_elevated` work on Unix).
@@ -46,8 +48,8 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
-- **Not tried with a real Explorer restart:** the flash watch registers its window again on Explorer's `TaskbarCreated` message. Only the message's handling is tested.
-- **Not compiled or run here**: the crate on Linux and macOS (CI covers both), and `live_focus_follows_a_window_the_test_shows` (needs `BEALS_LIVE_FOCUS=1`; agents never set it).
+- **Tried with a real Explorer restart** (2026-12-23, Windows 11): the flash watch and the focus watch both went on, in an elevated app too. The test in the repo still covers only the handling of Explorer's `TaskbarCreated` message.
+- **Not compiled or run here**: the crate on Linux and macOS (CI covers both).
 - **The hidden window ran on Windows only in CI (2026-12-24, pull request 10)**: `platform/windows/hidden.rs`, and the session and flash watches on top of it. Lint and all tests that don't need opt-in passed there. No app has run with it, and the ignored `live_*` tests were not run.
 
 - **Thread priorities** (`docs/research/windows-thread-priorities.md`, 2026-12-23): not run yet are the keyboard hook, elevated
@@ -73,7 +75,9 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
   256 pixels (`altform-unplated`); not used.
 - It gives them without the tile, which looked like a border in alt-tab. White ones (Settings) vanish on a light
   background.
-- Not tried on Windows 11.
+- Tried on Windows 11 (2026-12-23) with 12 apps. Pictures and transparency are right, and Settings is no longer white. Asked for
+  48 or more, the shell gave 7 of them at most a 44 pixel bitmap, so the icon is 28 to 34 pixels (Settings, Store, Notepad,
+  Paint, Outlook, Media Player and others). Larger ones would have to come from the app's package.
 
 ## Review minors, still open
 
@@ -112,10 +116,10 @@ The plan was written against windows 0.62. Names that differ, or needed a new Ca
 
 ## `FactsReader` (2026-12-22)
 
-- **Not tried with a real Explorer restart**, nor run on Windows at all: it was type-checked there, and `kept.rs`
-  (when to make the object again) is tested on Linux. Its two Windows tests run first on CI.
+- **Tried with a real Explorer restart** (2026-12-23, Windows 11, twice): the desktop was `None` for about half a second, then
+  right again. The calls failed with `0x80040154` (class not registered) and `0x80004001` (not implemented), which
+  `server_gone` doesn't list, and the same object then worked again. So it needs no new code there.
 - Which errors mean "the server is gone" (`kept::server_gone`) comes from the codes' names and Microsoft's
-  text for `RPC_E_DISCONNECTED`, not from watching one. If the desktop stays `None` after a real restart, log
-  the `HRESULT` there and add it.
+  text for `RPC_E_DISCONNECTED`. None of them was seen in those restarts. Windows 10 wasn't tried.
 - alt-tab also reads each window's desktop ID (`GetWindowDesktopId`), which `Facts` doesn't have, so it still
   needs an object of its own for that.
