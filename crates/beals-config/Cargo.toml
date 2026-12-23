@@ -9,6 +9,7 @@ description = "Comment-preserving TOML settings: shapes, reading, patching and m
 [features]
 files = ["dep:beals-files"]
 json-schema = ["dep:schemars", "dep:serde_json", "beals-config-derive/json-schema"]
+pkl = ["dep:pklr", "dep:serde_json"]
 regex = ["dep:regex", "beals-config-derive/regex"]
 regress = ["dep:regress", "beals-config-derive/regress"]
 
@@ -16,6 +17,7 @@ regress = ["dep:regress", "beals-config-derive/regress"]
 beals-config-derive = { path = "../beals-config-derive" }
 beals-files = { path = "../beals-files", optional = true }
 gix-imara-diff.workspace = true
+pklr = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 regress = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }

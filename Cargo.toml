@@ -18,6 +18,8 @@ opentelemetry = { version = "0.33.1", default-features = false }
 opentelemetry_sdk = { version = "0.33.1", default-features = false }
 opentelemetry-appender-tracing = { version = "0.33.1", default-features = false }
 opentelemetry-proto = { version = "0.33.1", default-features = false }
+# Without `http`: a Pkl file can't load anything from the network.
+pklr = { version = "7.1", default-features = false, features = ["native-io"] }
 proc-macro2 = "1"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 quote = "1"

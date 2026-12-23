@@ -39,12 +39,19 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `hooks` | turn on the git hooks in `.config/hk/`, run by hk: path guard, commit subjects, formatting (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 
+## Template manifests
+
+A template has one manifest: `template.pkl`, which starts with `amends "beals:/Template.pkl"` (the schema,
+`crates/beals/src/Template.pkl`), or `template.toml`. Both give the same thing; use Pkl for one that pins tools,
+since each tool inherits what it doesn't set. In Pkl, `[[upgrade]]` is `tools`, `[[repeat]]` is `repeats`, a
+variable's `default` is `initial`, and `when` needs backticks. A new manifest key goes in the schema too.
+
 ## Upgrading what the templates pin
 
-`beals template upgrade-deps` moves the versions listed under `[[upgrade]]` in each `template.toml` to the
+`beals template upgrade-deps` moves the versions listed in each manifest's `tools` (`[[upgrade]]` in TOML) to the
 newest their rules allow, in the templates and this repo's own copies, as one local commit
-(`--dry-run` shows it first). It exits 1 if it left a tool out. A new pin goes in a `tools` list; one with
-an unusual place or rule also gets an `[upgrade.override.<tool>]`. Not covered: `beals` itself, which
+(`--dry-run` shows it first). It exits 1 if it left a tool out. A new pin is an entry
+in `tools`, `["name"] {}`, which sets only what's unusual about its place or rule. Not covered: `beals` itself, which
 `apply` and `update` pin at the version that runs them (after a release, install it and run `beals update` here before
 `upgrade-deps`, which otherwise says the project is behind its templates), mise's `min_version`,
 `rust-version` and the action pinned in the path-guard template.

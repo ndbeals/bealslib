@@ -21,6 +21,8 @@ mod labels;
 mod merge;
 mod node;
 mod patch;
+#[cfg(feature = "pkl")]
+mod pkl;
 #[cfg(feature = "json-schema")]
 mod schema;
 mod shape;
@@ -38,6 +40,8 @@ pub use labels::*;
 pub use merge::*;
 pub use node::*;
 pub use patch::{keep_endings, patch, patch_from, patch_from_template};
+#[cfg(feature = "pkl")]
+pub use pkl::read_pkl;
 #[cfg(feature = "json-schema")]
 pub use schema::{schema_for, schema_for_file};
 pub use shape::*;

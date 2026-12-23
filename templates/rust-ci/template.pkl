@@ -1,0 +1,16 @@
+amends "beals:/Template.pkl"
+
+description = "GitHub CI for a project on the rust template: tests and clippy, with caches"
+
+vars {
+  ["linux"] { type = "boolean"; description = "Run on Linux"; initial = true }
+  ["windows"] { type = "boolean"; description = "Run on Windows"; initial = true }
+  ["macos"] {
+    type = "boolean"
+    description = "Run on macOS (pull requests skip it, unless it is the only OS)"
+    initial = true
+  }
+}
+
+// What `beals template upgrade-deps` moves.
+tools { ["uv"] {} }
