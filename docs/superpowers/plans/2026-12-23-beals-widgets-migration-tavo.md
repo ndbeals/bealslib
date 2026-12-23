@@ -50,23 +50,24 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 ## Segmented
 
 - 10 calls. Swap: `Segmented::new(id, &labels, sel).mono()` -> `Segmented::new(id, labels.into_iter().enumerate().map(|(i, l)| Segment::new(i, l)), Some(sel)).kind(VALUES)`; `small()` -> `.kind(SMALL)`.
+- The helper `segmented` (`src/pages/settings.rs:767`) can give the values themselves: `Segment::new(value, label)` and `Some(current)`, returning `Segmented<T>`; `on_change` then gets the value, not an index.
 - The value is now `Option<V>`: drop `unwrap_or(usize::MAX)` in `src/pages/dpi.rs:795`, `macros.rs:859` and `lighting.rs:770`. Other defaults stay, inside `Some`.
-- `.refuse(ix, why)` (3 calls in `settings.rs`) -> `segment.refused = Some(why.into())`. `muted`, `fill`, `disabled` stay.
+- `.refuse(ix, why)` (3 calls, `settings.rs:965,979`) -> `segment.refused = Some(why.into())`. They are called on what the helper `segmented` returned, and ours takes its segments only in `new`: give the helper the reasons as an argument. `muted`, `fill`, `disabled` stay.
 - Tests: segment ids are unchanged (`src/widgets/tests.rs:245,300`).
 
 ## Popover
 
 - 3 `Popover::new` (`src/pages/buttons.rs:516`, `src/widgets/colour_picker.rs:262`, `src/widgets/device.rs:638`), 1 `popover_surface(` (`src/shell/problems.rs:123`).
-- Swap (`src/widgets/device.rs:641-643`): `gap(px(-4.))` only when in a bar and not upward; upward -> `.side(Side::Above)`; not stacked -> `.min_w_0()` (these are its conditions for `offset`, `upward`, `shrinks`). `on_open_change` gets a `bool`, not `&bool`; `content` is `FnOnce`.
-- `DeviceDropdown` can stay uncontrolled: on a pick, call `beals_widgets::close_popover(window, cx)` in place of `state.dismiss`.
+- Swap (`src/widgets/device.rs:641-643`): `gap(px(-4.))` only when not in a bar and not upward (`!in_a_bar(at) && !upward`); upward -> `.side(Side::Above)`; not stacked -> `.min_w_0()` (these are its conditions for `offset`, `upward`, `shrinks`). `on_open_change` gets a `bool`, not `&bool`, and comes after the current update; `content` is `FnOnce`.
+- `DeviceDropdown` can stay uncontrolled where no `open` is given, as in its test: on a pick, call `beals_widgets::close_popover(window, cx)` after `on_select`, in place of `state.dismiss`.
 - Keep the app's `popover_surface` for `problems.rs`.
-- Tests: `src/widgets/tests.rs:335,351`.
+- Tests: `src/widgets/tests.rs:335,351` stay as they are, also the uncontrolled one: `open false` still comes after `device 1`.
 
 ## Menu
 
 - 4 `Menu::button`: `src/fake/gallery.rs:338`, `src/pages/macros.rs:698,767`, `src/widgets/tests.rs:451`.
-- Swap: `Menu::button(id, label, items)` -> `Menu::new(menu_id, Button::new(id).label(label).kind(Kind::GHOST).end_icon(IconName::ChevronDown), move |_| entries)`. For `.chip()` (`macros.rs:699`): `.kind(CHIP)`, no `end_icon`. `.disabled` goes on the button. Give the button the old id: tests click it.
-- Differs: items are `MenuEntry`, made each time it opens; `MenuItem::new` takes `Fn(&mut Window, &mut App)`. A pressed chip's fill is `selected`, not `panel_hover`.
+- Swap: `Menu::button(id, label, items)` -> `Menu::new(menu_id, Button::new(id).label(label).kind(Kind::GHOST).end_icon(IconName::ChevronDown), move |_| entries.clone())`. The closure is an `Fn` that runs at each opening, so it can't give away a `Vec` it captured: clone it (`MenuEntry` is `Clone`), or build it in the closure. A `MenuAction` goes in as `MenuItem::new(label, move |window, cx| action(window, cx)).into()`. `add_menu` (`macros.rs:754`) returns a `Menu<Button>`. For `.chip()` (`macros.rs:699`): `.kind(CHIP)`, no `end_icon`. `.disabled` goes on the button. Give the button the old id: tests click it.
+- Differs: a pressed chip's fill is `selected`, not `panel_hover`.
 - Tests: an item's id is `NamedChild(menu_id, label)`, not `menu-item-<label>`: `src/widgets/tests.rs:657`, `src/pages/macros.rs:1239`.
 
 ## context_menu

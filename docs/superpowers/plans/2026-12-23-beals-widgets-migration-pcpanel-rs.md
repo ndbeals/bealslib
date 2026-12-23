@@ -49,7 +49,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 - 19 calls.
 - Swap: `Toggle::new(id, on).size(ToggleSize::Sm)` -> `Switch::new(id, on).kind(pcpanel::SMALL)`; `Lg` -> `pcpanel::LARGE`, `Md` -> nothing.
-- Differs: `on_change` gets `&bool`; a focus ring.
+- Differs: `on_change` gets `&bool`, so `*on` in the closures. Four pass `callback(cx, ..)`, which takes the value itself (`settings/focus_override.rs:488`, `looks/inspector.rs:225`, `looks/mod.rs:413`, `notification_lights.rs:407`): `let set = callback(cx, ..);`, then `.on_change(move |on, window, cx| set(*on, window, cx))`. `assignments/fields/basic.rs:79` passes on a handler of its caller: the same. A focus ring.
 - Tests: `widgets/tests.rs:113`, `advanced/tests.rs:695`, `assignments/tests/recorder.rs:87`.
 
 ## Segmented
@@ -66,8 +66,8 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 ## SettingRow
 
-- 8 calls in 3 files.
-- Swap: `.sub(t)` -> `.hint(t)`; `new`, `disabled` and `control` stay. The app keeps `stack()`.
+- 8 calls in 3 files. One is the helper `row(label)` (`settings/ui.rs:145`), which most settings tabs use.
+- Swap: `.sub(t)` -> `.hint(t)`, also on every `row(..)` in `settings/` (about 70); `new`, `disabled` and `control` stay. The app keeps `stack()`. `Toast::sub` is another one and stays.
 
 ## Banner (`hint`, `hint_box`)
 
@@ -89,14 +89,15 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - 14 `Popover::new`, 11 `Popovers::new`.
 - The big change: `Popovers` (one open per page, `Opened`/`Closed`, one search field) goes. Each of ours keeps its own state by its id; Escape or a press outside closes it and gives the focus back.
 - Swap: `Popover::new(id, &popovers).placement(Placement::BelowEnd).trigger(t).content(c)` -> `beals_widgets::Popover::new(pop_id).at_end().trigger(button).content(move |window, cx| ..)`. `BelowStart` is the default; `AboveStart` -> `.side(Side::Above)`.
-- The trigger must be `Selectable + IntoElement`: a `Button`. A plain `Div` needs one; a `Chip::add` is a `Tag` by then, which can be the trigger. Give the button the old id (tests click it) and the popover another.
+- The trigger must be `Selectable + IntoElement`: a `Button`, or the `Tag` that a `Chip::add` is by then. Two are a plain `Div`: `add_button` (`assignments/picker.rs:294`) and the tile with the pencil (`control/overlay_icon.rs:64`). Each becomes a small element of the app's own that implements `Selectable`, or a `Button` with a kind of its own. Give the button the old id (tests click it) and the popover another.
 - Content is made only while open: drop the `is_open` check around it. It is `FnOnce + 'static`.
 - Ours draws a surface, and the app's panels draw their own: `.look(|look| look.surface = Surface::default())`.
-- `width`: set it in the content (there is no "as wide as the trigger"). `on_open(f)` -> `on_open_change`, when `open`. `disabled`: disable the button. `block`: `w_full` on both.
+- `width`: set it in the content, as wide as now (280 or 300): a popover without `row` doesn't take its trigger's width. Every one of the app's without `row` sets a width, so nothing is lost. `on_open(f)` (5 popovers: `advanced/activation.rs:296`, `assignments/fields/apps.rs:120`, `device.rs:241`, `control/overlay_icon.rs:166`, `settings/ui.rs:275`) -> `on_open_change(move |open, window, cx| if open { f(window, cx) })`. `disabled` and `block` are used by selects and colour pickers only.
 - `row(row)` (`assignments/fields/apps.rs:115`, `device.rs:239`) means what the app's does: the trigger goes at the end of `row`, and the panel opens under the whole row and is as wide as it. The trigger can be a `Tag` (`Chip::add`).
 - Content closes its popover (`activation.rs`, `overlay_icon.rs`, `fields/apps.rs`, `assignments/picker.rs`) with `beals_widgets::close_popover(window, cx)`; no flag is needed.
-- `close_popovers(window, cx)` closes every open popover, select, menu, right-click menu and colour picker of the window. It replaces `close_popovers` / `close_all`: on navigation, on a profile change and when a page is covered. No ids with the profile in them. One that is not drawn any more also closes by itself.
-- `PopoversEvent::Closed` makes an undo checkpoint (`lighting/mod.rs`, `lighting/control_lighting.rs`) or emits `EditEnded` (`assignments/editor.rs`). That becomes `on_open_change(false)`, on `Popover`, `Select`, `Menu` and `ColourPicker`. It comes once for every closing: Escape, a press outside, the trigger, a choice, `close_popovers`, the app's own `.open(false)`, or the widget going away. For a select, menu and picker it comes after `on_change`, the item's action and `on_pick`, so one undo step per visit works as now.
+- `close_popovers(window, cx)` closes every open popover, select, menu, right-click menu and colour picker of the window. It replaces each `popovers.update(cx, |p, cx| p.close(window, cx))` from outside a popover: on navigation, on a profile change, when a page is covered, and when the completion panel opens (`assignments/editor.rs:67`). `ActionEditor::close_all` and the pages' `close_popovers` stay for what else they do: `close_all` also closes the completion panel and ends a key recording (`close_transient`). No ids with the profile in them. One that is not drawn any more also closes by itself.
+- `PopoversEvent::Closed` makes an undo checkpoint (`lighting/mod.rs`, `lighting/control_lighting.rs`) or emits `EditEnded` (`assignments/editor.rs`). That becomes `on_open_change(false)`, on `Popover`, `Select`, `Menu` and `ColourPicker`. It comes once for every closing: Escape, a press outside, the trigger, a choice, `close_popover(s)`, the app's own `.open(false)`, or the widget going away. On all four it comes after the current update, as `Closed` does now: after `on_change`, the item's action, `on_pick`, and what a popover's content does in the same press. So one undo step per visit works as now.
+- An app that closes a popover itself and also makes a checkpoint there gets two: `lighting/mod.rs:233`, `lighting/control_lighting.rs:142`, `control/mod.rs:145,387`. That is so now too, and a second one only ends a run of edits that has ended. Keep the app's own: it also counts when nothing was open. Don't add one beside an `.open(false)`.
 - A press outside only closes it, as now: the look has `PopoverLook::blocks`.
 - `app_picker.rs` stays in the app and takes its query from `Popovers`, as does `assignments/picker.rs`. Give them an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for them. Until then `Popovers` and `search_field` stay.
 - In a kit dialog, Escape and Enter behave as now: Escape closes only the popover, and Enter does not confirm the dialog.
@@ -104,9 +105,9 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 ## Select (`PcSelect`)
 
-- 40 calls.
+- 42 calls.
 - Swap: `PcSelect::new(id, &popovers, options, value).micro_label("PROFILE").block(true).placement(Placement::AboveStart)` -> `Select::new(id, entries, value).prefix("PROFILE").fill().side(Side::Above)`.
-- `placeholder`, `searchable`, `disabled`, `on_change` stay. `on_open(f)` -> `on_open_change(move |open, window, cx| if open { f(window, cx) })`. `panel_width` -> `list_width`. `allow_custom(true)` -> `custom(|s| s.to_string())`. `footer(label, f)` with `footer_icon(i)` -> `footer(label, Some(icon(i)), f)` (the default icon is `PcIcon::Plus`).
+- `placeholder`, `searchable`, `disabled`, `on_change` stay. A select has no `on_open`: `on_open(f)` -> `on_open_change(move |open, window, cx| if open { f(window, cx) })`, at nine selects (`assignments/fields/basic.rs:141,251`, `fields/device.rs:137,176`, `forms/open.rs:231`, `lighting/targets.rs:230`, `lighting/visualizer.rs:486`, `settings/notification_lights.rs:453,472`). `panel_width` -> `list_width`. `allow_custom(true)` -> `custom(|s| s.to_string())`. `footer(label, f)` with `footer_icon(i)` -> `footer(label, Some(icon(i)), f)` (the default icon is `PcIcon::Plus`).
 - Keep `SelectOption`, `from_choice` and `not_available_option` in the app, with one function from them to `Vec<Entry>`: `hint` -> `Row::detail`, `badge` stays, `font` -> `family`, `disabled` -> `off`, `status(kind)` -> `dot: Some(kind.color(p))`. `group`: add `Entry::Heading` where it changes and `Entry::Line` where an ungrouped option follows a group.
 - A `String` value no option has: the app shows it as itself, ours shows the placeholder. Pass a non-empty one as `.placeholder(value)`; this look draws it like a value.
 - Differs: search also looks at `detail`; arrows, Home, End and typed letters work.
@@ -116,7 +117,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 ## Menu (`MoreMenu`)
 
 - 3 `MoreMenu::new`, 6 `MenuItem::new`. `MenuPanel` has no outside use.
-- Swap: `MoreMenu::new(id, &popovers, items).on_select(f)` -> `Menu::new(menu_id, Button::new(id).kind(pcpanel::MORE).icon(icon(PcIcon::MoreVertical)).name("More"), move |_| entries).at_end()`.
+- Swap: `MoreMenu::new(id, &popovers, items).on_select(f)` -> `Menu::new(menu_id, Button::new(id).kind(pcpanel::MORE).icon(icon(PcIcon::MoreVertical)).name("More"), move |_| entries.clone()).at_end()`. The closure is an `Fn` that runs at each opening, so it can't give away a `Vec` it captured: clone it (`MenuEntry` is `Clone`), or build it in the closure.
 - Each item carries its action: `MenuItem::new(label, move |w, cx| f(value.clone(), w, cx))`, with `f` in an `Rc`. `danger()` -> `.kind(Kind::DANGER)`; `separator_before` -> a `MenuEntry::Line` before it.
 - Ids: items are `NamedChild(menu_id, label)`, not `NamedChild("menu-item", label)`.
 - Tests: `widgets/tests.rs:510`, `advanced/tests.rs:250,274,289`.
@@ -141,7 +142,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 
 - 19 `PcField::new` in 8 files, 18 `PcInput::new` in 8.
 - Swap: `PcInput::new(&s).mono(m)` -> `Input::new(&s).kind(if m { pcpanel::MONO } else { Kind::DEFAULT })`; `PcField::new(label, &s)` -> `Input::new(&s).kind(pcpanel::FIELD).label(label)`. `disabled` stays. No `NumberField`: the app's number fields keep `parse_clamped` and their subscriptions.
-- The kit inputs used bare in the top bar and the pickers stay.
+- The kit inputs used bare in the top bar, the pickers and `settings/ui.rs`'s `field_box` (`num_box`, `text_box`) stay.
 - Differs: a press on a field's padding or label now focuses it; focus that lands on a disabled field moves on.
 
 ## Notice (`toast`)
