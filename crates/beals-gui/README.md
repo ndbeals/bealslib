@@ -57,7 +57,8 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 The descriptions are the doc comments. The hints (`advanced`, `hidden`, `keywords`, `unit`, `step`, `placeholder`,
 `item_title`) and labels (`title`, `group`, `icon`, `custom`) are in
 [beals-config's README](../beals-config/README.md). To see it all, run
-`cargo run -p beals-gui --example gallery --all-features`.
+`cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures of the pages instead,
+in light and dark and without opening a window.
 
 ### Layouts and presets
 

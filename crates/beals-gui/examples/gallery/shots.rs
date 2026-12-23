@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use beals_config::Value;
+use beals_config::{Seg, Value};
 use beals_gui::settings::{
     self, Depth, FileStore, Form, Layout, Open, Options, Preset, SearchStyle, SettingsView,
     key_path,
@@ -57,6 +57,19 @@ fn shots() -> Vec<Shot> {
                 view.update(cx, |view, cx| view.go_to("group:Profiles", window, cx));
             }),
             ..shot("page-list", (1200., 860.), pages(Depth::Section))
+        },
+        Shot {
+            act: Some(|form, view, window, cx| {
+                form.update(cx, |form, cx| {
+                    let mut weight = key_path("profiles");
+                    let rule = [Seg::Index(0), Seg::Key("rules".into()), Seg::Index(0)];
+                    weight.0.extend(rule);
+                    weight.0.push(Seg::Key("weight".into()));
+                    form.set(&weight, Value::Int(99), cx);
+                });
+                view.update(cx, |view, cx| view.go_to("group:Profiles", window, cx));
+            }),
+            ..shot("list-problem", (1200., 860.), pages(Depth::Section))
         },
         Shot {
             act: Some(|form, view, window, cx| {
@@ -146,6 +159,8 @@ fn draw(shot: Shot, mode: ThemeMode, to: &Path) -> Result<(), Box<dyn Error>> {
     let form = cx.update(|cx| {
         gpui_kit::init(cx);
         settings::init(cx);
+        // Else a picture can catch a control halfway through its animation.
+        cx.set_reduce_motion(true);
         Theme::change(mode, None, cx);
         cx.new(|_| Form::new(store))
     });

@@ -8,7 +8,7 @@ use beals_config::{
 use beals_gui::settings::{Controls, key_path};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::rating::Rating;
-use gpui_kit::component::{Selectable, h_flex};
+use gpui_kit::component::{ActiveTheme, Selectable, h_flex};
 use gpui_kit::{ParentElement, SharedString, Styled, div};
 
 /// The file that the gallery starts with.
@@ -352,7 +352,8 @@ pub fn controls() -> Controls {
                 Some(Value::Str(accent)) => accent,
                 _ => String::new(),
             };
-            div().p_4().child(format!("The accent is now: {accent}"))
+            let text = format!("The accent is now: {accent}");
+            div().text_sm().child(text)
         })
         .badge("group:Profiles", |form, _, cx| {
             let count = match form.read(cx).get(&key_path("profiles")) {
@@ -361,8 +362,10 @@ pub fn controls() -> Controls {
             };
             div().text_xs().child(count.to_string())
         })
-        .row("account", "token", "Access token", |_, _| {
-            div().child("Kept in the system's keyring, not in the file")
+        .row("account", "token", "Access token", |_, cx| {
+            let text = "Kept in the system's keyring, not in the file";
+            let muted = cx.theme().muted_foreground;
+            div().text_sm().text_color(muted).child(text)
         })
         .on_open_file(|path, _, _| println!("edit {path} in the file"))
 }

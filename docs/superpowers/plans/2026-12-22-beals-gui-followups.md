@@ -25,9 +25,11 @@
 - The overlay's `remove_frame` and `click_through` were neither compiled nor run on Windows: the code comes from
   PCPanel-rs, adapted by reading from `windows` 0.62 to 0.101. To see by eye: no border or shadow around the overlay,
   clicks reach what is under it, and the window or game under it keeps the focus.
-- **The looks.** All tests are headless: they check what is on a page, its values and callbacks. Nobody has looked at a
-  page yet. Start with `cargo run -p beals-gui --example gallery --all-features`: spacing, colours in light and dark, narrow windows,
-  long titles, the marks in the list while scrolling, the pane beside a section, a list with its detail pane.
+- **The looks in a real window.** The [design pass](2026-12-23-beals-gui-unslop.md) only looked at pictures from the gallery's
+  `--shots`: each layout, a problem, unsaved changes, search results, a pane and 480 px wide windows, in the kit's light
+  and dark themes, with a Linux font. Nobody has looked at a real window yet
+  (`cargo run -p beals-gui --example gallery --all-features`): hover, focus, open menus and tooltips, animations, scrolling and the
+  marks in the list meanwhile, dragging the list's width. Nor at Windows' fonts, an app's own theme or long titles.
 - With a screen reader, and by keyboard only.
 - How a page with several hundred settings scrolls and types.
 
@@ -72,6 +74,8 @@
   be read isn't in the form and the others have other places there.
 - The colour control takes `#rrggbb` only with the kit's picker, and also 3, 4 and 8 digits and no `#` with
   `Controls::with_widgets`. A pick writes `#rrggbb`, without an alpha.
+- With `Descriptions::Tooltip` (`Preset::Compact`), the keyboard can't reach a setting's description: the icon that shows it only
+  reacts to the mouse.
 - With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
   the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
   than an icon and a label. An app can draw its own with `Layout::Custom`.
