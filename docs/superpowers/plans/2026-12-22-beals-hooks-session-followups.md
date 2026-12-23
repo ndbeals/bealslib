@@ -36,7 +36,7 @@ was released and this repo switched to the new hook (`f2a1773`).
   (one run each, debug build, Linux). Not measured on Windows.
 - Fixed: a template pinned an older `beals` than the one that carries it. The pin is now the version that runs
   `apply` or `update`.
-- **Releases have binaries for three targets only**, no Linux arm64 or Intel Mac, and no attestations. The
+- **Releases have binaries for Windows x64 and Linux x64 only** (macOS until v0.3.5: its runners rarely came), and no attestations. The
   workflow doesn't check that the tag matches the workspace version; `beals semver release` makes both.
 
 ## Deferred

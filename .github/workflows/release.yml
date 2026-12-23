@@ -1,7 +1,7 @@
 name: Release
 
-# A version tag (`mise run release-*` pushes it) becomes a GitHub release with a beals binary for each
-# OS, which mise installs as `github:ndbeals/bealslib`.
+# A version tag (`mise run release-*` pushes it) becomes a GitHub release with a beals binary for
+# Windows and Linux (no macOS: nobody uses it there), which mise installs as `github:ndbeals/bealslib`.
 on:
   push:
     tags: ["v*"]
@@ -17,7 +17,6 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
           # musl: a static binary, whatever glibc the machine has.
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: macos-latest, target: aarch64-apple-darwin }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
