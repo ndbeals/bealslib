@@ -15,7 +15,7 @@ have a README):
 - `beals`: CLI that applies and updates project templates (`templates/`), upgrades the versions they pin
   (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
-- `beals-files`: safe config saves, watching, backups, undo history
+- `beals-files`: safe config saves, watching, backups, undo history, file systems in memory
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
   and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines

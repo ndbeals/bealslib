@@ -5,18 +5,24 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::fs::{Fs, RealFs, Replaced};
+use crate::fs::{Fs, Meta, RealFs, Replaced, Times};
 
 const REAL: RealFs = RealFs::new("test");
 
-/// A kind of [`Fs`] call, for choosing which ones fail.
+/// A kind of [`Fs`] call, for choosing which ones fail. `Fs::exists`, `walk` and `copy_new` are made of these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
+    /// `Fs::read` and `Fs::read_range`.
     Read,
     List,
+    ListFolders,
+    Metadata,
     CreateDir,
     Replace,
     WriteNew,
+    /// By the path the file is moved from.
+    RenameNew,
+    SetTimes,
     Remove,
 }
 
@@ -138,6 +144,21 @@ impl Fs for TestFs {
         REAL.list(dir)
     }
 
+    fn list_folders(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        self.check(Op::ListFolders, dir)?;
+        REAL.list_folders(dir)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Option<Meta>> {
+        self.check(Op::Metadata, path)?;
+        REAL.metadata(path)
+    }
+
+    fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        self.check(Op::Read, path)?;
+        REAL.read_range(path, offset, len)
+    }
+
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
         self.check(Op::CreateDir, dir)?;
         REAL.create_dir(dir, private)
@@ -159,6 +180,16 @@ impl Fs for TestFs {
         REAL.write_new(path, bytes, private)
     }
 
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.check(Op::RenameNew, from)?;
+        REAL.rename_new(from, to)
+    }
+
+    fn set_times(&self, path: &Path, times: Times) -> io::Result<()> {
+        self.check(Op::SetTimes, path)?;
+        REAL.set_times(path, times)
+    }
+
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.check(Op::Remove, path)?;
         REAL.remove(path)
@@ -172,6 +203,26 @@ impl Fs for TestFs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_behaves_and_can_fail_the_newer_calls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fs = TestFs::new();
+        crate::fs::tests::behaves(&fs, tmp.path());
+
+        let path = tmp.path().join("x.toml");
+        std::fs::write(&path, b"x").unwrap();
+        for op in [Op::Metadata, Op::Read, Op::RenameNew, Op::SetTimes] {
+            fs.fail(op, &path, 1);
+        }
+        fs.fail(Op::ListFolders, tmp.path(), 1);
+        assert!(fs.exists(&path).is_err());
+        assert!(fs.read_range(&path, 0, 1).is_err());
+        assert!(fs.rename_new(&path, &tmp.path().join("y.toml")).is_err());
+        assert!(fs.set_times(&path, Times::default()).is_err());
+        assert!(fs.walk(tmp.path()).is_err());
+        assert!(fs.exists(&path).unwrap());
+    }
 
     #[test]
     fn a_failed_replace_fails_once_and_then_works() {

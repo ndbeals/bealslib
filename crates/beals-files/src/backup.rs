@@ -22,7 +22,7 @@ use jiff::fmt::strtime;
 use jiff::tz::TimeZone;
 use tracing::warn;
 
-use crate::fs::Fs;
+use crate::fs::{EntryKind, Fs};
 
 /// The default of [`Backups::interval`].
 const BACKUP_INTERVAL: Duration = Duration::from_mins(10);
@@ -87,8 +87,8 @@ impl Backups {
     }
 
     /// The backups in the folder, newest first (by time, then number), with their sizes. Only
-    /// names [`Backups::parse_name`] reads are listed, so a folder or a stray file never is. A file that
-    /// can't be read is left out.
+    /// names [`Backups::parse_name`] reads are listed, so a folder or a stray file never is. A file whose
+    /// size can't be read is left out.
     ///
     /// # Errors
     ///
@@ -102,8 +102,8 @@ impl Backups {
             .into_iter()
             .filter_map(|name| {
                 let parsed = self.parse_name(&name)?;
-                let size = fs.read(&self.dir.join(&name)).ok()??.len() as u64;
-                Some((name, parsed, size))
+                let meta = fs.metadata(&self.dir.join(&name)).ok()??;
+                (meta.kind == EntryKind::File).then_some((name, parsed, meta.len))
             })
             .collect();
         found.sort_by_key(|(_, parsed, _)| std::cmp::Reverse((parsed.at, parsed.n)));
