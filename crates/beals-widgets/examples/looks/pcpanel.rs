@@ -1,10 +1,11 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
-    InputLook, Kind, LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook,
-    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
-    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DialogFooter, DialogHeader,
+    DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook, Look, Looks, MenuLook,
+    NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
+    TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -140,6 +141,7 @@ pub fn style() -> Style {
     style.card = Looks::new(card(p));
     style.banner = Looks::new(hint(p));
     style.notice = toasts(p);
+    style.dialog = dialog(p);
     style
 }
 
@@ -876,5 +878,54 @@ fn hint(p: &Palette) -> BannerLook {
             ..Surface::default()
         },
         ..BannerLook::default()
+    }
+}
+
+/// The card's 18 of padding is shared out to the parts, so that the body's scroll box doesn't cut off focus rings
+/// and glows.
+fn dialog(p: &Palette) -> DialogLook {
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        right: px(18.),
+        bottom: px(bottom),
+        left: px(18.),
+    };
+    DialogLook {
+        card: Surface {
+            fill: Some(p.popover.into()),
+            text: Some(p.text_1),
+            border: Some(p.raised_line),
+            border_width: px(1.),
+            radius: px(12.),
+            shadow: vec![shadow(gpui_kit::black().opacity(0.7), 24., 60., 0.)],
+            padding: Edges {
+                bottom: px(14.),
+                ..Edges::default()
+            },
+            font: Font {
+                family: Some(UI_FONT.into()),
+                ..Font::default()
+            },
+        },
+        scrim: p.scrim,
+        width: px(360.),
+        title: Font {
+            family: Some(DISPLAY_FONT.into()),
+            size: Some(px(15.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(18., 2.),
+            body: room(4., 4.),
+        },
+        footer: DialogFooter {
+            padding: room(10., 4.),
+            line: None,
+            gap: px(8.),
+            confirm_size: Kind::DEFAULT,
+        },
+        cancel: Kind::GHOST,
+        confirm: Kind::PRIMARY,
     }
 }

@@ -7,6 +7,7 @@ mod button;
 mod card;
 mod checkbox;
 mod colour;
+mod dialog;
 mod dimmed;
 mod input;
 mod menu;
@@ -28,6 +29,10 @@ pub use button::Button;
 pub use card::{Card, CardLook};
 pub use checkbox::{Checkbox, CheckboxFace, CheckboxLook};
 pub use colour::{Hsv, Rgba8};
+pub use dialog::{
+    Body, Confirm, Dialog, DialogFooter, DialogHandle, DialogHeader, DialogLook, DialogNow, Live,
+    close_dialogs, dialog_is_open, open_dialog, without_enter,
+};
 pub use dimmed::Dimmed;
 pub use input::{Input, InputLook, NumberField};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};

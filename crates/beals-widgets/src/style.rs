@@ -12,9 +12,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, InputLook, LineLook,
-    MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook,
-    SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook, TagLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DialogFooter, DialogHeader,
+    DialogLook, DotLook, InputLook, LineLook, MenuLook, NoticeLook, NoticeMark, PopoverLook,
+    RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook,
+    SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -282,6 +283,7 @@ pub struct Style {
     pub card: Looks<CardLook>,
     pub banner: Looks<BannerLook>,
     pub notice: Looks<NoticeLook>,
+    pub dialog: DialogLook,
 }
 
 impl Style {
@@ -400,6 +402,7 @@ impl Style {
             card: Looks::new(plain_card(theme)),
             banner: Looks::new(plain_banner(theme)),
             notice: plain_notices(theme),
+            dialog: plain_dialog(theme),
         }
     }
 }
@@ -859,6 +862,52 @@ fn plain_notices(theme: &Theme) -> Looks<NoticeLook> {
         .with(Kind::SUCCESS, look("icons/circle-check.svg", c.success))
         .with(Kind::WARNING, look("icons/triangle-alert.svg", c.warning))
         .with(Kind::DANGER, look("icons/circle-x.svg", c.danger))
+}
+
+fn plain_dialog(theme: &Theme) -> DialogLook {
+    let c = &theme.colors;
+    let shadow = |y, blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        bottom: px(bottom),
+        ..sides(px(0.), px(16.))
+    };
+    DialogLook {
+        card: Surface {
+            fill: Some(c.background.into()),
+            text: Some(c.foreground),
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius_lg,
+            shadow: vec![shadow(20., 25., -5.), shadow(8., 10., -6.)],
+            ..Surface::default()
+        },
+        scrim: c.overlay,
+        width: px(448.),
+        title: Font {
+            size: Some(px(16.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(16., 0.),
+            body: room(8., 16.),
+        },
+        footer: DialogFooter {
+            padding: room(0., 16.),
+            line: None,
+            gap: px(8.),
+            confirm_size: Kind::DEFAULT,
+        },
+        cancel: Kind::DEFAULT,
+        confirm: Kind::PRIMARY,
+    }
 }
 
 fn plain_surface(theme: &Theme) -> Surface {

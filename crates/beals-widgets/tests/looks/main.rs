@@ -16,6 +16,7 @@ use gpui_kit::{
 mod button;
 mod card_banner;
 mod checkbox;
+mod dialog;
 mod input;
 mod menu;
 mod notice;

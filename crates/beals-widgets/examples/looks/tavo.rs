@@ -1,10 +1,11 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
-    InputLook, Kind, LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook,
-    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
-    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DialogFooter, DialogHeader,
+    DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook, Look, Looks, MenuLook,
+    NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
+    TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -163,6 +164,7 @@ pub fn style() -> Style {
     style.card = Looks::new(card(p));
     style.banner = Looks::new(banner(p));
     style.notice = notices(p);
+    style.dialog = dialog(p);
     style
 }
 
@@ -1045,5 +1047,56 @@ fn banner(p: &Palette) -> BannerLook {
             ..mono()
         },
         detail_color: Some(p.muted_text),
+    }
+}
+
+fn dialog(p: &Palette) -> DialogLook {
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        bottom: px(bottom),
+        ..across(16.)
+    };
+    // The kit's own faint shadow shows under ours in the app.
+    let faint = |y, blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    let mut card = surface(p);
+    card.shadow
+        .splice(0..0, [faint(20., 25., -5.), faint(8., 10., -6.)]);
+    card.font = Font {
+        size: Some(px(13.)),
+        line: Some(px(18.)),
+        ..Font::default()
+    };
+    DialogLook {
+        card,
+        scrim: p.overlay,
+        width: px(460.),
+        title: Font {
+            size: Some(px(15.)),
+            line: Some(px(20.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(14., 0.),
+            body: room(8., 16.),
+        },
+        footer: DialogFooter {
+            padding: Edges {
+                top: px(12.),
+                bottom: px(12.),
+                ..across(16.)
+            },
+            line: Some(p.border),
+            gap: px(8.),
+            confirm_size: WIDE,
+        },
+        cancel: Kind::DEFAULT,
+        confirm: Kind::PRIMARY,
     }
 }
