@@ -16,24 +16,15 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        # GitHub is often short of macOS runners, and a job that gets none fails: only main's pushes
-        # use one.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-    runs-on: ${{ matrix.os }}
+  linux:
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       # sccache (RUSTC_WRAPPER in mise.toml) keeps compiled crates in GitHub's cache service.
       SCCACHE_GHA_ENABLED: "true"
       # Only main writes, as for rust-cache below; other branches and pull requests read main's.
       SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
-      # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
-      # cover the system libraries they link.
+      # Proc macros too. Off by default because the key doesn't cover the system libraries they link.
       SCCACHE_CACHE_PROC_MACROS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,17 +66,34 @@ jobs:
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
       - run: mise run test
-      # Needs passwordless sudo: the Linux and macOS runners have it; the test skips itself where it's
-      # missing.
-      - if: runner.os != 'Windows'
-        env:
+      # Needs passwordless sudo, which the runner has.
+      - env:
           BEALS_SUDO_TESTS: "1"
         run: mise exec -- cargo nextest run -p beals-daemon --features test-daemon --run-ignored only -E 'test(live_root)'
-      # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
-      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
-      # Windows can't change how the `--` arguments reach mise.
-      - shell: bash
-        run: mise run lint -- -- -D warnings
+      # Clippy with warnings as errors, after the tests so a failed test shows first. cross-test.yml lints
+      # the other OSes' cfg code.
+      - run: mise run lint -- -- -D warnings
       # Before rust-cache saves: sccache has these already.
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py target/debug
+
+  # Linux builds the tests for the other OSes too, and their runners only run them. Each OS is a call of
+  # its own, so its tests don't wait for another OS's build.
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            run: true
+          # GitHub is often short of macOS runners, and a job that gets none fails: a pull request
+          # builds and lints for macOS, but only main's pushes run the tests there.
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            run: ${{ github.event_name != 'pull_request' || github.head_ref == 'ci-cross' }}
+    uses: ./.github/workflows/cross-test.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ matrix.runner }}
+      run: ${{ matrix.run }}

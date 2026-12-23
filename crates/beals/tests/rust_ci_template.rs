@@ -72,15 +72,8 @@ fn find<'a>(templates: &'a [Template], name: &str) -> &'a Template {
     templates.iter().find(|t| t.name == name).unwrap()
 }
 
-/// The text without its `uses:` lines, because Dependabot upgrades those in this repo only.
-fn without_actions(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.contains("uses: "))
-        .map(|line| format!("{line}\n"))
-        .collect()
-}
-
-/// GitHub runs this repo's workflow, so a template that renders the same one is known to work.
+/// GitHub uses this repo's copies, so a template that renders the same ones is known to work. Its
+/// workflow isn't compared: this repo tries out cross-compiled tests, which the template doesn't have.
 #[test]
 fn renders_this_repos_ci() {
     let templates = builtin().unwrap();
@@ -98,12 +91,21 @@ fn renders_this_repos_ci() {
     ] {
         assert_eq!(files[path], repo.replace("\r\n", "\n"), "{path}");
     }
-    let repo = include_str!("../../../.github/workflows/test.yml").replace("\r\n", "\n");
-    // The one step that is only for this repo.
-    let start = repo.find("      # Needs passwordless sudo").unwrap();
-    let end = repo.find("      # Clippy with warnings").unwrap();
-    let shared = format!("{}{}", &repo[..start], &repo[end..]);
-    assert_eq!(without_actions(&files[WORKFLOW]), without_actions(&shared));
+}
+
+/// `upgrade-deps` moves the version in test.yml, but doesn't know cross-test.yml.
+#[test]
+fn both_workflows_use_the_same_sccache() {
+    let pin = |text: &'static str| {
+        text.lines()
+            .find(|l| l.contains("the same as in mise.toml"))
+    };
+    let test = pin(include_str!("../../../.github/workflows/test.yml"));
+    assert!(test.is_some());
+    assert_eq!(
+        test,
+        pin(include_str!("../../../.github/workflows/cross-test.yml"))
+    );
 }
 
 #[test]

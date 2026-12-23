@@ -1,0 +1,18 @@
+--- !tapi-tbd
+# Stub to link against: only the symbols the notify crate uses. An "undefined symbol" when linking for macOS
+# means a new one goes here.
+tbd-version: 4
+targets: [ arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices'
+exports:
+  - targets: [ arm64-macos ]
+    symbols:
+      - _FSEventStreamCreate
+      - _FSEventStreamGetLatestEventId
+      - _FSEventStreamInvalidate
+      - _FSEventStreamRelease
+      - _FSEventStreamScheduleWithRunLoop
+      - _FSEventStreamStart
+      - _FSEventStreamStop
+      - _FSEventsGetCurrentEventId
+...

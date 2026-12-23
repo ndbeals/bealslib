@@ -21,6 +21,10 @@ sccache = "0.22.0"
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.9.30"
+# Build the Windows and macOS tests on Linux (.github/cross/).
+cargo-zigbuild = { version = "0.25.1", os = ["linux"] }
+"github:rust-cross/cargo-xwin" = { version = "0.25.0", os = ["linux"] }
+zig = { version = "0.17.1", os = ["linux"] }
 "pipx:graphifyy" = "0.9.132"
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
