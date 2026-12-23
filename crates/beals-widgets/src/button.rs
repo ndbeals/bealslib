@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring, on_press, warn_once};
-use crate::{Kind, Look, Spinner, State, style, tooltip};
+use crate::{FocusRing, Kind, Look, Spinner, State, style, tooltip};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut Look)>;
@@ -211,11 +211,11 @@ impl RenderOnce for Button {
         let state = State {
             hover: hovers && *hovered.read(cx),
             pressed: false,
-            selected: self.toggled == Some(true),
+            selected: self.toggled == Some(true) || (self.open && look.open_selects),
             disabled: self.disabled,
             loading: self.loading,
         };
-        let face = look.face(state);
+        let mut face = look.face(state);
         let on = |hover, pressed| {
             look.face(State {
                 hover: hover && hovers,
@@ -224,11 +224,16 @@ impl RenderOnce for Button {
             })
         };
         // Also as GPUI's own states: while a press is held, it says "not hovered" at the first move.
-        let (over, pressed) = (on(true, false), on(true, true));
+        let (mut over, mut pressed) = (on(true, false), on(true, true));
 
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
         let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
+        if is_focused {
+            for face in [&mut face, &mut over, &mut pressed] {
+                FocusRing::on_border(shape, face);
+            }
+        }
 
         let name = self.name.or_else(|| self.label.clone());
         let name = name.or_else(|| self.tooltip.clone());

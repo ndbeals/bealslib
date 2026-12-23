@@ -255,6 +255,8 @@ fn menu(p: &Palette, text_size: f32) -> MenuLook {
                 ..across(-3.5)
             },
         },
+        max_height: None,
+        scrollbar: false,
         icon_column: true,
         chevron: (
             "icons/chevron-right.svg".into(),
@@ -284,6 +286,7 @@ fn colour(p: &Palette) -> ColourLook {
         width: px(3.),
         always,
         edge: Some(p.accent),
+        inside: false,
     };
     let small = |size: f32| Font {
         family: Some(MONO_FONT.into()),
@@ -382,6 +385,7 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
                 width: px(3.),
                 always: true,
                 edge: Some(p.accent),
+                inside: false,
             }),
             ..Shape::default()
         },
@@ -528,15 +532,16 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
 }
 
 fn switch(p: &Palette) -> SwitchLook {
-    let face = |track: Hsla, knob| SwitchFace {
+    let face = |track: Hsla, knob: Hsla| SwitchFace {
         track: track.into(),
-        knob,
+        knob: knob.into(),
         shadow: Vec::new(),
     };
     SwitchLook {
         track: size(px(28.), px(16.)),
         knob: px(12.),
         inset: px(2.),
+        radius: None,
         on: face(p.accent, p.background),
         off: face(p.border, p.text),
         // Only the track fades: it would show through the knob. A light knob at full strength would look as if it
@@ -551,6 +556,7 @@ fn switch(p: &Palette) -> SwitchLook {
             line: Some(px(18.)),
             ..Font::default()
         },
+        label_disabled: None,
         label_disabled_opacity: 0.5,
         gap: px(10.),
         focus: Some(FocusRing {
@@ -558,6 +564,7 @@ fn switch(p: &Palette) -> SwitchLook {
             width: px(3.),
             always: true,
             edge: Some(p.accent),
+            inside: false,
         }),
         slides: true,
     }
@@ -606,6 +613,7 @@ fn segmented(p: &Palette) -> Looks<SegmentedLook> {
                 width: px(3.),
                 always: false,
                 edge: None,
+                inside: false,
             }),
             ..Shape::default()
         },
@@ -712,6 +720,7 @@ fn buttons(p: &Palette) -> Looks<Look> {
                 width: px(3.),
                 always: false,
                 edge: None,
+                inside: false,
             }),
             ..Shape::default()
         },
@@ -736,6 +745,7 @@ fn buttons(p: &Palette) -> Looks<Look> {
         // A pinned pin still gets the ghost's fill.
         selected_hovers: true,
         open_hovers: false,
+        open_selects: false,
         loading_blocks: true,
         // The kit's own, in parts of the font size. The app's spinner is another.
         spinner: Some(SpinnerLook {
@@ -834,6 +844,7 @@ fn focus(p: &Palette, always: bool) -> Option<FocusRing> {
         width: px(3.),
         always,
         edge: None,
+        inside: false,
     })
 }
 
@@ -1071,6 +1082,7 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
                     width: px(3.),
                     always: true,
                     edge: None,
+                    inside: false,
                 }),
                 ..Shape::default()
             },
@@ -1118,6 +1130,7 @@ fn card(p: &Palette) -> CardLook {
             line: Some(px(20.)),
             weight: Some(FontWeight::SEMIBOLD),
         },
+        title_color: None,
         title_gap: px(8.),
     }
 }

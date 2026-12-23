@@ -20,7 +20,7 @@ use crate::dimmed::is_dimmed;
 use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
 use crate::style::{Drawn, focus_ring};
-use crate::{Face, Kind, Look, Popover, Side, State, Surface, TextLook, style};
+use crate::{Face, FocusRing, Kind, Look, Popover, Side, State, Surface, TextLook, style};
 
 type OnChange<V> = Rc<dyn Fn(V, &mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -618,14 +618,19 @@ impl RenderOnce for Trigger {
         if self.open {
             face = look.open.over(&face);
         }
-        let over = look.trigger.face(State {
+        let mut over = look.trigger.face(State {
             hover: true,
             ..state
         });
         let focus = self.memory.read(cx).field.clone();
         let always = shape.focus.as_ref().is_some_and(|ring| ring.always);
-        let shows = |ring: &crate::FocusRing| ring.shows(&focus, window);
+        let shows = |ring: &FocusRing| ring.shows(&focus, window);
         let ringed = shape.focus.as_ref().is_some_and(shows) || (always && self.open);
+        if ringed {
+            for face in [&mut face, &mut over] {
+                FocusRing::on_border(&shape, face);
+            }
+        }
 
         let color = match self.is_value {
             true => None,

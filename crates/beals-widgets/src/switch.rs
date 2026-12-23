@@ -24,6 +24,8 @@ pub struct SwitchLook {
     pub knob: Pixels,
     /// Between the knob and the track's edge.
     pub inset: Pixels,
+    /// Of the track and the knob, which are round without one.
+    pub radius: Option<Pixels>,
     pub on: SwitchFace,
     pub off: SwitchFace,
     /// Inside a [`Dimmed`](crate::Dimmed) part the enabled faces are drawn.
@@ -34,6 +36,8 @@ pub struct SwitchLook {
     pub cursor: CursorStyle,
     pub disabled_cursor: CursorStyle,
     pub label: Font,
+    /// Its colour while disabled.
+    pub label_disabled: Option<Hsla>,
     pub label_disabled_opacity: f32,
     /// Between the switch and its label.
     pub gap: Pixels,
@@ -45,7 +49,7 @@ pub struct SwitchLook {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwitchFace {
     pub track: Background,
-    pub knob: Hsla,
+    pub knob: Background,
     /// The track's.
     pub shadow: Vec<BoxShadow>,
 }
@@ -140,7 +144,10 @@ impl RenderOnce for Switch {
                 .id(id)
                 .test_support()
                 .draw_font(&look.label)
-                .when(fades, |label| label.opacity(look.label_disabled_opacity))
+                .when(fades, |label| {
+                    let label = label.opacity(look.label_disabled_opacity);
+                    label.when_some(look.label_disabled, Styled::text_color)
+                })
                 .when_some(handler.clone(), |label, handler| {
                     label.on_click(move |_, window, cx| handler(&!on, window, cx))
                 })
@@ -161,14 +168,14 @@ impl RenderOnce for Switch {
         let focus = focus.read(cx).clone();
         let clicks_focus = look.focus.as_ref().is_some_and(|ring| ring.always);
         let shape = Shape {
-            radius: look.track.height / 2.,
+            radius: look.radius.unwrap_or(look.track.height / 2.),
             focus: look.focus.filter(|ring| ring.shows(&focus, window)),
             ..Shape::default()
         };
         let track = SwitchTrack::new((self.id.clone(), "track"))
             .relative()
             .size_full()
-            .rounded_full()
+            .rounded(shape.radius)
             .bg(face.track)
             .shadow(face.shadow)
             .child(
@@ -177,7 +184,7 @@ impl RenderOnce for Switch {
                     .top((look.track.height - look.knob) / 2.)
                     .left(left)
                     .size(look.knob)
-                    .rounded_full()
+                    .rounded(shape.radius)
                     .bg(face.knob),
             )
             .children(focus_ring(&shape));

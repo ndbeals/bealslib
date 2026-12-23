@@ -236,11 +236,11 @@ fn a_right_click_opens_the_innermost_menu(cx: &mut TestAppContext) {
     bench.update(cx, |window, _| window.refresh());
     assert_eq!(made.get(), 1);
     assert!(shows(&bench, inner.clone(), cx) && !shows(&bench, outer.clone(), cx));
-    // At the pointer, with its padding and border.
+    // At the pointer, with its padding.
     bench.update(cx, |window, _| {
         let at = window.find("child").bounds().center();
         let row = window.find(inner.clone()).bounds();
-        assert_eq!((row.left(), row.top()), (at.x + px(5.), at.y + px(5.)));
+        assert_eq!((row.left(), row.top()), (at.x + px(4.), at.y + px(4.)));
     });
     click(&bench, inner.clone(), cx);
     assert_eq!(log.take(), ["Inner"]);
