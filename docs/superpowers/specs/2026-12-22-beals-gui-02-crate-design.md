@@ -40,6 +40,16 @@ slices only add modules.
   it. **Linking and running there were not tried:** that needs Microsoft's SDK, so CI does it first, after a push.
 - **macOS:** the crate is empty (overview, decision 5).
 
+## What CI does after a push
+
+- **Downloads that are new:** the `libfontconfig-dev` package with `apt-get` in `test.yml`'s Linux job, and the 540 more crates from
+  crates.io, in every job that builds.
+- **Not new:** the Windows job already downloads Microsoft's CRT and SDK with `cargo-xwin`, **which accepts their licence**, and zig
+  is already pinned in `mise.toml` and installed there. The zig wrapper downloads nothing and accepts nothing.
+- So this slice adds no licence to accept. Locally nothing changes either: only `env.sh` downloads the SDK, and agents don't
+  source it.
+- The caches of the jobs grow, and the first run after the push has none of GPUI in them.
+
 ## Left out
 
 alt-tab's `status_text` (one line over `readable`), an icon cache (alt-tab evicts, PCPanel-rs doesn't), re-exporting gpui-kit (an app
