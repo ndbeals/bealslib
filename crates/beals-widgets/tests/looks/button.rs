@@ -512,3 +512,23 @@ fn tavos_spinner_in_a_button_is_the_kits(cx: &mut TestAppContext) {
     // 14 and a gap of 7.
     assert!((wider - 21.).abs() < 0.6, "{wider}");
 }
+
+#[gpui_kit::test]
+fn a_test_finds_the_tooltip(cx: &mut TestAppContext) {
+    let bench = open(
+        tavo::style(),
+        || {
+            Button::new("off")
+                .label("Off")
+                .disabled(true)
+                .tooltip("Why")
+        },
+        cx,
+    );
+    bench.hover("off", cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+    // Its line.
+    assert_eq!(bench.size("tooltip", cx).1, 16.);
+}

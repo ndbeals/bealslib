@@ -2,8 +2,8 @@
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement, Pixels, Refineable, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, div,
+    AnyElement, App, Hsla, IntoElement, ParentElement, Pixels, Refineable, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, div,
 };
 
 use crate::style::Drawn;
@@ -15,6 +15,7 @@ pub struct CardLook {
     /// Stacks the title row and the children, this far apart. Else the card is a plain block.
     pub gap: Option<Pixels>,
     pub title: Font,
+    pub title_color: Option<Hsla>,
     /// Between the title and what is beside it.
     pub title_gap: Pixels,
 }
@@ -83,9 +84,10 @@ impl RenderOnce for Card {
         let look = style(cx).card.get(self.kind);
         let header = (self.title.is_some() || self.suffix.is_some()).then(|| {
             let row = || div().flex().items_center().gap(look.title_gap);
-            let title = self
-                .title
-                .map(|title| div().draw_font(&look.title).child(title));
+            let title = self.title.map(|title| {
+                let line = div().draw_font(&look.title).child(title);
+                line.when_some(look.title_color, Styled::text_color)
+            });
             let suffix = self
                 .suffix
                 .map(|suffix| row().flex_1().min_w_0().child(suffix));

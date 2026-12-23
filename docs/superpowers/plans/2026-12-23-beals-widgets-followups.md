@@ -21,7 +21,6 @@ needs it today, unless it says so.
 
 ## tavo
 
-- Its square theme (`"radius": 0` in a user's theme file) made switches square. Here they are always round.
 - The kit's lists fade in for 150 ms. Here they are there at once.
 - The kit's context menu also opens at a long press, and holds back the wheel behind it.
 - A refused segment in a muted control isn't faded.
@@ -31,9 +30,6 @@ needs it today, unless it says so.
 
 ## PCPanel-rs
 
-- `Popover::row`, a panel under a whole row that a chip at its end opens (its apps and device fields), has no
-  counterpart. For the migration: the row as the trigger with `open` set by the app, which ignores the row's own
-  opening.
 - A popover opens when the button goes down, not when it comes up.
 - A press on a disabled button isn't passed on: the disabled "Reset" of a built-in curve no longer folds the curve.
 - A disabled icon button shows its tooltip. The app can leave it out, but then has to give a `name`.
@@ -41,5 +37,16 @@ needs it today, unless it says so.
 
 ## Style::plain
 
-- Its buttons are near the kit's but not the same: a disabled one is half as strong as a whole, and hover and pressed
-  texts of links and ghosts don't change. To compare before alt-tab uses it.
+`tests/looks/plain.rs` paints it beside gpui-kit's own widgets: buttons, switches, checkboxes, text fields, tags, segments,
+a card, and open selects, menus and popovers, in light and dark, two font sizes and square corners. It sees boxes, not
+the colours of texts and icons, nor shadows: those were only read in the kit's code. Known to differ:
+
+- A button that is on and disabled looks on. The kit's looks disabled.
+- The value's segment doesn't slide to its new place, and a wholly disabled control fades as one: the kit has only
+  disabled tabs.
+- Its number field has no buttons to step. `SettingRow` has no stacked layout, and its label can take more than three
+  fifths of the row. alt-tab uses all three, the last two through the kit's settings page.
+- The colour picker is another widget than the kit's; only its parts have the kit's sizes.
+- Banners don't have a bolder title or their icon at the first line, a notice's action is a link and not a button, and a
+  dialog opens in the middle, not near the top. alt-tab has none of these.
+- alt-tab is on gpui-kit 0.12. This is the look of 1.1.

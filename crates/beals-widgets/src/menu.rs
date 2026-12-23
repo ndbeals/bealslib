@@ -11,6 +11,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::ShowContextMenu;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Context, Edges, ElementId, Entity,
@@ -20,12 +21,15 @@ use gpui_kit::{
 };
 
 use crate::around::Around;
+use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
 use crate::select::line;
 use crate::style::Drawn;
 use crate::{Kind, LineLook, Look, Looks, Popover, Side, State, Surface, style};
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+type Change = Box<dyn FnOnce(&mut MenuLook)>;
+type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Entries = Rc<dyn Fn(&mut App) -> Vec<MenuEntry>>;
 
 /// Between a menu and the window's edge.
@@ -38,6 +42,10 @@ pub struct MenuLook {
     pub gap: Pixels,
     pub min_width: Pixels,
     pub max_width: Option<Pixels>,
+    /// Else as high as the window lets it be. More rows scroll.
+    pub max_height: Option<Pixels>,
+    /// Whether a menu that scrolls has a scrollbar.
+    pub scrollbar: bool,
     /// By the kind of the item. The lit row has the hover face, also when the keys are on it.
     pub row: Looks<Look>,
     /// Between rows.
@@ -281,6 +289,8 @@ pub struct Menu<T: Selectable + IntoElement + 'static> {
     entries: Entries,
     side: Side,
     at_end: bool,
+    on_open_change: Option<OnOpenChange>,
+    change: Option<Change>,
 }
 
 impl<T: Selectable + IntoElement + 'static> Menu<T> {
@@ -296,6 +306,8 @@ impl<T: Selectable + IntoElement + 'static> Menu<T> {
             entries: Rc::new(entries),
             side: Side::Below,
             at_end: false,
+            on_open_change: None,
+            change: None,
         }
     }
 
@@ -311,17 +323,45 @@ impl<T: Selectable + IntoElement + 'static> Menu<T> {
         self.at_end = true;
         self
     }
+
+    /// The menu opened or closed, in whatever way. The closing comes after the action of an item.
+    #[must_use]
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// Changes the look of this one only.
+    #[must_use]
+    pub fn look(mut self, change: impl FnOnce(&mut MenuLook) + 'static) -> Self {
+        self.change = Some(Box::new(change));
+        self
+    }
 }
 
 impl<T: Selectable + IntoElement + 'static> RenderOnce for Menu<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| Memory::new(cx));
-        let look = Rc::new(style(cx).menu.clone());
-        popover(self.id, &memory, look.clone(), Some(self.entries), cx)
-            .gap(look.gap)
-            .side(self.side)
-            .when(self.at_end, Popover::at_end)
-            .trigger(self.trigger)
+        let mut look = style(cx).menu.clone();
+        if let Some(change) = self.change {
+            change(&mut look);
+        }
+        let look = Rc::new(look);
+        popover(
+            self.id,
+            &memory,
+            look.clone(),
+            Some(self.entries),
+            self.on_open_change,
+            cx,
+        )
+        .gap(look.gap)
+        .side(self.side)
+        .when(self.at_end, Popover::at_end)
+        .trigger(self.trigger)
     }
 }
 
@@ -380,7 +420,7 @@ impl<E: InteractiveElement + ParentElement + Styled + IntoElement + 'static> Ren
         let (at_click, at_press) = (bounds.clone(), bounds.clone());
 
         let spot = memory.read(cx).at;
-        let menu = popover(id, &memory, look, None, cx)
+        let menu = popover(id, &memory, look, None, None, cx)
             .gap(px(0.))
             .absolute()
             .left(spot.x)
@@ -435,12 +475,14 @@ fn popover(
     memory: &Entity<Memory>,
     look: Rc<MenuLook>,
     entries: Option<Entries>,
+    on_open_change: Option<OnOpenChange>,
     cx: &App,
 ) -> Popover {
     let id = Arc::new(id);
     let opened = memory.read(cx).entries.clone();
     let focus = memory.read(cx).focus.clone();
     let (changed, memory) = (memory.clone(), memory.clone());
+    let tell = tell_later(on_open_change);
     Popover::new(ElementId::NamedChild(id.clone(), "popover".into()))
         .bare()
         .focus(&focus)
@@ -450,8 +492,14 @@ fn popover(
                 let entries = entries(cx);
                 let by_keys = window.last_input_was_keyboard();
                 changed.update(cx, |memory, cx| memory.open(entries, by_keys, cx));
+                if changed.read(cx).entries.is_some() {
+                    tell(true, window, cx);
+                }
             }
-            _ => changed.update(cx, Memory::close),
+            _ => {
+                changed.update(cx, Memory::close);
+                tell(false, window, cx);
+            }
         })
         .content_with(move |popover, window, cx| {
             div().children(opened.map(|entries| {
@@ -503,6 +551,8 @@ impl Level {
         let scroll = self.memory.read(cx).scrolls.get(depth).cloned();
         let lit = path.get(depth).copied();
         let column = look.icon_column && self.entries.iter().any(|entry| entry.icon().is_some());
+        let most = window.viewport_size().height - 2. * MARGIN;
+        let most = look.max_height.map_or(most, |height| height.min(most));
         let rows: Vec<AnyElement> = (0..self.entries.len())
             .map(|at| self.row(at, lit == Some(at), column))
             .collect();
@@ -518,9 +568,9 @@ impl Level {
             .draw_surface(&look.list)
             .min_w(look.min_width)
             .when_some(look.max_width, Styled::max_w)
-            .max_h(window.viewport_size().height - 2. * MARGIN)
+            .max_h(most)
             .overflow_y_scroll()
-            .when_some(scroll, |menu, scroll| menu.track_scroll(&scroll))
+            .when_some(scroll.clone(), |menu, scroll| menu.track_scroll(&scroll))
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(depth > 0, |menu| {
                 menu.on_mouse_down_out(move |event, _, cx| {
@@ -547,6 +597,9 @@ impl Level {
             .relative()
             .child(place.absolute().top_0().left_0().size_full())
             .child(menu)
+            .when_some(scroll.filter(|_| look.scrollbar), |menu, scroll| {
+                menu.vertical_scrollbar(&scroll)
+            })
     }
 
     fn row(&self, at: usize, is_lit: bool, column: bool) -> AnyElement {

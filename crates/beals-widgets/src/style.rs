@@ -4,11 +4,10 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use gpui_kit::ParentElement;
-use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::component::{ActiveTheme, Colorize, Theme, ThemeToken};
 use gpui_kit::{
-    Anchor, App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle,
-    FontWeight, Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px,
-    size,
+    App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle, FontWeight,
+    Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
 };
 
 use crate::{
@@ -31,6 +30,10 @@ impl Kind {
     pub const LINK: Kind = Kind("link");
     pub const SUCCESS: Kind = Kind("success");
     pub const WARNING: Kind = Kind("warning");
+    pub const SECONDARY: Kind = Kind("secondary");
+    pub const OUTLINE: Kind = Kind("outline");
+    /// A size of a button, else a look of its own.
+    pub const SMALL: Kind = Kind("small");
     /// A button with only an icon.
     pub const ICON: Kind = Kind("icon");
 }
@@ -104,9 +107,20 @@ pub struct FocusRing {
     pub always: bool,
     /// Of a line inside the edge, besides the ring.
     pub edge: Option<Hsla>,
+    /// The ring is along the edge too, not outside of it.
+    pub inside: bool,
 }
 
 impl FocusRing {
+    /// Gives a border the edge's colour while the ring shows. GPUI draws a border over what is in the box, so also over
+    /// a line of ours.
+    pub(crate) fn on_border(shape: &Shape, face: &mut Face) {
+        let edge = shape.focus.as_ref().and_then(|ring| ring.edge);
+        if edge.is_some() && shape.border.top > px(0.) {
+            face.border = edge;
+        }
+    }
+
     pub(crate) fn shows(&self, focus: &FocusHandle, window: &Window) -> bool {
         focus.is_focused(window) && (self.always || window.last_input_was_keyboard())
     }
@@ -179,6 +193,8 @@ pub struct Look {
     pub selected_hovers: bool,
     /// The same for one whose popover or menu is open.
     pub open_hovers: bool,
+    /// Whether one whose popover or menu is open has the selected face.
+    pub open_selects: bool,
     /// Whether it can't be clicked while loading.
     pub loading_blocks: bool,
     /// Else [`Style::spinner`].
@@ -294,87 +310,12 @@ impl Style {
     /// The kit's own look, from its theme.
     #[must_use]
     pub fn plain(theme: &Theme) -> Style {
-        let c = &theme.colors;
-        let look = |[fill, text, hover, pressed]: [Hsla; 4]| Look {
-            shape: Shape {
-                height: Some(px(32.)),
-                padding: sides(px(0.), px(10.)),
-                radius: theme.radius,
-                gap: px(8.),
-                font: Font {
-                    size: Some(px(14.)),
-                    line: Some(px(17.5)),
-                    ..Font::default()
-                },
-                icon: px(16.),
-                focus: Some(FocusRing {
-                    color: c.ring.opacity(0.5),
-                    width: px(3.),
-                    always: false,
-                    edge: None,
-                }),
-                ..Shape::default()
-            },
-            rest: face(fill, text),
-            hover: fill_of(hover),
-            pressed: fill_of(pressed),
-            selected: fill_of(pressed),
-            disabled: Face {
-                opacity: Some(0.5),
-                ..Face::default()
-            },
-            loading: Face {
-                opacity: Some(0.8),
-                ..Face::default()
-            },
-            loading_blocks: true,
-            ..Look::default()
-        };
-        let none = theme.transparent;
-        let mut default = look([
-            c.button,
-            c.button_foreground,
-            c.button_hover,
-            c.button_active,
-        ]);
-        default.shape.border = Edges::all(px(1.));
-        default.rest.border = Some(c.input);
-        let ghost = look([none, c.foreground, c.accent, c.accent]);
-        let mut icon = ghost.clone();
-        icon.shape.width = Some(px(32.));
-        icon.shape.padding = Edges::default();
-        let mut link = look([none, c.link, none, none]);
-        link.shape.height = None;
-        link.shape.padding = Edges::default();
-        link.rest.underline = Some(true);
-        link.rest.cursor = Some(CursorStyle::PointingHand);
-        link.disabled.cursor = Some(CursorStyle::Arrow);
-        let primary = [
-            c.button_primary,
-            c.button_primary_foreground,
-            c.button_primary_hover,
-            c.button_primary_active,
-        ];
-        let danger = [
-            c.button_danger,
-            c.button_danger_foreground,
-            c.button_danger_hover,
-            c.button_danger_active,
-        ];
+        let r = rem(theme);
         Style {
-            button: Looks::new(default)
-                .with(Kind::PRIMARY, look(primary))
-                .with(Kind::DANGER, look(danger))
-                .with(Kind::GHOST, ghost)
-                .with(
-                    Kind::DANGER_GHOST,
-                    look([none, c.danger, c.accent, c.accent]),
-                )
-                .with(Kind::LINK, link)
-                .with(Kind::ICON, icon),
-            sizes: Looks::new(|_| {}),
+            button: plain_buttons(theme),
+            sizes: Looks::new(no_size as fn(&mut Shape)).with(Kind::SMALL, small_size),
             spinner: SpinnerLook {
-                size: px(16.),
+                size: r(16.),
                 draw: SpinnerDraw::Icon {
                     path: "icons/loader.svg".into(),
                     color: None,
@@ -383,29 +324,32 @@ impl Style {
             switch: Looks::new(plain_switch(theme)),
             segmented: Looks::new(plain_segmented(theme)),
             tooltip: Surface {
-                padding: sides(px(2.), px(8.)),
+                padding: sides(r(2.), r(8.)),
                 font: Font {
                     family: Some(theme.font_family.clone()),
-                    size: Some(px(14.)),
+                    size: Some(r(14.)),
                     ..Font::default()
                 },
                 ..plain_surface(theme)
             },
             popover: PopoverLook {
-                surface: plain_surface(theme),
-                gap: px(4.),
+                surface: Surface {
+                    padding: Edges::all(r(12.)),
+                    ..plain_surface(theme)
+                },
+                gap: r(4.),
                 blocks: false,
             },
-            select: Looks::new(plain_select(theme)),
+            select: Looks::new(plain_select(theme)).with(Kind::SMALL, plain_small_select(theme)),
             menu: plain_menu(theme),
             context_menu: plain_menu(theme),
             slider: plain_slider(theme),
             checkbox: Looks::new(plain_checkbox(theme)),
-            tag: Looks::new(plain_tag(theme)),
+            tag: plain_tags(theme),
             row: plain_row(theme),
-            input: Looks::new(plain_input(theme)).with(Kind::NUMBER, plain_input(theme)),
+            input: plain_inputs(theme),
             card: Looks::new(plain_card(theme)),
-            banner: Looks::new(plain_banner(theme)),
+            banner: plain_banners(theme),
             notice: plain_notices(theme),
             dialog: plain_dialog(theme),
             colour: plain_colour(theme),
@@ -414,64 +358,214 @@ impl Style {
     }
 }
 
+/// A length as the kit has it, in parts of the theme's font size: `size` is for the usual 16.
+fn rem(theme: &Theme) -> impl Fn(f32) -> Pixels + Copy + use<> {
+    let one = theme.font_size / 16.;
+    move |size| one * size
+}
+
+fn no_size(_: &mut Shape) {}
+
+/// The kit's small one, from its medium one.
+fn small_size(shape: &mut Shape) {
+    shape.height = shape.height.map(|height| height * 0.75);
+    shape.width = shape.width.map(|width| width * 0.75);
+    shape.padding.left *= 0.8;
+    shape.padding.right *= 0.8;
+    shape.gap *= 0.5;
+    shape.icon *= 0.875;
+}
+
+fn plain_buttons(theme: &Theme) -> Looks<Look> {
+    let (c, t, r) = (&theme.colors, &theme.tokens, rem(theme));
+    let look = |text: Hsla, [rest, hover, pressed]: [Background; 3]| Look {
+        shape: Shape {
+            height: Some(r(32.)),
+            padding: sides(px(0.), r(10.)),
+            radius: theme.radius,
+            gap: r(8.),
+            font: Font {
+                size: Some(r(14.)),
+                line: Some(r(17.5)),
+                ..Font::default()
+            },
+            icon: r(16.),
+            focus: plain_focus(theme, false),
+            ..Shape::default()
+        },
+        rest: Face {
+            cursor: Some(CursorStyle::Arrow),
+            ..face(rest, text)
+        },
+        hover: fill_of(hover),
+        pressed: fill_of(pressed),
+        selected: fill_of(pressed),
+        disabled: Face {
+            text: Some(c.muted_foreground.opacity(0.5)),
+            ..Face::default()
+        },
+        loading: Face {
+            opacity: Some(0.8),
+            ..Face::default()
+        },
+        open_selects: true,
+        loading_blocks: true,
+        ..Look::default()
+    };
+    let none = Background::from(theme.transparent);
+    let bordered = |mut look: Look, disabled: Background| {
+        look.shape.border = Edges::all(px(1.));
+        look.shape.focus = plain_field_focus(theme, false);
+        look.rest.border = Some(c.input);
+        look.disabled.fill = Some(disabled);
+        look.disabled.border = Some(c.input.opacity(0.5));
+        look
+    };
+    let field = theme.input_background();
+    let default = [t.button, t.button_hover, t.button_active].map(Background::from);
+    let default = look(c.button_foreground, default);
+    let default = bordered(default, field.opacity(0.5).into());
+    let outline = [
+        field,
+        c.input.mix_oklab(theme.transparent, 0.5),
+        c.input.mix_oklab(theme.transparent, 0.7),
+    ];
+    let outline = look(c.button_foreground, outline.map(Background::from));
+    let outline = bordered(outline, field.opacity(0.5).into());
+    let filled = |text, fills: [ThemeToken; 3], fades: f32| {
+        let mut look = look(text, fills.map(Background::from));
+        look.disabled.fill = Some(fills[0].background.opacity(fades));
+        look
+    };
+    let primary = [
+        t.button_primary,
+        t.button_primary_hover,
+        t.button_primary_active,
+    ];
+    let secondary = [
+        t.button_secondary,
+        t.button_secondary_hover,
+        t.button_secondary_active,
+    ];
+    let danger = [
+        t.button_danger,
+        t.button_danger_hover,
+        t.button_danger_active,
+    ];
+
+    let over = t.accent.background;
+    let over = over.opacity(if theme.is_dark() { 0.5 } else { 1. });
+    let mut ghost = look(
+        c.secondary_foreground,
+        [none, over, t.button_active.background],
+    );
+    ghost.hover.text = Some(c.accent_foreground);
+    ghost.selected = fill_of(t.secondary_active);
+    let mut icon = ghost.clone();
+    icon.shape.width = Some(r(32.));
+    icon.shape.padding = Edges::default();
+    // The kit has none.
+    let danger_ghost = [
+        none,
+        c.danger.opacity(0.1).into(),
+        c.danger.opacity(0.2).into(),
+    ];
+    let danger_ghost = look(c.danger, danger_ghost);
+
+    let mut link = look(c.link, [none; 3]);
+    link.shape.height = None;
+    link.shape.padding = Edges::default();
+    link.rest.underline = Some(true);
+    link.rest.cursor = Some(CursorStyle::PointingHand);
+    link.hover.text = Some(c.link_hover);
+    link.pressed.text = Some(c.link_active);
+    link.selected.text = Some(c.link_active);
+    link.selected.underline = Some(false);
+    link.disabled.underline = Some(false);
+    link.disabled.cursor = Some(CursorStyle::Arrow);
+    link.loading.cursor = Some(CursorStyle::Arrow);
+
+    Looks::new(default)
+        .with(Kind::OUTLINE, outline)
+        .with(
+            Kind::PRIMARY,
+            filled(c.button_primary_foreground, primary, 0.15),
+        )
+        .with(
+            Kind::SECONDARY,
+            filled(c.button_secondary_foreground, secondary, 1.5),
+        )
+        .with(
+            Kind::DANGER,
+            filled(c.button_danger_foreground, danger, 0.15),
+        )
+        .with(Kind::GHOST, ghost)
+        .with(Kind::DANGER_GHOST, danger_ghost)
+        .with(Kind::LINK, link)
+        .with(Kind::ICON, icon)
+}
+
 fn plain_switch(theme: &Theme) -> SwitchLook {
-    let c = &theme.colors;
-    let face = |track: Hsla| SwitchFace {
-        track: track.into(),
-        knob: c.switch_thumb,
+    let (c, t, r) = (&theme.colors, &theme.tokens, rem(theme));
+    let face = |track: Background| SwitchFace {
+        track,
+        knob: t.switch_thumb.background,
         shadow: Vec::new(),
     };
+    let (on, off) = (t.primary.background, t.switch.background);
     SwitchLook {
+        // Not in parts of the font size.
         track: size(px(36.), px(20.)),
         knob: px(16.),
         inset: px(2.),
-        on: face(c.primary),
-        off: face(c.switch),
-        disabled_on: face(c.primary),
-        disabled_off: face(c.switch),
-        disabled_opacity: 0.5,
+        radius: (theme.radius < px(4.)).then_some(theme.radius),
+        on: face(on),
+        off: face(off),
+        disabled_on: face(on.opacity(0.5)),
+        disabled_off: face(off.opacity(0.5)),
+        disabled_opacity: 1.,
         cursor: CursorStyle::Arrow,
-        disabled_cursor: CursorStyle::Arrow,
+        disabled_cursor: CursorStyle::OperationNotAllowed,
         label: Font {
-            size: Some(px(14.)),
+            size: Some(r(14.)),
+            line: Some(px(20.)),
             ..Font::default()
         },
-        label_disabled_opacity: 0.5,
-        gap: px(8.),
-        focus: Some(FocusRing {
-            color: c.ring.opacity(0.5),
-            width: px(3.),
-            always: false,
-            edge: None,
-        }),
+        label_disabled: Some(c.muted_foreground),
+        label_disabled_opacity: 1.,
+        gap: r(8.),
+        focus: plain_field_focus(theme, false),
         slides: true,
     }
 }
 
 fn plain_segmented(theme: &Theme) -> SegmentedLook {
-    let c = &theme.colors;
+    let (c, t, r) = (&theme.colors, &theme.tokens, rem(theme));
     let mut track = Look::default();
-    track.shape.height = Some(px(32.));
-    track.shape.padding = sides(px(2.), px(2.));
-    track.shape.radius = theme.radius;
-    track.rest = fill_of(c.tab_bar_segmented);
+    track.shape.height = Some(r(32.));
+    track.shape.padding = sides(px(0.), r(4.));
+    track.shape.radius = theme.radius_lg;
+    track.rest = fill_of(t.tab_bar_segmented);
+    // The kit has no disabled bar, only disabled tabs.
     track.disabled.opacity = Some(0.5);
     let mut segment = Look {
         shape: Shape {
-            height: Some(px(28.)),
-            padding: sides(px(0.), px(12.)),
-            radius: theme.radius,
-            gap: px(6.),
+            height: Some(r(24.)),
+            padding: sides(px(0.), r(12.)),
+            radius: (theme.radius_lg - px(2.)).max(px(0.)),
+            gap: r(4.),
             font: Font {
-                size: Some(px(14.)),
+                size: Some(r(14.)),
+                line: Some(r(17.5)),
                 ..Font::default()
             },
-            icon: px(16.),
+            icon: r(16.),
             focus: Some(FocusRing {
-                color: c.ring.opacity(0.5),
-                width: px(3.),
+                color: c.ring,
+                width: px(2.),
                 always: false,
                 edge: None,
+                inside: true,
             }),
             ..Shape::default()
         },
@@ -479,63 +573,70 @@ fn plain_segmented(theme: &Theme) -> SegmentedLook {
     };
     segment.rest.text = Some(c.tab_foreground);
     segment.hover.text = Some(c.tab_active_foreground);
-    segment.selected = face(c.background, c.tab_active_foreground);
-    segment.disabled.opacity = Some(0.5);
+    segment.selected = face(t.background, c.tab_active_foreground);
+    let ink = |blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    segment.selected.shadow = Some(vec![ink(1.5, 0.), ink(1., -1.)]);
+    segment.disabled = face(t.tab_bar, c.muted_foreground);
     SegmentedLook {
         track,
         segment,
+        gap: r(2.),
         ..SegmentedLook::default()
     }
 }
 
 fn plain_select(theme: &Theme) -> SelectLook {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     let font = Font {
-        size: Some(px(14.)),
+        size: Some(r(14.)),
         ..Font::default()
     };
     let mut trigger = Look::default();
-    trigger.shape.height = Some(px(32.));
+    trigger.shape.height = Some(r(32.));
     trigger.shape.padding = sides(px(0.), px(10.));
     trigger.shape.border = Edges::all(px(1.));
     trigger.shape.radius = theme.radius;
-    trigger.shape.gap = px(4.);
+    trigger.shape.gap = r(4.);
     trigger.shape.font = font.clone();
-    trigger.shape.icon = px(16.);
-    trigger.shape.focus = Some(FocusRing {
-        color: c.ring.opacity(0.5),
-        width: px(3.),
-        always: true,
-        edge: Some(c.ring),
-    });
+    trigger.shape.icon = r(16.);
+    trigger.shape.focus = plain_field_focus(theme, true);
     trigger.rest = Face {
         border: Some(c.input),
         icon: Some(c.muted_foreground),
         ..face(theme.input_background(), c.foreground)
     };
-    trigger.disabled.opacity = Some(0.5);
+    trigger.disabled = Face {
+        opacity: Some(0.5),
+        ..face(field_disabled(theme), c.muted_foreground)
+    };
     let mut row = Look::default();
-    row.shape.padding = sides(px(4.), px(7.));
+    row.shape.padding = sides(r(4.), px(7.));
     row.shape.radius = (theme.radius - px(4.)).max(px(0.));
-    row.shape.gap = px(4.);
+    row.shape.gap = r(4.);
     row.shape.font = font.clone();
-    row.shape.icon = px(16.);
+    row.shape.icon = r(16.);
     row.rest.text = Some(c.foreground);
-    row.hover = face(c.accent, c.accent_foreground);
-    row.selected_hovers = true;
+    row.hover = face(c.accent.opacity(0.7), c.accent_foreground);
+    row.selected = face(theme.tokens.accent, c.accent_foreground);
     row.disabled.text = Some(c.muted_foreground);
     row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
     let mut field = Look::default();
-    field.shape.padding = sides(px(0.), px(8.));
+    field.shape.padding = sides(px(0.), r(8.));
     field.shape.border.bottom = px(1.);
-    field.shape.gap = px(4.);
+    field.shape.gap = px(6.);
     field.shape.font = font.clone();
-    field.shape.icon = px(16.);
+    field.shape.icon = r(14.);
     field.rest.border = Some(c.border);
     field.rest.icon = Some(c.muted_foreground);
     let small = |vertical| TextLook {
         font: Font {
-            size: Some(px(12.)),
+            size: Some(r(12.)),
             ..Font::default()
         },
         color: Some(c.muted_foreground),
@@ -544,10 +645,10 @@ fn plain_select(theme: &Theme) -> SelectLook {
     SelectLook {
         trigger,
         placeholder: Some(c.muted_foreground),
-        prefix: small(px(0.)),
+        prefix: TextLook::default(),
         dot: DotLook {
-            size: px(6.),
-            gap: px(6.),
+            size: r(6.),
+            gap: r(6.),
             ..DotLook::default()
         },
         chevron: Some("icons/chevron-down.svg".into()),
@@ -556,52 +657,80 @@ fn plain_select(theme: &Theme) -> SelectLook {
             ..plain_surface(theme)
         },
         gap: px(6.),
-        max_height: px(320.),
+        // 20 parts of the font size with the padding.
+        max_height: r(320.) - px(8.),
+        scrollbar: true,
         search: SearchLook {
             field,
             icon: Some("icons/search.svg".into()),
             placeholder: Some(c.muted_foreground),
+            hint: Some("Search...".into()),
             clears: true,
-            ..SearchLook::default()
+            // Up to the list's edges.
+            margin: Edges {
+                bottom: px(4.),
+                ..Edges::all(px(-4.))
+            },
         },
         footer: row.clone(),
+        // The kit has one lit row, which starts at the value.
+        keys: row.selected.clone(),
         row,
-        check: Some(("icons/check.svg".into(), px(12.))),
+        check: Some(("icons/check.svg".into(), r(12.))),
         detail: small(px(0.)),
         badge: Surface {
             fill: Some(c.secondary.into()),
             text: Some(c.secondary_foreground),
             radius: theme.radius,
-            padding: sides(px(0.), px(6.)),
+            padding: sides(px(0.), r(6.)),
             font: small(px(0.)).font,
             ..Surface::default()
         },
         heading: TextLook {
-            padding: sides(px(4.), px(7.)),
+            font: font.clone(),
+            padding: sides(r(4.), px(7.)),
             ..small(px(0.))
         },
         line: LineLook {
             color: c.border,
-            margin: sides(px(4.), px(0.)),
+            margin: sides(r(4.), px(0.)),
         },
         empty: TextLook {
             font,
-            color: Some(c.muted_foreground),
-            padding: sides(px(4.), px(7.)),
+            color: Some(c.muted_foreground.opacity(0.6)),
+            padding: sides(r(24.) - px(4.), px(0.)),
         },
+        empty_icon: Some(("icons/inbox.svg".into(), px(28.))),
         ..SelectLook::default()
     }
 }
 
+/// The kit's small one.
+fn plain_small_select(theme: &Theme) -> SelectLook {
+    let (mut look, r) = (plain_select(theme), rem(theme));
+    look.trigger.shape.height = Some(r(24.));
+    look.trigger.shape.padding = sides(px(0.), px(8.));
+    look.trigger.shape.icon = r(14.);
+    for padding in [
+        &mut look.row.shape.padding,
+        &mut look.heading.padding,
+        &mut look.footer.shape.padding,
+    ] {
+        *padding = sides(r(2.), px(5.));
+    }
+    look.search.field.shape.gap = px(4.);
+    look
+}
+
 fn plain_menu(theme: &Theme) -> MenuLook {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     let mut row = Look::default();
-    row.shape.height = Some(px(26.));
-    row.shape.padding = sides(px(0.), px(8.));
-    row.shape.radius = (theme.radius - px(4.)).max(px(0.));
-    row.shape.gap = px(4.);
-    row.shape.font.size = Some(px(14.));
-    row.shape.icon = px(12.);
+    row.shape.height = Some(r(26.));
+    row.shape.padding = sides(px(0.), r(8.));
+    row.shape.radius = (theme.radius - r(4.)).max(px(0.));
+    row.shape.gap = r(4.);
+    row.shape.font.size = Some(r(14.));
+    row.shape.icon = r(12.);
     row.rest.text = Some(c.foreground);
     row.hover = face(c.accent, c.accent_foreground);
     row.disabled.text = Some(c.muted_foreground);
@@ -610,146 +739,195 @@ fn plain_menu(theme: &Theme) -> MenuLook {
     danger.hover = face(c.danger.opacity(0.12), c.danger);
     MenuLook {
         list: Surface {
-            padding: Edges::all(px(4.)),
+            padding: Edges::all(r(4.)),
             ..plain_surface(theme)
         },
-        gap: px(4.),
-        min_width: px(128.),
-        max_width: Some(px(500.)),
+        gap: r(4.),
+        min_width: r(128.),
+        max_width: Some(r(500.)),
         row: Looks::new(row).with(Kind::DANGER, danger),
-        row_gap: px(2.),
+        row_gap: r(2.),
         line: LineLook {
             color: c.border,
-            margin: sides(px(2.), px(-4.)),
+            margin: Edges {
+                top: r(2.) + px(1.),
+                ..sides(r(2.), r(-4.))
+            },
         },
+        max_height: None,
+        scrollbar: true,
         icon_column: true,
         chevron: (
             "icons/chevron-right.svg".into(),
-            px(12.),
+            r(12.),
             Some(c.muted_foreground),
         ),
-        sub_gap: px(4.),
+        sub_gap: r(4.),
     }
 }
 
 /// The kit's ring.
 fn plain_focus(theme: &Theme, always: bool) -> Option<FocusRing> {
+    let ring = theme.colors.ring;
     Some(FocusRing {
-        color: theme.colors.ring.opacity(0.5),
-        width: px(3.),
+        color: ring.alpha(0.5),
+        // Without the ring there is a line along the edge.
+        width: px(if theme.focus_ring { 3. } else { 0. }),
         always,
-        edge: None,
+        edge: (!theme.focus_ring).then_some(ring),
+        inside: false,
     })
 }
 
+/// The same around a border, which gets the ring's colour.
+fn plain_field_focus(theme: &Theme, always: bool) -> Option<FocusRing> {
+    plain_focus(theme, always).map(|ring| FocusRing {
+        edge: Some(theme.colors.ring),
+        ..ring
+    })
+}
+
+/// The fill of a disabled field.
+fn field_disabled(theme: &Theme) -> Hsla {
+    theme.colors.input.mix_oklab(theme.transparent, 0.8)
+}
+
 fn plain_slider(theme: &Theme) -> SliderLook {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     SliderLook {
         track: c.slider_bar.opacity(0.2),
         track_pressed: Some(c.slider_bar.opacity(0.4)),
-        fill: c.slider_bar.into(),
+        fill: theme.tokens.slider_bar.into(),
         glow: Vec::new(),
-        height: px(6.),
-        hit: px(24.),
+        height: r(6.),
+        hit: r(24.),
         radius: theme.radius_full(),
         thumb: c.slider_thumb,
-        thumb_size: px(16.),
+        thumb_size: r(16.),
         thumb_border: Some((px(1.), c.slider_bar.opacity(0.5))),
         thumb_shadow: Vec::new(),
         cursor: None,
         focus: plain_focus(theme, true),
         ring_on_hover: true,
-        value: sized(14.),
-        value_gap: px(12.),
-        value_width: px(40.),
+        value: sized(theme, 14.),
+        value_gap: r(12.),
+        value_width: r(40.),
     }
 }
 
 fn plain_checkbox(theme: &Theme) -> CheckboxLook {
-    let c = &theme.colors;
-    let face = |fill: Hsla, border, mark| CheckboxFace {
-        fill: fill.into(),
-        border,
-        mark,
-    };
+    let (c, r) = (&theme.colors, rem(theme));
+    let face = |fill: Background, border, mark| CheckboxFace { fill, border, mark };
     let (mark, half) = (c.primary_foreground, c.primary.opacity(0.5));
-    let field = theme.input_background();
+    let field = theme.input_background().into();
     CheckboxLook {
-        size: px(16.),
+        size: r(16.),
         radius: theme.radius.min(px(4.)),
-        mark: px(12.),
-        on: face(c.primary, c.primary, mark),
+        mark: r(12.),
+        on: face(theme.tokens.primary.into(), c.primary, mark),
         off: face(field, c.muted_foreground, mark),
-        disabled_on: face(half, half, mark.opacity(0.5)),
+        disabled_on: face(half.into(), half, mark.opacity(0.5)),
         disabled_off: face(field, c.muted_foreground.opacity(0.5), mark.opacity(0.5)),
         cursor: None,
         label: TextLook {
             color: Some(c.foreground),
-            ..sized(14.)
+            ..sized(theme, 14.)
         },
         label_disabled: Some(c.muted_foreground),
-        top: px(0.75),
-        gap: px(8.),
+        top: r(0.75),
+        gap: r(8.),
         focus: plain_focus(theme, false),
         focus_radius: theme.radius * 0.5,
     }
 }
 
-fn plain_tag(theme: &Theme) -> TagLook {
-    let c = &theme.colors;
+fn plain_tags(theme: &Theme) -> Looks<TagLook> {
+    let (c, r) = (&theme.colors, rem(theme));
     let mut look = Look {
         rest: face(c.secondary, c.secondary_foreground),
         selected: face(c.primary, c.primary_foreground),
         ..Look::default()
     };
     look.shape = Shape {
-        padding: sides(px(4.), px(10.)),
+        padding: sides(r(4.), r(10.)),
         border: Edges::all(px(1.)),
         radius: theme.radius,
-        gap: px(4.),
+        gap: r(4.),
         font: Font {
-            size: Some(px(12.)),
-            line: Some(px(15.)),
+            size: Some(r(12.)),
+            line: Some(r(15.)),
             ..Font::default()
         },
-        icon: px(12.),
+        icon: r(12.),
         focus: plain_focus(theme, false),
         ..Shape::default()
     };
     look.rest.border = Some(c.border);
     look.selected.border = Some(c.primary);
     look.disabled.opacity = Some(0.5);
-    TagLook {
+    let tag = |look| TagLook {
         look,
         icon_margin: px(0.),
-        dot: px(6.),
+        dot: r(6.),
         suffix: Some(c.muted_foreground),
-        remove: ("icons/close.svg".into(), px(12.), Some(c.muted_foreground)),
-    }
+        remove: ("icons/close.svg".into(), r(12.), Some(c.muted_foreground)),
+    };
+    let filled = |fill: Hsla, text| {
+        let mut look = look.clone();
+        look.rest = Face {
+            border: Some(fill),
+            ..face(fill, text)
+        };
+        tag(look)
+    };
+    let mut small = look.clone();
+    small.shape.padding = sides(r(2.), r(6.));
+    small.shape.radius = theme.radius * 0.5;
+    small.shape.font.size = Some(r(10.));
+    small.shape.font.line = Some(r(12.5));
+    Looks::new(tag(look.clone()))
+        .with(Kind::PRIMARY, filled(c.primary, c.primary_foreground))
+        .with(Kind::SUCCESS, filled(c.success, c.success_foreground))
+        .with(Kind::WARNING, filled(c.warning, c.warning_foreground))
+        .with(Kind::DANGER, filled(c.danger, c.danger_foreground))
+        .with(Kind::SMALL, tag(small))
 }
 
 /// As in the kit's settings.
 fn plain_row(theme: &Theme) -> RowLook {
+    let r = rem(theme);
     RowLook {
         columns: Columns::Ends,
         padding: Edges::default(),
-        gap: px(12.),
-        label: sized(14.),
+        gap: r(12.),
+        label: TextLook {
+            font: Font {
+                line: Some(r(20.)),
+                ..sized(theme, 14.).font
+            },
+            color: Some(theme.colors.foreground),
+            ..TextLook::default()
+        },
         hint: TextLook {
             color: Some(theme.colors.muted_foreground),
-            ..sized(14.)
+            font: Font {
+                line: None,
+                ..sized(theme, 14.).font
+            },
+            ..TextLook::default()
         },
         controls_height: px(0.),
-        controls_gap: px(8.),
+        controls_gap: r(8.),
     }
 }
 
 /// Text at a size, with the kit's line height.
-fn sized(size: f32) -> TextLook {
+fn sized(theme: &Theme, size: f32) -> TextLook {
+    let r = rem(theme);
     TextLook {
         font: Font {
-            size: Some(px(size)),
-            line: Some(px(size * 1.25)),
+            size: Some(r(size)),
+            line: Some(r(size * 1.25)),
             ..Font::default()
         },
         ..TextLook::default()
@@ -758,33 +936,25 @@ fn sized(size: f32) -> TextLook {
 
 /// The kit's medium input.
 fn plain_input(theme: &Theme) -> InputLook {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     InputLook {
         field: Look {
             shape: Shape {
-                height: Some(px(32.)),
+                height: Some(r(32.)),
                 padding: sides(px(8.), px(10.)),
                 border: Edges::all(px(1.)),
                 radius: theme.radius,
                 gap: px(6.),
-                icon: px(16.),
-                focus: Some(FocusRing {
-                    color: c.ring.opacity(0.5),
-                    width: px(3.),
-                    always: true,
-                    edge: None,
-                }),
+                icon: r(14.),
+                focus: plain_focus(theme, true),
                 ..Shape::default()
             },
             rest: Face {
                 border: Some(c.input),
-                icon: Some(c.muted_foreground),
                 ..face(theme.input_background(), c.foreground)
             },
-            disabled: Face {
-                opacity: Some(0.5),
-                ..Face::default()
-            },
+            // The kit fades the text itself.
+            disabled: fill_of(field_disabled(theme).opacity(0.5)),
             ..Look::default()
         },
         focus: Face {
@@ -795,75 +965,107 @@ fn plain_input(theme: &Theme) -> InputLook {
     }
 }
 
+fn plain_inputs(theme: &Theme) -> Looks<InputLook> {
+    let (look, r) = (plain_input(theme), rem(theme));
+    let mut number = look.clone();
+    number.field.disabled = Face {
+        border: Some(theme.colors.input.opacity(0.5)),
+        opacity: Some(0.5),
+        ..fill_of(field_disabled(theme))
+    };
+    let mut small = look.clone();
+    small.field.shape.height = Some(r(24.));
+    small.field.shape.padding = sides(px(2.), px(8.));
+    small.field.shape.gap = px(4.);
+    Looks::new(look)
+        .with(Kind::NUMBER, number)
+        .with(Kind::SMALL, small)
+}
+
 fn plain_card(theme: &Theme) -> CardLook {
+    let (c, r) = (&theme.colors, rem(theme));
     CardLook {
         surface: Surface {
-            border: Some(theme.colors.border),
-            border_width: px(1.),
+            text: Some(c.group_box_foreground),
             radius: theme.radius,
-            padding: Edges::all(px(16.)),
             ..Surface::default()
         },
-        gap: Some(px(16.)),
+        gap: Some(r(16.)),
         title: Font {
-            size: Some(px(14.)),
-            weight: Some(FontWeight::SEMIBOLD),
+            line: Some(r(20.)),
             ..Font::default()
         },
-        title_gap: px(8.),
+        title_color: Some(c.muted_foreground),
+        title_gap: r(8.),
     }
 }
 
-fn plain_banner(theme: &Theme) -> BannerLook {
-    let c = &theme.colors;
-    let font = |size| Font {
-        size: Some(px(size)),
-        ..Font::default()
-    };
-    BannerLook {
+fn plain_banners(theme: &Theme) -> Looks<BannerLook> {
+    let (c, r) = (&theme.colors, rem(theme));
+    let look = |fill: Hsla, border, text| BannerLook {
         surface: Surface {
-            border: Some(c.border),
+            fill: Some(fill.into()),
+            text: Some(text),
+            border: Some(border),
             border_width: px(1.),
             radius: theme.radius,
-            padding: sides(px(10.), px(16.)),
-            font: font(14.),
+            padding: sides(r(10.), r(16.)),
+            font: Font {
+                size: Some(r(14.)),
+                ..Font::default()
+            },
             ..Surface::default()
         },
-        gap: px(12.),
-        icon_size: px(16.),
+        gap: r(12.),
+        icon_size: r(14.),
         icon_color: None,
-        detail: font(12.),
-        detail_color: Some(c.muted_foreground),
-    }
+        detail: Font {
+            size: Some(r(14.)),
+            ..Font::default()
+        },
+        detail_color: None,
+    };
+    let tinted = |color: Hsla| look(color.opacity(0.04), color.opacity(0.3), color);
+    Looks::new(look(c.background, c.border, c.foreground))
+        .with(Kind::SUCCESS, tinted(c.success))
+        .with(Kind::WARNING, tinted(c.warning))
+        .with(Kind::DANGER, tinted(c.danger))
 }
 
 fn plain_notices(theme: &Theme) -> Looks<NoticeLook> {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     let look = |path: &'static str, color| NoticeLook {
         surface: Surface {
-            fill: Some(c.popover.into()),
-            text: Some(c.popover_foreground),
+            fill: Some(theme.tokens.popover.into()),
+            text: Some(c.foreground),
             border: Some(c.border),
             border_width: px(1.),
             radius: theme.radius_lg,
-            padding: sides(px(14.), px(16.)),
+            padding: sides(r(14.), r(16.)),
             font: Font {
                 weight: Some(FontWeight::SEMIBOLD),
-                ..sized(14.).font
+                line: Some(r(20.)),
+                ..sized(theme, 14.).font
             },
             ..Surface::default()
         },
         mark: NoticeMark::Icon(path.into(), color),
-        gap: px(12.),
+        gap: r(12.),
         centered: false,
-        detail: sized(14.),
+        detail: TextLook {
+            font: Font {
+                line: Some(r(20.)),
+                ..sized(theme, 14.).font
+            },
+            ..TextLook::default()
+        },
         action: TextLook {
             color: Some(c.link),
-            ..sized(14.)
+            ..sized(theme, 14.)
         },
         close: None,
-        place: Anchor::TopRight,
-        width: px(382.),
+        place: theme.notification.placement,
+        width: theme.notification.width,
     };
     Looks::new(look("icons/info.svg", c.info))
         .with(Kind::SUCCESS, look("icons/circle-check.svg", c.success))
@@ -872,7 +1074,7 @@ fn plain_notices(theme: &Theme) -> Looks<NoticeLook> {
 }
 
 fn plain_dialog(theme: &Theme) -> DialogLook {
-    let c = &theme.colors;
+    let (c, r) = (&theme.colors, rem(theme));
     let shadow = |y, blur, spread| BoxShadow {
         color: gpui_kit::black().opacity(0.1),
         offset: point(px(0.), px(y)),
@@ -881,13 +1083,13 @@ fn plain_dialog(theme: &Theme) -> DialogLook {
         inset: false,
     };
     let room = |top: f32, bottom: f32| Edges {
-        top: px(top),
-        bottom: px(bottom),
-        ..sides(px(0.), px(16.))
+        top: r(top),
+        bottom: r(bottom),
+        ..sides(px(0.), r(16.))
     };
     DialogLook {
         card: Surface {
-            fill: Some(c.background.into()),
+            fill: Some(theme.tokens.background.into()),
             text: Some(c.foreground),
             border: Some(c.border),
             border_width: px(1.),
@@ -898,7 +1100,8 @@ fn plain_dialog(theme: &Theme) -> DialogLook {
         scrim: c.overlay,
         width: px(448.),
         title: Font {
-            size: Some(px(16.)),
+            size: Some(r(16.)),
+            line: Some(r(20.)),
             weight: Some(FontWeight::SEMIBOLD),
             ..Font::default()
         },
@@ -909,7 +1112,7 @@ fn plain_dialog(theme: &Theme) -> DialogLook {
         footer: DialogFooter {
             padding: room(0., 16.),
             line: None,
-            gap: px(8.),
+            gap: r(8.),
             confirm_size: Kind::DEFAULT,
         },
         cancel: Kind::DEFAULT,
@@ -918,68 +1121,72 @@ fn plain_dialog(theme: &Theme) -> DialogLook {
 }
 
 fn plain_colour(theme: &Theme) -> ColourLook {
-    let c = &theme.colors;
-    let boxed = |height: Option<f32>, radius: f32, border: Option<Hsla>| {
+    let (c, r) = (&theme.colors, rem(theme));
+    let boxed = |height: Option<f32>, radius: Pixels, border: Option<Hsla>| {
         let mut look = Look::default();
-        look.shape.height = height.map(px);
-        look.shape.radius = px(radius);
+        look.shape.height = height.map(r);
+        look.shape.radius = radius;
         look.shape.border = Edges::all(px(1.));
         look.rest.border = border;
         look
     };
-    let ring = Some(FocusRing {
-        color: c.ring.opacity(0.5),
-        width: px(3.),
-        always: false,
-        edge: None,
-    });
+    let ring = plain_focus(theme, false);
     let small = |size| Font {
         family: Some(theme.mono_font_family.clone()),
-        size: Some(px(size)),
+        size: Some(r(size)),
         ..Font::default()
     };
     let edge = Some(c.border);
-    let mut swatch = boxed(Some(24.), 4., edge);
-    swatch.shape.width = Some(px(24.));
+    let mut swatch = boxed(Some(32.), theme.radius, edge);
+    swatch.shape.width = Some(r(32.));
     swatch.shape.focus = ring.clone();
     swatch.disabled.opacity = Some(0.5);
-    let mut row = boxed(None, 6., edge);
-    row.shape.padding = sides(px(6.), px(10.));
+    // The kit's has 32, which is too high for a row.
+    let mut row_swatch = swatch.clone();
+    row_swatch.shape.width = Some(r(24.));
+    row_swatch.shape.height = Some(r(24.));
+    let mut row = boxed(None, theme.radius, edge);
+    row.shape.padding = sides(r(6.), r(10.));
     row.shape.focus = ring.clone();
-    row.shape.font.size = Some(px(14.));
+    row.shape.font.size = Some(r(14.));
     row.rest.text = Some(c.foreground);
     row.hover = fill_of(c.accent);
     row.disabled.opacity = Some(0.5);
-    let mut hex = boxed(Some(32.), 6., Some(c.input));
-    hex.shape.padding = sides(px(0.), px(8.));
+    let mut hex = boxed(Some(24.), theme.radius, Some(c.input));
+    hex.shape.padding = sides(px(0.), r(10.));
     hex.shape.focus = ring;
-    hex.shape.font = small(12.);
+    hex.shape.font = sized(theme, 14.).font;
+    hex.rest = Face {
+        border: Some(c.input),
+        ..face(theme.input_background(), c.foreground)
+    };
     let mut channel = Look {
         rest: fill_of(c.muted),
         ..Look::default()
     };
-    channel.shape.padding = sides(px(4.), px(0.));
-    channel.shape.radius = px(4.);
+    channel.shape.padding = sides(r(4.), px(0.));
+    channel.shape.radius = r(4.);
     channel.shape.font = small(11.);
     let mut preset = swatch.clone();
-    preset.shape.width = Some(px(20.));
-    preset.shape.height = Some(px(20.));
+    preset.shape.radius = px(0.);
+    preset.shape.width = Some(r(20.));
+    preset.shape.height = Some(r(20.));
     ColourLook {
-        row_swatch: swatch.clone(),
+        row_swatch,
         swatch,
         row,
         panel: Surface {
-            padding: Edges::all(px(14.)),
+            padding: Edges::all(r(14.)),
             ..plain_surface(theme)
         },
-        gap: px(4.),
-        width: px(320.),
-        fields_width: px(104.),
-        column_gap: px(14.),
-        parts_gap: px(10.),
-        fields_gap: px(8.),
-        square: boxed(Some(140.), 6., Some(theme.transparent)),
-        strip: boxed(Some(13.), 0., Some(theme.transparent)),
+        gap: r(4.),
+        width: r(320.),
+        fields_width: r(104.),
+        column_gap: r(12.),
+        parts_gap: r(12.),
+        fields_gap: r(12.),
+        square: boxed(Some(140.), theme.radius, Some(theme.transparent)),
+        strip: boxed(Some(12.), px(0.), Some(theme.transparent)),
         focus: c.ring,
         hues: (0..=6u8)
             .map(|ix| {
@@ -988,45 +1195,49 @@ fn plain_colour(theme: &Theme) -> ColourLook {
             })
             .collect(),
         checks: [c.border, c.muted_foreground],
-        preview: boxed(None, 6., edge),
+        preview: boxed(None, theme.radius, edge),
         hex,
         hex_sign: None,
         channel,
-        channel_gap: px(4.),
+        channel_gap: r(4.),
         preset,
         preset_columns: 4,
-        preset_gap: px(8.),
+        preset_gap: r(4.),
     }
 }
 
 fn plain_surface(theme: &Theme) -> Surface {
     let c = &theme.colors;
-    let shadow = |y, blur, spread| BoxShadow {
-        color: gpui_kit::black().opacity(0.1),
+    let shadow = |color, y, blur, spread| BoxShadow {
+        color,
         offset: point(px(0.), px(y)),
         blur_radius: px(blur),
         spread_radius: px(spread),
         inset: false,
     };
+    let ink = gpui_kit::black().opacity(0.1);
     Surface {
-        fill: Some(c.popover.into()),
+        fill: Some(theme.tokens.popover.into()),
         text: Some(c.popover_foreground),
-        border: Some(c.border),
-        border_width: px(1.),
         radius: theme.radius,
-        shadow: vec![shadow(4., 6., -1.), shadow(2., 4., -2.)],
+        shadow: vec![
+            // A line around it, in place of a border.
+            shadow(c.foreground.alpha(0.1), 0., 0., 1.),
+            shadow(ink, 4., 3., -1.),
+            shadow(ink, 2., 2., -2.),
+        ],
         ..Surface::default()
     }
 }
 
-fn face(fill: Hsla, text: Hsla) -> Face {
+fn face(fill: impl Into<Background>, text: Hsla) -> Face {
     Face {
         text: Some(text),
         ..fill_of(fill)
     }
 }
 
-fn fill_of(fill: Hsla) -> Face {
+fn fill_of(fill: impl Into<Background>) -> Face {
     Face {
         fill: Some(fill.into()),
         ..Face::default()
@@ -1208,8 +1419,11 @@ pub(crate) fn focus_ring(shape: &Shape) -> Vec<Div> {
             .border(width)
             .border_color(color)
     };
-    let edge = ring.edge.map(|color| line(px(0.), px(1.), color));
-    let ring = line(ring.width, ring.width, ring.color);
+    // A border has its colour instead: `FocusRing::on_border`.
+    let edge = ring.edge.filter(|_| shape.border.top == px(0.));
+    let edge = edge.map(|color| line(px(0.), px(1.), color));
+    let out = if ring.inside { px(0.) } else { ring.width };
+    let ring = line(out, ring.width, ring.color);
     edge.into_iter().chain([ring]).collect()
 }
 

@@ -304,6 +304,8 @@ fn menu(p: &Palette) -> MenuLook {
                 left: px(6.),
             },
         },
+        max_height: None,
+        scrollbar: false,
         icon_column: false,
         // The app has no menus in menus.
         chevron: ("icons/chevron-right.svg".into(), px(13.), Some(p.text_2)),
@@ -469,24 +471,26 @@ fn focus(p: &Palette) -> Option<FocusRing> {
         width: px(2.),
         always: false,
         edge: None,
+        inside: false,
     })
 }
 
 fn switch(p: &Palette, width: f32, height: f32, knob: f32) -> SwitchLook {
     let on = SwitchFace {
         track: p.accent.into(),
-        knob: p.accent_ink,
+        knob: p.accent_ink.into(),
         shadow: vec![shadow(p.accent_glow, 0., 12., 0.)],
     };
     let off = SwitchFace {
         track: p.raised_line.into(),
-        knob: p.text_3,
+        knob: p.text_3.into(),
         shadow: Vec::new(),
     };
     SwitchLook {
         track: size(px(width), px(height)),
         knob: px(knob),
         inset: px(2.),
+        radius: None,
         disabled_on: on.clone(),
         disabled_off: off.clone(),
         on,
@@ -500,6 +504,7 @@ fn switch(p: &Palette, width: f32, height: f32, knob: f32) -> SwitchLook {
             size: Some(px(13.)),
             ..Font::default()
         },
+        label_disabled: None,
         label_disabled_opacity: 0.5,
         gap: px(10.),
         focus: focus(p),

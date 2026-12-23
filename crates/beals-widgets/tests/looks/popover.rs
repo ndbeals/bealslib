@@ -171,3 +171,165 @@ fn a_press_outside_only_closes_it_in_pcpanel(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn a_popover_under_a_whole_row(cx: &mut TestAppContext) {
+    for (style, side, gap) in [
+        (pcpanel::style(), Side::Below, 6.),
+        // 3.5 lands on a whole pixel.
+        (tavo::style(), Side::Above, 4.),
+    ] {
+        let log = Log::default();
+        let build = {
+            let log = log.clone();
+            move || {
+                let (clicked, told) = (log.clone(), log.clone());
+                let chip = Button::new("chip").label("Chip");
+                let chip = chip.on_click(move |_, _, _| clicked.borrow_mut().push("chip".into()));
+                let popover = popover()
+                    .row(div().flex().child(chip))
+                    .side(side)
+                    .look(|look| look.surface = beals_widgets::Surface::default())
+                    .content(|_, _| div().id("content").test_support().h(px(50.)))
+                    .on_open_change(move |open, _, _| told.borrow_mut().push(open.to_string()));
+                let around = div().id("around").test_support().w(px(400.));
+                div().mt(px(100.)).child(around.child(popover))
+            }
+        };
+        let bench = open(style, build, cx);
+        let click = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, cx| window.click(id, cx));
+        };
+        // The rest of the row doesn't open it.
+        click("chip", cx);
+        assert_eq!(log.take(), ["chip"]);
+        click("open", cx);
+        let (row, content) = (bounds(&bench, "around", cx), bounds(&bench, "content", cx));
+        assert_eq!((content.left(), content.right()), (row.left(), row.right()));
+        let space = match side {
+            Side::Below => content.top() - row.bottom(),
+            Side::Above => row.top() - content.bottom(),
+        };
+        assert!((space - px(gap)).abs() < px(1.), "{space}");
+        // At its trigger, by Escape, and by the keyboard.
+        click("open", cx);
+        assert!(!shows(&bench, "content", cx));
+        click("open", cx);
+        bench.press("escape", cx);
+        assert_eq!(log.take(), ["true", "false", "true", "false"]);
+        bench.update(cx, |window, cx| window.blur(cx));
+        for key in ["tab", "tab", "enter"] {
+            bench.press(key, cx);
+        }
+        assert!(shows(&bench, "content", cx));
+    }
+}
+
+/// One of each that opens, with `also` between, and what they tell.
+fn each(log: &Log, shown: bool, open: Option<bool>) -> gpui_kit::AnyElement {
+    use beals_widgets::{ColourPicker, Menu, MenuItem, Rgba8, Select, close_popover};
+    use gpui_kit::IntoElement;
+    if !shown {
+        return div().into_any_element();
+    }
+    let tell = |name: &'static str| {
+        let log = log.clone();
+        move |open: bool, _: &mut _, _: &mut _| log.borrow_mut().push(format!("{name} {open}"))
+    };
+    let popover = Popover::new("pop")
+        .trigger(Button::new("popover").label("Popover"))
+        .content(|_, _| {
+            let choice = Select::new("nested", [beals_widgets::Entry::new(1, "One")], None);
+            let choice = choice.on_change(|_, window, cx| close_popover(window, cx));
+            let done = Button::new("done").label("Done");
+            div()
+                .id("content")
+                .test_support()
+                .child(done.on_click(|_, window, cx| close_popover(window, cx)))
+                .child(choice)
+        })
+        .on_open_change(tell("popover"));
+    let popover = match open {
+        Some(open) => popover.open(open),
+        None => popover,
+    };
+    let entries = [beals_widgets::Entry::new(1, "One")];
+    let item = |_: &mut _| vec![MenuItem::new("Item", |_, _| {}).into()];
+    div()
+        .flex()
+        .gap(px(20.))
+        .child(popover)
+        .child(Select::new("select", entries, None).on_open_change(tell("select")))
+        .child(Menu::new("m", Button::new("menu").label("Menu"), item).on_open_change(tell("menu")))
+        .child(ColourPicker::new("picker", Rgba8::rgb(1, 2, 3)).on_open_change(tell("picker")))
+        .into_any_element()
+}
+
+#[gpui_kit::test]
+fn every_way_of_closing_is_told_once(cx: &mut TestAppContext) {
+    let (log, shown) = (Log::default(), Rc::new(Cell::new(true)));
+    let build = {
+        let (log, shown) = (log.clone(), shown.clone());
+        move || each(&log, shown.get(), None)
+    };
+    let bench = open(pcpanel::style(), build, cx);
+    let click = |id: &'static str, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| window.click(id, cx));
+    };
+    for id in ["popover", "select", "menu", "picker"] {
+        for way in ["escape", "outside", "trigger", "app", "gone"] {
+            click(id, cx);
+            assert_eq!(log.take(), [format!("{id} true")], "{way}");
+            match way {
+                "escape" => bench.press("escape", cx),
+                "outside" => click("field", cx),
+                "trigger" => click(id, cx),
+                "app" => bench.update(cx, beals_widgets::close_popovers),
+                _ => {
+                    for there in [false, true] {
+                        shown.set(there);
+                        bench.update(cx, |window, _| window.refresh());
+                    }
+                }
+            }
+            bench.update(cx, |window, _| window.refresh());
+            assert_eq!(log.take(), [format!("{id} false")], "{way}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn what_is_in_a_popover_closes_it(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let to = log.clone();
+    let bench = open(tavo::style(), move || each(&to, true, None), cx);
+    let click = |id: ElementId, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| window.click(id, cx));
+    };
+    click("popover".into(), cx);
+    click("done".into(), cx);
+    assert!(!shows(&bench, "content", cx));
+    // By a choice in a list of its own.
+    let one = ElementId::NamedChild(std::sync::Arc::new("nested".into()), "One".into());
+    click("popover".into(), cx);
+    click("nested".into(), cx);
+    assert!(shows(&bench, "content", cx));
+    click(one, cx);
+    assert!(!shows(&bench, "content", cx));
+    let told = ["popover true", "popover false"];
+    assert_eq!(log.take(), [told, told].concat());
+}
+
+#[gpui_kit::test]
+fn closing_it_by_the_apps_own_flag_is_told_too(cx: &mut TestAppContext) {
+    let (log, is_open) = (Log::default(), Rc::new(Cell::new(true)));
+    let (to, flag) = (log.clone(), is_open.clone());
+    let bench = open(tavo::style(), move || each(&to, true, Some(flag.get())), cx);
+    assert!(shows(&bench, "content", cx));
+    is_open.set(false);
+    for _ in 0..2 {
+        bench.update(cx, |window, _| window.refresh());
+    }
+    assert!(!shows(&bench, "content", cx));
+    assert_eq!(log.take(), ["popover false"]);
+}

@@ -21,6 +21,7 @@ mod dialog;
 mod input;
 mod menu;
 mod notice;
+mod plain;
 mod popover;
 mod row;
 mod select;

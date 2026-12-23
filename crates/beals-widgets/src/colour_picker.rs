@@ -17,8 +17,9 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
+use crate::popover::tell_later;
 use crate::style::{Drawn, focus_ring};
-use crate::{Face, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
+use crate::{Face, FocusRing, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
@@ -514,21 +515,9 @@ impl RenderOnce for ColourPicker {
             open: false,
             look: look.clone(),
         };
-        let tell = {
-            let handler = self.on_open_change;
-            move |open, window: &mut Window, cx: &mut App| {
-                // Like the other handlers, after the picker's own update.
-                if let Some(handler) = handler.clone() {
-                    window.defer(cx, move |window, cx| handler(open, window, cx));
-                }
-            }
-        };
+        let tell = tell_later(self.on_open_change);
         if self.disabled {
-            // Or it would be open again once it is enabled.
-            if memory.read(cx).panel.is_some() {
-                memory.update(cx, |memory, cx| memory.close(window, cx));
-                tell(false, window, cx);
-            }
+            // An open panel closes, as its popover isn't drawn.
             return trigger.into_any_element();
         }
         let is_open = memory.read(cx).panel.is_some();
@@ -605,6 +594,11 @@ impl RenderOnce for Trigger {
             .focus
             .as_ref()
             .is_some_and(|ring| ring.shows(&focus, window));
+        if ringed {
+            for face in [&mut face, &mut over] {
+                FocusRing::on_border(shape, face);
+            }
+        }
         let hex = self.color.hex(self.alpha);
         let name = match &self.label {
             Some(label) => format!("{label}: #{hex}"),
@@ -652,9 +646,13 @@ impl RenderOnce for Preset {
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
         let ringed = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
+        let mut face = self.look.rest.clone();
+        if ringed {
+            FocusRing::on_border(shape, &mut face);
+        }
         Base::new(self.id)
             .draw_shape(shape)
-            .draw_face(&self.look.rest)
+            .draw_face(&face)
             .bg(Hsla::from(color))
             .track_focus(&focus)
             .accessibility_label(format!("#{}", color.hex(color.a < 255)))
@@ -755,10 +753,13 @@ impl Drawing {
     fn hex(&self, hex: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let look = &self.look.hex;
         let is_focused = hex.focus_handle(cx).is_focused(window);
-        let face = look.face(State {
+        let mut face = look.face(State {
             selected: is_focused,
             ..State::default()
         });
+        if is_focused {
+            FocusRing::on_border(&look.shape, &mut face);
+        }
         let sign = self.look.hex_sign.as_ref().map(|sign| sign.draw("#"));
         let typing = hex.clone();
         let input = Input::new(hex)
