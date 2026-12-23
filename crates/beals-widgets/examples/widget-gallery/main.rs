@@ -25,7 +25,7 @@ mod window {
         px, size,
     };
 
-    use super::page::Page;
+    use super::page::{self, Page};
 
     const APPS: [(&str, &str); 2] = [
         ("tavo", "tavo/crates/tavo-gui/assets"),
@@ -56,6 +56,7 @@ mod window {
     pub fn run() {
         gpui_kit::application().with_assets(Icons).run(|cx| {
             gpui_kit::init(cx);
+            page::init(cx);
             let missing: Vec<_> = APPS
                 .into_iter()
                 .filter(|(_, folder)| load_fonts(folder, cx).is_none())

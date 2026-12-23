@@ -305,10 +305,12 @@ fn menu(p: &Palette) -> MenuLook {
             },
         },
         max_height: None,
+        long: None,
         scrollbar: false,
         icon_column: false,
         // The app has no menus in menus.
         chevron: ("icons/chevron-right.svg".into(), px(13.), Some(p.text_2)),
+        chevron_gap: px(9.),
         sub_gap: px(6.),
     }
 }
@@ -433,6 +435,7 @@ fn select(p: &Palette) -> SelectLook {
             },
             ..dim(mono(10.))
         },
+        heading_capitals: true,
         line: LineLook {
             color: p.line,
             margin: pad(4., 8.),
@@ -1002,6 +1005,13 @@ fn hint(p: &Palette) -> BannerLook {
 
 /// The card's 18 of padding is shared out to the parts, so that the body's scroll box doesn't cut off focus rings
 /// and glows.
+/// A [`Dialog::look`](beals_widgets::Dialog::look) for what the app's `confirm` and `prompt_text` open: their text
+/// and buttons are 80 narrower than the dialog.
+pub fn narrow_dialog(look: &mut DialogLook) {
+    look.header.body.right = px(60.);
+    look.footer.padding.right = px(60.);
+}
+
 fn dialog(p: &Palette) -> DialogLook {
     let room = |top: f32, bottom: f32| Edges {
         top: px(top),

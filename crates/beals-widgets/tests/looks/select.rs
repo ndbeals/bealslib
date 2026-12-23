@@ -470,3 +470,25 @@ fn tavos_list_has_one_lit_row(cx: &mut TestAppContext) {
     picks.keys("down", cx);
     assert_eq!(lit(cx), [false, true]);
 }
+
+#[gpui_kit::test]
+fn the_first_match_is_lit_as_in_the_app(cx: &mut TestAppContext) {
+    for (style, fills) in [(tavo::style(), true), (pcpanel::style(), false)] {
+        let picks = Picks::new(style, fruit(), |select| select.searchable(true), cx);
+        let bench = &picks.bench;
+        click(bench, "pick", cx);
+        bench.update(cx, |window, cx| window.input("a", cx));
+        let mut lit = |label| bench.boxed(row(label), cx).0 != 0;
+        assert_eq!((lit("Apple"), lit("Banana")), (fills, false));
+        // The first Down lights the one after a lit one, else the first.
+        picks.keys("down", cx);
+        let mut lit = |label| bench.boxed(row(label), cx).0 != 0;
+        assert_eq!((lit("Apple"), lit("Banana")), (!fills, fills));
+        // Enter takes the first match, lit or not.
+        picks.keys("escape", cx);
+        click(bench, "pick", cx);
+        bench.update(cx, |window, cx| window.input("a", cx));
+        picks.keys("enter", cx);
+        assert_eq!(picks.picked(), ["apple"]);
+    }
+}

@@ -19,17 +19,26 @@ needs it today, unless it says so.
 - A grey or black from a preset or typed text keeps the hue that was there; the apps went back to red.
 - A menu opened by the keyboard starts with its first row lit, so Enter twice chooses it. The kit lights none.
 
+- A dialog's `handle` is for one opening: a clone of it given to a second dialog while the first is open closes the wrong one.
+- The scrim is one for the window. A dialog over another with a scrim of its own leaves it behind when it closes.
+- A repeat of an Enter that was already held when a dialog opened, with the focus in a one-line field, still confirms it once.
+- A tag that opens a popover and can be removed opens it at Enter on its x. Nothing has both.
+
 ## tavo
 
 - The kit's lists fade in for 150 ms. Here they are there at once.
 - The kit's context menu also opens at a long press, and holds back the wheel behind it.
 - A refused segment in a muted control isn't faded.
 - A switch with a label doesn't get narrower than its label.
-- A row's submenu has 3.5 before its chevron, not 7, and stays 8 from the window's edge, not 4.
+- A row's submenu stays 8 from the window's edge, not 4.
 - Its `Empty` asks a button whether it is primary: its callers give the size instead.
 
 ## PCPanel-rs
 
+- The app sets a line height of 1.3 for its whole window, and has to go on doing so: the look has none of its own. The gallery and
+  the tests set it as the app does.
+- The app's `confirm` and `prompt_text` are 80 narrower inside than their dialog, buttons too. That isn't in the look, as its
+  other dialogs aren't: `narrow_dialog` in the example's look does it.
 - A popover opens when the button goes down, not when it comes up.
 - A press on a disabled button isn't passed on: the disabled "Reset" of a built-in curve no longer folds the curve.
 - A disabled icon button shows its tooltip. The app can leave it out, but then has to give a `name`.

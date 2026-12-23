@@ -256,13 +256,15 @@ fn menu(p: &Palette, text_size: f32) -> MenuLook {
             },
         },
         max_height: None,
-        scrollbar: false,
+        long: Some((20, px(393.75))),
+        scrollbar: true,
         icon_column: true,
         chevron: (
             "icons/chevron-right.svg".into(),
             px(10.5),
             Some(p.muted_text),
         ),
+        chevron_gap: px(7.),
         sub_gap: px(3.5),
     }
 }
@@ -479,6 +481,7 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
         row,
         // The kit has one lit row, which starts at the value.
         keys: fill(p.selected),
+        lights_first: true,
         check: Some(("icons/check.svg".into(), px(10.5))),
         detail: small(p.muted_text),
         heading: TextLook {
