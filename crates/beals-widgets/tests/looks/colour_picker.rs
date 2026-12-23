@@ -12,7 +12,7 @@ use gpui_kit::{
     ParentElement, Pixels, PlatformInput, Point, Styled, TestAppContext, div, point, px,
 };
 
-use super::{Bench, Log, color, open, pcpanel, tavo};
+use super::{Bench, Log, color, fill, hex, open, pcpanel, tavo};
 
 const RED: Rgba8 = Rgba8::rgb(255, 0, 0);
 
@@ -263,6 +263,35 @@ fn a_drag_ends_without_its_release(cx: &mut TestAppContext) {
     assert!(picking.picks().is_empty());
     picking.bench.update(cx, |window, cx| window.blur(cx));
     assert_eq!(picking.picks().len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_hex_field_is_tavos_and_types_from_its_edge(cx: &mut TestAppContext) {
+    let picking = Picking::new(tavo::style(), false, cx);
+    let bounds = picking.bounds("hex", cx);
+    assert_eq!(bounds.size.height, px(28.));
+    // On the padding, at the end of the text.
+    picking.down(picking.at("hex", 0.97, 0.05, cx), cx);
+    let quads = picking.bench.painted(bounds, cx);
+    assert!(
+        quads
+            .iter()
+            .any(|quad| Some(quad.background) == fill(0x1a1b26ff))
+    );
+    // The ring of 3 around it, with the accent on the border.
+    let ring = Bounds::from_corners(
+        bounds.origin - point(px(3.), px(3.)),
+        bounds.bottom_right() + point(px(3.), px(3.)),
+    );
+    let quads = picking.bench.painted(ring, cx);
+    assert!(
+        quads
+            .iter()
+            .any(|quad| hex(quad.border_color) == 0x7aa2f780)
+    );
+    picking.bench.press("ctrl-a", cx);
+    picking.typed("00ff00", cx);
+    assert_eq!(*picking.log.borrow(), ["~00FF00FF"]);
 }
 
 #[gpui_kit::test]

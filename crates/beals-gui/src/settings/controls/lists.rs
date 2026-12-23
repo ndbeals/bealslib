@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme, IconName, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
@@ -20,7 +20,7 @@ use crate::settings::items::{
     self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
 };
 use crate::settings::layouts::flat;
-use crate::settings::parts::{Button, Kind as Part};
+use crate::settings::parts::{Button, Field, Kind as Part};
 use crate::settings::row::{Around, paragraphs, row_with};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
@@ -983,17 +983,12 @@ fn key_input(
         let line = div().text_sm().text_color(cx.theme().danger);
         line.child(refused.clone()).test_text(refused)
     });
-    let input = Input::new(&input)
-        .id(id)
-        .aria_label(label.to_owned())
-        .disabled(read_only)
-        .small()
-        .w_full()
-        .max_w_64();
+    let input = Field::new(id, label.to_owned(), &input, &field.controls);
+    let input = input.disabled(read_only).small();
     v_flex()
         .w_full()
         .gap_1()
-        .child(input)
+        .child(div().w_full().max_w_64().child(input))
         .children(refused)
         .into_any_element()
 }

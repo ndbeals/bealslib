@@ -3,7 +3,6 @@
 use beals_config::{Presence, Shape, Value};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -19,6 +18,7 @@ use gpui_kit::{
 
 use super::SettingField;
 use crate::settings::Item;
+use crate::settings::parts::checkbox;
 use crate::settings::tree::words;
 use crate::settings::values::resolved;
 
@@ -107,11 +107,15 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     let boxes = choices.iter().map(|(choice, _)| {
         let value = Value::Str((*choice).to_owned());
         let writer = field.clone();
-        Checkbox::new(choice_id(field, choice))
-            .label(words(choice))
-            .checked(list.contains(&value))
-            .disabled(read_only)
-            .on_click(move |checked, _, cx| {
+        let on = list.contains(&value);
+        let id = choice_id(field, choice);
+        checkbox(
+            id,
+            words(choice),
+            on,
+            read_only,
+            &field.controls,
+            move |checked, _, cx| {
                 // Only this one goes or comes, so an order set by hand stays.
                 let mut list = list_of(&writer, cx);
                 if *checked {
@@ -120,7 +124,8 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
                     list.retain(|other| *other != value);
                 }
                 writer.set(Value::List(list), cx);
-            })
+            },
+        )
     });
     // No box is on for an empty list either.
     let optional = field.item().presence == Presence::Optional;
@@ -141,8 +146,12 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .into_any_element()
 }
 
-/// For a number with both ends of a range.
-pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The slider's state, and the text of its value.
+pub(super) fn sliding(
+    field: &SettingField,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<SliderState>, SharedString) {
     let (min, max) = match &field.item().shape {
         Shape::Int(range) => (*range.start() as f32, *range.end() as f32),
         Shape::Float(range) => (*range.start() as f32, *range.end() as f32),
@@ -184,9 +193,15 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         (Some(_), Some(unit)) => format!("{shown} {unit}"),
         (Some(_), None) => shown,
     });
+    (state, text)
+}
+
+/// For a number with both ends of a range.
+pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (state, text) = sliding(field, window, cx);
     let slider = Slider::new(&state)
         .disabled(field.read_only(cx))
-        .accessibility_label(item.title.clone());
+        .accessibility_label(field.item().title.clone());
     let value = div()
         .flex_none()
         .text_sm()
@@ -587,14 +602,16 @@ mod tests {
 
     #[gpui_kit::test]
     fn optional_checkboxes_say_that_they_are_not_set(cx: &mut TestAppContext) {
-        #[derive(Clone, Debug, Default, PartialEq, FileType)]
-        struct Maybe {
-            modes: Option<Vec<Mode>>,
+        for controls in both() {
+            #[derive(Clone, Debug, Default, PartialEq, FileType)]
+            struct Maybe {
+                modes: Option<Vec<Mode>>,
+            }
+            let page = Page::open(&Maybe::default(), SaveMode::Draft, controls.clone(), cx);
+            assert!(page.shows("Not set", cx));
+            page.click("control:modes:slow", cx);
+            assert!(!page.shows("Not set", cx));
         }
-        let page = Page::open(&Maybe::default(), SaveMode::Draft, Controls::new(), cx);
-        assert!(page.shows("Not set", cx));
-        page.click("control:modes:slow", cx);
-        assert!(!page.shows("Not set", cx));
     }
 
     /// Presses the mouse at the right end of the slider, and says where.
@@ -615,23 +632,27 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_slider_saves_once_on_release(cx: &mut TestAppContext) {
-        let page = Page::open(&Level::default(), SaveMode::Each, Controls::new(), cx);
-        let end = press_at_the_end(&page, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(0)));
-        assert_eq!(page.saves(), 0);
-        assert!(page.shows("10", cx), "follows the drag");
-        release(&page, end, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
-        assert_eq!(page.saves(), 1);
+        for controls in both() {
+            let page = Page::open(&Level::default(), SaveMode::Each, controls.clone(), cx);
+            let end = press_at_the_end(&page, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(0)));
+            assert_eq!(page.saves(), 0);
+            assert!(page.shows("10", cx), "follows the drag");
+            release(&page, end, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+            assert_eq!(page.saves(), 1);
+        }
     }
 
     #[gpui_kit::test]
     fn a_slider_writes_to_a_draft_while_held(cx: &mut TestAppContext) {
-        let page = Page::open(&Level::default(), SaveMode::Draft, Controls::new(), cx);
-        let end = press_at_the_end(&page, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
-        release(&page, end, cx);
-        assert_eq!(page.saves(), 0);
+        for controls in both() {
+            let page = Page::open(&Level::default(), SaveMode::Draft, controls.clone(), cx);
+            let end = press_at_the_end(&page, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+            release(&page, end, cx);
+            assert_eq!(page.saves(), 0);
+        }
     }
 
     #[test]
@@ -654,9 +675,11 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_slider_says_the_value_that_the_file_has(cx: &mut TestAppContext) {
-        let value = Level { level: 50 };
-        let page = Page::open(&value, SaveMode::Draft, Controls::new(), cx);
-        assert!(page.shows("50", cx));
+        for controls in both() {
+            let value = Level { level: 50 };
+            let page = Page::open(&value, SaveMode::Draft, controls.clone(), cx);
+            assert!(page.shows("50", cx));
+        }
     }
 
     #[gpui_kit::test]

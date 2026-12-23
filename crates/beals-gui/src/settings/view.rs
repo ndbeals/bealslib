@@ -728,7 +728,7 @@ pub struct Page {
     /// Also what the search and the switches leave out.
     all: Rc<Vec<Section>>,
     form: Entity<Form>,
-    controls: Controls,
+    pub(super) controls: Controls,
     query: Query,
     only_changed: bool,
     /// Also inside a list's items.
@@ -876,7 +876,7 @@ impl Page {
             }
         }
         for row in &self.rows(section) {
-            let row = extra_row(row, window, cx);
+            let row = extra_row(row, &self.controls, window, cx);
             parts.push(
                 div()
                     .border_b_1()

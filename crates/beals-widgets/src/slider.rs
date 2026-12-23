@@ -3,7 +3,9 @@
 use std::rc::Rc;
 
 use gpui_kit::base::slider::SliderState;
-use gpui_kit::base::{Slider as Base, SliderIndicator, SliderThumb, SliderTrack, spring};
+use gpui_kit::base::{
+    Slider as Base, SliderIndicator, SliderThumb, SliderTrack, TestTextExt, spring,
+};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -223,7 +225,8 @@ impl RenderOnce for Slider {
             );
         let value = self.value.map(|text| {
             let value = look.value.around().flex().justify_end();
-            value.min_w(look.value_width).child(text)
+            let value = value.min_w(look.value_width).child(text.clone());
+            value.test_text(text)
         });
         div()
             .w_full()

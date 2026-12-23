@@ -2,7 +2,10 @@
 
 mod buttons;
 mod colours;
+mod fields;
+mod messages;
 mod popups;
+mod settings;
 mod switches;
 
 #[path = "../../looks/pcpanel.rs"]
@@ -11,11 +14,13 @@ pub mod pcpanel;
 pub mod tavo;
 
 use beals_widgets::{Segment, Segmented, Style, set_style};
+use fields::Fields;
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::{
     App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative, rgb,
 };
+use settings::Settings;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Look {
@@ -28,7 +33,6 @@ pub enum Look {
 #[derive(Clone, Copy)]
 pub struct Paper {
     pub look: Look,
-    pub fill: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
     pub line: Hsla,
@@ -39,24 +43,25 @@ pub struct Page {
     note: Option<SharedString>,
     /// Of the kit's theme, before an app's was set.
     fonts: [SharedString; 2],
+    fields: Fields,
+    settings: Settings,
 }
 
 impl Page {
-    /// `missing` are the apps whose fonts weren't found.
-    pub fn new(missing: &[&str], cx: &mut App) -> Page {
-        Theme::change(ThemeMode::Dark, None, cx);
+    /// `missing` are the apps whose checkouts weren't found.
+    pub fn new(missing: &[&str], window: &mut Window, cx: &mut App) -> Page {
         let theme = cx.theme();
+        let fonts = [theme.font_family.clone(), theme.mono_font_family.clone()];
+        let missing = missing.join(", ");
         let page = Page {
             look: Look::Tavo,
-            note: (!missing.is_empty())
-                .then(|| {
-                    format!(
-                        "Fonts not found: {}. Its text looks wrong.",
-                        missing.join(", ")
-                    )
-                })
-                .map(SharedString::from),
-            fonts: [theme.font_family.clone(), theme.mono_font_family.clone()],
+            note: (!missing.is_empty()).then(|| {
+                format!("No checkout beside this one: {missing}. Its fonts and icons are missing.")
+                    .into()
+            }),
+            fonts,
+            fields: Fields::new(window, cx),
+            settings: Settings::new(window, cx),
         };
         page.apply(cx);
         page
@@ -64,16 +69,34 @@ impl Page {
 
     /// What each app sets for its whole window, then the widgets' style.
     fn apply(&self, cx: &mut App) {
-        let [ui, mono] = self.fonts.clone();
-        let (size, ui, mono) = match self.look {
-            Look::Tavo => (14., "Inter".into(), "JetBrains Mono".into()),
-            Look::PcPanel => (16., "IBM Plex Sans".into(), "IBM Plex Mono".into()),
-            Look::Plain => (16., ui, mono),
+        // The font size, the fonts, and the colours of the page, its text, dimmed text and lines.
+        let app = match self.look {
+            Look::Tavo => {
+                let p = tavo::Palette::dark();
+                let colors = [p.background, p.text, p.muted_text, p.border];
+                Some((14., ["Inter", "JetBrains Mono"], colors))
+            }
+            Look::PcPanel => {
+                let p = pcpanel::Palette::dark();
+                // The first is its `canvas`, which no widget uses.
+                let colors = [rgb(0x0b0c0f).into(), p.text_1, p.text_2, p.line];
+                Some((16., ["IBM Plex Sans", "IBM Plex Mono"], colors))
+            }
+            Look::Plain => None,
         };
+        Theme::change(ThemeMode::Dark, None, cx);
         Theme::update(cx, |theme| {
-            theme.font_size = px(size);
-            theme.font_family = ui;
-            theme.mono_font_family = mono;
+            theme.font_size = px(16.);
+            [theme.font_family, theme.mono_font_family] = self.fonts.clone();
+            if let Some((size, [ui, mono], [fill, text, muted, line])) = app {
+                theme.font_size = px(size);
+                theme.font_family = ui.into();
+                theme.mono_font_family = mono.into();
+                theme.colors.background = fill;
+                theme.colors.foreground = text;
+                theme.colors.muted_foreground = muted;
+                theme.colors.border = line;
+            }
         });
         let style = match self.look {
             Look::Tavo => tavo::style(),
@@ -82,48 +105,18 @@ impl Page {
         };
         set_style(style, cx);
     }
-
-    fn paper(&self, cx: &App) -> Paper {
-        let look = self.look;
-        match look {
-            Look::Tavo => {
-                let p = tavo::Palette::dark();
-                Paper {
-                    look,
-                    fill: p.background,
-                    text: p.text,
-                    muted: p.muted_text,
-                    line: p.border,
-                }
-            }
-            Look::PcPanel => {
-                let p = pcpanel::Palette::dark();
-                Paper {
-                    look,
-                    // Its `canvas`, which no widget uses.
-                    fill: rgb(0x0b0c0f).into(),
-                    text: p.text_1,
-                    muted: p.text_2,
-                    line: p.line,
-                }
-            }
-            Look::Plain => {
-                let c = &cx.theme().colors;
-                Paper {
-                    look,
-                    fill: c.background,
-                    text: c.foreground,
-                    muted: c.muted_foreground,
-                    line: c.border,
-                }
-            }
-        }
-    }
 }
 
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let paper = self.paper(cx);
+        let colors = &cx.theme().colors;
+        let fill = colors.background;
+        let paper = Paper {
+            look: self.look,
+            text: colors.foreground,
+            muted: colors.muted_foreground,
+            line: colors.border,
+        };
         let page = cx.entity();
         let looks = [
             Segment::new(Look::Tavo, "tavo"),
@@ -158,12 +151,15 @@ impl Render for Page {
             .child(buttons::section(paper, window, cx))
             .child(switches::section(paper, window, cx))
             .child(popups::section(paper, window, cx))
-            .child(colours::section(paper, window, cx));
+            .child(colours::section(paper, window, cx))
+            .child(self.fields.section(paper, window, cx))
+            .child(messages::section(paper))
+            .child(self.settings.section(paper));
         let body = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(paper.fill)
+            .bg(fill)
             .text_color(paper.text)
             .child(top)
             .child(sections);

@@ -914,6 +914,9 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
                 border: Edges::all(px(1.)),
                 radius: px(6.),
                 font: font(UI_FONT, 13.),
+                // The app's fields have none. A search in a generated settings page has.
+                gap: px(7.),
+                icon: px(14.),
                 ..Shape::default()
             },
             rest: Face {

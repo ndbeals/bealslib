@@ -3,14 +3,19 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, RenderOnce, SharedString, Styled,
-    Window,
+    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Window,
 };
+#[cfg(feature = "widgets")]
+use gpui_kit::{InteractiveElement, TestSupportExt, div};
 
 use super::Controls;
 
@@ -193,6 +198,142 @@ impl RenderOnce for Button {
         }
         self.kit().into_any_element()
     }
+}
+
+/// A text field, as wide as what it is in.
+#[derive(IntoElement)]
+pub struct Field {
+    id: ElementId,
+    state: Entity<InputState>,
+    #[cfg(feature = "widgets")]
+    widgets: bool,
+    name: SharedString,
+    disabled: bool,
+    password: bool,
+    search: bool,
+    small: bool,
+}
+
+impl Field {
+    /// `name` is for screen readers.
+    pub fn new(
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+        state: &Entity<InputState>,
+        #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    ) -> Self {
+        Field {
+            id: id.into(),
+            state: state.clone(),
+            #[cfg(feature = "widgets")]
+            widgets: controls.draws_widgets(),
+            name: name.into(),
+            disabled: false,
+            password: false,
+            search: false,
+            small: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// With a button that shows it.
+    pub fn password(mut self, password: bool) -> Self {
+        self.password = password;
+        self
+    }
+
+    /// With an icon, and a button that empties it.
+    pub fn search(mut self) -> Self {
+        self.search = true;
+        self
+    }
+
+    /// Only the kit's: `beals-widgets` has one size.
+    pub fn small(mut self) -> Self {
+        self.small = true;
+        self
+    }
+}
+
+impl RenderOnce for Field {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        #[cfg(feature = "widgets")]
+        if self.widgets {
+            use beals_widgets::Input;
+            let input = Input::new(&self.state)
+                .name(self.name)
+                .disabled(self.disabled)
+                .when(self.password, Input::password)
+                .when(self.search, |input| {
+                    input.prefix_icon(IconName::Search).clears()
+                });
+            let field = div().id(self.id).test_support().w_full();
+            return field.child(input).into_any_element();
+        }
+        Input::new(&self.state)
+            .id(self.id)
+            .aria_label(self.name)
+            .disabled(self.disabled)
+            .when(self.password, |input| {
+                // The content type keeps a revealed password from accessibility clients.
+                input.mask_toggle().content_type(InputContentType::Password)
+            })
+            .when(self.search, |input| {
+                let icon = Icon::new(IconName::Search).small();
+                input.prefix(icon).cleanable(true)
+            })
+            .when(self.small, Sizable::small)
+            .w_full()
+            .into_any_element()
+    }
+}
+
+pub fn checkbox(
+    id: ElementId,
+    label: impl Into<SharedString>,
+    on: bool,
+    disabled: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        let checkbox = beals_widgets::Checkbox::new(id, on).label(label);
+        let checkbox = checkbox.disabled(disabled).on_change(on_change);
+        return checkbox.into_any_element();
+    }
+    let checkbox = Checkbox::new(id).label(label.into()).checked(on);
+    let checkbox = checkbox.disabled(disabled).on_click(on_change);
+    checkbox.into_any_element()
+}
+
+/// A text with a button that removes it, which has this id.
+pub fn tag(
+    remove: ElementId,
+    text: String,
+    disabled: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    on_remove: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        let tag = beals_widgets::Tag::new(beals_widgets::Kind::DEFAULT, text).id(remove);
+        let tag = tag.disabled(disabled).on_remove(move |_, cx| on_remove(cx));
+        return tag.into_any_element();
+    }
+    let button = KitButton::new(remove)
+        .ghost()
+        .xsmall()
+        .icon(IconName::Close)
+        .accessibility_label(format!("Remove {text}"))
+        .disabled(disabled)
+        .on_click(move |_, _, cx| on_remove(cx));
+    let tag = Tag::secondary().small().gap_1().child(text).child(button);
+    tag.into_any_element()
 }
 
 /// A switch with a label.
