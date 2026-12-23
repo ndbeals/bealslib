@@ -1027,7 +1027,7 @@ mod tests {
     };
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext};
 
     use crate::settings::testing::{Memory, Page, both, open_store, open_view};
     use crate::settings::{
@@ -1613,6 +1613,124 @@ mod tests {
         page.click("control:one", cx);
         pick(&page, "Not set", cx);
         assert_eq!(page.get("one", cx), None);
+    }
+
+    /// How the user picks an entry of a menu: the button's id, the entry and the keys that go to it. Whether the first
+    /// one is chosen when the menu opens isn't the same everywhere, so they go up from it, around to the last one.
+    #[derive(Clone, Copy, Debug)]
+    enum By {
+        Mouse,
+        /// Shift+Tab goes back to the button first.
+        Keys,
+    }
+
+    impl By {
+        fn pick(
+            self,
+            page: &Page,
+            (id, label, keys): (&str, &str, &[&str]),
+            cx: &mut TestAppContext,
+        ) {
+            match self {
+                By::Mouse => page.click(id, cx),
+                By::Keys => {
+                    let is_there = |cx: &mut TestAppContext| {
+                        page.update(cx, |window, _| {
+                            let button = window.find(ElementId::Name(id.to_owned().into()));
+                            button.focused() == Some(true)
+                        })
+                    };
+                    for _ in 0..9 {
+                        if !is_there(cx) {
+                            page.press("shift-tab", cx);
+                        }
+                    }
+                    assert!(is_there(cx));
+                    page.press("enter", cx);
+                }
+            }
+            match self {
+                By::Mouse => pick(page, label, cx),
+                By::Keys => {
+                    page.settle(cx);
+                    for key in keys {
+                        page.press(key, cx);
+                    }
+                    page.press("enter", cx);
+                    page.settle(cx);
+                }
+            }
+            // An input that is gone by now writes when it is dropped.
+            page.draw(cx);
+        }
+    }
+
+    /// Opening the menu leaves the input, so it writes before the kind changes.
+    #[gpui_kit::test]
+    fn what_is_typed_does_not_go_into_another_kind(cx: &mut TestAppContext) {
+        let volume = || Action::Volume {
+            step: 1,
+            device: "speaker".to_owned(),
+            amount: 2,
+        };
+        let app = Action::OpenApp {
+            device: "speaker".to_owned(),
+            amount: String::new(),
+        };
+        let value = Actions {
+            all: vec![volume()],
+            one: Some(volume()),
+            ..Actions::default()
+        };
+        for controls in both() {
+            for by in [By::Mouse, By::Keys] {
+                // A step that is none is refused, and that goes with its field too.
+                for typed in ["99", "x"] {
+                    let open = |cx: &mut TestAppContext| {
+                        open_view(&value, WIDE, controls.clone(), Preset::Live, cx).0
+                    };
+                    let case = format!("{by:?} {typed}");
+                    let page = open(cx);
+                    page.type_into_at("setting:all[0].step", typed, cx);
+                    by.pick(&page, ("kind:all", "Open app", &["up"]), cx);
+                    let wanted = Some(Value::List(vec![app.to_value()]));
+                    assert_eq!(page.get("all", cx), wanted, "{case}");
+                    let problems = page.form.read_with(cx, |form, _| form.problems().to_vec());
+                    assert_eq!(problems, [], "{case}");
+
+                    let page = open(cx);
+                    page.type_into_at("setting:one.step", typed, cx);
+                    by.pick(&page, ("control:one", "Open app", &["up"]), cx);
+                    assert_eq!(page.get("one", cx), Some(app.to_value()), "{case}");
+
+                    let page = open(cx);
+                    page.type_into_at("setting:one.step", typed, cx);
+                    by.pick(&page, ("control:one", "Not set", &["up", "down"]), cx);
+                    assert_eq!(page.get("one", cx), None, "{case}");
+                    let problems = page.form.read_with(cx, |form, _| form.problems().to_vec());
+                    assert_eq!(problems, [], "{case}");
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_stays_when_an_item_is_added(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Live, cx);
+            page.type_into("Name", "Typed", cx);
+            click(&page, "add:profiles", cx);
+            page.draw(cx);
+            assert_eq!(all(&page, "name", cx)[..2], ["Typed", "Second"]);
+            // One for the text and one for the item, or both at once.
+            assert!(page.saves() <= 2, "{}", page.saves());
+            let last = page.sent.borrow().last().cloned();
+            assert_eq!(
+                last,
+                page.form
+                    .read_with(cx, |form, _| form.get(&KeyPath::default()))
+            );
+        }
     }
 
     #[gpui_kit::test]

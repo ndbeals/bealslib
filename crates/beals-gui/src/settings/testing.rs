@@ -249,6 +249,21 @@ impl Page {
         });
     }
 
+    /// [`Page::type_into`] for the input in the row with this id: two rows can have the same label.
+    pub fn type_into_at(&self, row: &str, text: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| {
+            let row = window.find(name(row)).bounds();
+            // The controls are at the right end.
+            let at = point(row.right() - px(80.), row.center().y);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        self.update(cx, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
+        });
+    }
+
     pub fn press(&self, key: &str, cx: &mut TestAppContext) {
         self.update(cx, |window, cx| window.press(key, cx));
     }
