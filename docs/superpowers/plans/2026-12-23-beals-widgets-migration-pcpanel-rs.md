@@ -11,7 +11,8 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 - Copy `style()` and what it needs from `examples/looks/pcpanel.rs`. Take `theme/palette.rs`'s `Palette` instead of `Palette::dark()`, and `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `set_palette` (`theme/palette.rs:287`). `theme::init` calls it, so one call is enough.
 - Add `icon(PcIcon) -> Icon`: `Icon::empty().path(icon.path())`.
-- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` and `label_disabled`, `Look::open_selects`, `MenuLook::max_height` and `scrollbar`, `CardLook::title_color`.
+- The line height of 1.3 stays the app's to set, for its whole window as now (the `RootPlugin` in `theme/mod.rs`). The look sets none, and its sizes are right only with it.
+- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` and `label_disabled`, `Look::open_selects`, `MenuLook::max_height`, `scrollbar`, `long` and `chevron_gap`, `CardLook::title_color`.
 - The look names the kit's `icons/chevron-down.svg` and `chevron-right.svg`. Put the `PcIcon` paths there, or the kit's chevrons show instead of the app's [suspected: they differ to the eye].
 
 ## Order
@@ -106,7 +107,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - 40 calls.
 - Swap: `PcSelect::new(id, &popovers, options, value).micro_label("PROFILE").block(true).placement(Placement::AboveStart)` -> `Select::new(id, entries, value).prefix("PROFILE").fill().side(Side::Above)`.
 - `placeholder`, `searchable`, `disabled`, `on_change` stay. `on_open(f)` -> `on_open_change(move |open, window, cx| if open { f(window, cx) })`. `panel_width` -> `list_width`. `allow_custom(true)` -> `custom(|s| s.to_string())`. `footer(label, f)` with `footer_icon(i)` -> `footer(label, Some(icon(i)), f)` (the default icon is `PcIcon::Plus`).
-- Keep `SelectOption`, `from_choice` and `not_available_option` in the app, with one function from them to `Vec<Entry>`: `hint` -> `Row::detail`, `badge` stays, `font` -> `family`, `disabled` -> `off`, `status(kind)` -> `dot: Some(kind.color(p))`. `group`: add `Entry::Heading` where it changes (uppercase it yourself) and `Entry::Line` where an ungrouped option follows a group.
+- Keep `SelectOption`, `from_choice` and `not_available_option` in the app, with one function from them to `Vec<Entry>`: `hint` -> `Row::detail`, `badge` stays, `font` -> `family`, `disabled` -> `off`, `status(kind)` -> `dot: Some(kind.color(p))`. `group`: add `Entry::Heading` where it changes and `Entry::Line` where an ungrouped option follows a group.
 - A `String` value no option has: the app shows it as itself, ours shows the placeholder. Pass a non-empty one as `.placeholder(value)`; this look draws it like a value.
 - Differs: search also looks at `detail`; arrows, Home, End and typed letters work.
 - Ids: trigger, rows, `+custom`, `+footer` as before; the list is `NamedChild(id, "list")`.
@@ -159,7 +160,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - `open`: `Dialog::new(heading, body)` with `width`, `confirm: None`, `cancel: None` for a body with its own buttons, then `open_dialog(dialog, window, cx)`.
 - `confirm`: `confirm: Some(Confirm { label, kind: Some(..), on_press: None })`, `cancel: Some(cancel_label)`; the `Task<bool>` is the answer, so `Reply` goes. `ButtonVariant` -> `Kind`.
 - `prompt_text`: the same with `live` giving `DialogNow { enabled: !blank, confirm: Some(label), .. }` (asked again at the confirm, so a blank one stays open). Read the input after `true`. `PromptForm` goes; keep the deferred focus and select-all.
-- For both, keep the 280 wide body and the buttons' place: `look.header.body.right` and `look.footer.padding.right` = `px(60.)`.
+- Both add `look: Some(Rc::new(narrow_dialog))`, copied from the example's look: text and buttons stay 80 narrower than the dialog, as now. Not for `dialog::open`.
 - `on_enter` and `on_dismiss` are gone: await the answer. Two dialogs have one button, inside the body: "Done" in `panel_test` and the one in `onboarding`. It can stay there:
   `confirm: None`, `cancel: None` and `enter_closes: true`, and the button closes with a clone of the dialog's `handle` (`handle.close(window, cx)`). The answer is then always `false`.
   Whether it moves to the footer, as `confirm: Some(Confirm::new(..))`, is the owner's choice and no step of the move.

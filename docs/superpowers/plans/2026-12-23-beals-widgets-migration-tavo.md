@@ -12,7 +12,7 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 - Keep `bare` (`src/widgets/button.rs:21`) for good: widgets that stay in the app use it (`device.rs`, `radio.rs`, `rail.rs` and more).
 - `src/widgets/dimmed.rs` goes: `radio.rs`, which stays, asks `beals_widgets::is_dimmed()` in `self_dim`'s place. `undim` can go with `select.rs` and `checkbox.rs`.
 - "Save to mouse" stays in the app as a function: `Button::new(id).label("Save to mouse").icon(IconName::Cpu).icon_color(p.yellow)` (`src/pages/header.rs:203`, `src/fake/gallery.rs:144`, `src/widgets/tests.rs:127,238`).
-- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` (0 for a square theme) and `label_disabled`, `Look::open_selects`, `MenuLook::max_height` and `scrollbar`, `CardLook::title_color`.
+- `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` (0 for a square theme) and `label_disabled`, `Look::open_selects`, `MenuLook::max_height`, `scrollbar`, `long` and `chevron_gap`, `CardLook::title_color`.
 
 ## Order
 Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then `Card`, `SettingRow`, `Banner`, `Checkbox`, `Tag`, `Slider`, `TextInput` and `NumberField`, `notice`, `Dialog`. One step per commit.
