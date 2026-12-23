@@ -52,7 +52,8 @@ pub struct Var {
 ///
 /// Fails, naming the variable, if an entry has an unknown or missing `type`, both `default` and
 /// `default_expr`, a default that fails its own schema, or a schema that does not compile (a bad
-/// `pattern`, say), or it or a schema inside it has an unknown key.
+/// `pattern`, say), or it or a schema inside it has an unknown key or a
+/// keyword for another type.
 pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
     let names: Vec<String> = vars.keys().cloned().collect();
     vars.into_iter()
@@ -120,28 +121,57 @@ pub(crate) fn check_keys(table: &toml::Table, prefix: &str, known: &[&str]) -> R
     Ok(())
 }
 
-/// Fails on an unknown key in `schema`, which is at `path`, or in a schema inside it. `jsonschema` skips
-/// a keyword it doesn't know, so a mistyped check would do nothing.
-fn check_schema(schema: &toml::Table, path: &str, more: &[&str]) -> Result<()> {
+/// The type of the values the JSON Schema keyword `key` checks, if it is for one type.
+fn checked_type(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "pattern" | "format" | "minLength" | "maxLength" => "string",
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf" => "integer",
+        "minItems" | "maxItems" | "uniqueItems" | "items" | "prefixItems" | "unevaluatedItems"
+        | "contains" | "minContains" | "maxContains" => "array",
+        _ => return None,
+    })
+}
+
+/// Fails on an unknown key in `schema`, which is at `path`, or in a schema inside it, and on a keyword
+/// that is not for its type: its own, or else `kind`. `jsonschema` skips both, so the check would do
+/// nothing.
+fn check_schema(schema: &toml::Table, path: &str, more: &[&str], kind: Option<&str>) -> Result<()> {
     check_keys(schema, path, &[&SCHEMA_KEYS, more].concat())?;
-    let inner = |path: &str, value: &Value| match value {
-        Value::Table(schema) => check_schema(schema, &format!("{path}."), &[]),
+    let kind = schema.get("type").and_then(Value::as_str).or(kind);
+    // Any other type is an error of its own.
+    let kind = kind.filter(|k| ["boolean", "integer", "number", "string", "array"].contains(k));
+    let inner = |path: &str, value: &Value, kind| match value {
+        Value::Table(schema) => check_schema(schema, &format!("{path}."), &[], kind),
         _ => Ok(()),
     };
     for (key, value) in schema {
         let path = format!("{path}{key}");
+        if let (Some(checked), Some(kind)) = (checked_type(key), kind) {
+            let article = if checked == "string" { "a" } else { "an" };
+            ensure!(
+                checked == kind || (checked == "integer" && kind == "number"),
+                "{path} only checks {article} {checked}, not a value of type {kind}"
+            );
+        }
         match (key.as_str(), value) {
-            ("items" | "unevaluatedItems" | "contains" | "not" | "if" | "then" | "else", value) => {
-                inner(&path, value)?
+            // An array's items are text.
+            ("items" | "unevaluatedItems" | "contains", value) => {
+                inner(&path, value, Some("string"))?
             }
+            ("not" | "if" | "then" | "else", value) => inner(&path, value, kind)?,
             ("$defs", Value::Table(schemas)) => {
                 for (name, value) in schemas {
-                    inner(&format!("{path}.{name}"), value)?;
+                    inner(&format!("{path}.{name}"), value, None)?;
                 }
             }
             ("prefixItems" | "allOf" | "anyOf" | "oneOf", Value::Array(schemas)) => {
+                let kind = if key == "prefixItems" {
+                    Some("string")
+                } else {
+                    kind
+                };
                 for (i, value) in schemas.iter().enumerate() {
-                    inner(&format!("{path}.{i}"), value)?;
+                    inner(&format!("{path}.{i}"), value, kind)?;
                 }
             }
             _ => {}
@@ -155,7 +185,8 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
         Value::Table(table) => table,
         bare => toml::Table::from_iter([("default".to_owned(), bare)]),
     };
-    check_schema(&table, "", &BEALS_KEYS)?;
+    let default_type = table.get("default").map(Value::type_str);
+    check_schema(&table, "", &BEALS_KEYS, default_type)?;
     let default_expr = take_string(&mut table, "default_expr")?;
     let when = take_string(&mut table, "when")?;
     // A default is worked out before any value exists, so it may call functions but read no variable.

@@ -16,6 +16,7 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
   `jsonschema`, which skips them. Done (2026-12-22): both are errors that list the known keys, also in the schemas inside a
   variable's (`items`, `not`, `$defs`, `anyOf` ...). A test checks that every key of `Var` and `Items` in `Template.pkl` is
   known. TOML also takes other JSON Schema keywords (`multipleOf`, `const` ...), which those classes lack.
+  A keyword for another type (`minLength` on an integer) is an error too, in both kinds of manifest.
 
 ## Shortcuts
 

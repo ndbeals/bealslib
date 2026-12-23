@@ -353,6 +353,49 @@ fn an_unknown_key_in_a_variable_is_an_error() {
 }
 
 #[test]
+fn a_keyword_for_another_type_is_an_error() {
+    for (schema, expected) in [
+        (
+            "type = \"integer\"\nminLength = 1",
+            "minLength only checks a string, not a value of type integer",
+        ),
+        // The type can come from the default.
+        (
+            "default = \"a\"\nminimum = 1",
+            "minimum only checks an integer, not a value of type string",
+        ),
+        (
+            "type = \"string\"\nuniqueItems = true",
+            "uniqueItems only checks an array, not a value of type string",
+        ),
+        // An array's items are text.
+        (
+            "type = \"array\"\nitems.minimum = 3",
+            "items.minimum only checks an integer, not a value of type string",
+        ),
+        // These check the same value as the schema they are in.
+        (
+            "type = \"integer\"\nanyOf = [{ minimum = 3 }, { pattern = \"a\" }]",
+            "anyOf.1.pattern only checks a string, not a value of type integer",
+        ),
+        (
+            "type = \"string\"\n\"$defs\".port = { type = \"integer\", pattern = \"a\" }",
+            "$defs.port.pattern only checks a string, not a value of type integer",
+        ),
+        // A mistyped type is the mistake to show.
+        (
+            "type = \"sting\"\nminLength = 1",
+            "unknown type \"sting\" (known: boolean, integer, string, array)",
+        ),
+    ] {
+        let e = error("t", &format!("[vars.x]\n{schema}\n"));
+        assert_eq!(e, format!("t: variable x: {expected}"));
+    }
+    // A shared schema without a type can be for any value.
+    tpl("[vars.x]\ntype = \"string\"\n\"$defs\".a.minimum = 1\n");
+}
+
+#[test]
 fn json_schema_keywords_the_pkl_schema_lacks_work() {
     for (schema, good, bad) in [
         ("type = \"integer\"\nmultipleOf = 5", "10", "11"),
