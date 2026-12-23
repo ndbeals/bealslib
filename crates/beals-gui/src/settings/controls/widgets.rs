@@ -3,7 +3,9 @@
 use beals_config::{Presence, Value};
 use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Slider, Switch};
 use gpui_kit::component::h_flex;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
+use gpui_kit::{
+    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+};
 
 use super::choice::{choices, one_line, picks, sliding};
 use super::{Kind, SettingField};
@@ -53,7 +55,16 @@ fn select(field: &SettingField, cx: &App) -> AnyElement {
             Some(value) => writer.set(value, cx),
             None => writer.clear(cx),
         });
-    div().w_64().child(select).into_any_element()
+    div()
+        .id(per_form(field))
+        .w_64()
+        .child(select)
+        .into_any_element()
+}
+
+/// Around a widget that keeps its state by its id: an app can draw the same setting of another form in its place.
+fn per_form(field: &SettingField) -> ElementId {
+    ElementId::NamedInteger("form".into(), field.form().entity_id().as_u64())
 }
 
 fn segmented(field: &SettingField, cx: &App) -> AnyElement {
@@ -113,7 +124,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         });
     h_flex()
         .gap_2()
-        .child(picker)
+        .child(div().id(per_form(field)).child(picker))
         .child(input)
         .into_any_element()
 }

@@ -449,6 +449,8 @@ mod tests {
     use super::{Kept, colour, hex, number, rounded};
     use crate::settings::testing::{Page, both};
     use crate::settings::{Controls, SaveMode, key_path};
+    #[cfg(feature = "widgets")]
+    use crate::settings::{Form, SettingField, testing::Memory};
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     enum Mode {
@@ -829,6 +831,69 @@ mod tests {
             page.click("reset:count", cx);
             assert_eq!(page.get("count", cx), Some(Value::Int(0)));
         }
+    }
+
+    /// An app with a form per profile draws each at the same place.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn another_form_at_the_same_place_has_its_own_controls(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div,
+        };
+        struct Shown(Rc<RefCell<Entity<Form>>>);
+        impl Render for Shown {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let form = self.0.borrow().clone();
+                let controls = Controls::new().with_widgets();
+                let tree = controls.tree(form.read(cx).shape());
+                let rows = tree.items().map(|(_, item)| {
+                    let field = SettingField::new(&form, item, &controls);
+                    crate::settings::row(&field, Default::default(), window, cx)
+                });
+                let rows: Vec<_> = rows.collect();
+                div().size_full().children(rows)
+            }
+        }
+        let mut make = |accent: &str| {
+            let store = Memory::new(&Writing {
+                accent: accent.to_owned(),
+                ..Writing::default()
+            });
+            cx.new(|_| Form::new(store).save_mode(SaveMode::Each))
+        };
+        let (one, two) = (make("#ff0000"), make("#0000ff"));
+        let shown = Rc::new(RefCell::new(one.clone()));
+        let drawn = shown.clone();
+        let (page, _) = Page::with_view(one.clone(), cx, move |_, cx| cx.new(|_| Shown(drawn)));
+        page.click("picker:accent", cx);
+        let hue = |cx: &mut TestAppContext| {
+            page.update(cx, |window, _| {
+                let picker = ElementId::Name("picker:accent".into());
+                let id = ElementId::NamedChild(picker.into(), "hue".into());
+                window.try_find(id).map(|hue| hue.bounds().center())
+            })
+        };
+        let at = hue(cx).expect("the picker is open");
+        page.update(cx, |window, cx| {
+            window.pointer_down(at, MouseButton::Left, cx)
+        });
+        *shown.borrow_mut() = two.clone();
+        page.draw(cx);
+        assert_eq!(hue(cx), None, "the other form's is closed");
+        page.update(cx, |window, cx| {
+            window.pointer_up(at, MouseButton::Left, cx)
+        });
+        let accent = |form: &Entity<Form>, cx: &mut TestAppContext| {
+            form.read_with(cx, |form, _| form.get(&key_path("accent")))
+        };
+        assert_eq!(accent(&two, cx), text("#0000ff"));
+        // The dropdown too.
+        page.click("control:maybe", cx);
+        *shown.borrow_mut() = one.clone();
+        page.draw(cx);
+        page.press("down", cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("maybe", cx), None);
     }
 
     #[cfg(feature = "widgets")]
