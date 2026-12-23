@@ -18,8 +18,6 @@ One run each, so differences of a few seconds mean nothing.
 
 - [ ] **The first run on `main` after the merge is slow:** a pull request's caches aren't visible to `main`, so it
   downloads the SDK and builds both targets from scratch.
-- [ ] **`release.yml` still waits for a Mac,** and publishes nothing without one, which is what stopped v0.3.1.
-  Options: publish without macOS when it gets no runner, drop it, or build it on Linux with cargo-zigbuild.
 - [ ] **The cross-built macOS tests have never run on a Mac.** Three jobs got no runner. The root daemon test
   (`live_root`) no longer runs there either.
 - [ ] **The `rust-ci` template** still has the native workflow. When it follows, bring back the comparison of the two

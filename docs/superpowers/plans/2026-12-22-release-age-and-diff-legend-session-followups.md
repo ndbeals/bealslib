@@ -7,7 +7,7 @@ is no plan or design doc; the reasons are in the commits. More on the pin is in
 
 ## Needs the owner
 
-- **This repo pins `beals` 0.3.7, which has no release** (`40f9613`, pushed). Its release run was still waiting for a
+- **Done on `ci-cross`, with v0.3.8: this repo pins `beals` 0.3.7, which has no release** (`40f9613`, pushed). Its release run was still waiting for a
   macOS runner at 18:41 PST; v0.3.6's was cancelled for that reason. Until the pin moves, `mise exec` fails here, and in
   any worktree that has this commit. Once v0.3.8 is published (its run was building at 18:41 PST):
   `mise exec github:ndbeals/bealslib@0.3.8 -- beals update`, `mise install`, commit. To work here before that, set
@@ -19,8 +19,8 @@ is no plan or design doc; the reasons are in the commits. More on the pin is in
 
 ## Known limits
 
-- **The tests still run on macOS** (`test.yml`, on pushes to `main`), so a missing runner can still fail them. The
-  owner asked for the release workflow only. The `macos` variable of the `rust-ci` template turns it off.
+- **The tests still run on macOS** (`test.yml`, on pushes to `main`), so a missing runner can still fail them. No
+  longer, with `ci-cross`: the owner asked for that too. The `macos` variable of the `rust-ci` template turns it off.
 - **The table form of the pin is written out twice:** in `templates/rust/files/mise.toml.jinja` and in `raise_pin`
   (`crates/beals/src/engine.rs`), which turns an old pin into it. Change both together;
   `an_update_gives_an_old_pin_the_new_form` fails if they differ.
