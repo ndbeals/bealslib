@@ -25,8 +25,8 @@ Built 2026-12-22. Plan: `2026-12-22-beals-upgrade-deps.md`; spec: `../specs/2026
 - [ ] Windows and macOS: `shell()` through `cmd`, and mise's trust of the temporary project (macOS temp
   folders are behind a link). CI has not run on this yet unless `main` was pushed since.
 - [ ] Guard tests (`test`) with real tools. No template has one; only the tests of `beals` use them.
-- [ ] An upgrade of `rust` or `sccache` with real versions: both were already the newest. `sccache` is the one
-  tool with places in a workflow and in two templates.
+- [ ] An upgrade of `rust` or `sccache` with real versions: both were already the newest. `sccache` is now
+  pinned in the rust template and `mise.toml` only; CI reads it from there.
 - [ ] The `GIT_DIR` fix also covers `beals semver release`, but only `upgrade-deps` has a test for it.
 
 ## Limits and shortcuts
