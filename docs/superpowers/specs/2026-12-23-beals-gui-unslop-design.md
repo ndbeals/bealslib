@@ -25,21 +25,29 @@ The crate has no palette or font of its own: an app's theme decides. Everything 
 
 ### Rows (`row.rs`, `view.rs`)
 
-1. **At 480 px a title is one letter wide and the control runs out of the window.** The title gets at least 12rem and the row wraps: the
-   control goes on a line of its own when both don't fit. A control is never wider than its row.
+1. **At 480 px a title is one letter wide and the control runs out of the window.** The row wraps: the title has a basis of 12rem (it may
+   shrink, so no hard minimum), and the control goes on a line of its own when both don't fit, 8 px under the title. Wrapping alone isn't
+   enough, as the controls are 16rem wide: what is around them can shrink, and each is at most as wide as its row (text, dropdown, slider,
+   tags, and the colour's input beside its picker).
 2. Titles are 16 px beside 14 px controls and navigation. Title: `text_sm`, medium weight. Description: `text_sm`, muted.
 3. The reset arrow is as strong as the title. It is muted.
 4. A wide control (checkboxes, tags, a text area, a list) is 4 px under its description, closer than the title's own lines look. 12 px.
-5. The last row of a section has a hairline with nothing under it, and a list's detail pane ends in two, 8 px apart. Hairlines go only
-   **between** rows, on the page and inside an item.
-6. A section that is one setting of the same name says it twice ("Profiles", "Profiles"). The row then leaves its title out and keeps
-   the description, the reset and the id. Not when the section has a description, more settings or rows of the app.
+5. The last row of a section has a hairline with nothing under it, and a list's detail pane ends in two, 8 px apart. A hairline is drawn only
+   where the thing above in the same column is also a row. The app's rows are rows. A group title, a heading, a description, an item's bar,
+   name or kind is not. This holds for a page, for an item's settings and for a tagged table. In search results: between two results.
+6. A section that is one setting of the same name says it twice ("Profiles", "Profiles"). On a page (not in search results, where
+   no heading is above) the row then leaves its title out. The description, with the reset, the info icon and the "Advanced" tag after it, takes
+   its line; with none of these there is no line. It counts what the section has without a filter, so that a search or a switch doesn't make
+   titles come and go: one setting, no rows of the app, no sections inside, no description of its own.
 7. Problems start in lower case ("must be 0 to 5000"). The row shows them with a capital first letter, but not when a path comes first.
-   `Problem::message` and its texts in the API stay as they are.
+   So do the save bar, for a problem that no row can show, and
+   the reason why a map's key was refused. `Problem::message` and its texts in the API stay as they are; the tests of what is shown change.
 
 ### Headings (`view.rs`)
 
-8. 20 px and 18 px headings are hard to tell apart. Top sections: `text_lg`. Sections inside: `text_base`. Both semibold.
+8. 20 px and 18 px headings are hard to tell apart. Top sections, folds, and a subsection that is the whole page or the first on it: `text_xl`.
+   Other sections: `text_base`. All semibold. Titles of groups ("Font") would now be weaker than the rows under them: `text_sm`, semibold, in the
+   foreground colour, also inside an item.
 9. The heading repeats the icon that the list, tab or row beside it has. A page's headings have no icon; the list, the tabs, the folds and
    the drill-down rows keep theirs.
 10. Where some siblings have an icon and others don't, the labels jump. If one of them has one, the others keep an empty slot of the same
@@ -48,42 +56,53 @@ The crate has no palette or font of its own: an app's theme decides. Everything 
 ### Controls (`controls/*`)
 
 11. Buttons that are a setting's control are 24 px beside 32 px inputs ("Open file", "1 item", the kind of a tagged table, the input for a
-    new key). All are the default size. Actions on a list's item stay small.
-12. The kind of a tagged table opens a menu but looks like a plain button. It has the kit's caret. So has an "Add" that opens a menu.
-13. The slider gets shorter when its number gets longer. The number has a fixed width and is aligned right.
+    new key). All are the default size. What belongs to a list's column or its item's bar stays small: names, Add, move, copy, remove.
+12. The kind of a tagged table opens a menu but looks like a plain button. It has the kit's caret. So has an "Add" that opens a menu;
+    the caret pushes a stretched button's parts to its ends, so every "Add" is as wide as its text and at the left.
+13. The slider gets shorter when its number gets longer. The number has a minimum width that
+    fits "100 ms", is aligned right and never wraps. A longer one still shortens the slider.
 14. Tags are 4 px from each other and from the input. 8 px.
-15. Remove is drawn as a backspace key. It is a bin.
+15. Remove is drawn as a backspace key. It is a bin. The kit's default icons have none, so the crate
+    brings lucide's.
 
 ### Lists (`controls/lists.rs`)
 
-16. The items' names are centred. They start at the left, with room at the end for the mark of a problem, so that it doesn't move them.
+16. The items' names are centred. They start at the left, and long ones are cut off. The mark of a problem is at
+    the end, where it doesn't move them. The kit's button centres its label whatever is asked, so the name is a child over the whole width and the
+    button gets its accessible name by itself, as the folds do.
 17. The chosen item is darker than the current entry of the sidebar, and an untitled one is muted on it, which is hard to read. Same surface as
     the sidebar's entry (`sidebar_accent`, `sidebar_accent_foreground`), and a chosen one is never muted.
 18. A section that is one list is wider than the others, so its heading isn't in line with them, and closed folds jump sideways. Every
     section has the same width. 720 px is still enough for the list and its item side by side.
+    Accepted: with a `content_width` under 640 px they are shown one at a time.
 19. "Removed Fourth." is a short state: no full stop. Undo is a ghost button, not a link.
 
 ### Layouts (`layouts/*`, `header.rs`, `save_bar.rs`)
 
-20. Links are for the web. The way in drill-down, the place above a search result and "1 setting needs fixing" are ghost buttons.
-21. Drill-down says the page's name in the way and again as the heading. The way has only what is above the page. Back has a label.
-    The `›` letters are the kit's chevron.
-22. A fold's arrow is indented against its own settings. It starts on the same line as they do. Closed folds are 56 px apart: 12 px between
-    two closed ones, 24 px after an open one.
+20. Links are for the web. The way in drill-down, the place above a search result and "1 setting needs fixing" are ghost buttons. Their
+    role becomes "button", which is what they are. The padding that a ghost button brings is taken back at the left, so that its text stays in line.
+21. Drill-down says the page's name in the way and again as the heading. The way has only what is above the page:
+    Back, now with a label and so without a tooltip, then each section above as before, with the kit's chevron between two of them. On the page of
+    a top section that is only Back.
+22. A fold's arrow is indented against its own settings. The arrow starts on the same line as they do, and what lights up on hover reaches out
+    over it. A fold's badge is pushed out of the column: the button leaves room for it. Between two closed folds there is 24 px of nothing: 8 px, and
+    24 px after an open one.
 23. Drill-down rows are a card each, 16 px apart: 8 px.
-24. A tab's icon touches its edge. It has the tab's own padding.
-25. The list of sections and the handle beside it both draw a line. Only the handle does.
+24. A tab's icon touches its edge. It has the same padding there as a title.
+25. The list of sections and the handle beside it both draw a line. In the crate's
+    layouts only the handle does. `Page::nav` is public and keeps its line, for a `Layout::Custom` without a handle.
 26. The pane beside a section isn't in line with the page and nothing separates them. It has the page's padding (24 px) and one hairline: at
-    its left, or under it when it is above the page.
-27. At 480 px the search field is 70 px wide. The switches wrap under it, and it is at least 12rem wide. In a wide window it is at most 28rem,
-    with the switches at the right.
+    its left over the whole height, or under it when it is above the page. There it is as wide as the content and centred like it.
+27. At 480 px the search field is 70 px wide. The switches wrap under it, both together, and it has a basis of 12rem. In a wide
+    window the input is at most 28rem, with the switches at the right. Without a search there is no empty line.
 28. The save bar's text is 16 px and its buttons are small. `text_sm`, and buttons of the default size. "1 unsaved change" is muted.
     "1 setting needs fixing" has the warning icon.
-29. "Clear the search" is "Clear search".
+29. "Clear the search" is "Clear search", and the text above it is `text_sm`. So is the label "Name" of a map's item.
+30. The first search result is 8 px under the header, where pages start at 24 px. It starts there too.
 
 ### The gallery
 
-30. Its pane pads what the page already pads, and a sentence there and in "Access token" is 16 px. Fixed in the sample, as apps copy from it.
+31. Its pane pads what the page already pads, and a sentence there and in "Access token" is 16 px. Fixed in the sample, as apps copy from it.
 
 ## Left as it is
 
@@ -98,7 +117,7 @@ The crate has no palette or font of its own: an app's theme decides. Everything 
 ## Constraints
 
 - The ids of elements (`setting:`, `reset:`, `problem:`, `section:`, `nav:`, `fold:`, `open:`, `way:`, `place:`, `entry:`, `mark:`,
-  `settings:*`), roles, accessible names and keys stay: apps and tests find things by them.
+  `settings:*`), accessible names and keys stay, and roles but for the links (20): apps and tests find things by them.
 - No public item changes its signature.
 - No raw colours. `px` only where the kit takes nothing else.
 
