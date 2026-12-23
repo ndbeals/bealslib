@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use beals_config::{
-    ConfigFile, Diagnostic, KeyPath, Mode, Node, Parsed, PatchError, ReadCx, SaveError, Severity,
-    Shape, Value, changed_paths, merge, save_over,
+    ConfigFile, Diagnostic, KeyPath, Mode, Node, Parsed, PatchError, ReadCx, SaveError, Seg,
+    Severity, Shape, Value, changed_paths, merge, save_over,
 };
 use beals_files::{Fs, RealFs};
 use gpui_kit::{App, Task};
@@ -228,7 +228,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
                     .filter(|warning| is_changed(&warning.path));
                 problems = bad
                     .map(|warning| Problem {
-                        path: warning.path.clone(),
+                        path: on_the_list(warning.clone()).path,
                         message: BY_HAND.to_owned(),
                         text: None,
                         blocks: false,
@@ -261,7 +261,7 @@ impl<T: ConfigFile + 'static, F: Fs> Store for FileStore<T, F> {
         let errors = typed::<T>(draft).err().unwrap_or_default();
         // A form keeps the first problem of each path, so those that block come first.
         let errors = errors.into_iter().map(|error| problem(error, true));
-        let warnings = self.warnings.iter().cloned();
+        let warnings = self.warnings.iter().cloned().map(on_the_list);
         errors
             .chain(warnings.map(|warning| problem(warning, false)))
             .collect()
@@ -318,6 +318,16 @@ fn read_back<T: ConfigFile>(value: &Value) -> Result<T, Failure> {
     })
 }
 
+/// A list leaves out an item it can't read, so an index of the file may not be that item's in the value.
+fn on_the_list(mut diagnostic: Diagnostic) -> Diagnostic {
+    let mut segs = diagnostic.path.0.iter();
+    if let Some(index) = segs.position(|seg| matches!(seg, Seg::Index(_))) {
+        diagnostic.path.0.truncate(index);
+        diagnostic.message = format!("line {}: {}", diagnostic.line, diagnostic.message);
+    }
+    diagnostic
+}
+
 fn problem(diagnostic: Diagnostic, blocks: bool) -> Problem {
     Problem {
         path: diagnostic.path,
@@ -356,7 +366,7 @@ mod tests {
     use gpui_kit::{AppContext, Entity, TestAppContext};
 
     use super::{BY_HAND, FileStore, OpenError, PKL, RAW_ITEM, UNMERGEABLE};
-    use crate::settings::{Form, SaveMode, Status, key_path};
+    use crate::settings::{Form, Problem, SaveMode, Status, key_path};
 
     #[derive(Clone, Debug, PartialEq, FileType)]
     struct Config {
@@ -612,6 +622,46 @@ mod tests {
         let store = FileStore::<List>::lenient("test", &path).unwrap();
         let form = cx.new(|_| Form::new(store));
         form.read_with(cx, |form, _| assert_eq!(form.read_only(), Some(RAW_ITEM)));
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Plain {
+        name: String,
+        items: Vec<Item>,
+    }
+
+    impl ConfigFile for Plain {}
+
+    /// An item that is left out moves those after it, so the file's index isn't the form's.
+    #[gpui_kit::test]
+    fn a_problem_in_a_list_is_put_on_the_list(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        let open = |content: &str, cx: &mut TestAppContext| {
+            fs::write(&path, content).unwrap();
+            let store = FileStore::<Plain>::lenient("test", &path).unwrap();
+            cx.new(|_| Form::new(store).save_mode(SaveMode::Each))
+        };
+        let on_the_list = |message: &str| Problem {
+            path: key_path("items"),
+            message: message.to_owned(),
+            text: None,
+            blocks: false,
+        };
+
+        let left_out = "name = \"a\"\nitems = [\"big\", { size = 1 }, { size = 2 }]\n";
+        let form = open(left_out, cx);
+        let wanted = on_the_list("line 2: expected a table, found a string");
+        form.read_with(cx, |form, _| assert_eq!(form.problems(), [wanted]));
+
+        // So is that of a save that is refused.
+        let form = open("items = [{ size = 1 }, { size = \"big\" }]\n", cx);
+        let fixed = vec![Item { size: 1 }, Item { size: 9 }];
+        set(&form, "items", fixed.to_value(), cx);
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(form.problems(), [on_the_list(BY_HAND)]);
+        });
     }
 
     #[gpui_kit::test]
