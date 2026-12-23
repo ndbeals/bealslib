@@ -1,8 +1,9 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, PopoverLook, SegmentedLook, Shape, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook,
+    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
+    SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
+    SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -32,6 +33,13 @@ const MONO_FONT: &str = "JetBrains Mono";
 pub const VALUES: Kind = Kind("values");
 /// A segmented control with small labels.
 pub const SMALL: Kind = Kind("small");
+
+/// A select on a panel of the background's colour.
+pub const SUNKEN: Kind = Kind("sunken");
+/// A select in the title or status bar.
+pub const FLAT: Kind = Kind("flat");
+/// A select in a list row.
+pub const MINI: Kind = Kind("mini");
 
 pub struct Palette {
     pub background: Hsla,
@@ -109,6 +117,9 @@ pub fn style() -> Style {
         surface: surface(p),
         gap: px(3.5),
     };
+    style.select = selects(p);
+    style.menu = menu(p, 13.);
+    style.context_menu = menu(p, 12.25);
     style
 }
 
@@ -129,6 +140,255 @@ fn surface(p: &Palette) -> Surface {
         }],
         ..Surface::default()
     }
+}
+
+/// The kit's, with the app's colours.
+fn kit_surface(p: &Palette) -> Surface {
+    let shadow = |color, y, blur, spread| BoxShadow {
+        color,
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    let black = gpui_kit::black().opacity(0.1);
+    Surface {
+        fill: Some(p.background.into()),
+        text: Some(p.text),
+        radius: px(6.),
+        shadow: vec![
+            shadow(p.text.opacity(0.1), 0., 0., 1.),
+            shadow(black, 4., 3., -1.),
+            shadow(black, 2., 2., -2.),
+        ],
+        ..Surface::default()
+    }
+}
+
+fn menu(p: &Palette, text_size: f32) -> MenuLook {
+    let row = Look {
+        shape: Shape {
+            height: Some(px(22.75)),
+            padding: across(7.),
+            radius: px(2.5),
+            gap: px(3.5),
+            font: Font {
+                size: Some(px(text_size)),
+                ..Font::default()
+            },
+            icon: px(10.5),
+            ..Shape::default()
+        },
+        rest: text(p.text),
+        hover: Face {
+            // The kit's text on its `accent`, which the app leaves as it is.
+            text: Some(rgba(0xfafafaff).into()),
+            ..fill(p.selected)
+        },
+        disabled: text(p.muted_text),
+        ..Look::default()
+    };
+    let mut danger = row.clone();
+    danger.rest = text(p.red);
+    danger.hover = Face {
+        text: Some(p.red),
+        ..fill(p.red.opacity(0.12))
+    };
+    MenuLook {
+        list: Surface {
+            padding: Edges::all(px(3.5)),
+            ..kit_surface(p)
+        },
+        gap: px(3.5),
+        min_width: px(112.),
+        max_width: Some(px(437.5)),
+        row: Looks::new(row).with(Kind::DANGER, danger),
+        row_gap: px(1.75),
+        line: LineLook {
+            color: p.border,
+            margin: Edges {
+                top: px(2.75),
+                bottom: px(1.75),
+                ..across(-3.5)
+            },
+        },
+        icon_column: true,
+        chevron: (
+            "icons/chevron-right.svg".into(),
+            px(10.5),
+            Some(p.muted_text),
+        ),
+        sub_gap: px(3.5),
+    }
+}
+
+fn selects(p: &Palette) -> Looks<SelectLook> {
+    let sized = |size: f32| Font {
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    // The kit's text on its `accent`, which the app leaves as it is.
+    let lit = |fill: Hsla| Face {
+        fill: Some(fill.into()),
+        text: Some(rgba(0xfafafaff).into()),
+        ..Face::default()
+    };
+    let small = |color| TextLook {
+        font: sized(12.25),
+        color: Some(color),
+        ..TextLook::default()
+    };
+    let trigger = Look {
+        shape: Shape {
+            height: Some(px(28.)),
+            padding: across(10.),
+            border: Edges::all(px(1.)),
+            radius: px(6.),
+            gap: px(3.5),
+            font: sized(13.),
+            icon: px(14.),
+            focus: Some(FocusRing {
+                color: p.accent.opacity(0.5),
+                width: px(3.),
+                always: true,
+                edge: Some(p.accent),
+            }),
+            ..Shape::default()
+        },
+        rest: Face {
+            text: Some(p.text),
+            icon: Some(p.muted_text),
+            border: Some(p.border),
+            ..fill(p.background)
+        },
+        disabled: Face {
+            opacity: Some(0.5),
+            ..text(p.muted_text)
+        },
+        ..Look::default()
+    };
+    let row = Look {
+        shape: Shape {
+            padding: Edges {
+                top: px(3.5),
+                bottom: px(3.5),
+                ..across(7.)
+            },
+            radius: px(2.),
+            gap: px(3.5),
+            font: sized(12.25),
+            icon: px(14.),
+            ..Shape::default()
+        },
+        rest: text(p.text),
+        hover: lit(p.selected.opacity(0.7)),
+        selected: lit(p.selected),
+        disabled: Face {
+            cursor: Some(CursorStyle::OperationNotAllowed),
+            ..text(p.muted_text)
+        },
+        ..Look::default()
+    };
+    let field = Look {
+        shape: Shape {
+            padding: across(7.),
+            border: Edges {
+                bottom: px(1.),
+                ..Edges::default()
+            },
+            gap: px(3.5),
+            font: sized(12.25),
+            icon: px(14.),
+            ..Shape::default()
+        },
+        rest: Face {
+            icon: Some(p.muted_text),
+            border: Some(p.border),
+            ..Face::default()
+        },
+        ..Look::default()
+    };
+    let normal = SelectLook {
+        trigger,
+        placeholder: Some(p.muted_text),
+        prefix: small(p.muted_text),
+        dot: DotLook {
+            size: px(6.),
+            gap: px(6.),
+            left: Some(px(8.)),
+            glow: px(0.),
+        },
+        chevron: Some("icons/chevron-down.svg".into()),
+        list: Surface {
+            padding: Edges::all(px(4.)),
+            ..kit_surface(p)
+        },
+        gap: px(6.),
+        max_height: px(280.),
+        search: SearchLook {
+            field,
+            // Up to the list's edges.
+            margin: Edges {
+                top: px(-4.),
+                right: px(-4.),
+                bottom: px(4.),
+                left: px(-4.),
+            },
+            icon: Some("icons/search.svg".into()),
+            placeholder: Some(p.muted_text),
+            clears: true,
+        },
+        footer: row.clone(),
+        row,
+        keys: lit(p.selected),
+        check: Some(("icons/check.svg".into(), px(10.5))),
+        detail: small(p.muted_text),
+        heading: TextLook {
+            padding: across(7.),
+            ..small(p.muted_text)
+        },
+        line: LineLook {
+            color: p.border,
+            margin: Edges {
+                top: px(3.),
+                bottom: px(3.),
+                ..Edges::default()
+            },
+        },
+        empty: TextLook {
+            color: Some(p.muted_text.opacity(0.6)),
+            padding: Edges {
+                top: px(21.),
+                bottom: px(21.),
+                ..Edges::default()
+            },
+            ..TextLook::default()
+        },
+        empty_icon: Some(("icons/inbox.svg".into(), px(28.))),
+        ..SelectLook::default()
+    };
+    let mut sunken = normal.clone();
+    sunken.trigger.rest.fill = Some(p.frame.into());
+    let mut flat = normal.clone();
+    flat.trigger.shape.height = Some(px(24.));
+    flat.trigger.shape.font = sized(12.);
+    flat.trigger.rest.fill = Some(transparent_black().into());
+    flat.trigger.rest.border = Some(transparent_black());
+    let mut mini = normal.clone();
+    mini.trigger.shape.height = Some(px(22.));
+    mini.trigger.shape.padding = Edges {
+        left: px(8.),
+        right: px(6.),
+        ..Edges::default()
+    };
+    mini.trigger.shape.font = Font {
+        family: Some(MONO_FONT.into()),
+        ..sized(12.)
+    };
+    Looks::new(normal)
+        .with(SUNKEN, sunken)
+        .with(FLAT, flat)
+        .with(MINI, mini)
 }
 
 fn switch(p: &Palette) -> SwitchLook {

@@ -3,13 +3,17 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
+use gpui_kit::ParentElement;
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::{
     App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle, FontWeight,
     Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
 };
 
-use crate::{PopoverLook, SegmentedLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook};
+use crate::{
+    DotLook, LineLook, MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, SpinnerDraw,
+    SpinnerLook, SwitchFace, SwitchLook,
+};
 
 /// The name of a look or of a size. Apps add their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -114,6 +118,36 @@ pub struct Surface {
     pub shadow: Vec<BoxShadow>,
     pub padding: Edges<Pixels>,
     pub font: Font,
+}
+
+/// A piece of text of its own look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TextLook {
+    pub font: Font,
+    pub color: Option<Hsla>,
+    pub padding: Edges<Pixels>,
+}
+
+impl TextLook {
+    /// What the text is in.
+    pub(crate) fn around(&self) -> Div {
+        let padding = &self.padding;
+        let text = div()
+            .flex_none()
+            .pt(padding.top)
+            .pr(padding.right)
+            .pb(padding.bottom)
+            .pl(padding.left)
+            .draw_font(&self.font);
+        match self.color {
+            Some(color) => text.text_color(color),
+            None => text,
+        }
+    }
+
+    pub(crate) fn draw(&self, text: impl Into<SharedString>) -> Div {
+        self.around().child(text.into())
+    }
 }
 
 /// The states that a widget is in.
@@ -232,6 +266,10 @@ pub struct Style {
     pub segmented: Looks<SegmentedLook>,
     pub tooltip: Surface,
     pub popover: PopoverLook,
+    pub select: Looks<SelectLook>,
+    pub menu: MenuLook,
+    /// Of a right click.
+    pub context_menu: MenuLook,
 }
 
 impl Style {
@@ -339,6 +377,9 @@ impl Style {
                 surface: plain_surface(theme),
                 gap: px(4.),
             },
+            select: Looks::new(plain_select(theme)),
+            menu: plain_menu(theme),
+            context_menu: plain_menu(theme),
         }
     }
 }
@@ -414,6 +455,150 @@ fn plain_segmented(theme: &Theme) -> SegmentedLook {
         track,
         segment,
         ..SegmentedLook::default()
+    }
+}
+
+fn plain_select(theme: &Theme) -> SelectLook {
+    let c = &theme.colors;
+    let font = Font {
+        size: Some(px(14.)),
+        ..Font::default()
+    };
+    let mut trigger = Look::default();
+    trigger.shape.height = Some(px(32.));
+    trigger.shape.padding = sides(px(0.), px(10.));
+    trigger.shape.border = Edges::all(px(1.));
+    trigger.shape.radius = theme.radius;
+    trigger.shape.gap = px(4.);
+    trigger.shape.font = font.clone();
+    trigger.shape.icon = px(16.);
+    trigger.shape.focus = Some(FocusRing {
+        color: c.ring.opacity(0.5),
+        width: px(3.),
+        always: true,
+        edge: Some(c.ring),
+    });
+    trigger.rest = Face {
+        border: Some(c.input),
+        icon: Some(c.muted_foreground),
+        ..face(theme.input_background(), c.foreground)
+    };
+    trigger.disabled.opacity = Some(0.5);
+    let mut row = Look::default();
+    row.shape.padding = sides(px(4.), px(7.));
+    row.shape.radius = (theme.radius - px(4.)).max(px(0.));
+    row.shape.gap = px(4.);
+    row.shape.font = font.clone();
+    row.shape.icon = px(16.);
+    row.rest.text = Some(c.foreground);
+    row.hover = face(c.accent, c.accent_foreground);
+    row.selected_hovers = true;
+    row.disabled.text = Some(c.muted_foreground);
+    row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
+    let mut field = Look::default();
+    field.shape.padding = sides(px(0.), px(8.));
+    field.shape.border.bottom = px(1.);
+    field.shape.gap = px(4.);
+    field.shape.font = font.clone();
+    field.shape.icon = px(16.);
+    field.rest.border = Some(c.border);
+    field.rest.icon = Some(c.muted_foreground);
+    let small = |vertical| TextLook {
+        font: Font {
+            size: Some(px(12.)),
+            ..Font::default()
+        },
+        color: Some(c.muted_foreground),
+        padding: sides(vertical, px(0.)),
+    };
+    SelectLook {
+        trigger,
+        placeholder: Some(c.muted_foreground),
+        prefix: small(px(0.)),
+        dot: DotLook {
+            size: px(6.),
+            gap: px(6.),
+            ..DotLook::default()
+        },
+        chevron: Some("icons/chevron-down.svg".into()),
+        list: Surface {
+            padding: Edges::all(px(4.)),
+            ..plain_surface(theme)
+        },
+        gap: px(6.),
+        max_height: px(320.),
+        search: SearchLook {
+            field,
+            icon: Some("icons/search.svg".into()),
+            placeholder: Some(c.muted_foreground),
+            clears: true,
+            ..SearchLook::default()
+        },
+        footer: row.clone(),
+        row,
+        check: Some(("icons/check.svg".into(), px(12.))),
+        detail: small(px(0.)),
+        badge: Surface {
+            fill: Some(c.secondary.into()),
+            text: Some(c.secondary_foreground),
+            radius: theme.radius,
+            padding: sides(px(0.), px(6.)),
+            font: small(px(0.)).font,
+            ..Surface::default()
+        },
+        heading: TextLook {
+            padding: sides(px(4.), px(7.)),
+            ..small(px(0.))
+        },
+        line: LineLook {
+            color: c.border,
+            margin: sides(px(4.), px(0.)),
+        },
+        empty: TextLook {
+            font,
+            color: Some(c.muted_foreground),
+            padding: sides(px(4.), px(7.)),
+        },
+        ..SelectLook::default()
+    }
+}
+
+fn plain_menu(theme: &Theme) -> MenuLook {
+    let c = &theme.colors;
+    let mut row = Look::default();
+    row.shape.height = Some(px(26.));
+    row.shape.padding = sides(px(0.), px(8.));
+    row.shape.radius = (theme.radius - px(4.)).max(px(0.));
+    row.shape.gap = px(4.);
+    row.shape.font.size = Some(px(14.));
+    row.shape.icon = px(12.);
+    row.rest.text = Some(c.foreground);
+    row.hover = face(c.accent, c.accent_foreground);
+    row.disabled.text = Some(c.muted_foreground);
+    let mut danger = row.clone();
+    danger.rest.text = Some(c.danger);
+    danger.hover = face(c.danger.opacity(0.12), c.danger);
+    MenuLook {
+        list: Surface {
+            padding: Edges::all(px(4.)),
+            ..plain_surface(theme)
+        },
+        gap: px(4.),
+        min_width: px(128.),
+        max_width: Some(px(500.)),
+        row: Looks::new(row).with(Kind::DANGER, danger),
+        row_gap: px(2.),
+        line: LineLook {
+            color: c.border,
+            margin: sides(px(2.), px(-4.)),
+        },
+        icon_column: true,
+        chevron: (
+            "icons/chevron-right.svg".into(),
+            px(12.),
+            Some(c.muted_foreground),
+        ),
+        sub_gap: px(4.),
     }
 }
 

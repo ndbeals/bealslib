@@ -5,8 +5,11 @@
 mod button;
 mod colour;
 mod dimmed;
+mod menu;
 mod popover;
+mod rows;
 mod segmented;
+mod select;
 mod spinner;
 mod style;
 mod switch;
@@ -15,11 +18,14 @@ mod tooltip;
 pub use button::Button;
 pub use colour::{Hsv, Rgba8};
 pub use dimmed::Dimmed;
+pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use popover::{Popover, PopoverLook, Side};
 pub use segmented::{Segment, Segmented, SegmentedLook};
+pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
 pub use style::{
-    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, Surface, init, set_style, style,
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, Surface, TextLook, init,
+    set_style, style,
 };
 pub use switch::{Switch, SwitchFace, SwitchLook};
 pub use tooltip::tooltip;

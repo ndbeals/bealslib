@@ -1,8 +1,9 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, PopoverLook, SegmentedLook, Shape, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook,
+    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
+    SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
+    SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -15,15 +16,20 @@ pub const SMALL: Kind = Kind("small");
 /// A size: any kind with only an icon, 34 square.
 pub const SQUARE: Kind = Kind("square");
 
+/// The button of a menu: three dots.
+pub const MORE: Kind = Kind("more");
+
 /// The largest switch.
 pub const LARGE: Kind = Kind("large");
 
 const UI_FONT: &str = "IBM Plex Sans";
+const MONO_FONT: &str = "IBM Plex Mono";
 
 pub struct Palette {
     pub input: Hsla,
     pub accent_glow: Hsla,
     pub panel: Hsla,
+    pub raised: Hsla,
     pub line: Hsla,
     pub line_2: Hsla,
     pub text_1: Hsla,
@@ -35,6 +41,8 @@ pub struct Palette {
     pub accent: Hsla,
     pub accent_deep: Hsla,
     pub accent_ink: Hsla,
+    pub accent_text: Hsla,
+    pub accent_tint: Hsla,
     pub err: Hsla,
     pub err_text: Hsla,
     pub danger_ink: Hsla,
@@ -48,6 +56,7 @@ impl Palette {
             input: color(0x0e0f12),
             accent_glow: accent.opacity(0.35),
             panel: color(0x14161b),
+            raised: color(0x1b1e24),
             line: color(0x23262e),
             line_2: color(0x3a3f4b),
             text_1: color(0xe9ebf0),
@@ -59,6 +68,8 @@ impl Palette {
             accent,
             accent_deep: color(0xe8870e),
             accent_ink: color(0x1a1206),
+            accent_text: color(0xffd089),
+            accent_tint: accent.opacity(0.1),
             err: color(0xf25268),
             err_text: color(0xff8a9a),
             danger_ink: color(0x1a0608),
@@ -90,7 +101,198 @@ pub fn style() -> Style {
         surface: panel(p),
         gap: px(6.),
     };
+    style.select = Looks::new(select(p));
+    style.menu = menu(p);
+    style.context_menu = menu(p);
     style
+}
+
+fn menu(p: &Palette) -> MenuLook {
+    let mut row = Look::default();
+    row.shape.padding = Edges {
+        top: px(7.),
+        right: px(10.),
+        bottom: px(7.),
+        left: px(10.),
+    };
+    row.shape.radius = px(6.);
+    row.shape.gap = px(9.);
+    row.shape.font.size = Some(px(12.5));
+    row.shape.icon = px(14.);
+    row.rest.text = Some(p.text_soft);
+    row.rest.icon = Some(p.text_2);
+    row.rest.cursor = Some(CursorStyle::PointingHand);
+    row.hover.fill = Some(p.line.into());
+    row.hover.text = Some(p.text_1);
+    // The app has no menu with an item that is off: as in its selects.
+    row.disabled.opacity = Some(0.4);
+    row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
+    let mut danger = row.clone();
+    danger.rest.text = Some(p.err_text);
+    danger.hover.text = None;
+    MenuLook {
+        list: Surface {
+            radius: px(9.),
+            shadow: vec![shadow(gpui_kit::black().opacity(0.6), 16., 40., 0.)],
+            padding: Edges::all(px(5.)),
+            font: Font {
+                family: Some(UI_FONT.into()),
+                ..Font::default()
+            },
+            ..panel(p)
+        },
+        gap: px(6.),
+        min_width: px(188.),
+        max_width: Some(px(188.)),
+        row: Looks::new(row).with(Kind::DANGER, danger),
+        row_gap: px(0.),
+        line: LineLook {
+            color: p.line,
+            margin: Edges {
+                top: px(4.),
+                right: px(6.),
+                bottom: px(4.),
+                left: px(6.),
+            },
+        },
+        icon_column: false,
+        // The app has no menus in menus.
+        chevron: ("icons/chevron-right.svg".into(), px(13.), Some(p.text_2)),
+        sub_gap: px(6.),
+    }
+}
+
+fn select(p: &Palette) -> SelectLook {
+    let pad = |vertical: f32, side: f32| Edges {
+        top: px(vertical),
+        right: px(side),
+        bottom: px(vertical),
+        left: px(side),
+    };
+    let ui = |size: f32| Font {
+        family: Some(UI_FONT.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let mono = |size: f32| Font {
+        family: Some(MONO_FONT.into()),
+        ..ui(size)
+    };
+    let dim = |font| TextLook {
+        font,
+        color: Some(p.text_3),
+        ..TextLook::default()
+    };
+    let mut trigger = Look::default();
+    trigger.shape.padding = pad(9., 13.);
+    trigger.shape.border = Edges::all(px(1.));
+    trigger.shape.radius = px(9.);
+    trigger.shape.gap = px(9.);
+    trigger.shape.font = ui(13.);
+    trigger.shape.icon = px(13.);
+    trigger.shape.focus = focus(p);
+    trigger.rest = Face {
+        fill: Some(p.panel.into()),
+        text: Some(p.text_1),
+        icon: Some(p.text_2),
+        border: Some(p.raised_line),
+        cursor: Some(CursorStyle::PointingHand),
+        ..Face::default()
+    };
+    trigger.hover.border = Some(p.line_2);
+    trigger.disabled.opacity = Some(0.5);
+    trigger.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
+
+    let mut row = Look::default();
+    row.shape.padding = pad(9., 11.);
+    row.shape.radius = px(7.);
+    row.shape.gap = px(9.);
+    row.shape.icon = px(13.);
+    row.rest.text = Some(p.text_soft);
+    row.rest.cursor = Some(CursorStyle::PointingHand);
+    row.hover.fill = Some(p.panel.into());
+    row.selected.fill = Some(p.accent_tint.into());
+    row.selected.text = Some(p.accent_text);
+    row.disabled.opacity = Some(0.4);
+    row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
+    let mut footer = row.clone();
+    footer.rest.text = Some(p.accent);
+    footer.rest.icon = Some(p.accent);
+
+    let mut field = Look::default();
+    field.shape.padding = pad(8., 10.);
+    field.shape.border = Edges::all(px(1.));
+    field.shape.radius = px(7.);
+    field.shape.font = ui(13.);
+    field.rest = Face {
+        fill: Some(p.panel.into()),
+        text: Some(p.text_1),
+        border: Some(p.raised_line),
+        ..Face::default()
+    };
+    field.selected.border = Some(p.accent);
+    SelectLook {
+        trigger,
+        prefix: dim(mono(10.)),
+        dot: DotLook {
+            size: px(7.),
+            gap: px(9.),
+            left: None,
+            glow: px(6.),
+        },
+        chevron: Some("icons/chevron-down.svg".into()),
+        list: panel(p),
+        gap: px(6.),
+        min_width: px(160.),
+        grows: true,
+        max_height: px(280.),
+        search: SearchLook {
+            field,
+            margin: Edges {
+                bottom: px(6.),
+                ..Edges::all(px(2.))
+            },
+            placeholder: Some(p.text_3),
+            ..SearchLook::default()
+        },
+        search_over: Some(10),
+        row,
+        // The app has no keys in its lists.
+        keys: Face {
+            fill: Some(p.line.into()),
+            ..Face::default()
+        },
+        detail: dim(mono(9.5)),
+        badge: Surface {
+            fill: Some(p.accent.into()),
+            text: Some(p.accent_ink),
+            radius: px(999.),
+            padding: pad(2., 6.),
+            font: Font {
+                weight: Some(FontWeight::SEMIBOLD),
+                ..mono(9.5)
+            },
+            ..Surface::default()
+        },
+        heading: TextLook {
+            padding: Edges {
+                top: px(8.),
+                bottom: px(4.),
+                ..pad(0., 11.)
+            },
+            ..dim(mono(10.))
+        },
+        line: LineLook {
+            color: p.line,
+            margin: pad(4., 8.),
+        },
+        empty: TextLook {
+            padding: pad(10., 11.),
+            ..dim(ui(12.5))
+        },
+        footer,
+        ..SelectLook::default()
+    }
 }
 
 /// Of a select's list. The app's other popovers differ only in their padding.
@@ -330,6 +532,16 @@ fn buttons(p: &Palette) -> Looks<Look> {
     icon.disabled.text = Some(p.text_3);
     icon.disabled.opacity = Some(0.35);
 
+    let mut more = base.clone();
+    more.shape.width = Some(px(26.));
+    more.shape.height = Some(px(26.));
+    more.shape.padding = Edges::default();
+    more.shape.radius = px(6.);
+    more.shape.icon = px(16.);
+    more.rest.text = Some(p.text_3);
+    more.hover.fill = Some(p.raised.into());
+    more.hover.text = Some(p.text_1);
+
     Looks::new(lined(p.panel, p.text_soft, p.text_1))
         .with(Kind::PRIMARY, primary)
         .with(Kind::GHOST, lined(none, p.text_soft, p.text_1))
@@ -339,4 +551,5 @@ fn buttons(p: &Palette) -> Looks<Look> {
         )
         .with(Kind::DANGER_GHOST, lined(none, p.err_text, p.err_text))
         .with(Kind::ICON, icon)
+        .with(MORE, more)
 }
