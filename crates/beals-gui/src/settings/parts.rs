@@ -10,12 +10,12 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, h_flex,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div,
+    SharedString, StyleRefinement, Styled, Window, div,
 };
 #[cfg(feature = "widgets")]
 use gpui_kit::{InteractiveElement, TestSupportExt};
@@ -29,7 +29,6 @@ pub enum Kind {
     Outline,
     Primary,
     Ghost,
-    Link,
 }
 
 /// A button, small unless it is given another size. `beals-widgets` has one size.
@@ -46,6 +45,7 @@ pub struct Button {
     disabled: bool,
     size: Size,
     color: Option<Hsla>,
+    style: StyleRefinement,
     row: Option<(bool, Option<Hsla>)>,
     on_click: Option<OnClick>,
 }
@@ -68,6 +68,7 @@ impl Button {
             disabled: false,
             size: Size::Small,
             color: None,
+            style: StyleRefinement::default(),
             row: None,
             on_click: None,
         }
@@ -160,10 +161,10 @@ impl Button {
             Kind::Outline => button.outline(),
             Kind::Primary => button.primary(),
             Kind::Ghost => button.ghost(),
-            Kind::Link => button.link(),
         };
         let button = button
             .with_size(self.size)
+            .refine_style(&self.style)
             .when_some(self.color, Styled::text_color)
             .when_some(self.tooltip, KitButton::tooltip)
             .when_some(self.name, KitButton::accessibility_label)
@@ -193,10 +194,10 @@ impl Button {
             Kind::Outline => Looks::DEFAULT,
             Kind::Primary => Looks::PRIMARY,
             Kind::Ghost => Looks::GHOST,
-            Kind::Link => Looks::LINK,
         };
         Button::new(self.id)
             .kind(kind)
+            .refine_style(&self.style)
             .when_some(self.icon, Button::icon)
             .when_some(self.label, Button::label)
             .when_some(self.tooltip, Button::tooltip)
@@ -207,6 +208,13 @@ impl Button {
                 button.when_some(color, Styled::text_color)
             })
             .when_some(self.on_click, Button::on_click)
+    }
+}
+
+/// Margins and the like, over either look.
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
     }
 }
 

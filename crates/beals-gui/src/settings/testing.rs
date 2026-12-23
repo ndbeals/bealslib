@@ -8,8 +8,8 @@ use gpui_kit::component::v_flex;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Task, TestAppContext, Window, WindowBounds, WindowOptions,
-    point, px, size,
+    ParentElement, Pixels, Render, Styled, Task, TestAppContext, Window, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
 use super::row::row;
@@ -220,6 +220,15 @@ impl Page {
         self.update(cx, |window, _| {
             let texts = gpui_kit::base::test_support::texts(window);
             texts.iter().any(|shown| shown.text() == text)
+        })
+    }
+
+    /// Where each text that says this is.
+    pub fn texts(&self, text: &str, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
+        self.update(cx, |window, _| {
+            let texts = gpui_kit::base::test_support::texts(window);
+            let found = texts.iter().filter(|shown| shown.text() == text);
+            found.map(|shown| shown.bounds()).collect()
         })
     }
 

@@ -2,7 +2,7 @@
 
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, rems};
 
 use super::SettingsView;
 use super::parts::{Field, switch};
@@ -12,7 +12,9 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
     let options = view.options();
     let search = options.search.is_some().then(|| {
         let id = "settings:search";
-        Field::new(id, "Search settings", &view.search, view.controls()).search()
+        let input = Field::new(id, "Search settings", &view.search, view.controls()).search();
+        let place = div().flex_grow_1().flex_shrink_1().flex_basis(rems(12.));
+        place.min_w_0().max_w(rems(28.)).child(input)
     });
     // Only if there is something behind it.
     let advanced = (options.advanced_switch && view.has_advanced()).then(|| {
@@ -41,7 +43,8 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
             change,
         )
     });
-    if search.is_none() && advanced.is_none() && changed.is_none() {
+    let has_switches = advanced.is_some() || changed.is_some();
+    if search.is_none() && !has_switches {
         return None;
     }
     let bar = h_flex()
@@ -49,17 +52,17 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
         .w_full()
         .px_4()
         .py_2()
-        .gap_4()
+        .flex_wrap()
+        .justify_between()
+        .gap_x_4()
+        .gap_y_2()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when_some(search, |place, search| place.child(search)),
-        )
-        .children(changed)
-        .children(advanced);
+        .children(search)
+        .when(has_switches, |bar| {
+            let switches = h_flex().flex_wrap().gap_x_4().gap_y_2();
+            bar.child(switches.children(changed).children(advanced))
+        });
     Some(bar.into_any_element())
 }
 
@@ -67,7 +70,7 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
 mod tests {
     use beals_config::{FileType, Value};
     use gpui_kit::component::button::Button;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{Entity, TestAppContext};
 
     use crate::settings::testing::{Page, open_view};
@@ -257,6 +260,20 @@ mod tests {
         assert_eq!(shown(&page, cx), PATHS);
         assert_eq!(label(cx).as_deref(), Some("Advanced"));
         assert!(view.read_with(cx, |view, _| view.advanced()));
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_window_leaves_room_to_search(cx: &mut TestAppContext) {
+        let look = Look::default();
+        let size = (480., 600.);
+        let (page, _) = open_view(&look, size, Controls::new(), Preset::Desktop, cx);
+        page.update(cx, |window, _| {
+            let input = window.find_by_label("Search settings").bounds();
+            assert!(input.size.width >= window.rem_size() * 12.);
+            let switches = ["settings:only-changed", "settings:advanced"];
+            let [changed, advanced] = switches.map(|id| window.find(id).bounds());
+            assert!(changed.top() >= input.bottom() && changed.top() == advanced.top());
+        });
     }
 
     #[gpui_kit::test]

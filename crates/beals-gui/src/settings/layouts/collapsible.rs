@@ -8,7 +8,7 @@ use gpui_kit::{
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use super::super::row::named_icon;
+use super::super::row::icon_slot;
 use super::super::{Page, Section, SettingsView};
 
 impl SettingsView {
@@ -51,7 +51,10 @@ pub(super) fn section(
     let id = section.id.clone();
     let button = Button::new(ElementId::Name(format!("fold:{id}").into()))
         .ghost()
-        .w_full()
+        // The arrow is in line with the settings; what lights up reaches out over it.
+        .ml_neg_2p5()
+        .flex_1()
+        .min_w_0()
         .justify_start()
         .aria_expanded(is_open)
         .accessibility_label(spoken(&title, changed, problem))
@@ -60,9 +63,11 @@ pub(super) fn section(
                 .w_full()
                 .gap_2()
                 .child(Icon::new(arrow).small())
-                .children(section.icon.map(|name| named_icon(name).flex_none()))
+                .children(icon_slot(section, &page.sections))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_xl()
                         .font_semibold()
                         .child(title.clone())
@@ -126,10 +131,12 @@ pub(in crate::settings) fn spoken(title: &str, changed: usize, problem: bool) ->
 
 #[cfg(test)]
 mod tests {
-    use beals_config::Value;
-    use gpui_kit::TestAppContext;
+    use beals_config::{FileType, Value};
+    use gpui_kit::base::TestTextExt;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, ParentElement, TestAppContext, div};
 
-    use super::super::super::testing::Page as Bench;
+    use super::super::super::testing::{Page as Bench, open_view};
     use super::super::super::view::tests::{View, current, go_to, in_sight, open, show, shown};
     use super::super::super::{Controls, Layout, Open, Options, key_path};
 
@@ -153,6 +160,45 @@ mod tests {
     fn fold(bench: &Bench, id: &str, cx: &mut TestAppContext) {
         bench.click(&format!("fold:{id}"), cx);
         bench.settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn titles_are_in_line_with_and_without_an_icon(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Part {
+            on: bool,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            #[file(icon = "bell")]
+            sound: Part,
+            window: Part,
+        }
+        for layout in [Layout::Collapsible { open: Open::None }, Layout::DrillDown] {
+            let options = Options {
+                layout,
+                ..Options::default()
+            };
+            let size = (1000., 600.);
+            let (bench, _) = open_view(&App::default(), size, Controls::new(), options, cx);
+            let left = |title, cx: &mut TestAppContext| bench.texts(title, cx)[0].left();
+            assert_eq!(left("Sound", cx), left("Window", cx));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_badge_is_in_the_column(cx: &mut TestAppContext) {
+        let controls = Controls::new().badge("look", |_, _, _| div().child("3").test_text("3"));
+        let options = Options {
+            layout: Layout::Collapsible { open: Open::None },
+            ..Options::default()
+        };
+        let (bench, _) = open(controls, options, cx);
+        let badge = bench.texts("3", cx)[0];
+        let heading = bench.update(cx, |window, _| {
+            window.find(ElementId::Name("section:look".into())).bounds()
+        });
+        assert!(badge.left() > heading.left() && badge.right() <= heading.right());
     }
 
     #[gpui_kit::test]

@@ -11,9 +11,9 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, rems,
 };
 
-use super::SettingField;
 use super::controls::{Controls, Row};
 use super::parts::{Button, Kind};
+use super::{Section, SettingField};
 
 /// Where a page shows the descriptions of its settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +185,17 @@ pub(super) fn extra_row(
 /// The icon in the app's assets with this name: `icons/<name>.svg`.
 pub(super) fn named_icon(name: &str) -> Icon {
     Icon::empty().path(format!("icons/{name}.svg"))
+}
+
+/// A section's icon, or an empty place of the same size if only another of its `siblings` has one, so that their titles
+/// are in line.
+pub(super) fn icon_slot(section: &Section, siblings: &[Section]) -> Option<Icon> {
+    let icon = match section.icon {
+        Some(name) => named_icon(name),
+        None if siblings.iter().any(|sibling| sibling.icon.is_some()) => Icon::empty(),
+        None => return None,
+    };
+    Some(icon.small())
 }
 
 struct Title {

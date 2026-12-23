@@ -7,7 +7,7 @@ use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
@@ -21,7 +21,7 @@ use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
 use super::layouts::flat;
-use super::row::{Around, extra_row, named_icon, next_row, row_with};
+use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
 use super::{
@@ -929,13 +929,6 @@ impl Page {
             && self.controls.rows(&section.id).next().is_none()
     }
 
-    /// Whether a section is one list with a detail pane, which gets the whole width.
-    pub(super) fn is_list(&self, section: &Section) -> bool {
-        let mut items = section.groups.iter().flat_map(|group| &group.items);
-        let is_list = items.next().is_some_and(|item| self.controls.is_list(item));
-        is_list && items.next().is_none()
-    }
-
     /// The rows that the app added to a section, as far as they are shown. They have no default.
     pub(super) fn rows(&self, section: &Section) -> Vec<Row> {
         match self.only_changed {
@@ -949,13 +942,16 @@ impl Page {
 
     /// The list of sections. The current one is marked, and a click opens one.
     pub fn nav(&self, _: &mut Window, _: &mut Context<SettingsView>) -> AnyElement {
-        let entries = self.sections.iter().map(|section| self.entry(section));
+        self.sidebar().into_any_element()
+    }
+
+    /// [`Page::nav`], to change its look.
+    pub(super) fn sidebar(&self) -> Sidebar<SidebarMenu> {
         Sidebar::new("settings:nav")
             .side(self.options.sidebar)
             .collapsible(SidebarCollapsible::None)
             .w_full()
-            .child(SidebarMenu::new().children(entries))
-            .into_any_element()
+            .child(SidebarMenu::new().children(self.entries(&self.sections)))
     }
 
     /// What the app docks beside a section ([`Controls::beside`]), or beside the one that it is in.
@@ -1025,7 +1021,13 @@ impl Page {
             .into_any_element()
     }
 
-    fn entry(&self, section: &Section) -> SidebarMenuItem {
+    fn entries(&self, sections: &[Section]) -> Vec<SidebarMenuItem> {
+        let entries = sections.iter();
+        let entries = entries.map(|section| self.entry(section, icon_slot(section, sections)));
+        entries.collect()
+    }
+
+    fn entry(&self, section: &Section, icon: Option<Icon>) -> SidebarMenuItem {
         let id = section.id.clone();
         let view = self.view.clone();
         let badge = self.controls.badge_of(&section.id).cloned();
@@ -1033,14 +1035,12 @@ impl Page {
             .id(ElementId::Name(format!("nav:{id}").into()))
             .active(self.at == id)
             .default_open(true)
-            .when_some(section.icon, |entry, name| {
-                entry.icon(named_icon(name).small())
-            })
+            .when_some(icon, SidebarMenuItem::icon)
             .when_some(badge, |entry, draw| {
                 let form = self.form.clone();
                 entry.suffix(move |window, cx| draw(&form, window, cx))
             })
-            .children(section.sections.iter().map(|section| self.entry(section)))
+            .children(self.entries(&section.sections))
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
             })

@@ -19,7 +19,7 @@ use gpui_kit::{
 
 pub(super) use self::collapsible::spoken;
 use super::filter::Found;
-use super::row::extra_row;
+use super::row::{extra_row, next_row};
 use super::view::{find, top_index};
 use super::{Depth, Layout, Page, Section, SettingsView};
 
@@ -69,30 +69,31 @@ impl SettingsView {
         let width = page.options.content_width;
         let folds = matches!(page.options.layout, Layout::Collapsible { .. });
         let mut children = Vec::new();
+        let mut is_after_closed = false;
         for (index, section) in shown.into_iter().enumerate() {
             let folds = folds && sections.iter().any(|top| top.id == section.id);
             let is_open = !folds || self.is_open(&section.id);
-            let is_list = page.is_list(section);
             let section = match folds {
                 true => collapsible::section(&page, section, is_open, window, cx),
                 false => page.section(section, false, window, cx),
             };
-            let section = div()
-                .w_full()
-                .when(!is_list, |section| section.max_w(width).mx_auto())
-                .child(section);
-            let child = div().w_full().px_6().pt_6().child(section);
+            let section = div().w_full().max_w(width).mx_auto().child(section);
+            let child = div().w_full().px_6().child(section);
+            let child = match std::mem::replace(&mut is_after_closed, !is_open) {
+                true => child.pt_2(),
+                false => child.pt_6(),
+            };
             // Room under the last one, so that it can come to the top as well.
             let needs_room = index == last && index > 0 && is_open;
             let child = child.when(needs_room, |child| child.min_h_full());
             children.push(child.flex_none());
         }
         let column = scrolled(&page, children);
-        let content = with_pane(&page, column, window, cx);
+        let content = with_pane(&page, None, column, window, cx);
         match page.options.layout {
             Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
             Layout::Collapsible { .. } => content,
-            _ => beside_nav(&page, content, window, cx),
+            _ => beside_nav(&page, content),
         }
     }
 
@@ -180,19 +181,20 @@ impl SettingsView {
                 children.push((place, extra_row(&row, &page.controls, window, cx)));
             }
         }
-        let (width, border) = (page.options.content_width, cx.theme().border);
-        let children = children.into_iter().map(|(place, row)| {
-            let row = v_flex()
-                .w_full()
-                .max_w(width)
-                .mx_auto()
-                .pt_2()
-                .border_b_1()
-                .border_color(border)
-                .child(h_flex().child(place.link().xsmall()))
-                .child(row);
-            div().w_full().flex_none().px_6().child(row)
+        let width = page.options.content_width;
+        let muted = cx.theme().muted_foreground;
+        let mut is_after_row = false;
+        let children = children.into_iter().map(|(place, setting)| {
+            let is_first = !is_after_row;
+            // Its text is in line with the row.
+            let place = place.ghost().xsmall().ml_neg_1().text_color(muted);
+            let row = v_flex().w_full().pt_2().child(h_flex().child(place));
+            let row = next_row(row.child(setting).into_any_element(), &mut is_after_row, cx);
+            let row = div().w_full().max_w(width).mx_auto().child(row);
+            let child = div().w_full().flex_none().px_6().child(row);
+            child.when(is_first, |child| child.pt_4())
         });
+        let children: Vec<_> = children.collect();
         scrolled(&page, children).into_any_element()
     }
 }
@@ -214,45 +216,49 @@ fn scrolled(page: &Page, children: impl IntoIterator<Item = Div>) -> Div {
         .vertical_scrollbar(scroll)
 }
 
-/// The column with the app's pane for the current section, if it has one.
+/// The column with the app's pane for the current section, if it has one. `above` stays in place over the column.
 fn with_pane(
     page: &Page,
+    above: Option<AnyElement>,
     column: Div,
     window: &mut Window,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let pane = page.current().and_then(|at| page.beside(at, window, cx));
-    match pane {
-        None => column.into_any_element(),
-        Some(pane) => container_query(move |size, _, _| {
-            let pane = div().flex_none().p_4().child(pane);
-            let column = div().flex_1().min_w_0().min_h_0().child(column);
-            if size.width < px(900.) {
-                v_flex().size_full().child(pane).child(column.w_full())
-            } else {
-                h_flex()
-                    .items_start()
-                    .size_full()
-                    .child(column.h_full())
-                    .child(pane)
-            }
-        })
-        .into_any_element(),
-    }
+    let column = div().flex_1().min_h_0().w_full().child(column);
+    let all = v_flex().size_full();
+    let Some(pane) = pane else {
+        return all.children(above).child(column).into_any_element();
+    };
+    let width = page.options.content_width;
+    container_query(move |size, _, cx| {
+        let around = div().flex_none().p_6().border_color(cx.theme().border);
+        if size.width < px(900.) {
+            let pane = div().w_full().max_w(width).mx_auto().child(pane);
+            let pane = around.w_full().border_b_1().child(pane);
+            all.children(above).child(pane).child(column)
+        } else {
+            let column = v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .children(above)
+                .child(column);
+            let pane = around.h_full().border_l_1().child(pane);
+            h_flex().size_full().child(column).child(pane)
+        }
+    })
+    .into_any_element()
 }
 
 /// The content with the list of sections beside it. The user can drag its width.
-fn beside_nav(
-    page: &Page,
-    content: AnyElement,
-    window: &mut Window,
-    cx: &mut Context<SettingsView>,
-) -> AnyElement {
+fn beside_nav(page: &Page, content: AnyElement) -> AnyElement {
     let nav = resizable_panel()
         .size(px(220.))
         .size_range(px(160.)..px(360.))
         .fixed()
-        .child(page.nav(window, cx));
+        // The handle beside it draws the line.
+        .child(page.sidebar().border_0());
     let content = resizable_panel().child(content);
     let panes = h_resizable("settings:panes");
     let panes = match page.options.sidebar {

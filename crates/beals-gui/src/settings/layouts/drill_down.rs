@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::super::parts;
-use super::super::row::named_icon;
+use super::super::row::icon_slot;
 use super::super::view::find;
 use super::super::{Controls, Page, Section, SettingsView};
 use super::collapsible::{changed_text, problem_icon, spoken};
@@ -33,21 +33,22 @@ impl SettingsView {
         if let Some(section) = current {
             children.push(page.section(section, false, window, cx));
         }
+        let first_row = children.len();
         for section in inside {
-            children.push(self.row_of(&page, section, window, cx));
+            children.push(self.row_of(&page, section, inside, window, cx));
         }
         let width = page.options.content_width;
-        let children = children.into_iter().map(|child| {
+        let children = children.into_iter().enumerate().map(|(index, child)| {
             let child = div().w_full().max_w(width).mx_auto().child(child);
-            div().w_full().flex_none().px_6().pt_4().child(child)
+            let child = div().w_full().flex_none().px_6().child(child);
+            match index > first_row {
+                true => child.pt_2(),
+                false => child.pt_6(),
+            }
         });
         let column = scrolled(&page, children);
-        let content = with_pane(&page, column, window, cx);
-        v_flex()
-            .size_full()
-            .children(current.map(|section| way(&page, section, self.controls(), cx)))
-            .child(div().flex_1().min_h_0().w_full().child(content))
-            .into_any_element()
+        let way = current.map(|section| way(&page, section, self.controls(), cx));
+        with_pane(&page, way, column, window, cx)
     }
 
     /// What was clicked goes with its page, so the focus goes to the view: else its keys would do nothing.
@@ -56,11 +57,12 @@ impl SettingsView {
         self.go_to(section, window, cx);
     }
 
-    /// What opens a section.
+    /// What opens a section, one of `siblings`.
     fn row_of(
         &self,
         page: &Page,
         section: &Section,
+        siblings: &[Section],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -84,7 +86,7 @@ impl SettingsView {
                 h_flex()
                     .w_full()
                     .gap_3()
-                    .children(section.icon.map(|name| named_icon(name).flex_none()))
+                    .children(icon_slot(section, siblings))
                     .child(
                         v_flex()
                             .flex_1()
@@ -126,7 +128,7 @@ impl SettingsView {
     }
 }
 
-/// The way to a section, with a button back. Each step before the last is a link.
+/// The way to a section: a button back, and one for each section that it is in.
 fn way(
     page: &Page,
     section: &Section,
@@ -134,8 +136,10 @@ fn way(
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let back = parts::Button::new("settings:back", parts::Kind::Ghost, controls)
+        // Its icon is in line with the page.
+        .ml_neg_2()
         .icon(IconName::ArrowLeft)
-        .tooltip("Back")
+        .label("Back")
         .on_click(cx.listener(|view, _, window, cx| {
             view.back(window, cx);
         }));
@@ -143,34 +147,29 @@ fn way(
     let mut steps = Vec::new();
     for step in page.path_to(&section.id) {
         if step.id == section.id {
-            let title = SharedString::from(step.title.clone());
-            let title = div().text_sm().child(title.clone()).test_text(title);
-            steps.push(title.into_any_element());
             break;
+        }
+        if !steps.is_empty() {
+            let arrow = Icon::new(IconName::ChevronRight).small();
+            steps.push(arrow.text_color(muted).into_any_element());
         }
         let id = step.id.clone();
         let way = ElementId::Name(format!("way:{id}").into());
-        let link = parts::Button::new(way, parts::Kind::Link, controls)
+        let button = parts::Button::new(way, parts::Kind::Ghost, controls)
             .label(step.title.clone())
             .on_click(cx.listener(move |view, _, window, cx| view.open_page(&id, window, cx)));
-        steps.push(link.into_any_element());
-        steps.push(
-            div()
-                .text_sm()
-                .text_color(muted)
-                .child("›")
-                .into_any_element(),
-        );
+        steps.push(button.into_any_element());
     }
-    h_flex()
-        .flex_none()
+    let line = h_flex()
         .w_full()
-        .px_4()
-        .py_2()
-        .gap_2()
+        .max_w(page.options.content_width)
+        .mx_auto()
+        .flex_wrap()
+        .gap_1()
         .child(back)
-        .children(steps)
-        .into_any_element()
+        .children(steps);
+    let line = div().flex_none().w_full().px_6().pt_2().child(line);
+    line.into_any_element()
 }
 
 #[cfg(test)]
@@ -229,8 +228,12 @@ mod tests {
         assert_eq!(rows(&bench, cx), ["look.colours"]);
         go_to(&bench, &view, "look.colours", cx);
         assert_eq!(shown(&bench, cx), ["look.colours"]);
+        // The heading says the page's own title.
+        assert_eq!(bench.texts("Colours", cx).len(), 1);
+        assert!(!bench.has("way:look.colours", cx));
         click(&bench, "way:look", cx);
         assert_eq!(current(&view, cx), "look");
+        assert!(!bench.has("way:look", cx));
         click(&bench, "settings:back", cx);
         assert_eq!(current(&view, cx), "");
         go_to(&bench, &view, "look.colours", cx);

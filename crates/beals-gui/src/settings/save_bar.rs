@@ -2,7 +2,7 @@
 
 use beals_config::KeyPath;
 use gpui_kit::base::TestTextExt;
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Size, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::parts::{Button, Kind};
@@ -28,6 +28,7 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         .px_4()
         .py_2()
         .gap_3()
+        .text_sm()
         .border_t_1()
         .border_color(cx.theme().border);
     let line = |text: SharedString| div().child(text.clone()).test_text(text);
@@ -45,7 +46,12 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     };
     let link = |path: &KeyPath, text: String| {
         let path = path.clone();
-        Button::new("settings:first-problem", Kind::Link, view.controls())
+        let icon = Icon::new(IconName::TriangleAlert).text_color(cx.theme().danger);
+        Button::new("settings:first-problem", Kind::Ghost, view.controls())
+            .with_size(Size::Medium)
+            // Its icon is in line with the other texts here.
+            .ml_neg_2p5()
+            .icon(icon)
             .label(text)
             .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)))
             .into_any_element()
@@ -93,7 +99,8 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
                 1 => "1 unsaved change".to_owned(),
                 count => format!("{count} unsaved changes"),
             };
-            Some(line(text.into()).into_any_element())
+            let line = line(text.into()).text_color(cx.theme().muted_foreground);
+            Some(line.into_any_element())
         }
         None => None,
     };
@@ -105,9 +112,11 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         .children(left)
         .children(failure.map(failed));
     let discard = Button::new("settings:discard", Kind::Outline, view.controls())
+        .with_size(Size::Medium)
         .label("Discard")
         .on_click(cx.listener(|view, _, _, cx| view.form.update(cx, |form, cx| form.discard(cx))));
     let save = Button::new("settings:save", Kind::Primary, view.controls())
+        .with_size(Size::Medium)
         .label("Save")
         .disabled(!blocking.is_empty() || unsaved == 0 || saving)
         .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
