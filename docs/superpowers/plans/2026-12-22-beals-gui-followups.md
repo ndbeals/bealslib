@@ -36,6 +36,9 @@
 - With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
 - In a list without an `id_key`, an item is known by its place. If the file changes while something is typed there and not
   entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
+- A single table of several kinds (`action = { type = ".." }`, not in a list) can't change its kind in a file that has it: the
+  save fails with "line .. is laid out in a way that can't be edited". That is beals-config's limit (see its follow-ups).
+  Setting one that wasn't set works.
 - Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
   belong to a place, and the places have changed. The settings keep their last good value.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
