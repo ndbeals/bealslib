@@ -6,14 +6,15 @@ use std::collections::HashSet;
 use gpui_kit::ParentElement;
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::{
-    App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle, FontWeight,
-    Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
+    Anchor, App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle,
+    FontWeight, Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px,
+    size,
 };
 
 use crate::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, InputLook, LineLook,
-    MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw,
-    SpinnerLook, SwitchFace, SwitchLook, TagLook,
+    MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook,
+    SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -280,6 +281,7 @@ pub struct Style {
     pub input: Looks<InputLook>,
     pub card: Looks<CardLook>,
     pub banner: Looks<BannerLook>,
+    pub notice: Looks<NoticeLook>,
 }
 
 impl Style {
@@ -397,6 +399,7 @@ impl Style {
             input: Looks::new(plain_input(theme)).with(Kind::NUMBER, plain_input(theme)),
             card: Looks::new(plain_card(theme)),
             banner: Looks::new(plain_banner(theme)),
+            notice: plain_notices(theme),
         }
     }
 }
@@ -822,6 +825,40 @@ fn plain_banner(theme: &Theme) -> BannerLook {
         detail: font(12.),
         detail_color: Some(c.muted_foreground),
     }
+}
+
+fn plain_notices(theme: &Theme) -> Looks<NoticeLook> {
+    let c = &theme.colors;
+    let look = |path: &'static str, color| NoticeLook {
+        surface: Surface {
+            fill: Some(c.popover.into()),
+            text: Some(c.popover_foreground),
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius_lg,
+            padding: sides(px(14.), px(16.)),
+            font: Font {
+                weight: Some(FontWeight::SEMIBOLD),
+                ..sized(14.).font
+            },
+            ..Surface::default()
+        },
+        mark: NoticeMark::Icon(path.into(), color),
+        gap: px(12.),
+        centered: false,
+        detail: sized(14.),
+        action: TextLook {
+            color: Some(c.link),
+            ..sized(14.)
+        },
+        close: None,
+        place: Anchor::TopRight,
+        width: px(382.),
+    };
+    Looks::new(look("icons/info.svg", c.info))
+        .with(Kind::SUCCESS, look("icons/circle-check.svg", c.success))
+        .with(Kind::WARNING, look("icons/triangle-alert.svg", c.warning))
+        .with(Kind::DANGER, look("icons/circle-x.svg", c.danger))
 }
 
 fn plain_surface(theme: &Theme) -> Surface {

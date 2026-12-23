@@ -2,13 +2,13 @@
 
 use beals_widgets::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
-    InputLook, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
-    SwitchFace, SwitchLook, TagLook, TextLook,
+    InputLook, Kind, LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook,
+    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
+    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    Background, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop,
+    Anchor, Background, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop,
     linear_gradient, point, px, rgb, size, transparent_black,
 };
 
@@ -139,6 +139,7 @@ pub fn style() -> Style {
     style.input = inputs(p);
     style.card = Looks::new(card(p));
     style.banner = Looks::new(hint(p));
+    style.notice = toasts(p);
     style
 }
 
@@ -736,6 +737,49 @@ fn tags(p: &Palette) -> Looks<TagLook> {
         .with(DRAG, drag)
         .with(ADD, add)
         .with(TOGGLE, toggle)
+}
+
+fn toasts(p: &Palette) -> Looks<NoticeLook> {
+    let below = |top: f32, look: TextLook| TextLook {
+        padding: Edges {
+            top: px(top),
+            ..Edges::default()
+        },
+        ..look
+    };
+    let toast = |dot, fill: Hsla, border| {
+        let mut action = below(6., ui(12., p.accent_text));
+        action.font.weight = Some(FontWeight::SEMIBOLD);
+        NoticeLook {
+            surface: Surface {
+                fill: Some(fill.into()),
+                text: Some(p.text_1),
+                border: Some(border),
+                border_width: px(1.),
+                radius: px(12.),
+                padding: Edges {
+                    top: px(11.),
+                    right: px(14.),
+                    bottom: px(11.),
+                    left: px(14.),
+                },
+                font: ui(13.5, p.text_1).font,
+                ..Surface::default()
+            },
+            mark: NoticeMark::Dot(dot),
+            gap: px(11.),
+            centered: true,
+            detail: below(2., ui(11.5, p.text_2)),
+            action,
+            close: None,
+            place: Anchor::TopRight,
+            width: px(380.),
+        }
+    };
+    let tinted = |dot, tint: Hsla| toast(dot, tint.opacity(0.08), tint.opacity(0.3));
+    Looks::new(toast(p.text_3, p.popover, p.raised_line))
+        .with(Kind::SUCCESS, tinted(p.ok, rgb(0x3be06a).into()))
+        .with(Kind::DANGER, tinted(p.err, p.err))
 }
 
 fn inputs(p: &Palette) -> Looks<InputLook> {

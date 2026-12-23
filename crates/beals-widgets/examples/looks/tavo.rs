@@ -2,13 +2,13 @@
 
 use beals_widgets::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font,
-    InputLook, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
-    SwitchFace, SwitchLook, TagLook, TextLook,
+    InputLook, Kind, LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook,
+    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
+    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    BoxShadow, CursorStyle, Edges, FontWeight, Hsla, Pixels, point, px, rgba, size,
+    Anchor, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, Pixels, point, px, rgba, size,
     transparent_black,
 };
 
@@ -162,6 +162,7 @@ pub fn style() -> Style {
     style.input = inputs(p);
     style.card = Looks::new(card(p));
     style.banner = Looks::new(banner(p));
+    style.notice = notices(p);
     style
 }
 
@@ -909,6 +910,42 @@ fn tags(p: &Palette) -> Looks<TagLook> {
         .with(ON_MOUSE, runs(p.success_tint, p.green))
         .with(IN_SOFTWARE, runs(p.panel, p.list_text))
         .with(USED_BY, used_by)
+}
+
+fn notices(p: &Palette) -> Looks<NoticeLook> {
+    let look = |path: &'static str, color| NoticeLook {
+        surface: Surface {
+            shadow: Vec::new(),
+            padding: Edges {
+                top: px(10.),
+                bottom: px(10.),
+                ..across(12.)
+            },
+            font: line(13., 18.).font,
+            ..surface(p)
+        },
+        mark: NoticeMark::Icon(path.into(), color),
+        gap: px(8.),
+        centered: false,
+        detail: TextLook {
+            color: Some(p.muted_text),
+            ..line(12., 16.)
+        },
+        // The app has none.
+        action: TextLook {
+            color: Some(p.accent),
+            ..line(12., 16.)
+        },
+        close: Some(p.muted_text),
+        place: Anchor::BottomRight,
+        width: px(380.),
+    };
+    let mut info = look("icons/info.svg", p.accent);
+    // It names a program or a file.
+    info.detail.font.family = Some(MONO_FONT.into());
+    Looks::new(info)
+        .with(Kind::WARNING, look("icons/triangle-alert.svg", p.yellow))
+        .with(Kind::DANGER, look("icons/circle-alert.svg", p.red))
 }
 
 fn inputs(p: &Palette) -> Looks<InputLook> {

@@ -18,6 +18,7 @@ mod card_banner;
 mod checkbox;
 mod input;
 mod menu;
+mod notice;
 mod popover;
 mod row;
 mod select;
