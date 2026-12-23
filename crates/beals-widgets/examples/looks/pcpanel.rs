@@ -1,8 +1,8 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, SegmentedLook, Shape, SpinnerDraw, SpinnerLook,
-    Style, Surface, SwitchFace, SwitchLook,
+    Face, FocusRing, Font, Kind, Look, Looks, PopoverLook, SegmentedLook, Shape, SpinnerDraw,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -86,7 +86,29 @@ pub fn style() -> Style {
         .with(LARGE, switch(p, 38., 22., 18.));
     style.segmented = Looks::new(segmented(p));
     style.tooltip = tooltip(p);
+    style.popover = PopoverLook {
+        surface: panel(p),
+        gap: px(6.),
+    };
     style
+}
+
+/// Of a select's list. The app's other popovers differ only in their padding.
+fn panel(p: &Palette) -> Surface {
+    Surface {
+        fill: Some(p.popover.into()),
+        text: Some(p.text_soft),
+        border: Some(p.raised_line),
+        border_width: px(1.),
+        radius: px(12.),
+        shadow: vec![shadow(gpui_kit::black().opacity(0.6), 20., 50., 0.)],
+        padding: Edges::all(px(6.)),
+        font: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(13.)),
+            ..Font::default()
+        },
+    }
 }
 
 /// The keyboard's, which the app has no sign of.

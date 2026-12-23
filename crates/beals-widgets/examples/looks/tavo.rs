@@ -1,8 +1,8 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, SegmentedLook, Shape, SpinnerDraw, SpinnerLook,
-    Style, Surface, SwitchFace, SwitchLook,
+    Face, FocusRing, Font, Kind, Look, Looks, PopoverLook, SegmentedLook, Shape, SpinnerDraw,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -104,6 +104,10 @@ pub fn style() -> Style {
         },
         font: mono(),
         ..surface(p)
+    };
+    style.popover = PopoverLook {
+        surface: surface(p),
+        gap: px(3.5),
     };
     style
 }

@@ -7,12 +7,13 @@ use std::rc::Rc;
 use beals_widgets::{Style, set_style};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Background, Context, ElementId, FocusHandle,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Quad, Render, Rgba, Styled,
-    TestAppContext, TestSupportExt, Window, WindowOptions, div, px, rgba,
+    AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, ElementId,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Quad, Render, Rgba,
+    Styled, TestAppContext, TestSupportExt, Window, WindowOptions, div, px, rgba,
 };
 
 mod button;
+mod popover;
 mod switch_segmented;
 
 #[path = "../../examples/looks/pcpanel.rs"]
@@ -107,6 +108,15 @@ impl Bench {
             quads
                 .rfind(|quad| quad.bounds == bounds)
                 .expect("it is painted")
+        })
+    }
+
+    /// All that is painted with exactly these bounds.
+    fn painted(&self, bounds: Bounds<Pixels>, cx: &mut TestAppContext) -> Vec<Quad> {
+        self.update(cx, |window, _| {
+            let bounds = bounds.scale(window.scale_factor());
+            let quads = window.painted_quads().into_iter();
+            quads.filter(|quad| quad.bounds == bounds).collect()
         })
     }
 
