@@ -18,7 +18,7 @@ have a README):
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
   and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
-- `beals-platform`: focus, window lists, session events, attention, processes and this process's
+- `beals-platform`: focus, window lists, session events, attention, icons, processes and this process's
   numbers (mostly Windows only so far; the calls are the same on every OS), file syncing
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)

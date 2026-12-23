@@ -22,6 +22,14 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - `beals-instance`'s `platform/windows.rs` is now a test-only helper and its `windows` dependency a dev-dependency.
 - The `session` and `flash` stop is a private message to the watch's own window, not a thread `WM_QUIT`, and not `WM_CLOSE`, which other programs post. A message loop in the app's callback can lose either kind, so every watch also has a flag (`msgloop::Stop`), read after each call.
 
+## Icons (2026-12-23)
+
+- From alt-tab's `icons.rs`. alt-tab and PCPanel-rs (`pcpanel-overlay/src/win32.rs` `exe_icon`) still have their own.
+- `app_icon` gives at most 48 pixels: above that, Windows 10 draws a small icon on a large tile. The app's package
+  also has images without a tile (`altform-unplated`), up to 256 pixels; not used, because white ones vanish on a
+  light background.
+- Not tried on Windows 11.
+
 ## Review minors, still open
 
 - **Messages and loops**

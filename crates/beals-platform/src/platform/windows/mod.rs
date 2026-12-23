@@ -1,5 +1,7 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
+#[cfg(any(feature = "icons", feature = "windows-list"))]
+mod com;
 mod console;
 #[cfg(feature = "session")]
 mod flash;
@@ -7,6 +9,8 @@ mod flash;
 mod focus;
 #[cfg(feature = "windows-list")]
 mod hook;
+#[cfg(feature = "icons")]
+mod icons;
 #[cfg(feature = "session")]
 mod idle;
 #[cfg(feature = "windows-list")]
@@ -35,6 +39,8 @@ pub(crate) use focus::{focused, watch_focus};
 pub use hook::WindowEventHook;
 #[cfg(feature = "windows-list")]
 pub(crate) use hook::watch_windows;
+#[cfg(feature = "icons")]
+pub(crate) use icons::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(feature = "session")]
 pub(crate) use idle::idle_time;
 #[cfg(feature = "windows-list")]
@@ -58,6 +64,11 @@ pub fn hwnd(id: WindowId) -> isize {
     // Sign-extended by `window_id`, so it narrows back exactly; anything else isn't a handle here
     // and reads as the null window.
     isize::try_from(id.0.cast_signed()).unwrap_or(0)
+}
+
+#[cfg(any(feature = "icons", feature = "windows-list"))]
+fn raw(window: WindowId) -> ::windows::Win32::Foundation::HWND {
+    ::windows::Win32::Foundation::HWND(hwnd(window) as *mut std::ffi::c_void)
 }
 
 /// The `WindowId` of the raw window handle `raw`.

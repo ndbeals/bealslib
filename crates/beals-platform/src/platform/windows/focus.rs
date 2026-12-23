@@ -10,7 +10,8 @@ use std::time::Duration;
 use windows::Win32::System::Com::COINIT_MULTITHREADED;
 use windows::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, GetForegroundWindow};
 
-use super::hook::{Com, WindowEventHook, install_hook};
+use super::com::Com;
+use super::hook::{WindowEventHook, install_hook};
 use super::list::{app_of_window, listed_now, root_owner};
 use super::msgloop::{Stop, quit, spawn_loop, spawn_loop_then};
 use super::window_id;

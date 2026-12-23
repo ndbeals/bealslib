@@ -1,4 +1,4 @@
-//! OS-neutral focus, window lists, session events, processes, user and priority.
+//! OS-neutral focus, window lists, session events, icons, processes, user and priority.
 //!
 //! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
 //! [`user_id`], [`is_elevated`], [`attach_parent_console`], [`stderr_takes_colour`], [`sync_file`] and, on Linux,
@@ -8,6 +8,7 @@
 #![cfg_attr(
     all(
         feature = "focus",
+        feature = "icons",
         feature = "session",
         feature = "windows-list",
         feature = "processes",
@@ -23,6 +24,8 @@ mod console;
 mod disk;
 #[cfg(feature = "focus")]
 mod focus;
+#[cfg(feature = "icons")]
+mod icons;
 #[cfg(feature = "session")]
 mod idle;
 #[cfg(all(feature = "windows-list", any(windows, test)))]
@@ -48,6 +51,8 @@ pub use console::{attach_parent_console, stderr_takes_colour};
 pub use disk::sync_file;
 #[cfg(feature = "focus")]
 pub use focus::{FocusFilter, Focused, focused, watch_focus};
+#[cfg(feature = "icons")]
+pub use icons::{Icon, app_icon, default_icon, exe_icon, window_icon};
 #[cfg(feature = "session")]
 pub use idle::idle_time;
 #[cfg(windows)]
