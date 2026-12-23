@@ -26,6 +26,8 @@ Proposed, not objected to:
 
 ## Piece 3: crate lists
 
+Confirmed, with changes, and built: see [the design](2026-12-22-beals-crate-lists-design.md).
+
 Decided by the owner:
 
 - A template can ask for a list of crate names to create. It is optional and often left blank.

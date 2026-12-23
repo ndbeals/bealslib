@@ -25,12 +25,12 @@ files, so `update` and `diff` never see repeated ones; only `plan_apply_vars` pl
 
 ## Tasks
 
-- [ ] **1. List variables.** `VarType::List` for `type = "array"`, text items only; `Var::read` splits at commas; the form
+- [x] **1. List variables.** `VarType::List` for `type = "array"`, text items only; `Var::read` splits at commas; the form
   shows and edits a list as text. Tests: `tests/vars.rs`, `tests/form.rs`.
-- [ ] **2. Paths and repeats in a template.** Rendered paths, an error for two files with one path;
+- [x] **2. Paths and repeats in a template.** Rendered paths, an error for two files with one path;
   `repeat::{Repeat, parse_repeats}`, `Template::{repeats, apply_only, render_repeated}`. Tests: `tests/repeat.rs`.
-- [ ] **3. Engine and CLI.** `plan_apply_vars` writes repeated folders; `update` neither checks, asks for nor accepts their
+- [x] **3. Engine and CLI.** `plan_apply_vars` writes repeated folders; `update` neither checks, asks for nor accepts their
   variables (`tui::fill_update`). Tests: `tests/repeat.rs`.
-- [ ] **4. The `rust` template.** The variables, the crate folder, `.gitkeep` only without crates; `cargo check` on an applied
+- [x] **4. The `rust` template.** The variables, the crate folder, `.gitkeep` only without crates; `cargo check` on an applied
   project. Tests: `tests/rust_template.rs`.
-- [ ] **5. Close.** Lint, the `beals` tests, one run on a real terminal, a review, follow-ups.
+- [x] **5. Close.** Lint, the `beals` tests, one run on a real terminal, a review, follow-ups.
