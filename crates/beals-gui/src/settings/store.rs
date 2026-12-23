@@ -343,11 +343,15 @@ fn first_error(diagnostics: &[Diagnostic]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fmt;
     use std::fs;
     use std::path::Path;
 
-    use beals_config::{ConfigFile, Entry, FileType, StrCheck, Value};
+    use beals_config::{
+        ConfigFile, Entry, FileType, KeyRule, MapOptions, Node, ReadCx, Shape, StrCheck, Value,
+        read_map,
+    };
     use gpui_kit::{AppContext, Entity, TestAppContext};
 
     use super::{BY_HAND, FileStore, OpenError, PKL, RAW_ITEM};
@@ -690,6 +694,75 @@ mod tests {
         for by_reload in [true, false] {
             check::<Look>(("", ""), by_reload, cx);
             check::<Themed>(("[look]\n", "look."), by_reload, cx);
+        }
+    }
+
+    /// The derive has no maps.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct Map<T>(BTreeMap<String, T>);
+
+    impl<T: FileType> FileType for Map<T> {
+        fn shape() -> Shape {
+            Shape::Map {
+                keys: KeyRule::ANY,
+                value: Box::new(T::shape()),
+                options: MapOptions::default(),
+            }
+        }
+
+        fn to_value(&self) -> Value {
+            let entries = self.0.iter();
+            let entries = entries.map(|(key, value)| (key.clone(), value.to_value()));
+            Value::Table(entries.collect())
+        }
+
+        fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+            let entries = read_map(node, cx, |key, value, cx| {
+                Some((key.name.clone(), T::from_node(value, cx)?))
+            })?;
+            Some(Map(entries.into_iter().collect()))
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Maps {
+        flags: Map<bool>,
+        sizes: Map<Item>,
+        looks: Map<Look>,
+    }
+
+    impl ConfigFile for Maps {}
+
+    /// A map has no fixed fields, so it isn't a choice of optional ones.
+    #[gpui_kit::test]
+    fn an_edit_of_one_entry_keeps_the_hand_edits_of_the_others(cx: &mut TestAppContext) {
+        const FILE: &str = "[flags]\nmine = false\nchanged = false\ngone = false\n\n\
+            [sizes.mine]\nsize = 1\n\n[sizes.changed]\nsize = 1\n\n[sizes.gone]\nsize = 1\n\n\
+            [looks.mine]\naccent = \"red\"\n\n[looks.changed]\naccent = \"red\"\n\n[looks.gone]\naccent = \"red\"\n";
+        const BY_HAND: &str = "[flags]\nmine = false\nchanged = true\nadded = true\n\n\
+            [sizes.mine]\nsize = 1\n\n[sizes.changed]\nsize = 2\n\n[sizes.added]\nsize = 3\n\n\
+            [looks.mine]\naccent = \"red\"\nfont = \"New\"\n\n[looks.changed]\naccent = \"green\"\n\n[looks.added]\naccent = \"red\"\n";
+        let wanted = BY_HAND
+            .replacen("mine = false", "mine = true", 1)
+            .replacen("size = 1", "size = 9", 1)
+            .replacen("red", "blue", 1);
+        let wanted = Maps::read(&wanted).unwrap().value;
+        for by_reload in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let path = folder.path().join("config.toml");
+            fs::write(&path, FILE).unwrap();
+            let form = form::<Maps>(&path, cx);
+            set(&form, "flags.mine", Value::Bool(true), cx);
+            set(&form, "sizes.mine.size", Value::Int(9), cx);
+            set(&form, "looks.mine.accent", text("blue"), cx);
+            fs::write(&path, BY_HAND).unwrap();
+            if by_reload {
+                let now = Maps::read(BY_HAND).unwrap().value.to_value();
+                form.update(cx, |form, cx| form.reload(now, cx));
+            }
+            assert_eq!(save(&form, cx), Status::Idle);
+            let saved = Maps::read(&read(&path)).unwrap().value;
+            assert_eq!(saved, wanted, "by reload: {by_reload}");
         }
     }
 
