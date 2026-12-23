@@ -4,6 +4,7 @@
 
 mod button;
 mod colour;
+mod colour_picker;
 mod dimmed;
 mod menu;
 mod popover;
@@ -17,6 +18,7 @@ mod tooltip;
 
 pub use button::Button;
 pub use colour::{Hsv, Rgba8};
+pub use colour_picker::{ColourLook, ColourPicker};
 pub use dimmed::Dimmed;
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use popover::{Popover, PopoverLook, Side};

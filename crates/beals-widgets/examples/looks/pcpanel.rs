@@ -1,9 +1,9 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
-    SwitchLook, TextLook,
+    ColourLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook,
+    SearchLook, SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface,
+    SwitchFace, SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -27,6 +27,7 @@ const MONO_FONT: &str = "IBM Plex Mono";
 
 pub struct Palette {
     pub input: Hsla,
+    pub inset: Hsla,
     pub accent_glow: Hsla,
     pub panel: Hsla,
     pub raised: Hsla,
@@ -54,6 +55,7 @@ impl Palette {
         let accent: Hsla = color(0xffb020);
         Palette {
             input: color(0x0e0f12),
+            inset: color(0x121419),
             accent_glow: accent.opacity(0.35),
             panel: color(0x14161b),
             raised: color(0x1b1e24),
@@ -103,8 +105,111 @@ pub fn style() -> Style {
     };
     style.select = Looks::new(select(p));
     style.menu = menu(p);
+    style.colour = colour(p);
     style.context_menu = menu(p);
     style
+}
+
+fn colour(p: &Palette) -> ColourLook {
+    let pad = |vertical: f32, side: f32| Edges {
+        top: px(vertical),
+        right: px(side),
+        bottom: px(vertical),
+        left: px(side),
+    };
+    let mono = |size: f32| Font {
+        family: Some(MONO_FONT.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let boxed = |height: Option<f32>, radius: f32, border: Option<Hsla>| {
+        let mut look = Look::default();
+        look.shape.height = height.map(px);
+        look.shape.radius = px(radius);
+        if border.is_some() {
+            look.shape.border = Edges::all(px(1.));
+        }
+        look.rest.border = border;
+        look
+    };
+    let swatch = |side: f32, radius| {
+        let mut look = boxed(Some(side), radius, Some(p.raised_line));
+        look.shape.width = Some(px(side));
+        look.shape.focus = focus(p);
+        look.rest.cursor = Some(CursorStyle::PointingHand);
+        look.rest.shadow = Some(vec![BoxShadow {
+            inset: true,
+            ..shadow(gpui_kit::black().opacity(0.2), 0., 0., 1.)
+        }]);
+        look.disabled.opacity = Some(0.5);
+        look.disabled.cursor = Some(CursorStyle::Arrow);
+        look
+    };
+    let mut row = boxed(None, 6., Some(p.line));
+    row.shape.padding = pad(8., 11.);
+    row.shape.focus = focus(p);
+    row.shape.font = Font {
+        family: Some(UI_FONT.into()),
+        size: Some(px(11.5)),
+        ..Font::default()
+    };
+    row.rest.fill = Some(p.inset.into());
+    row.rest.text = Some(p.text_2);
+    row.rest.cursor = Some(CursorStyle::PointingHand);
+    row.hover.border = Some(p.line_2);
+    row.disabled.opacity = Some(0.5);
+    row.disabled.cursor = Some(CursorStyle::Arrow);
+    let mut preview = boxed(Some(34.), 6., None);
+    preview.rest.shadow = Some(vec![shadow(gpui_kit::black().opacity(0.4), 0., 14., 0.)]);
+    let mut hex = boxed(None, 7., Some(p.raised_line));
+    hex.shape.padding = pad(6., 9.);
+    hex.shape.gap = px(6.);
+    hex.shape.font = mono(12.);
+    hex.rest.fill = Some(p.input.into());
+    hex.rest.text = Some(p.text_1);
+    let mut channel = boxed(None, 6., Some(p.raised_line));
+    channel.shape.padding = pad(5., 0.);
+    channel.shape.font = mono(11.);
+    channel.rest.fill = Some(p.input.into());
+    channel.rest.text = Some(p.text_1);
+    let mut preset = boxed(Some(18.), 5., None);
+    preset.rest.cursor = Some(CursorStyle::PointingHand);
+    let hues = [
+        0xff4d4d, 0xffb020, 0x3be06a, 0x28c8e8, 0x3b6bff, 0xa06bff, 0xff4d4d,
+    ];
+    ColourLook {
+        swatch: swatch(30., 6.),
+        row,
+        row_swatch: swatch(22., 5.),
+        panel: Surface {
+            padding: Edges::all(px(14.)),
+            ..panel(p)
+        },
+        gap: px(6.),
+        width: px(280.),
+        fields_width: px(96.),
+        column_gap: px(16.),
+        parts_gap: px(9.),
+        fields_gap: px(8.),
+        square: boxed(Some(108.), 9., Some(p.line)),
+        strip: boxed(Some(11.), 6., None),
+        // The app's can't be moved by keys.
+        focus: p.accent,
+        hues: hues.map(|hex| rgb(hex).into()).to_vec(),
+        checks: [p.line, p.line_2],
+        preview,
+        hex,
+        hex_sign: Some(TextLook {
+            font: mono(11.),
+            color: Some(p.text_3),
+            ..TextLook::default()
+        }),
+        channel,
+        channel_gap: px(5.),
+        preset,
+        preset_columns: 3,
+        preset_gap: px(5.),
+    }
 }
 
 fn menu(p: &Palette) -> MenuLook {

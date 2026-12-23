@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 mod button;
+mod colour_picker;
 mod menu;
 mod popover;
 mod select;
