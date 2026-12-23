@@ -36,7 +36,7 @@ pub struct Var {
     pub kind: VarType,
     pub description: String,
     pub default: Default,
-    /// An expression over the other variables; when false the variable is hidden and not checked.
+    /// An expression over the other variables; when false the variable is hidden, not checked and not in the lock.
     pub when: Option<String>,
     /// The `enum` list, if any.
     pub choices: Option<Vec<Value>>,

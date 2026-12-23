@@ -10,7 +10,7 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
 use crate::deps::{Dep, parse_deps};
-use crate::project::NAME_VAR;
+use crate::project::{BEALS_VAR, NAME_VAR};
 use crate::repeat::{Repeat, parse_repeats};
 use crate::vars::{Var, parse_vars};
 
@@ -61,6 +61,10 @@ impl Template {
         ensure!(
             !vars.contains_key(NAME_VAR),
             "{name}: variable {NAME_VAR} is reserved: it is the project's name"
+        );
+        ensure!(
+            !vars.contains_key(BEALS_VAR),
+            "{name}: variable {BEALS_VAR} is reserved: it is the running beals's version"
         );
         let vars = parse_vars(name, vars)?;
         let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;

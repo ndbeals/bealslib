@@ -276,6 +276,21 @@ the shared crates' warnings.
 **New call:** `beals_files::refuse_read_only(path)`, the check `RealFs` makes before it replaces or deletes a file,
 for a program that checks several files before it writes the first.
 
+## Past v0.3.5: projects that use the templates
+
+Nothing to change in code. Install the new `beals`, run `beals update` with nothing uncommitted, and commit the result.
+
+- **The `beals` pin in `mise.toml` follows the `beals` that runs.** `apply` and `update`, of any template, raise
+  `"github:ndbeals/bealslib" = "x.y.z"` if it is older, also one edited by hand (alt-tab's 0.3.4). So the pin no
+  longer needs moving by hand. A newer pin, or one that isn't a full version (`latest`), stays, and the rust template's
+  update reports a conflict for it.
+- **Right after a release, `mise install` can answer 404** until the binaries are up (about 15 minutes), or longer from
+  mise's own cache: `MISE_USE_VERSIONS_HOST=0 mise install` asks GitHub. A `beals` built from `main` pins its own
+  version too, which may have no release yet: update projects with a released one.
+- **Variables that are hidden leave `.config/beals.lock`.** With `license = false` that is `holder`, git's user name.
+  The next `beals update` removes it from the file, not from git's history. A value set by hand goes too (alt-tab's
+  "the alt-tab authors"): with `license` turned on later, pass `--set holder=NAME` or get git's user name.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

@@ -11,6 +11,9 @@ use crate::vars::{Var, parse_vars};
 /// What templates read the project's name as. No template can declare it.
 pub const NAME_VAR: &str = "project_name";
 
+/// What templates read the version of the running beals as. No template can declare it.
+pub const BEALS_VAR: &str = "beals_version";
+
 /// Letters and digits only at the start, so it is also a Cargo package name. Not a Windows device.
 const SCHEMA: &str = r#"
 type = "string"

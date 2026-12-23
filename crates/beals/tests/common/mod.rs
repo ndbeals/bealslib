@@ -128,7 +128,7 @@ fn kind(_: &std::fs::Metadata) -> EntryKind {
     EntryKind::Blob
 }
 
-/// The fixed defaults of a template's variables.
+/// The fixed defaults of a template's variables, and the version of beals.
 pub fn value_defaults(t: &Template) -> toml::Table {
     t.vars
         .iter()
@@ -136,6 +136,7 @@ pub fn value_defaults(t: &Template) -> toml::Table {
             beals::vars::Default::Value(value) => Some((v.name.clone(), value.clone())),
             _ => None,
         })
+        .chain([("beals_version".to_owned(), env!("CARGO_PKG_VERSION").into())])
         .collect()
 }
 

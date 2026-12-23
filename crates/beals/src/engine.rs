@@ -10,12 +10,13 @@ use semver::Version;
 use beals_config::keep_endings;
 use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
+use crate::deps::locate;
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock, Project};
 use crate::merge::{
     Choice, Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
 };
-use crate::project::{self, NAME_VAR};
+use crate::project::{self, BEALS_VAR, NAME_VAR};
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
 
@@ -23,6 +24,10 @@ const BOM: char = '\u{feff}';
 
 /// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
 pub const DISK: RealFs = RealFs::new("beals");
+
+const MISE_PATH: &str = "mise.toml";
+/// The line that pins beals there, as the `rust` template writes it.
+const BEALS_PIN: &str = r#""github:ndbeals/bealslib" = "{{ version }}""#;
 
 pub struct Engine<'a> {
     pub templates: &'a [Template],
@@ -223,12 +228,13 @@ impl Engine<'_> {
             lock,
             seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
         };
+        self.raise_pin(dir, &mut plan)?;
         let none = Decisions::new();
         // Each template sees the writes planned by those before it.
         for (t, (_, vars)) in templates.into_iter().zip(answers) {
             let problems = vars::problems(&t.vars, &vars, dir)?;
             ensure_valid(t, &vars, problems)?;
-            let repeated = repeated(t, &vars, &plan.lock)?;
+            let repeated = self.repeated(t, &vars, &plan.lock)?;
             self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
             plan_repeated(dir, repeated, &mut plan)?;
         }
@@ -315,6 +321,7 @@ impl Engine<'_> {
             lock,
             seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
         };
+        self.raise_pin(dir, &mut plan)?;
         // Each template sees the writes planned by those before it.
         for name in names {
             let t = self.find(&name)?;
@@ -408,7 +415,7 @@ impl Engine<'_> {
             let applied = &lock.templates[&name];
             let vars = stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir, &lock)
                 .map_err(for_diff)?;
-            for (path, new) in rendered(t, &vars, &lock).map_err(for_diff)? {
+            for (path, new) in self.rendered(t, &vars, &lock).map_err(for_diff)? {
                 if applied.skipped.contains(&path) {
                     continue;
                 }
@@ -482,6 +489,81 @@ impl Engine<'_> {
         Ok(Some(lock))
     }
 
+    /// Plans raising the beals that the project's `mise.toml` pins to this one, if it is older: it would
+    /// refuse the lock this plan writes. Before any merge, so a pin edited by hand is no conflict.
+    fn raise_pin(&self, dir: &Path, plan: &mut Plan) -> Result<()> {
+        let Some(bytes) = on_disk(dir, MISE_PATH)? else {
+            return Ok(());
+        };
+        let Some(text) = Text::decode(bytes.clone()) else {
+            return Ok(());
+        };
+        // No such line, or not a full version: the project's own choice.
+        let Ok((range, pinned)) = locate(&text.body, BEALS_PIN, "") else {
+            return Ok(());
+        };
+        if pinned < Version::parse(self.version)? {
+            let mut body = text.body.clone();
+            body.replace_range(range, self.version);
+            plan.seen.insert(MISE_PATH.to_owned(), Some(bytes));
+            write(dir, &mut plan.writes, MISE_PATH, text.encode(&body))?;
+        }
+        Ok(())
+    }
+
+    /// Renders `t` with `vars` and what [`Engine::with_builtins`] adds; [`NeedsVars`] if it reads the
+    /// project's name and there is none.
+    fn rendered(
+        &self,
+        t: &Template,
+        vars: &toml::Table,
+        lock: &Lock,
+    ) -> Result<BTreeMap<String, String>> {
+        t.render(&self.with_builtins(t, vars, lock, t.reads_name()?)?)
+    }
+
+    /// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
+    /// is one and the project has no name.
+    fn repeated(
+        &self,
+        t: &Template,
+        vars: &toml::Table,
+        lock: &Lock,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+        let filled = |list: &String| {
+            let items = vars.get(list).and_then(toml::Value::as_array);
+            items.is_some_and(|items| !items.is_empty())
+        };
+        let any = t.repeats.iter().flat_map(|r| &r.lists).any(filled);
+        t.render_repeated(&self.with_builtins(t, vars, lock, any)?)
+    }
+
+    /// `vars`, this beals's version and the project's name; [`NeedsVars`] if it is `needed` and there is none.
+    fn with_builtins(
+        &self,
+        t: &Template,
+        vars: &toml::Table,
+        lock: &Lock,
+        needed: bool,
+    ) -> Result<toml::Table> {
+        let mut all = vars.clone();
+        all.insert(BEALS_VAR.to_owned(), self.version.into());
+        if let Some(project) = &lock.project {
+            all.insert(NAME_VAR.to_owned(), project.name.clone().into());
+        } else if needed {
+            return Err(NeedsVars {
+                template: t.name.clone(),
+                vars: vars.clone(),
+                problems: vec![Problem {
+                    name: NAME_VAR.to_owned(),
+                    message: "is required".to_owned(),
+                }],
+            }
+            .into());
+        }
+        Ok(all)
+    }
+
     /// Plans one template against `base`, its last render, and records it in `plan.lock`.
     #[allow(
         clippy::too_many_lines,
@@ -498,7 +580,7 @@ impl Engine<'_> {
         decisions: &Decisions,
         plan: &mut Plan,
     ) -> Result<()> {
-        let rendered = rendered(t, &vars, &plan.lock)?;
+        let rendered = self.rendered(t, &vars, &plan.lock)?;
         let mut files = BTreeMap::new();
         let mut skipped = Vec::new();
         let note = |plan: &mut Plan, kind, path: &str, detail: String| {
@@ -634,17 +716,22 @@ impl Engine<'_> {
             }
         }
 
+        // The lock is committed, so it holds no value that nobody was asked for, such as git's user
+        // name. Sorted, so it does not depend on the order the manifest lists variables in.
+        let mut shown = BTreeMap::new();
+        for var in &t.vars {
+            if let Some(value) = vars.get(&var.name)
+                && vars::is_visible(var, &vars, dir)?
+            {
+                shown.insert(var.name.clone(), value.clone());
+            }
+        }
         plan.lock.templates.insert(
             t.name.clone(),
             Applied {
                 beals: self.version.to_owned(),
                 skipped,
-                // Sorted, so the lock does not depend on the order the manifest lists variables in.
-                vars: vars
-                    .into_iter()
-                    .collect::<BTreeMap<_, _>>()
-                    .into_iter()
-                    .collect(),
+                vars: shown.into_iter().collect(),
                 files,
             },
         );
@@ -905,45 +992,6 @@ fn shared<'a>(t: &Template, answers: impl Iterator<Item = &'a toml::Table>) -> t
             Some((var.name.clone(), value.clone()))
         })
         .collect()
-}
-
-/// Renders `t` with `vars` and the project's name; [`NeedsVars`] if it reads that and there is none.
-fn rendered(t: &Template, vars: &toml::Table, lock: &Lock) -> Result<BTreeMap<String, String>> {
-    t.render(&with_name(t, vars, lock, t.reads_name()?)?)
-}
-
-/// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
-/// is one and the project has no name.
-fn repeated(
-    t: &Template,
-    vars: &toml::Table,
-    lock: &Lock,
-) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
-    let filled = |list: &String| {
-        let items = vars.get(list).and_then(toml::Value::as_array);
-        items.is_some_and(|items| !items.is_empty())
-    };
-    let any = t.repeats.iter().flat_map(|r| &r.lists).any(filled);
-    t.render_repeated(&with_name(t, vars, lock, any)?)
-}
-
-/// `vars` and the project's name; [`NeedsVars`] if it is `needed` and there is none.
-fn with_name(t: &Template, vars: &toml::Table, lock: &Lock, needed: bool) -> Result<toml::Table> {
-    let mut all = vars.clone();
-    if let Some(project) = &lock.project {
-        all.insert(NAME_VAR.to_owned(), project.name.clone().into());
-    } else if needed {
-        return Err(NeedsVars {
-            template: t.name.clone(),
-            vars: vars.clone(),
-            problems: vec![Problem {
-                name: NAME_VAR.to_owned(),
-                message: "is required".to_owned(),
-            }],
-        }
-        .into());
-    }
-    Ok(all)
 }
 
 /// Plans writing the repeated folders, each only if nothing is there yet. The lock does not record

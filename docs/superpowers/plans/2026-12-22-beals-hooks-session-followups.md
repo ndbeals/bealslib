@@ -34,8 +34,8 @@ was released and this repo switched to the new hook (`f2a1773`).
   before the hook code, which exits 1. Fix it if a project can meet a `beals` older than its settings.
 - **`mise exec` makes the hook slower:** 68 ms, against 22 ms for `beals` alone and 26 ms for the old script
   (one run each, debug build, Linux). Not measured on Windows.
-- **The pin has to be moved by hand** (or with `upgrade-deps`) after a release, so a template pins an older
-  `beals` than the one that carries it. `^0.3.0` also holds 0.4 back.
+- Fixed: a template pinned an older `beals` than the one that carries it. The pin is now the version that runs
+  `apply` or `update`.
 - **Releases have binaries for three targets only**, no Linux arm64 or Intel Mac, and no attestations. The
   workflow doesn't check that the tag matches the workspace version; `beals semver release` makes both.
 

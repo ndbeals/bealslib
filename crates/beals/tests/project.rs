@@ -73,6 +73,8 @@ fn the_folder_names_the_project_if_it_fits() {
 
 #[test]
 fn a_template_cannot_declare_the_name() {
+    let err = Template::new("t", "[vars]\nbeals_version = \"x\"\n", &[]).err();
+    assert!(format!("{:#}", err.unwrap()).contains("beals_version is reserved"));
     let err = Template::new("t", "[vars]\nproject_name = \"x\"\n", &[]).err();
     let err = format!("{:#}", err.expect("reserved"));
     assert!(

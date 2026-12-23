@@ -53,11 +53,11 @@ name = "crate_name"
 pattern = "crate_pattern"
 
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
+# Not beals: its pin is the version that applies or updates the template.
 [[upgrade]]
 from = "mise"
 tools = [
     "sccache",
-    "github:ndbeals/bealslib",
     "cmake",
     "aqua:nextest-rs/nextest/cargo-nextest",
     "github:Canop/bacon",

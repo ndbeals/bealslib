@@ -5,7 +5,7 @@ use minijinja::Environment;
 use minijinja::value::Serde;
 use toml::Value;
 
-use crate::project::{NAME_VAR, name_var};
+use crate::project::{BEALS_VAR, NAME_VAR, name_var};
 use crate::vars::{Var, VarType};
 
 /// One `[[repeat]]` entry of a manifest.
@@ -77,7 +77,7 @@ fn parse(entry: Value, vars: &[Var]) -> Result<Repeat> {
     );
     for new in [&item, &name] {
         ensure!(
-            new != NAME_VAR && vars.iter().all(|v| v.name != *new),
+            ![NAME_VAR, BEALS_VAR].contains(&new.as_str()) && vars.iter().all(|v| v.name != *new),
             "{new} is already a variable"
         );
     }

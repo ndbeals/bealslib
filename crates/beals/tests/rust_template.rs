@@ -1,6 +1,159 @@
 mod common;
 
-use beals::template::builtin;
+use beals::engine::{AllDecisions, Engine, Plan};
+use beals::lock::{LOCK_PATH, Lock};
+use beals::template::{Template, builtin};
+use common::Proj;
+
+const PIN: &str = "\"github:ndbeals/bealslib\" = ";
+
+fn engine<'a>(templates: &'a [Template], version: &'a str) -> Engine<'a> {
+    Engine { templates, version }
+}
+
+/// The beals version that the project's `mise.toml` pins.
+fn pin(p: &Proj) -> String {
+    let mise: toml::Table = p.read("mise.toml").parse().unwrap();
+    let pin = mise["tools"]["github:ndbeals/bealslib"].as_str();
+    pin.unwrap().to_owned()
+}
+
+fn put(p: &Proj, plan: &Plan) {
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+    p.put(plan);
+}
+
+/// The values the lock has for the rust template.
+fn locked(p: &Proj) -> toml::Table {
+    let lock = Lock::load(p.path()).unwrap().unwrap();
+    lock.templates["rust"].vars.clone()
+}
+
+// An older one, first on the PATH in the project, would refuse the lock.
+#[test]
+fn pins_the_beals_that_writes_the_lock() {
+    let templates = builtin().unwrap();
+    let p = Proj::new();
+    p.git_init();
+    let version = env!("CARGO_PKG_VERSION");
+    put(
+        &p,
+        &engine(&templates, version)
+            .plan_apply(p.path(), "rust", &[])
+            .unwrap(),
+    );
+    let lock = Lock::load(p.path()).unwrap().unwrap();
+    assert_eq!(pin(&p), lock.templates["rust"].beals);
+}
+
+#[test]
+fn an_update_moves_the_pin_also_one_edited_by_hand() {
+    let templates = builtin().unwrap();
+    for (by_hand, after) in [
+        ("0.3.0", "0.3.5"),
+        ("0.3.4", "0.3.5"),
+        ("0.2.0", "0.3.5"),
+        ("0.4.0", "0.4.0"),
+    ] {
+        let p = Proj::new();
+        p.git_init();
+        put(
+            &p,
+            &engine(&templates, "0.3.0")
+                .plan_apply(p.path(), "rust", &[])
+                .unwrap(),
+        );
+        let edited = p.read("mise.toml").replace(
+            &format!("{PIN}\"{}\"", pin(&p)),
+            &format!("{PIN}\"{by_hand}\" # mine"),
+        );
+        p.write("mise.toml", &edited);
+        p.commit();
+        let plan = engine(&templates, "0.3.5")
+            .plan_update(p.path(), None)
+            .unwrap();
+        p.put(&plan);
+        assert_eq!(pin(&p), after, "{by_hand}");
+        assert!(p.read("mise.toml").contains(" # mine\n"), "{by_hand}");
+        // Only a pin newer than this beals is the project's to settle.
+        assert_eq!(plan.conflicts.is_empty(), after == "0.3.5", "{by_hand}");
+    }
+}
+
+// Any template's entry in the lock stops an older beals.
+#[test]
+fn applying_or_updating_another_template_moves_the_pin() {
+    let templates = builtin().unwrap();
+    let p = Proj::new();
+    p.git_init();
+    p.write("mise.toml", &format!("[tools]\r\n{PIN}\"0.3.0\"\r\n"));
+    p.commit();
+    put(
+        &p,
+        &engine(&templates, "0.3.4")
+            .plan_apply(p.path(), "rust", &[])
+            .unwrap(),
+    );
+    assert_eq!(pin(&p), "0.3.4");
+    p.commit();
+    put(
+        &p,
+        &engine(&templates, "0.3.5")
+            .plan_apply(p.path(), "path-guard", &[])
+            .unwrap(),
+    );
+    assert_eq!(pin(&p), "0.3.5");
+    p.commit();
+    let newer = engine(&templates, "0.3.6");
+    let plan = newer.plan_update(p.path(), Some("path-guard")).unwrap();
+    // What it changes can be written: the file was seen before it was planned.
+    assert!(plan.seen["mise.toml"].is_some());
+    put(&p, &plan);
+    assert_eq!(pin(&p), "0.3.6");
+    assert!(p.read("mise.toml").contains("\"0.3.6\"\r\n"));
+    p.commit();
+    // The rust template's own update still merges cleanly afterwards.
+    put(
+        &p,
+        &engine(&templates, "0.3.7")
+            .plan_update(p.path(), None)
+            .unwrap(),
+    );
+    assert_eq!(pin(&p), "0.3.7");
+}
+
+// The lock is committed, and `holder` starts as git's user name.
+#[test]
+fn the_lock_has_the_holder_only_with_a_license() {
+    let templates = builtin().unwrap();
+    let e = engine(&templates, "0.3.5");
+    let p = Proj::new();
+    p.git_init();
+    p.write("Cargo.toml", "[workspace]\n");
+    p.commit();
+    put(&p, &e.plan_apply(p.path(), "rust", &[]).unwrap());
+    assert_eq!(locked(&p)["license"], false.into());
+    assert!(!locked(&p).contains_key("holder"), "{:?}", locked(&p));
+
+    // A lock from before this loses it on the next update.
+    let old = p.read(LOCK_PATH).replace(
+        "license = false\n",
+        "holder = \"Old Name\"\nlicense = false\n",
+    );
+    p.write(LOCK_PATH, &old);
+    assert_eq!(locked(&p)["holder"], "Old Name".into());
+    p.commit();
+    put(&p, &e.plan_update(p.path(), None).unwrap());
+    assert!(!locked(&p).contains_key("holder"), "{:?}", locked(&p));
+    p.commit();
+
+    // Turned on later, it gets its starting value again.
+    let set = toml::Table::from_iter([("license".to_owned(), true.into())]);
+    let plan = e.plan_update_with(p.path(), None, &set, &AllDecisions::new());
+    put(&p, &plan.unwrap());
+    assert_eq!(locked(&p)["holder"], "Test".into());
+    assert!(p.read("LICENSE").contains("Test"));
+}
 
 #[test]
 fn renders_both_ways() {
@@ -37,7 +190,6 @@ fn renders_both_ways() {
             pwsh["hooks"][0]["command"],
             r#"mise -C "$CLAUDE_PROJECT_DIR" exec -- beals hooks ai run mise-path-pwsh"#
         );
-        assert!(files["mise.toml"].contains("\"github:ndbeals/bealslib\" = "));
         let all: String = files.values().map(|s| s.to_lowercase()).collect();
         assert_eq!(all.contains("cmake"), gui);
         assert_eq!(all.contains("gpui-kit"), gui);
