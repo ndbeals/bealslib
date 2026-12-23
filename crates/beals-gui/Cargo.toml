@@ -14,7 +14,7 @@ icons = ["dep:beals-platform", "dep:image"]
 # Not on macOS, where the crate is empty (see lib.rs).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 beals-platform = { path = "../beals-platform", features = ["icons"], optional = true }
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["assets", "component"] }
 image = { workspace = true, optional = true }
 rust-embed.workspace = true
 

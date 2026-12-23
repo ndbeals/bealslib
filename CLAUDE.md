@@ -27,6 +27,8 @@ have a README):
 - `beals-golden`: golden-file checks for tests
 - `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, icons; empty on
   macOS. Building it on Linux needs `libfontconfig-dev` (Debian's name)
+- `beals-window-state`: reopens a GPUI window where it was: size, position, maximized, monitor; empty on macOS, and
+  needs the same package on Linux
 
 ## Tasks
 

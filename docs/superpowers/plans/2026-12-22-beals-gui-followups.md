@@ -13,3 +13,8 @@
 - The `apt-get` step of CI's Linux job, and how long CI takes with GPUI in it (its jobs stop after 60 minutes).
 - Redraws on gpui-kit 1.1. With 1.0, tavo's window stopped redrawing until it was moved. tavo's own notes say
   gpui-fast 0.1.24 has the fix and no longer ask for a look, but no look is recorded.
+- `beals-window-state` on real screens, by eye: a monitor taken away or put back, a changed resolution or scale, a
+  minimum larger than the screen. On Windows: a window closed while minimized from maximized (it should reopen
+  maximized), and signing out with the window open. On Wayland, where the compositor places windows: size and
+  maximized.
+- The new crates weren't built for Windows from slice 3 on, nor for macOS (where they are empty). CI does both.

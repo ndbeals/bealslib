@@ -979,6 +979,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-window-state"
+version = "0.3.11"
+dependencies = [
+ "beals-files",
+ "gpui-kit",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
