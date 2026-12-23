@@ -12,7 +12,7 @@ default = true
 
 [vars.macos]
 type = "boolean"
-description = "Run on macOS"
+description = "Run on macOS (pull requests skip it, unless it is the only OS)"
 default = true
 
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".

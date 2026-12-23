@@ -24,6 +24,14 @@ jobs:
       matrix:
 {% endraw %}
         os: [{{ [windows and "windows-latest", linux and "ubuntu-latest", macos and "macos-latest"] | select | join(", ") }}]
+{% if macos and (windows or linux) %}
+{% raw %}
+        # GitHub is often short of macOS runners, and a job that gets none fails: only main's pushes
+        # use one.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+{% endraw %}
+{% endif %}
 {% raw %}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60

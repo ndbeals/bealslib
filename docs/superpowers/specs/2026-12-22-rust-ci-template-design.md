@@ -77,7 +77,7 @@ It relies on the `rust` template: `rust-toolchain.toml`, sccache in `mise.toml`,
 
 ## Decided here (say if one is wrong)
 
-- All three OSes are on by default.
+- All three OSes are on by default. Pull requests skip macOS unless it is the only OS.
 - `dependabot.yml` is included, because the workflow pins its actions by commit.
 - No variable for the timeout (60 minutes) or for Linux packages: a project edits its copy.
 - `beals bump` (its design is waiting for approval) should list sccache's place in this template's

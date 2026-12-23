@@ -131,6 +131,9 @@ fn runs_on_the_chosen_oses() {
         }
         let line = format!("        os: [{}]", chosen.join(", "));
         assert!(files[WORKFLOW].lines().any(|l| l == line), "{line}");
+        // Without another OS, a pull request would have no job left, which GitHub reports as an error.
+        let skips_macos = chosen.len() > 1 && chosen.contains(&"macos-latest");
+        assert_eq!(files[WORKFLOW].contains("exclude:"), skips_macos, "{line}");
     }
 }
 
