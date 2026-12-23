@@ -872,8 +872,12 @@ dependencies = [
  "beals-platform",
  "gpui-kit",
  "image",
+ "raw-window-handle",
  "rust-embed",
+ "serde",
+ "serde_json",
  "tempfile",
+ "windows 0.101.0",
 ]
 
 [[package]]

@@ -28,6 +28,7 @@ pklr = { version = "7.1", default-features = false, features = ["native-io"] }
 proc-macro2 = "1"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 quote = "1"
+raw-window-handle = "0.6"
 regex = "1.13"
 regex-syntax = "0.8"
 regress = "0.12"

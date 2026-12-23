@@ -20,6 +20,16 @@ beals-platform = { path = "../beals-platform", features = ["icons"], optional = 
 gpui-kit = { workspace = true, features = ["assets", "component"] }
 image = { workspace = true, optional = true }
 rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
