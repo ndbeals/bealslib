@@ -3,7 +3,7 @@
 //! A [`Shape::Named`] becomes an entry in `$defs` and a reference to it. Ranges, `required`,
 //! defaults, a table's `unknown` and the choices with their descriptions are the schema's own
 //! keywords. Labels are `x-title`, `x-group`, `x-icon`, `x-custom` and `x-wants`, and hints are
-//! `x-advanced`, `x-hidden`, `x-keywords`, `x-unit`, `x-step` and `x-placeholder`. A string's
+//! `x-advanced`, `x-hidden`, `x-keywords`, `x-unit`, `x-step`, `x-placeholder` and `x-item-title`. A string's
 //! `pattern` is the pattern's source as it is, whichever its dialect (JSON Schema expects ECMA-262).
 //! Every other check is only text in `description`: JSON Schema can't say it.
 
@@ -437,6 +437,7 @@ fn labels(schema: &mut Map<String, Json>, labels: &Labels) {
         ("x-wants", *wants),
         ("x-unit", hints.unit),
         ("x-placeholder", hints.placeholder),
+        ("x-item-title", hints.item_title),
     ];
     for (key, text) in texts {
         if let Some(text) = text {

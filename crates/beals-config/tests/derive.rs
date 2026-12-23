@@ -1530,6 +1530,14 @@ mod hints {
         pub seen: bool,
         /// Nothing special.
         pub plain: bool,
+        /// Each called by its text.
+        #[file(item_title = "text")]
+        pub notes: Vec<Note>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Note {
+        pub text: String,
     }
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1563,6 +1571,7 @@ mod hints {
         };
         assert_eq!(hints(&fields, "opacity"), opacity);
         assert_eq!(hints(&fields, "name").placeholder, Some("Untitled"));
+        assert_eq!(hints(&fields, "notes").item_title, Some("text"));
         assert!(hints(&fields, "seen").hidden);
         assert_eq!(hints(&fields, "plain"), Hints::default());
     }
