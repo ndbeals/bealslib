@@ -19,9 +19,10 @@ use crate::{load, os, probe, summary};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "\
-priority_bench plan <pilot|main|trace|input|elevated> [rounds] [seconds]
+priority_bench plan <pilot|main|trace|baseline|input|elevated> [rounds] [seconds]
     Runs a plan, 5 rounds of 12 s each unless told otherwise, into a new folder under
-    target/priority-bench. 'input' needs BEALS_LIVE_INPUT=1.
+    target/priority-bench. 'input' needs BEALS_LIVE_INPUT=1, 'elevated' an
+    administrator's terminal; 'baseline' is the latter's match without one.
 priority_bench summarize <folder>...
     Prints the results as Markdown tables.
 priority_bench realtime
@@ -112,6 +113,9 @@ fn run_plan(name: &str, rounds: u32, secs: u32) -> Result<()> {
         return Err("a run takes 1 to 60 s".into());
     }
     jobs.iter().try_for_each(check_opt_in)?;
+    if name == "elevated" && !beals_platform::is_elevated()? {
+        return Err("run this one in an administrator's terminal".into());
+    }
     let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
     let id = format!("{}-{}-{name}", since.as_secs(), std::process::id());
     let folder = PathBuf::from("target/priority-bench").join(id);
@@ -351,11 +355,17 @@ fn run(job: &Job, time: Duration, out: &Path) -> Result<()> {
                 })
             })?;
             for (kind, measured) in kinds.iter().zip(measured) {
-                let kind = kind.name();
-                writeln!(text, "priorities_{kind}: {:?}", measured.priorities)?;
-                writeln!(results, "samples {kind}")?;
-                for s in measured.samples {
-                    writeln!(results, "{} {} {}", s.t0, s.t1, s.t2)?;
+                let name = kind.name();
+                writeln!(text, "priorities_{name}: {:?}", measured.priorities)?;
+                let sets = match kind {
+                    Kind::Send => vec![(name, measured.calls), ("wake-send", measured.samples)],
+                    _ => vec![(name, measured.samples)],
+                };
+                for (name, samples) in sets {
+                    writeln!(results, "samples {name}")?;
+                    for s in samples {
+                        writeln!(results, "{} {} {}", s.t0, s.t1, s.t2)?;
+                    }
                 }
             }
         }
@@ -392,7 +402,7 @@ mod tests {
 
     #[test]
     fn what_is_read_back() {
-        for name in ["pilot", "main", "trace", "input", "elevated"] {
+        for name in ["pilot", "main", "trace", "baseline", "input", "elevated"] {
             for job in plan(name).unwrap() {
                 assert_eq!(parse_what(&what_name(&job.what)).unwrap(), job.what);
             }

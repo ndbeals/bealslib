@@ -107,7 +107,7 @@ pub enum Kind {
     Event,
     Message,
     Timer,
-    /// How long `SendInput` takes.
+    /// How long `SendInput` takes, and (as `wake-send`) the time from the signal until it returns.
     Send,
     /// From just before `SendInput` to our own low-level hook's callback.
     Hook,
@@ -254,7 +254,7 @@ pub fn plan(name: &str) -> Option<Vec<Job>> {
                 Level::ProAudioCritical,
                 Level::ProAudioThenTimeCritical,
             ] {
-                for load in [Load::Idle, Load::Full, Load::Games] {
+                for load in [Load::Idle, Load::Full, Load::Games, Load::P15] {
                     for kind in [Kind::Send, Kind::Hook] {
                         jobs.push(latency(Class::High, level, load, &[kind]));
                     }
@@ -269,14 +269,18 @@ pub fn plan(name: &str) -> Option<Vec<Job>> {
                 &[Kind::Send],
             ));
         }
-        "elevated" => {
+        // The same without elevation, to compare with.
+        "baseline" | "elevated" => {
             jobs.extend(controls(&WAKES));
-            for (class, level) in [
+            let mut settings = vec![
                 (Class::High, Level::Highest),
                 (Class::High, Level::TimeCritical),
                 (Class::High, Level::ProAudioCritical),
-                (Class::Realtime, Level::TimeCritical),
-            ] {
+            ];
+            if name == "elevated" {
+                settings.push((Class::Realtime, Level::TimeCritical));
+            }
+            for (class, level) in settings {
                 for load in [Load::Idle, Load::Full, Load::Games] {
                     jobs.push(latency(class, level, load, &WAKES));
                 }
@@ -314,7 +318,7 @@ mod tests {
     /// Agents run these: no input, and no REALTIME.
     #[test]
     fn only_the_users_plans_send_input_or_ask_for_realtime() {
-        for name in ["pilot", "main", "trace"] {
+        for name in ["pilot", "main", "trace", "baseline"] {
             for job in plan(name).unwrap() {
                 assert_ne!(job.class, Class::Realtime);
                 if let What::Latency(kinds) = job.what {

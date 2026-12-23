@@ -61,6 +61,13 @@ pub fn wait(object: &OwnedHandle) {
     assert_eq!(result, WAIT_OBJECT_0);
 }
 
+/// The same for at most `time`: whether it was signalled.
+pub fn wait_at_most(object: &OwnedHandle, time: Duration) -> bool {
+    let millis = u32::try_from(time.as_millis()).expect("a short time");
+    // SAFETY: an open handle.
+    unsafe { WaitForSingleObject(raw(object), millis) == WAIT_OBJECT_0 }
+}
+
 /// Whether `object` is signalled now: for a process, whether it has ended.
 pub fn is_signalled(object: &OwnedHandle) -> bool {
     // SAFETY: an open handle. It doesn't wait.

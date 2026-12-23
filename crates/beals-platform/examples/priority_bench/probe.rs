@@ -16,6 +16,9 @@ use crate::stats::{Rng, Sample};
 const SHORTEST_GAP: Duration = Duration::from_micros(500);
 const GAP_RANGE: Duration = Duration::from_millis(10);
 
+/// Windows waits at most 1 s for a low-level hook, and then goes on without it.
+const HOOK_LIMIT: Duration = Duration::from_millis(1500);
+
 fn gap(rng: &mut Rng) -> Duration {
     SHORTEST_GAP + rng.below(GAP_RANGE)
 }
@@ -62,7 +65,10 @@ pub type Priorities = [(i32, i32); 2];
 
 pub struct Measured {
     pub priorities: Priorities,
+    /// From the signal, or the time due, until the thread ran; for `Kind::Send`, until `SendInput` returned.
     pub samples: Vec<Sample>,
+    /// For `Kind::Send`: the calls alone.
+    pub calls: Vec<Sample>,
 }
 
 /// Filled before the run, so that no page fault comes later.
@@ -95,6 +101,7 @@ impl Samples {
         Measured {
             priorities,
             samples: self.all,
+            calls: vec![],
         }
     }
 }
@@ -204,6 +211,7 @@ fn pair(
     delays: Delays,
 ) -> Measured {
     let mut samples = Samples::enough_for(time);
+    let mut calls = Samples::enough_for(time);
     let shared = Arc::new(Shared {
         clock: Clock(Instant::now()),
         signal: os::event().expect("an event"),
@@ -259,6 +267,10 @@ fn pair(
             while Instant::now() < end {
                 wait_exactly(gap(&mut rng));
                 delay(delays.before);
+                if kind == Kind::Hook {
+                    // The answer to an input that was given up on may have come since.
+                    os::is_signalled(&shared.ack);
+                }
                 let t0 = shared.clock.now();
                 delay(delays.during);
                 if kind == Kind::Hook {
@@ -267,25 +279,36 @@ fn pair(
                     wake();
                 }
                 let t1 = shared.clock.now();
-                os::wait(&shared.ack);
-                let t2 = shared.woke.load(Ordering::Acquire);
-                let (t0, t1) = match kind {
-                    // `SendInput` returns after the hook ran, so its end says nothing about its start.
-                    Kind::Hook => (t0, t0),
-                    // Only the call itself, not the wake-up before it.
-                    Kind::Send => {
-                        let called = shared.called.load(Ordering::Acquire);
-                        (called, called)
-                    }
-                    _ => (t0, t1),
+                let t2 = if kind != Kind::Hook {
+                    os::wait(&shared.ack);
+                    shared.woke.load(Ordering::Acquire)
+                } else if os::wait_at_most(&shared.ack, HOOK_LIMIT) {
+                    shared.woke.load(Ordering::Acquire)
+                } else {
+                    // Windows left the hook out. Counted as this late, so that the worst cases show.
+                    shared.clock.now()
                 };
+                if kind == Kind::Send {
+                    let called = shared.called.load(Ordering::Acquire);
+                    calls.push(Sample {
+                        t0: called,
+                        t1: called,
+                        t2,
+                    });
+                }
+                // `SendInput` returns after the hook ran, so its end says nothing about its start.
+                let t1 = if kind == Kind::Hook { t0 } else { t1 };
                 samples.push(Sample { t0, t1, t2 });
             }
             shared.stop.store(true, Ordering::Release);
             wake();
         });
     });
-    samples.done(waiter.join().expect("the waiter panicked"))
+    calls.all.truncate(calls.used);
+    Measured {
+        calls: calls.all,
+        ..samples.done(waiter.join().expect("the waiter panicked"))
+    }
 }
 
 /// The current priority of a thread with `level` over time.
