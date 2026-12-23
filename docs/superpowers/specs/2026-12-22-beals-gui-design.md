@@ -14,7 +14,7 @@ tavo and PCPanel-rs (alt-tab has its own JSON Schema with `x-` keys, and must mo
 - **Goal:** a settings window in a few lines from a config struct, where any field's control can be extended or replaced,
   and the layout changed, without touching the rest.
 - **Goal:** one copy of what at least two apps have, or one has in a clearly generic form that another needs.
-- **Not a goal:** a widget library. gpui-kit has the widgets, and the apps' styled ones differ on purpose.
+- **Not a goal here:** a widget library. That is [beals-widgets](2026-12-23-beals-widgets-design.md), a crate of its own.
 - **Failure would be:** a second description of the settings beside the config structs, or a page that must be
   rewritten by hand as soon as one field is special.
 

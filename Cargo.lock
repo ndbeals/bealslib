@@ -986,6 +986,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-widgets"
+version = "0.3.11"
+dependencies = [
+ "gpui-kit",
+ "tracing",
+]
+
+[[package]]
 name = "beals-window-state"
 version = "0.3.11"
 dependencies = [

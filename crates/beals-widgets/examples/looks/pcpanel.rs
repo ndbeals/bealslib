@@ -1,0 +1,186 @@
+//! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
+
+use beals_widgets::{
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, SpinnerDraw, SpinnerLook, Style,
+};
+use gpui_kit::component::Theme;
+use gpui_kit::{
+    Background, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop, linear_gradient, px, rgb,
+    transparent_black,
+};
+
+/// A size: an icon button of 30 instead of 34.
+pub const SMALL: Kind = Kind("small");
+/// A size: any kind with only an icon, 34 square.
+pub const SQUARE: Kind = Kind("square");
+
+const UI_FONT: &str = "IBM Plex Sans";
+
+pub struct Palette {
+    pub panel: Hsla,
+    pub line: Hsla,
+    pub line_2: Hsla,
+    pub text_1: Hsla,
+    pub text_2: Hsla,
+    pub text_3: Hsla,
+    pub text_soft: Hsla,
+    pub popover: Hsla,
+    pub raised_line: Hsla,
+    pub accent: Hsla,
+    pub accent_deep: Hsla,
+    pub accent_ink: Hsla,
+    pub err: Hsla,
+    pub err_text: Hsla,
+    pub danger_ink: Hsla,
+}
+
+impl Palette {
+    pub fn dark() -> Palette {
+        let color = |hex| rgb(hex).into();
+        Palette {
+            panel: color(0x14161b),
+            line: color(0x23262e),
+            line_2: color(0x3a3f4b),
+            text_1: color(0xe9ebf0),
+            text_2: color(0x9ca3af),
+            text_3: color(0x5f6671),
+            text_soft: color(0xc7ccd4),
+            popover: color(0x16181d),
+            raised_line: color(0x2a2e37),
+            accent: color(0xffb020),
+            accent_deep: color(0xe8870e),
+            accent_ink: color(0x1a1206),
+            err: color(0xf25268),
+            err_text: color(0xff8a9a),
+            danger_ink: color(0x1a0608),
+        }
+    }
+}
+
+pub fn style() -> Style {
+    let p = &Palette::dark();
+    let mut style = Style::plain(&Theme::default());
+    style.button = buttons(p);
+    style.sizes = Looks::new(no_change as fn(&mut Shape))
+        .with(SMALL, |shape| {
+            shape.width = Some(px(30.));
+            shape.height = Some(px(30.));
+        })
+        .with(SQUARE, |shape| {
+            shape.width = Some(px(34.));
+            shape.height = Some(px(34.));
+            shape.padding = Edges::default();
+        });
+    style.spinner = ring(p, 22., 2.5);
+    style
+}
+
+fn no_change(_: &mut Shape) {}
+
+fn ring(p: &Palette, size: f32, width: f32) -> SpinnerLook {
+    SpinnerLook {
+        size: px(size),
+        draw: SpinnerDraw::Ring {
+            width: px(width),
+            track: p.line,
+            arc: p.accent,
+        },
+    }
+}
+
+/// CSS's `brightness(1.05)`, as the app comes near it.
+fn brighten(color: Hsla) -> Hsla {
+    Hsla {
+        l: (color.l * 1.05).min(1.),
+        ..color
+    }
+}
+
+fn gradient(from: Hsla, to: Hsla) -> Background {
+    linear_gradient(145., linear_color_stop(from, 0.), linear_color_stop(to, 1.))
+}
+
+fn buttons(p: &Palette) -> Looks<Look> {
+    let base = Look {
+        shape: Shape {
+            padding: Edges {
+                top: px(9.),
+                right: px(15.),
+                bottom: px(9.),
+                left: px(15.),
+            },
+            radius: px(9.),
+            gap: px(8.),
+            font: Font {
+                family: Some(UI_FONT.into()),
+                size: Some(px(13.)),
+                line: None,
+                weight: Some(FontWeight::MEDIUM),
+            },
+            icon: px(15.),
+            focus: Some(FocusRing {
+                color: p.accent.opacity(0.4),
+                width: px(2.),
+            }),
+            ..Shape::default()
+        },
+        rest: Face {
+            cursor: Some(CursorStyle::PointingHand),
+            ..Face::default()
+        },
+        disabled: Face {
+            opacity: Some(0.5),
+            cursor: Some(CursorStyle::OperationNotAllowed),
+            ..Face::default()
+        },
+        open_hovers: true,
+        spinner: Some(ring(p, 13., 2.)),
+        ..Look::default()
+    };
+    let filled = |rest: Background, hover: Background, ink: Hsla| {
+        let mut look = base.clone();
+        look.rest.fill = Some(rest);
+        look.rest.text = Some(ink);
+        look.hover.fill = Some(hover);
+        look
+    };
+    let lined = |fill: Hsla, text: Hsla, hover: Hsla| {
+        let mut look = base.clone();
+        look.shape.border = Edges::all(px(1.));
+        look.rest.fill = Some(fill.into());
+        look.rest.text = Some(text);
+        look.rest.border = Some(p.raised_line);
+        look.hover.text = Some(hover);
+        look.hover.border = Some(p.line_2);
+        look
+    };
+    let none = transparent_black();
+
+    let mut primary = filled(
+        gradient(p.accent, p.accent_deep),
+        gradient(brighten(p.accent), brighten(p.accent_deep)),
+        p.accent_ink,
+    );
+    primary.shape.font.weight = Some(FontWeight::SEMIBOLD);
+
+    let mut icon = lined(none, p.text_2, p.text_1);
+    icon.shape.width = Some(px(34.));
+    icon.shape.height = Some(px(34.));
+    icon.shape.padding = Edges::default();
+    icon.shape.icon = px(17.);
+    icon.rest.border = Some(p.line);
+    icon.hover.border = None;
+    icon.hover.fill = Some(p.popover.into());
+    icon.disabled.text = Some(p.text_3);
+    icon.disabled.opacity = Some(0.35);
+
+    Looks::new(lined(p.panel, p.text_soft, p.text_1))
+        .with(Kind::PRIMARY, primary)
+        .with(Kind::GHOST, lined(none, p.text_soft, p.text_1))
+        .with(
+            Kind::DANGER,
+            filled(p.err.into(), brighten(p.err).into(), p.danger_ink),
+        )
+        .with(Kind::DANGER_GHOST, lined(none, p.err_text, p.err_text))
+        .with(Kind::ICON, icon)
+}

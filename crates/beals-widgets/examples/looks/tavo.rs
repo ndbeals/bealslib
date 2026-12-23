@@ -1,0 +1,252 @@
+//! tavo's look, from the numbers in its widgets and its built-in dark theme.
+
+use beals_widgets::{
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, SpinnerDraw, SpinnerLook, Style,
+};
+use gpui_kit::component::Theme;
+use gpui_kit::{Edges, FontWeight, Hsla, Pixels, px, rgba, transparent_black};
+
+pub const QUIET: Kind = Kind("quiet");
+pub const ACCENT_GHOST: Kind = Kind("accent-ghost");
+pub const CHIP: Kind = Kind("chip");
+pub const PLAIN_CHIP: Kind = Kind("plain-chip");
+/// An icon button that turns to the text's colour under the pointer: the gear.
+pub const LIGHTS: Kind = Kind("lights");
+/// An icon button in the title bar.
+pub const COMPACT: Kind = Kind("compact");
+/// The gear while the settings are open.
+pub const MARKED: Kind = Kind("marked");
+
+/// A size: an empty state's action, a dialog's confirm.
+pub const WIDE: Kind = Kind("wide");
+/// A size: "reset" on a settings row.
+pub const MONO: Kind = Kind("mono");
+
+const MONO_FONT: &str = "JetBrains Mono";
+
+pub struct Palette {
+    pub panel: Hsla,
+    pub panel_hover: Hsla,
+    pub selected: Hsla,
+    pub text: Hsla,
+    pub muted_text: Hsla,
+    pub accent: Hsla,
+    pub on_accent: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_pressed: Hsla,
+    pub red: Hsla,
+    pub red_hover: Hsla,
+    pub red_pressed: Hsla,
+}
+
+impl Palette {
+    pub fn dark() -> Palette {
+        let color = |hex| rgba(hex).into();
+        Palette {
+            panel: color(0x292e42ff),
+            panel_hover: color(0x2d3349ff),
+            selected: color(0x2c3045ff),
+            text: color(0xc0caf5ff),
+            muted_text: color(0x565f89ff),
+            accent: color(0x7aa2f7ff),
+            on_accent: color(0x1a1b26ff),
+            accent_hover: color(0x7aa2f7e6),
+            accent_pressed: color(0x7aa2f7cc),
+            red: color(0xf7768eff),
+            red_hover: color(0xf7768ee6),
+            red_pressed: color(0xf7768ecc),
+        }
+    }
+}
+
+pub fn style() -> Style {
+    let p = &Palette::dark();
+    let mut style = Style::plain(&Theme::default());
+    style.button = buttons(p);
+    style.sizes = Looks::new(no_change as fn(&mut Shape))
+        .with(WIDE, |shape| {
+            shape.padding.left = px(16.);
+            shape.padding.right = px(16.);
+        })
+        .with(MONO, |shape| {
+            shape.font = Font {
+                weight: shape.font.weight,
+                ..mono()
+            };
+        });
+    style.spinner = spinner(Some(p.accent));
+    style
+}
+
+fn no_change(_: &mut Shape) {}
+
+/// The kit's.
+fn spinner(color: Option<Hsla>) -> SpinnerLook {
+    SpinnerLook {
+        size: px(16.),
+        draw: SpinnerDraw::Icon {
+            path: "icons/loader.svg".into(),
+            color,
+        },
+    }
+}
+
+fn mono() -> Font {
+    Font {
+        family: Some(MONO_FONT.into()),
+        size: Some(px(12.)),
+        line: Some(px(16.)),
+        weight: Some(FontWeight::NORMAL),
+    }
+}
+
+fn fill(fill: Hsla) -> Face {
+    Face {
+        fill: Some(fill.into()),
+        ..Face::default()
+    }
+}
+
+fn text(text: Hsla) -> Face {
+    Face {
+        text: Some(text),
+        ..Face::default()
+    }
+}
+
+fn across(side: f32) -> Edges<Pixels> {
+    Edges {
+        left: px(side),
+        right: px(side),
+        ..Edges::default()
+    }
+}
+
+fn buttons(p: &Palette) -> Looks<Look> {
+    let none = transparent_black();
+    // At rest, its text, under the pointer, pressed.
+    let button = |[rest, ink, hover, pressed]: [Hsla; 4]| Look {
+        shape: Shape {
+            height: Some(px(28.)),
+            padding: across(8.),
+            radius: px(6.),
+            gap: px(4.),
+            font: Font {
+                family: None,
+                size: Some(px(13.)),
+                line: Some(px(18.)),
+                weight: Some(FontWeight::MEDIUM),
+            },
+            icon: px(15.),
+            focus: Some(FocusRing {
+                color: p.accent.opacity(0.5),
+                width: px(3.),
+            }),
+            ..Shape::default()
+        },
+        rest: Face {
+            text: Some(ink),
+            ..fill(rest)
+        },
+        hover: fill(hover),
+        pressed: fill(pressed),
+        selected: Face {
+            text: Some(p.accent),
+            ..fill(p.selected)
+        },
+        disabled: Face {
+            opacity: Some(0.5),
+            ..Face::default()
+        },
+        loading: Face {
+            opacity: Some(0.8),
+            ..Face::default()
+        },
+        // A pinned pin still gets the ghost's fill.
+        selected_hovers: true,
+        open_hovers: false,
+        loading_blocks: true,
+        spinner: Some(spinner(None)),
+        loading_gap: Some(px(8.)),
+    };
+
+    let mut ghost = button([none, p.text, p.panel, p.panel_hover]);
+    // It has no fill to show by that it is off.
+    ghost.disabled.text = Some(p.muted_text);
+
+    let mut link = button([none, p.accent, none, none]);
+    link.shape.padding = Edges::default();
+    link.rest.underline = Some(true);
+
+    let mut quiet = button([none, p.muted_text, none, none]);
+    quiet.shape.height = Some(px(18.));
+    quiet.shape.padding = Edges::default();
+    quiet.shape.font.weight = Some(FontWeight::NORMAL);
+    quiet.shape.shrinks = true;
+    quiet.hover.text = Some(p.accent);
+
+    let mut chip = button([p.panel, p.text, p.panel_hover, p.selected]);
+    chip.shape.height = Some(px(20.));
+    chip.shape.padding = across(6.);
+    chip.shape.radius = px(2.);
+    chip.shape.font = mono();
+    let mut plain_chip = chip.clone();
+    plain_chip.shape.padding = Edges::default();
+    plain_chip.rest = Face {
+        text: Some(p.text),
+        ..fill(none)
+    };
+    plain_chip.hover = fill(p.panel);
+
+    let mut icon = button([none, p.muted_text, p.panel, p.panel_hover]);
+    icon.shape.width = Some(px(28.));
+    icon.shape.padding = Edges::default();
+    icon.shape.icon = px(16.);
+
+    let mut lights = icon.clone();
+    lights.hover.text = Some(p.text);
+
+    let mut compact = icon.clone();
+    compact.shape.width = Some(px(26.));
+    compact.shape.height = Some(px(24.));
+    compact.shape.radius = px(4.);
+    compact.hover = fill(p.selected);
+    compact.pressed = fill(p.selected);
+
+    let mut marked = icon.clone();
+    marked.shape.radius = px(4.);
+    marked.shape.border.left = px(2.);
+    marked.rest = Face {
+        border: Some(p.accent),
+        ..text(p.text).over(&fill(p.selected))
+    };
+    marked.hover = Face::default();
+    marked.pressed = Face::default();
+
+    Looks::new(button([p.panel, p.text, p.panel_hover, p.panel_hover]))
+        .with(
+            Kind::PRIMARY,
+            button([p.accent, p.on_accent, p.accent_hover, p.accent_pressed]),
+        )
+        .with(Kind::GHOST, ghost)
+        .with(
+            Kind::DANGER_GHOST,
+            button([none, p.red, p.panel, p.panel_hover]),
+        )
+        .with(
+            Kind::DANGER,
+            button([p.red, p.on_accent, p.red_hover, p.red_pressed]),
+        )
+        .with(Kind::LINK, link)
+        .with(QUIET, quiet)
+        .with(
+            ACCENT_GHOST,
+            button([none, p.accent, p.selected, p.selected]),
+        )
+        .with(CHIP, chip)
+        .with(PLAIN_CHIP, plain_chip)
+        .with(Kind::ICON, icon)
+        .with(LIGHTS, lights)
+        .with(COMPACT, compact)
+        .with(MARKED, marked)
+}

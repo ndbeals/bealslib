@@ -1,0 +1,572 @@
+//! How widgets look: plain data that an app sets once.
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+
+use gpui_kit::component::{ActiveTheme, Theme};
+use gpui_kit::{
+    App, Background, BorderStyle, BoxShadow, CursorStyle, Edges, FontWeight, Global, Hsla,
+    IntoElement, Pixels, SharedString, Styled, UnderlineStyle, div, px,
+};
+
+use crate::{SpinnerDraw, SpinnerLook};
+
+/// The name of a look or of a size. Apps add their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Kind(pub &'static str);
+
+impl Kind {
+    pub const DEFAULT: Kind = Kind("default");
+    pub const PRIMARY: Kind = Kind("primary");
+    pub const GHOST: Kind = Kind("ghost");
+    pub const DANGER: Kind = Kind("danger");
+    pub const DANGER_GHOST: Kind = Kind("danger-ghost");
+    pub const LINK: Kind = Kind("link");
+    /// A button with only an icon.
+    pub const ICON: Kind = Kind("icon");
+}
+
+/// How one state looks. `None` keeps what is under it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Face {
+    pub fill: Option<Background>,
+    pub text: Option<Hsla>,
+    /// Else the text's.
+    pub icon: Option<Hsla>,
+    pub border: Option<Hsla>,
+    pub shadow: Option<Vec<BoxShadow>>,
+    pub underline: Option<bool>,
+    pub opacity: Option<f32>,
+    pub cursor: Option<CursorStyle>,
+}
+
+impl Face {
+    #[must_use]
+    pub fn over(self, under: &Face) -> Face {
+        Face {
+            fill: self.fill.or(under.fill),
+            text: self.text.or(under.text),
+            icon: self.icon.or(under.icon),
+            border: self.border.or(under.border),
+            shadow: self.shadow.or_else(|| under.shadow.clone()),
+            underline: self.underline.or(under.underline),
+            opacity: self.opacity.or(under.opacity),
+            cursor: self.cursor.or(under.cursor),
+        }
+    }
+}
+
+/// What is `None` is as it is around the widget.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Font {
+    pub family: Option<SharedString>,
+    pub size: Option<Pixels>,
+    pub line: Option<Pixels>,
+    pub weight: Option<FontWeight>,
+}
+
+/// The sizes of a widget, borders included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Shape {
+    pub height: Option<Pixels>,
+    pub width: Option<Pixels>,
+    pub padding: Edges<Pixels>,
+    pub border: Edges<Pixels>,
+    pub radius: Pixels,
+    /// Between the icon and the label.
+    pub gap: Pixels,
+    pub font: Font,
+    /// The side of an icon.
+    pub icon: Pixels,
+    /// Shown while the keyboard has the focus on it.
+    pub focus: Option<FocusRing>,
+    /// The border.
+    pub dashed: bool,
+    /// Gets narrower than its label, which then ends in an ellipsis.
+    pub shrinks: bool,
+}
+
+/// A line around the outside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FocusRing {
+    pub color: Hsla,
+    pub width: Pixels,
+}
+
+/// The states that a widget is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub hover: bool,
+    pub pressed: bool,
+    pub selected: bool,
+    pub disabled: bool,
+    pub loading: bool,
+}
+
+/// Everything about how a widget looks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    pub shape: Shape,
+    pub rest: Face,
+    pub hover: Face,
+    pub pressed: Face,
+    pub selected: Face,
+    pub disabled: Face,
+    pub loading: Face,
+    /// Whether a selected one has the hover and pressed faces too, over the selected one.
+    pub selected_hovers: bool,
+    /// The same for one whose popover or menu is open.
+    pub open_hovers: bool,
+    /// Whether it can't be clicked while loading.
+    pub loading_blocks: bool,
+    /// Else [`Style::spinner`].
+    pub spinner: Option<SpinnerLook>,
+    /// After the spinner. Else it takes the icon's place, with [`Shape::gap`].
+    pub loading_gap: Option<Pixels>,
+}
+
+impl Look {
+    /// The faces of `state`, each over the one before: rest, disabled, selected, loading, hover, pressed. What can't
+    /// be clicked has no hover. A disabled one doesn't look as if it were loading.
+    #[must_use]
+    pub fn face(&self, state: State) -> Face {
+        let blocked = state.disabled || (state.loading && self.loading_blocks);
+        let pointer = !blocked && (!state.selected || self.selected_hovers);
+        let faces = [
+            (state.disabled, &self.disabled),
+            (state.selected, &self.selected),
+            (state.loading && !state.disabled, &self.loading),
+            (state.hover && pointer, &self.hover),
+            (state.pressed && pointer, &self.pressed),
+        ];
+        let on = faces.into_iter().filter(|(on, _)| *on);
+        on.fold(self.rest.clone(), |under, (_, face)| {
+            face.clone().over(&under)
+        })
+    }
+}
+
+/// Looks by their kind.
+#[derive(Clone, Debug)]
+pub struct Looks<L> {
+    default: L,
+    named: Vec<(Kind, L)>,
+}
+
+impl<L> Looks<L> {
+    /// `default` is that of [`Kind::DEFAULT`], and of a kind that isn't there.
+    pub fn new(default: L) -> Self {
+        Looks {
+            default,
+            named: Vec::new(),
+        }
+    }
+
+    /// Adds a look, or replaces the one of that kind.
+    #[must_use]
+    pub fn with(mut self, kind: Kind, look: L) -> Self {
+        match self.named.iter_mut().find(|(name, _)| *name == kind) {
+            Some((_, old)) => *old = look,
+            None if kind == Kind::DEFAULT => self.default = look,
+            None => self.named.push((kind, look)),
+        }
+        self
+    }
+
+    /// The look of `kind`. If there is none, the default's, with a warning in the log.
+    pub fn get(&self, kind: Kind) -> &L {
+        if let Some((_, look)) = self.named.iter().find(|(name, _)| *name == kind) {
+            return look;
+        }
+        if kind != Kind::DEFAULT {
+            warn_once(kind.0, || {
+                format!("the style has no kind `{}`: the default is drawn", kind.0)
+            });
+        }
+        &self.default
+    }
+}
+
+/// A mistake in the app's code that shows on every frame, logged the first time.
+pub(crate) fn warn_once(about: &str, message: impl FnOnce() -> String) {
+    thread_local! {
+        static WARNED: RefCell<HashSet<String>> = RefCell::default();
+    }
+    if WARNED.with_borrow_mut(|warned| warned.insert(about.to_owned())) {
+        tracing::warn!("{}", message());
+    }
+}
+
+/// The look of every widget. Made from [`Style::plain`], by setting its fields.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Style {
+    pub button: Looks<Look>,
+    /// Changes to a button's shape that go with any kind: `Button::size`.
+    pub sizes: Looks<fn(&mut Shape)>,
+    pub spinner: SpinnerLook,
+}
+
+impl Style {
+    /// The kit's own look, from its theme.
+    #[must_use]
+    pub fn plain(theme: &Theme) -> Style {
+        let c = &theme.colors;
+        let look = |[fill, text, hover, pressed]: [Hsla; 4]| Look {
+            shape: Shape {
+                height: Some(px(32.)),
+                padding: sides(px(0.), px(10.)),
+                radius: theme.radius,
+                gap: px(8.),
+                font: Font {
+                    size: Some(px(14.)),
+                    line: Some(px(17.5)),
+                    ..Font::default()
+                },
+                icon: px(16.),
+                focus: Some(FocusRing {
+                    color: c.ring.opacity(0.5),
+                    width: px(3.),
+                }),
+                ..Shape::default()
+            },
+            rest: face(fill, text),
+            hover: fill_of(hover),
+            pressed: fill_of(pressed),
+            selected: fill_of(pressed),
+            disabled: Face {
+                opacity: Some(0.5),
+                ..Face::default()
+            },
+            loading: Face {
+                opacity: Some(0.8),
+                ..Face::default()
+            },
+            loading_blocks: true,
+            ..Look::default()
+        };
+        let none = theme.transparent;
+        let mut default = look([
+            c.button,
+            c.button_foreground,
+            c.button_hover,
+            c.button_active,
+        ]);
+        default.shape.border = Edges::all(px(1.));
+        default.rest.border = Some(c.input);
+        let ghost = look([none, c.foreground, c.accent, c.accent]);
+        let mut icon = ghost.clone();
+        icon.shape.width = Some(px(32.));
+        icon.shape.padding = Edges::default();
+        let mut link = look([none, c.link, none, none]);
+        link.shape.height = None;
+        link.shape.padding = Edges::default();
+        link.rest.underline = Some(true);
+        link.rest.cursor = Some(CursorStyle::PointingHand);
+        link.disabled.cursor = Some(CursorStyle::Arrow);
+        let primary = [
+            c.button_primary,
+            c.button_primary_foreground,
+            c.button_primary_hover,
+            c.button_primary_active,
+        ];
+        let danger = [
+            c.button_danger,
+            c.button_danger_foreground,
+            c.button_danger_hover,
+            c.button_danger_active,
+        ];
+        Style {
+            button: Looks::new(default)
+                .with(Kind::PRIMARY, look(primary))
+                .with(Kind::DANGER, look(danger))
+                .with(Kind::GHOST, ghost)
+                .with(
+                    Kind::DANGER_GHOST,
+                    look([none, c.danger, c.accent, c.accent]),
+                )
+                .with(Kind::LINK, link)
+                .with(Kind::ICON, icon),
+            sizes: Looks::new(|_| {}),
+            spinner: SpinnerLook {
+                size: px(16.),
+                draw: SpinnerDraw::Icon {
+                    path: "icons/loader.svg".into(),
+                    color: None,
+                },
+            },
+        }
+    }
+}
+
+fn face(fill: Hsla, text: Hsla) -> Face {
+    Face {
+        text: Some(text),
+        ..fill_of(fill)
+    }
+}
+
+fn fill_of(fill: Hsla) -> Face {
+    Face {
+        fill: Some(fill.into()),
+        ..Face::default()
+    }
+}
+
+fn sides(vertical: Pixels, horizontal: Pixels) -> Edges<Pixels> {
+    Edges {
+        top: vertical,
+        bottom: vertical,
+        left: horizontal,
+        right: horizontal,
+    }
+}
+
+struct Active {
+    style: Style,
+    /// The app's, which doesn't follow the kit's theme.
+    own: bool,
+}
+
+impl Global for Active {}
+
+/// Uses [`Style::plain`], also after the kit's theme changes, until the app sets a style. After `gpui_kit::init`.
+pub fn init(cx: &mut App) {
+    if cx.has_global::<Active>() {
+        return;
+    }
+    let style = Style::plain(cx.theme());
+    cx.set_global(Active { style, own: false });
+    cx.observe_global::<Theme>(|cx| {
+        if !cx.global::<Active>().own {
+            let style = Style::plain(cx.theme());
+            cx.set_global(Active { style, own: false });
+            cx.refresh_windows();
+        }
+    })
+    .detach();
+}
+
+/// Every widget is drawn with `style` from now on.
+pub fn set_style(style: Style, cx: &mut App) {
+    cx.set_global(Active { style, own: true });
+    cx.refresh_windows();
+}
+
+/// The style now.
+///
+/// # Panics
+///
+/// Before [`init`] or [`set_style`].
+#[must_use]
+pub fn style(cx: &App) -> &Style {
+    let active = cx.try_global::<Active>();
+    &active
+        .expect("call beals_widgets::init or set_style first")
+        .style
+}
+
+/// Draws with a look. For an element, and for the style of one of its states.
+pub(crate) trait Drawn: Styled {
+    fn draw_face(mut self, face: &Face) -> Self {
+        if let Some(fill) = face.fill {
+            self = self.bg(fill);
+        }
+        if let Some(text) = face.text {
+            self = self.text_color(text);
+        }
+        if let Some(border) = face.border {
+            self = self.border_color(border);
+        }
+        if let Some(shadow) = &face.shadow {
+            self = self.shadow(shadow.clone());
+        }
+        if let Some(underline) = face.underline {
+            self.text_style().underline = underline.then(|| UnderlineStyle {
+                thickness: px(1.),
+                ..UnderlineStyle::default()
+            });
+        }
+        if let Some(opacity) = face.opacity {
+            self = self.opacity(opacity);
+        }
+        if let Some(cursor) = face.cursor {
+            self = self.cursor(cursor);
+        }
+        self
+    }
+
+    fn draw_shape(mut self, shape: &Shape) -> Self {
+        let (padding, border) = (&shape.padding, &shape.border);
+        self = self
+            .pt(padding.top)
+            .pr(padding.right)
+            .pb(padding.bottom)
+            .pl(padding.left)
+            .rounded(shape.radius)
+            .draw_font(&shape.font);
+        let widths = &mut self.style().border_widths;
+        widths.top = Some(border.top.into());
+        widths.right = Some(border.right.into());
+        widths.bottom = Some(border.bottom.into());
+        widths.left = Some(border.left.into());
+        if shape.dashed {
+            self.style().border_style = Some(BorderStyle::Dashed);
+        }
+        if let Some(height) = shape.height {
+            self = self.h(height);
+        }
+        if let Some(width) = shape.width {
+            self = self.w(width);
+        }
+        self
+    }
+
+    fn draw_font(mut self, font: &Font) -> Self {
+        if let Some(family) = &font.family {
+            self = self.font_family(family.clone());
+        }
+        if let Some(size) = font.size {
+            self = self.text_size(size);
+        }
+        if let Some(line) = font.line {
+            self = self.line_height(line);
+        }
+        if let Some(weight) = font.weight {
+            self = self.font_weight(weight);
+        }
+        self
+    }
+}
+
+impl<T: Styled> Drawn for T {}
+
+/// The ring around an element of this shape, as its child. A child, as a shadow would replace the look's own and
+/// show through an element without a fill.
+pub(crate) fn focus_ring(shape: &Shape) -> Option<impl IntoElement + use<>> {
+    let ring = shape.focus.as_ref()?;
+    let out = |border: Pixels| -(ring.width + border);
+    Some(
+        div()
+            .absolute()
+            .top(out(shape.border.top))
+            .right(out(shape.border.right))
+            .bottom(out(shape.border.bottom))
+            .left(out(shape.border.left))
+            .rounded(shape.radius + ring.width)
+            .border(ring.width)
+            .border_color(ring.color),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::{ActiveTheme, Theme};
+    use gpui_kit::{Hsla, TestAppContext, blue, green, px, red};
+
+    use super::{Face, Kind, Look, Looks, State, Style, init, set_style, style};
+
+    fn text(color: Hsla) -> Face {
+        Face {
+            text: Some(color),
+            ..Face::default()
+        }
+    }
+
+    #[test]
+    fn faces_lie_over_each_other() {
+        let opacity = |opacity| Face {
+            opacity: Some(opacity),
+            ..Face::default()
+        };
+        let mut look = Look {
+            rest: text(red()),
+            hover: text(green()),
+            selected: text(blue()),
+            disabled: opacity(0.5),
+            loading: opacity(0.8),
+            ..Look::default()
+        };
+        let rest = State::default();
+        let hover = State {
+            hover: true,
+            ..rest
+        };
+        let color = |look: &Look, state| look.face(state).text.unwrap();
+        assert_eq!(color(&look, rest), red());
+        assert_eq!(color(&look, hover), green());
+        let disabled = State {
+            disabled: true,
+            ..hover
+        };
+        assert_eq!(
+            look.face(disabled),
+            Face {
+                opacity: Some(0.5),
+                ..text(red())
+            }
+        );
+        let selected = State {
+            selected: true,
+            ..hover
+        };
+        assert_eq!(color(&look, selected), blue());
+        let both = State {
+            selected: true,
+            ..disabled
+        };
+        assert_eq!(
+            look.face(both),
+            Face {
+                opacity: Some(0.5),
+                ..text(blue())
+            }
+        );
+        look.selected_hovers = true;
+        assert_eq!(color(&look, selected), green());
+
+        let loading = State {
+            loading: true,
+            ..hover
+        };
+        assert_eq!(
+            look.face(loading),
+            Face {
+                opacity: Some(0.8),
+                ..text(green())
+            }
+        );
+        look.loading_blocks = true;
+        assert_eq!(color(&look, loading), red());
+        let off = State {
+            disabled: true,
+            ..loading
+        };
+        assert_eq!(look.face(off).opacity, Some(0.5));
+    }
+
+    #[test]
+    fn a_kind_that_is_not_there_is_the_default() {
+        let looks = Looks::new(1).with(Kind::GHOST, 2).with(Kind::GHOST, 3);
+        assert_eq!(*looks.get(Kind::GHOST), 3);
+        assert_eq!(*looks.get(Kind("typo")), 1);
+        assert_eq!(*looks.with(Kind::DEFAULT, 4).get(Kind::DEFAULT), 4);
+    }
+
+    #[gpui_kit::test]
+    fn the_plain_style_follows_the_theme_and_an_apps_does_not(cx: &mut TestAppContext) {
+        let radius =
+            |cx: &TestAppContext| cx.read(|cx| style(cx).button.get(Kind::DEFAULT).shape.radius);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            Theme::update(cx, |theme| theme.radius = px(11.));
+        });
+        assert_eq!(radius(cx), px(11.));
+        cx.update(|cx| {
+            set_style(Style::plain(cx.theme()), cx);
+            Theme::update(cx, |theme| theme.radius = px(3.));
+        });
+        assert_eq!(radius(cx), px(11.));
+    }
+}

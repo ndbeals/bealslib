@@ -1,0 +1,15 @@
+#![doc = include_str!("../README.md")]
+// Empty on macOS: CI builds the macOS tests on Linux, which can't link GPUI there.
+#![cfg(not(target_os = "macos"))]
+
+mod button;
+mod dimmed;
+mod spinner;
+mod style;
+
+pub use button::Button;
+pub use dimmed::Dimmed;
+pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
+pub use style::{
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, init, set_style, style,
+};

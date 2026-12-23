@@ -1,0 +1,19 @@
+[package]
+name = "beals-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Widgets for apps on gpui-kit, whose whole look is data"
+
+# Not on macOS, where the crate is empty (see lib.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui-kit = { workspace = true, features = ["component"] }
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+gpui-kit = { workspace = true, features = ["assets", "test-support"] }
+
+[lints]
+workspace = true

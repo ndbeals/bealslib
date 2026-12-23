@@ -1,0 +1,326 @@
+//! Buttons, with a label, an icon or both.
+
+use std::rc::Rc;
+
+use gpui_kit::base::{Button as Base, GlobalState, Selectable};
+use gpui_kit::component::{Icon, tooltip::Tooltip};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Window, accesskit::Toggled, div, px,
+};
+
+use crate::dimmed::is_dimmed;
+use crate::style::{Drawn, focus_ring, warn_once};
+use crate::{Kind, Look, Spinner, State, style};
+
+type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type Change = Rc<dyn Fn(&mut Look)>;
+
+/// A button that looks as [`Style::button`](crate::Style::button) says.
+#[derive(Clone, IntoElement)]
+pub struct Button {
+    id: ElementId,
+    label: Option<SharedString>,
+    name: Option<SharedString>,
+    kind: Kind,
+    size: Kind,
+    icon: Option<Icon>,
+    icon_color: Option<Hsla>,
+    icon_size: Option<Pixels>,
+    dot: Option<Hsla>,
+    toggled: Option<bool>,
+    open: bool,
+    disabled: bool,
+    loading: bool,
+    tooltip: Option<SharedString>,
+    on_click: Option<OnClick>,
+    change: Option<Change>,
+    style: StyleRefinement,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Button {
+            id: id.into(),
+            label: None,
+            name: None,
+            kind: Kind::DEFAULT,
+            size: Kind::DEFAULT,
+            icon: None,
+            icon_color: None,
+            icon_size: None,
+            dot: None,
+            toggled: None,
+            open: false,
+            disabled: false,
+            loading: false,
+            tooltip: None,
+            on_click: None,
+            change: None,
+            style: StyleRefinement::default(),
+        }
+    }
+
+    /// One of [`Kind::ICON`]. It needs a tooltip or a name.
+    pub fn icon_only(id: impl Into<ElementId>, icon: impl Into<Icon>) -> Self {
+        Button::new(id).kind(Kind::ICON).icon(icon)
+    }
+
+    #[must_use]
+    pub fn label(mut self, text: impl Into<SharedString>) -> Self {
+        self.label = Some(text.into());
+        self
+    }
+
+    /// For screen readers. Else the label, or the tooltip.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    #[must_use]
+    pub fn kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// One of [`Style::sizes`](crate::Style::sizes).
+    #[must_use]
+    pub fn size(mut self, size: Kind) -> Self {
+        self.size = size;
+        self
+    }
+
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// In every state.
+    #[must_use]
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
+    #[must_use]
+    pub fn icon_size(mut self, side: Pixels) -> Self {
+        self.icon_size = Some(side);
+        self
+    }
+
+    /// A dot before the icon and the label.
+    #[must_use]
+    pub fn dot(mut self, color: Hsla) -> Self {
+        self.dot = Some(color);
+        self
+    }
+
+    /// For a button that stays on: whether it is.
+    #[must_use]
+    pub fn toggled(mut self, on: bool) -> Self {
+        self.toggled = Some(on);
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Shows a spinner in the icon's place.
+    #[must_use]
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    /// Also shown when disabled.
+    #[must_use]
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
+        self
+    }
+
+    #[must_use]
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    /// Changes the look of this one only.
+    #[must_use]
+    pub fn look(mut self, change: impl Fn(&mut Look) + 'static) -> Self {
+        self.change = Some(Rc::new(change));
+        self
+    }
+}
+
+/// So that it can open a popover or a menu: it is selected while that is open.
+impl Selectable for Button {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+/// Over the look: for margins and the like.
+impl Styled for Button {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut look = style(cx).button.get(self.kind).clone();
+        style(cx).sizes.get(self.size)(&mut look.shape);
+        if let Some(change) = &self.change {
+            change(&mut look);
+        }
+        if is_dimmed() {
+            look.disabled.opacity = None;
+        }
+        let shape = &look.shape;
+
+        // GPUI gives the hover's text colour to text and icons too late, so the button itself knows the pointer.
+        let id = ElementId::NamedChild(self.id.clone().into(), "hover".into());
+        let hovered = window.use_keyed_state(id, cx, |_, _| false);
+        let hovers = !self.open || look.open_hovers;
+        let state = State {
+            hover: hovers && *hovered.read(cx),
+            pressed: false,
+            selected: self.toggled == Some(true),
+            disabled: self.disabled,
+            loading: self.loading,
+        };
+        let face = look.face(state);
+        let on = |hover, pressed| {
+            look.face(State {
+                hover: hover && hovers,
+                pressed: pressed && hovers,
+                ..state
+            })
+        };
+        // Also as GPUI's own states: while a press is held, it says "not hovered" at the first move.
+        let (over, pressed) = (on(true, false), on(true, true));
+
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let is_focused = focus.is_focused(window) && window.last_input_was_keyboard();
+
+        let name = self.name.or_else(|| self.label.clone());
+        let name = name.or_else(|| self.tooltip.clone());
+        if cfg!(debug_assertions) && name.is_none() {
+            let id = self.id.to_string();
+            warn_once(&id, || {
+                format!("the button `{id}` has no label, tooltip or name")
+            });
+        }
+
+        let spinner = self.loading.then(|| {
+            let spinner = Spinner::new("spinner");
+            match look.spinner.clone() {
+                Some(look) => spinner.look(look),
+                None => spinner,
+            }
+        });
+        let (before, inside) = match look.loading_gap {
+            Some(gap) => (spinner.map(|spinner| (spinner, gap)), None),
+            None => (None, spinner),
+        };
+        let icon = self.icon.filter(|_| !self.loading).map(|icon| {
+            let side = self.icon_size.unwrap_or(shape.icon);
+            let icon = icon.size(side).flex_none();
+            icon.when_some(self.icon_color.or(face.icon), Styled::text_color)
+        });
+        let dot = self.dot.map(|color| {
+            let dot = div().flex_none().size(px(8.)).mr(px(4.));
+            dot.rounded_full().bg(color)
+        });
+        let label = self.label.map(|label| {
+            div()
+                .whitespace_nowrap()
+                .when(shape.shrinks, |label| label.min_w_0().truncate())
+                .child(label)
+        });
+        let row = || {
+            let row = div().flex().items_center();
+            row.when(shape.shrinks, |row| row.min_w_0())
+        };
+        let content = (dot.is_some() || icon.is_some() || inside.is_some() || label.is_some())
+            .then(|| {
+                row()
+                    .gap(shape.gap)
+                    .children(dot)
+                    .children(inside)
+                    .children(icon)
+                    .children(label)
+            });
+
+        let blocked = self.loading && look.loading_blocks;
+        // The base button's own line height is the font's size.
+        let line = window.text_style().line_height;
+        let mut button = Base::new(self.id)
+            .line_height(line)
+            .map(|button| match shape.shrinks {
+                true => button.flex_shrink(1.).min_w_0(),
+                false => button.flex_none(),
+            })
+            .draw_shape(shape)
+            .draw_face(&face)
+            .hover(|style| style.draw_face(&over))
+            .active(|style| style.draw_face(&pressed))
+            .disabled(self.disabled)
+            .track_focus(&focus)
+            .when_some(name, |button, name| button.accessibility_label(name))
+            .when_some(self.toggled, |button, on| {
+                button.aria_toggled(if on { Toggled::True } else { Toggled::False })
+            })
+            .on_hover(move |over, _, cx| {
+                hovered.update(cx, |hovered, cx| {
+                    *hovered = *over;
+                    cx.notify();
+                });
+            })
+            .when(!self.disabled, |button| {
+                button.on_any_mouse_down(move |event, window, cx| {
+                    // Or the focus leaves a text field for the button.
+                    window.prevent_default();
+                    if event.button == MouseButton::Left {
+                        GlobalState::suppress_text_selection(cx);
+                    }
+                })
+            })
+            .when_some(self.on_click, |button, on_click| {
+                button.on_click(move |event, window, cx| match blocked {
+                    true => cx.stop_propagation(),
+                    false => on_click(event, window, cx),
+                })
+            })
+            .when_some(self.tooltip, |button, text| {
+                button.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
+            })
+            .map(|button| match before {
+                Some((spinner, gap)) => {
+                    button.child(row().gap(gap).child(spinner).children(content))
+                }
+                None => button.children(content),
+            })
+            .when(is_focused, |button| button.children(focus_ring(shape)));
+        button.style().refine(&self.style);
+        button
+    }
+}
