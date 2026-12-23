@@ -319,3 +319,83 @@ fn the_arrow_keys(cx: &mut TestAppContext) {
     let log = press("tab shift-left", cx);
     assert!(log[1].ends_with("E6"), "{log:?}");
 }
+
+#[gpui_kit::test]
+fn an_app_hears_of_the_panel(cx: &mut TestAppContext) {
+    let (log, off) = (Log::default(), Rc::new(Cell::new(false)));
+    let build = {
+        let (log, off) = (log.clone(), off.clone());
+        move || {
+            let (picked, opened) = (log.clone(), log.clone());
+            ColourPicker::new("pick", RED)
+                .disabled(off.get())
+                .on_pick(move |_, _, _| picked.borrow_mut().push("picked".into()))
+                .on_open_change(move |open, _, _| opened.borrow_mut().push(open.to_string()))
+        }
+    };
+    let bench = open(plain(), build, cx);
+    let click = |id: ElementId, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| window.click(id, cx));
+    };
+    click("pick".into(), cx);
+    click(part("hex"), cx);
+    bench.press("ctrl-a", cx);
+    bench.update(cx, |window, cx| window.input("00ff00", cx));
+    bench.press("escape", cx);
+    assert_eq!(log.take(), ["true", "picked", "false"]);
+    // Disabled while it is open, it closes and stays closed.
+    click("pick".into(), cx);
+    for disabled in [true, false] {
+        off.set(disabled);
+        bench.update(cx, |window, _| window.refresh());
+        assert!(bench.update(cx, |window, _| window.try_find(part("panel")).is_none()));
+    }
+    assert_eq!(log.take(), ["true", "false"]);
+}
+
+#[gpui_kit::test]
+fn a_preset_replaces_what_was_being_typed(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    picking.click(part("hex"), cx);
+    picking.bench.press("ctrl-a", cx);
+    picking.typed("00ff00", cx);
+    picking.click(part("preset-0000FF"), cx);
+    assert_eq!(picking.picks(), ["=0000FFFF"]);
+}
+
+#[gpui_kit::test]
+fn black_keeps_its_hue_until_the_next_time(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    let at = picking.at("hue", 0.5, 0.5, cx);
+    picking.down(at, cx);
+    picking.up(at, cx);
+    let (low, high) = (
+        picking.at("square", 1., 2., cx),
+        picking.at("square", 2., -1., cx),
+    );
+    let inside = picking.at("square", 0.5, 0.5, cx);
+    picking.down(inside, cx);
+    picking.drag(low, true, cx);
+    picking.up(low, cx);
+    assert_eq!(picking.shown(cx), color(0x000000ff).into());
+    picking.bench.press("escape", cx);
+    picking.click("pick", cx);
+    picking.down(inside, cx);
+    picking.drag(high, true, cx);
+    picking.up(high, cx);
+    // Cyan, not red.
+    assert_eq!(picking.value.get().r, 0);
+}
+
+#[gpui_kit::test]
+fn a_preset_shows_that_it_has_the_focus(cx: &mut TestAppContext) {
+    let picking = Picking::new(tavo::style(), false, cx);
+    picking.click(part("hex"), cx);
+    let ring = |cx: &mut TestAppContext| {
+        let bounds = picking.bounds("preset-0000FF", cx);
+        !picking.bench.painted(bounds.dilate(px(3.)), cx).is_empty()
+    };
+    assert!(!ring(cx));
+    picking.bench.press("tab", cx);
+    assert!(ring(cx));
+}

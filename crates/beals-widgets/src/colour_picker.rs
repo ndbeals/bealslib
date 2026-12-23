@@ -18,9 +18,10 @@ use gpui_kit::{
 
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring};
-use crate::{Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
+use crate::{Face, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
+type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut ColourLook)>;
 
 /// The round cursor of the square.
@@ -223,7 +224,12 @@ struct Memory {
 
 impl Memory {
     fn open(&mut self, value: Rgba8, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.edit.hsv;
         self.edit = Edit::new(value, self.edit.with_alpha);
+        // Grey and black have no hue of their own.
+        if before.rgba(value.a) == value {
+            self.edit.hsv = before;
+        }
         let hex = cx.new(|cx| InputState::new(window, cx));
         let typed = cx.subscribe_in(&hex, window, |this, _, event, window, cx| match event {
             InputEvent::Change => this.typed(window, cx),
@@ -334,11 +340,15 @@ impl Memory {
     }
 
     fn choose(&mut self, color: Rgba8, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish(window, cx);
+        // What was being typed is given up.
+        if self.edit.part == Some(Part::Hex) {
+            self.edit.part = None;
+        } else {
+            self.finish(window, cx);
+        }
         self.edit.set(color);
         self.change(window, cx);
-        if self.edit.changed {
-            self.edit.changed = false;
+        if std::mem::take(&mut self.edit.changed) {
             self.send(&self.on_pick, Some(self.edit.color()), window, cx);
         }
         self.write_hex(window, cx);
@@ -374,6 +384,7 @@ pub struct ColourPicker {
     disabled: bool,
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
+    on_open_change: Option<OnOpenChange>,
     change: Option<Change>,
 }
 
@@ -389,6 +400,7 @@ impl ColourPicker {
             disabled: false,
             on_change: None,
             on_pick: None,
+            on_open_change: None,
             change: None,
         }
     }
@@ -436,6 +448,16 @@ impl ColourPicker {
     #[must_use]
     pub fn on_pick(mut self, handler: impl Fn(Rgba8, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    /// The panel opened or closed. A last `on_pick` comes before its closing.
+    #[must_use]
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
         self
     }
 
@@ -492,7 +514,21 @@ impl RenderOnce for ColourPicker {
             open: false,
             look: look.clone(),
         };
+        let tell = {
+            let handler = self.on_open_change;
+            move |open, window: &mut Window, cx: &mut App| {
+                // Like the other handlers, after the picker's own update.
+                if let Some(handler) = handler.clone() {
+                    window.defer(cx, move |window, cx| handler(open, window, cx));
+                }
+            }
+        };
         if self.disabled {
+            // Or it would be open again once it is enabled.
+            if memory.read(cx).panel.is_some() {
+                memory.update(cx, |memory, cx| memory.close(window, cx));
+                tell(false, window, cx);
+            }
             return trigger.into_any_element();
         }
         let is_open = memory.read(cx).panel.is_some();
@@ -509,6 +545,7 @@ impl RenderOnce for ColourPicker {
                     true => memory.open(value, window, cx),
                     false => memory.close(window, cx),
                 });
+                tell(open, window, cx);
             })
             .when(filled, Styled::w_full)
             .trigger(trigger)
@@ -590,10 +627,48 @@ impl RenderOnce for Trigger {
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when_some(self.label, |row, label| {
                 let swatch = div().flex_none().draw_shape(&small.shape);
-                row.child(label)
-                    .child(swatch.draw_face(&small.rest).bg(color))
+                let face = Face {
+                    // The row's.
+                    cursor: None,
+                    ..small.rest.clone()
+                };
+                row.child(label).child(swatch.draw_face(&face).bg(color))
             })
             .when(ringed, |trigger| trigger.children(focus_ring(shape)))
+    }
+}
+
+#[derive(IntoElement)]
+struct Preset {
+    id: ElementId,
+    color: Rgba8,
+    look: Look,
+    memory: Entity<Memory>,
+}
+
+impl RenderOnce for Preset {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (color, memory, shape) = (self.color, self.memory, &self.look.shape);
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx).clone();
+        let ringed = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
+        Base::new(self.id)
+            .draw_shape(shape)
+            .draw_face(&self.look.rest)
+            .bg(Hsla::from(color))
+            .track_focus(&focus)
+            .accessibility_label(format!("#{}", color.hex(color.a < 255)))
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .on_click(move |_, window, cx| {
+                memory.update(cx, |memory, cx| {
+                    let mut color = color;
+                    if !memory.edit.with_alpha {
+                        color.a = 255;
+                    }
+                    memory.choose(color, window, cx);
+                });
+            })
+            .when(ringed, |preset| preset.children(focus_ring(shape)))
     }
 }
 
@@ -667,26 +742,14 @@ impl Drawing {
             )
     }
 
-    fn preset(&self, color: Rgba8) -> impl IntoElement + use<> {
-        let memory = self.memory.clone();
+    fn preset(&self, color: Rgba8) -> Preset {
         let hex = color.hex(color.a < 255);
-        let look = &self.look.preset;
-        let id = self.child(format!("preset-{hex}"));
-        Base::new(id)
-            .draw_shape(&look.shape)
-            .draw_face(&look.rest)
-            .bg(Hsla::from(color))
-            .accessibility_label(format!("#{hex}"))
-            .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .on_click(move |_, window, cx| {
-                memory.update(cx, |memory, cx| {
-                    let mut color = color;
-                    if !memory.edit.with_alpha {
-                        color.a = 255;
-                    }
-                    memory.choose(color, window, cx);
-                });
-            })
+        Preset {
+            id: self.child(format!("preset-{hex}")),
+            color,
+            look: self.look.preset.clone(),
+            memory: self.memory.clone(),
+        }
     }
 
     fn hex(&self, hex: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement + use<> {
