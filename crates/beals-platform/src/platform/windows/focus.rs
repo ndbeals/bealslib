@@ -18,7 +18,7 @@ use super::window_id;
 use crate::backend::{FOCUS, Failed};
 use crate::focus::apply_filter;
 use crate::watch::guarded;
-use crate::{FocusFilter, Focused, Unsupported, Watch, WindowId, make_thread_urgent};
+use crate::{FocusFilter, Focused, Unsupported, Urgency, Watch, WindowId, make_thread_urgent};
 
 const WINEVENT: &str = "winevent";
 const POLL_BACKEND: &str = "poll";
@@ -115,7 +115,7 @@ fn start_hook_with(
     let stopped = stop.clone();
     let setup = move || {
         // The report has nowhere to go from here; a slower focus thread still works.
-        let _ = make_thread_urgent();
+        let _ = make_thread_urgent(Urgency::Throttled);
         let com = com();
         let hook = install(Box::new(move |_, window| {
             // Around `report` too, which can wait for Explorer.

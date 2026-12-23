@@ -15,7 +15,7 @@ alone:
 | Feature | Adds |
 |---|---|
 | `processes` | `processes()`, `process_stats()` (this process's memory, CPU time, threads and handles) |
-| `priority` | `raise_process`, `make_thread_urgent` |
+| `priority` | `raise_process`, `make_thread_urgent` (`Urgency` says whether the OS may hold the thread back when the CPU is busy) |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |

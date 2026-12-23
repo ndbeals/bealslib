@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{
 use windows::core::w;
 
 use super::size_u32;
-use crate::Report;
+use crate::{Report, Urgency};
 
 pub(crate) fn raise_process(min_memory: usize) -> Report {
     let mut report = Report::default();
@@ -79,8 +79,12 @@ pub(crate) fn raise_process(min_memory: usize) -> Report {
     report
 }
 
-pub(crate) fn make_thread_urgent() -> Report {
+pub(crate) fn make_thread_urgent(urgency: Urgency) -> Report {
     let mut report = Report::default();
+    if urgency == Urgency::Unthrottled {
+        make_time_critical(&mut report);
+        return report;
+    }
     let mut task = 0;
     // SAFETY: a valid task name and out pointer. The registration lasts until the thread ends.
     match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &raw mut task) } {
@@ -93,17 +97,32 @@ pub(crate) fn make_thread_urgent() -> Report {
             report
                 .warnings
                 .push(format!("MMCSS refused, using TIME_CRITICAL: {e}"));
-            // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
-            let thread = unsafe { GetCurrentThread() };
-            // SAFETY: changes only the current thread's priority.
-            if let Err(e) = unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) } {
-                report
-                    .warnings
-                    .push(format!("couldn't raise the thread's priority: {e}"));
-            }
+            make_time_critical(&mut report);
         }
     }
     report
+}
+
+fn make_time_critical(report: &mut Report) {
+    // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
+    let thread = unsafe { GetCurrentThread() };
+    // SAFETY: changes only the current thread's priority.
+    match unsafe { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL) } {
+        Ok(()) => report.notes.push("thread priority: TIME_CRITICAL".into()),
+        Err(e) => report
+            .warnings
+            .push(format!("couldn't raise the thread's priority: {e}")),
+    }
+}
+
+/// Whether the calling thread is `TIME_CRITICAL`, for the test.
+#[cfg(test)]
+pub(crate) fn is_time_critical() -> bool {
+    use windows::Win32::System::Threading::GetThreadPriority;
+    // SAFETY: a pseudo-handle for the calling thread, which needs no closing.
+    let thread = unsafe { GetCurrentThread() };
+    // SAFETY: a plain query.
+    unsafe { GetThreadPriority(thread) == THREAD_PRIORITY_TIME_CRITICAL.0 }
 }
 
 /// Whether this process runs at HIGH priority, for the live test.
