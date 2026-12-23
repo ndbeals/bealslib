@@ -199,6 +199,28 @@ fn a_project_behind_its_templates_is_refused() {
 }
 
 #[test]
+fn a_new_beals_raises_its_pin_with_the_next_upgrade() {
+    let p = repo("");
+    let mise = |version: &str| {
+        format!(
+            "[tools]\n\"github:ndbeals/bealslib\" = {{ version = \"{version}\", minimum_release_age = \"0s\" }}\n"
+        )
+    };
+    p.write(
+        "templates/demo/files/mise.toml.jinja",
+        &mise("{{ beals_version }}"),
+    );
+    apply(&p);
+    p.commit();
+    assert_eq!(p.read("mise.toml"), mise(BEALS));
+
+    let done = prepare(p.path(), "0.2.2").unwrap();
+    assert_eq!(done.upgraded.len(), 1);
+    land(p.path(), &done).unwrap();
+    assert_eq!(p.read("mise.toml"), mise("0.2.2"));
+}
+
+#[test]
 fn a_conflict_stops_the_run() {
     let p = repo("");
     apply(&p);

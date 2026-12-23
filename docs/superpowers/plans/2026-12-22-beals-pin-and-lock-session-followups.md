@@ -31,8 +31,8 @@ in [the upgrade notes](2026-12-17-upgrade-notes.md). `aaec970` later changed the
 - **Nothing checks that templates read a variable only where its `when` holds.** One that does would render the default,
   not the user's value, and with `git_user_name()` that depends on who runs `update`. No built-in template does.
 - **`beals update --template X` cleans only X's values:** a hidden one of another template stays until that is updated.
-- **`upgrade-deps` refuses to run after a version bump** until `beals update` was run here and committed. The release
-  tasks don't do that.
+- [x] **`upgrade-deps` refused to run after a version bump** until `beals update` was run here and committed. Fixed: a
+  newer `beals` alone no longer counts as behind, and the pin goes up with the next upgrade.
 - **The owner's name stays in this repo's history** (`5a441aa` and later locks). Left on purpose: it is in `LICENSE` and
   on the commits too.
 

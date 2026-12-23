@@ -187,9 +187,16 @@ pub fn land(dir: &Path, prepared: &Prepared) -> Result<()> {
 
 /// Fails if an update would change the project before any upgrade: the commit would hold that too.
 fn ensure_current(tree: &Path, templates: &[Template], lock: &Lock, beals: &str) -> Result<()> {
+    // As the newest beals that wrote the lock, so a newer release alone is not "behind": the pin of
+    // beals goes up with the next upgrade.
+    let versions = lock.templates.values();
+    let wrote = versions
+        .filter_map(|t| Version::parse(&t.beals).ok())
+        .max()
+        .map_or_else(|| beals.to_owned(), |v| v.to_string());
     let engine = Engine {
         templates,
-        version: beals,
+        version: &wrote,
     };
     let plan = engine.plan_update(tree, None)?;
     let behind: Vec<&str> = lock
