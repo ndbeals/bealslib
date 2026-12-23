@@ -32,6 +32,16 @@ fn small() -> Button {
 }
 ```
 
+| Widget | |
+|---|---|
+| `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
+| `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
+| `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer |
+| `ColourPicker` | with opacity and presets if wanted |
+| `open_dialog`, `notice` | over the whole window. A dialog answers once |
+| `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |
+| `Dimmed` | a part that is faded as a whole: what is disabled in it isn't faded twice |
+
 - An app that sets no style calls `init`, and the widgets follow the kit's theme.
 - A `Kind` is a name, so an app adds its own: `const QUIET: Kind = Kind("quiet")`.
 - Two whole styles are in `examples/looks/`. To see them and the plain one: `cargo run -p beals-widgets --example widget-gallery`
