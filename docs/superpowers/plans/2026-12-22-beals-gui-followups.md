@@ -43,7 +43,6 @@
 - A store that answers later than it saves, as one for a daemon does: if a setting was changed elsewhere before the save, in the
   form while it runs, and elsewhere again with a reload before the answer, the form can't tell the order and can drop the user's
   change without a note. A `FileStore` answers at once, so it has no such time.
-- Another kind for a single tagged table can't be saved, only for one in a list. The file stays as it is.
 - An optional table that a change made goes again when a reset or `Form::clear` leaves nothing set in it. It stays if the setting is put back
   by hand (a switch on and off), if it is in a list's item, and once the form was opened anew. No page has a button to take one out; an
   app can with `Form::clear`, from a `Controls::row`. tavo, the app that would save each change, has no optional table in its settings.
