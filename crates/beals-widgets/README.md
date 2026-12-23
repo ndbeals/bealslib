@@ -34,4 +34,6 @@ fn small() -> Button {
 
 - An app that sets no style calls `init`, and the widgets follow the kit's theme.
 - A `Kind` is a name, so an app adds its own: `const QUIET: Kind = Kind("quiet")`.
+- Two whole styles are in `examples/looks/`. To see them and the plain one: `cargo run -p beals-widgets --example gallery`
+  (it takes the two apps' fonts from their checkouts beside this repo).
 - Empty on macOS, like `beals-gui`. On Linux it needs `libfontconfig-dev` to build (Debian's name).
