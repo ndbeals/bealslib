@@ -25,8 +25,8 @@ have a README):
 - `beals-timer`: high-resolution async timers for Tokio (Windows, Linux, macOS)
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
-- `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, icons; empty on
-  macOS. Building it on Linux needs `libfontconfig-dev` (Debian's name)
+- `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, icons;
+  empty on macOS. Building it on Linux needs `libfontconfig-dev` (Debian's name)
 
 ## Tasks
 

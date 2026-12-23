@@ -17,12 +17,15 @@ beals-platform = { path = "../beals-platform", features = ["icons"], optional = 
 gpui-kit.workspace = true
 image = { workspace = true, optional = true }
 rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Without it, a debug build reads the files where they were when it was built: CI runs the Windows tests on
 # another machine.
 rust-embed = { workspace = true, features = ["debug-embed"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

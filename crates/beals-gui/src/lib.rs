@@ -13,6 +13,7 @@ mod assets;
 mod contrast;
 #[cfg(feature = "icons")]
 mod icons;
+pub mod theme;
 
 pub use assets::{Embedded, load_fonts};
 pub use contrast::{contrast, readable};

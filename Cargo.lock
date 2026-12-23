@@ -871,6 +871,9 @@ dependencies = [
  "gpui-kit",
  "image",
  "rust-embed",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

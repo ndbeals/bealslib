@@ -5,7 +5,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 
 | Feature | Adds |
 |---|---|
-| (always) | `contrast`, `readable`, `Embedded`, `load_fonts` |
+| (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 
 ## Embedded files and fonts
@@ -41,6 +41,43 @@ let [accent, background, text] = [0x7f0000, 0x000000, 0xffffff].map(|hex| Hsla::
 assert!(contrast(accent, background) < 4.5);
 assert_eq!(readable(accent, background, text), text);
 ```
+
+## Theme files
+
+An app can put colours of its own in gpui-kit's theme files, beside the kit's: `"myapp.panel": "#292e42"`. `theme::scan`
+reads a folder of them, and `Keys` says which keys set which colours of the app's palette. A theme that has only the
+kit's keys still gives a whole palette.
+
+```rust
+use beals_gui::theme::{Alpha, Follow, Keys};
+use gpui_kit::{Hsla, rgb};
+
+#[derive(Clone)]
+struct Palette {
+    accent: Hsla,
+    accent_tint: Hsla,
+}
+
+const KEYS: Keys<Palette> = Keys {
+    prefix: "myapp.",
+    fields: &[("accent", |p| &mut p.accent), ("accent_tint", |p| &mut p.accent_tint)],
+    // The kit's key for a field, if the theme doesn't have ours.
+    slots: &[("accent", "primary.background")],
+    // Without a key of its own, the tint is the theme's accent at this alpha.
+    follows: &[Follow { field: "accent_tint", source: "accent", alpha: Alpha::Fixed(0x22) }],
+};
+
+let blue = Hsla::from(rgb(0x7aa2f7));
+let base = Palette { accent: blue, accent_tint: blue.opacity(0.1) };
+let colors = serde_json::json!({ "primary.background": "#ff0000", "myapp.acent": "#00ff00" });
+let (palette, problems) = KEYS.resolve(&base, colors.as_object().unwrap());
+assert_eq!(palette.accent, rgb(0xff0000).into());
+assert_eq!(palette.accent_tint.h, palette.accent.h);
+assert_eq!(problems.len(), 1); // myapp.acent
+```
+
+To follow changes, watch the folder with gpui-kit's `ThemeRegistry::watch_dir`, scan again on each, and pass the result
+through `theme::keep_broken`: a file that an editor is halfway through saving then keeps its themes.
 
 ## Not on macOS
 
