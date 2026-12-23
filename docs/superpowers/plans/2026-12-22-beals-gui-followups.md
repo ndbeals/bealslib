@@ -16,7 +16,8 @@
 - `beals-window-state` on real screens, by eye: a monitor taken away or put back, a changed resolution or scale, a
   minimum larger than the screen. On Windows: a window closed while minimized from maximized (it should reopen
   maximized), and signing out with the window open. On Wayland, where the compositor places windows: size and
-  maximized.
+  maximized, over several restarts, with the kit's own window border and with a fractional scale. The window must
+  neither grow nor shrink. Closing it while fullscreen may still make it larger by its shadow.
 - The new crates weren't built for Windows from slice 3 on, nor for macOS (where they are empty). CI does both.
 - The overlay's `remove_frame` and `click_through` were neither compiled nor run on Windows: the code comes from
   PCPanel-rs, adapted by reading from `windows` 0.62 to 0.101. To see by eye: no border or shadow around the overlay,

@@ -47,7 +47,7 @@ impl<T> Saved<T> {
     ///
     /// It goes back to its monitor, moved and shrunk to fit if the monitor's size or scale changed. Without
     /// that monitor, or a saved place, it is centred on the main one. It is never smaller than `min`, the
-    /// window's `window_min_size`.
+    /// window's `window_min_size`. On Wayland the compositor places it, and it keeps its size.
     #[must_use]
     pub fn place(
         &self,
@@ -66,8 +66,11 @@ impl<T> Saved<T> {
                 .find(|d| d.uuid().is_ok_and(|uuid| uuid.to_string() == saved))
         });
         let wanted = bounds.map_or(default, |[_, _, w, h]| size(px(w), px(h)));
-        let screen = display.clone().or_else(|| cx.primary_display());
-        let screen = screen.map(|d| d.visible_bounds());
+        // Without a main monitor this is Wayland, where GPUI's monitor sizes are too small with a fractional
+        // scale (3840x2160 at 1.5 is 1920x1080 there): fitting to them would shrink the window.
+        let screen = cx
+            .primary_display()
+            .map(|main| display.as_ref().unwrap_or(&main).visible_bounds());
         let fits = screen.map_or(wanted, |s| wanted.min(&s.size)).max(&min);
         let placed = match (bounds, &display, screen) {
             (Some([x, y, ..]), Some(_), Some(screen)) => {
@@ -130,7 +133,12 @@ pub fn keep<T: Serialize + 'static>(
         }
     });
     kept.update(cx, |kept, cx| {
-        let changed = cx.observe_window_bounds(window, |_, window, cx| Kept::note(window, cx));
+        let changed = cx.observe_window_bounds(window, |kept, window, cx| {
+            if window.is_visible() {
+                kept.placement.update(Placement::of(window, cx));
+            }
+            Kept::note(window, cx);
+        });
         kept.subscriptions = vec![quit, closed, changed];
         Kept::note(window, cx);
     });
@@ -143,8 +151,8 @@ struct Kept {
 }
 
 impl Kept {
-    /// Notes the place on the next frame. A window that's being minimized says it isn't maximized, but it
-    /// draws no frame until it's back.
+    /// Notes the place on the next frame, also that it isn't maximized any more. A window that's being
+    /// minimized says so too, but it draws no frame until it's back.
     fn note(window: &Window, cx: &Context<Self>) {
         let this = cx.weak_entity();
         window.on_next_frame(move |window, cx| {
@@ -157,8 +165,17 @@ impl Kept {
 }
 
 impl Placement {
+    /// Takes `now`, for a window that closes before its next frame. Not that it isn't maximized any more: it
+    /// may only be on its way to being minimized (see `Kept::note`).
+    fn update(&mut self, now: Placement) {
+        let maximized = self.maximized || now.maximized;
+        *self = Placement { maximized, ..now };
+    }
+
     fn of(window: &Window, cx: &App) -> Self {
-        let (bounds, maximized) = match window.window_bounds() {
+        // Without the shadow that the window draws around itself on Wayland: it is added again after opening,
+        // so the window would grow by it each time.
+        let (bounds, maximized) = match window.inner_window_bounds() {
             WindowBounds::Maximized(b) => (b, true),
             WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
         };
@@ -365,6 +382,32 @@ mod tests {
         let saved = load::<Extra>(&path);
         assert_eq!(saved.app, EXTRA);
         assert!(saved.placement.display.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn a_change_just_before_closing_is_saved(cx: &mut TestAppContext) {
+        let (_folder, path) = folder();
+        let cx = kept_window(&path, cx);
+        // No frame after it.
+        cx.simulate_resize(sized(1000., 600.));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(saved_size(&path), Some((1000., 600.)));
+    }
+
+    #[test]
+    fn only_a_frame_shows_that_it_is_not_maximized() {
+        let at = |x, maximized| Placement {
+            bounds: Some([x, 20., 1100., 700.]),
+            maximized,
+            display: None,
+        };
+        let mut placement = at(10., false);
+        placement.update(at(10., true));
+        assert_eq!(placement, at(10., true));
+        // Minimized, or restored: not known yet.
+        placement.update(at(30., false));
+        assert_eq!(placement, at(30., true));
     }
 
     #[gpui_kit::test]

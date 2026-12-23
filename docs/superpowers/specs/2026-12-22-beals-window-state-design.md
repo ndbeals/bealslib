@@ -30,6 +30,8 @@ beals_window_state::keep(path, window, cx, |cx| Extra { add_width: .. }); // or 
 | Monitor there, but its resolution or scale changed | Shrunk to its visible area and moved to be wholly inside it. A window that was left partly off the screen comes back whole. |
 | Saved size under the minimum | The minimum wins, even over a smaller screen. |
 | Monitor gone | Centred on the main one, keeping the size (within the same limits). |
+| Wayland | The compositor places the window. It keeps its size, not limited to the monitor: GPUI's monitor sizes are too small there with a fractional scale. The size is saved without the window's own shadow, which is added again after opening. |
+| Closed before the frame after a change | Saved too, but for "not maximized any more", which only a drawn frame tells from minimizing. |
 | Fullscreen | Reopens as a normal window at its restore size, as today. |
 | When it saves | When the window has closed, and when the app quits with it open. A killed process keeps the older file. |
 | `on_window_should_close` | Not used: GPUI holds one callback per window, so it stays the app's, and the kit's own title bar button closes with `remove_window()`, which doesn't ask it. The crate notes the place as it changes instead. |
