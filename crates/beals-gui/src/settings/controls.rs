@@ -685,6 +685,12 @@ impl SettingField {
         ElementId::Name(format!("{part}:{}", self.item.path).into())
     }
 
+    /// Where a control's own state is kept. Per form too: an app can draw the same setting of another one in its place.
+    pub(super) fn state_id(&self, part: &str) -> ElementId {
+        let name = format!("{part}:{}", self.item.path);
+        ElementId::NamedInteger(name.into(), self.form.entity_id().as_u64())
+    }
+
     /// The control that applies.
     pub fn control(&self, window: &mut Window, cx: &mut App) -> AnyElement {
         let first = SettingField {

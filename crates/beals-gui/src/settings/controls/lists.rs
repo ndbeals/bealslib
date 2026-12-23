@@ -136,7 +136,7 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     let depth = item.path.0.len();
     let asked = field.form().read(cx).asked.clone();
     let asked = asked.filter(|asked| asked.0.len() > depth && asked.0.starts_with(&item.path.0));
-    let state = window.use_keyed_state(field.id("items"), cx, |_, cx| List {
+    let state = window.use_keyed_state(field.state_id("items"), cx, |_, cx| List {
         // Another id in the same place is then another item, and not a new id of the chosen one.
         _form: Some(cx.subscribe(field.form(), |list: &mut List, _, event, _| {
             if matches!(event, FormEvent::Reloaded(_)) {
@@ -892,7 +892,7 @@ fn key_input(
     let (id, read_only) = (field.id(part), field.read_only(cx));
     let is_new = name.is_none();
     let placeholder = if is_new { "Add" } else { "" };
-    let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
+    let state = window.use_keyed_state(field.state_id(part), cx, |window, cx| {
         let path = field.item().path.clone();
         let commit = Rc::new(commit);
         let last = commit.clone();

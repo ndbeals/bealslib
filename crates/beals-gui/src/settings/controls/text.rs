@@ -26,7 +26,7 @@ pub fn password(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyE
 }
 
 pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state(field.id("input"), cx, |window, cx| {
+    let state = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
         let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
         Editor::new(field.clone(), input, window, cx)
     });
@@ -41,7 +41,7 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     let item = field.item();
     let (min, max) = limits(&item.shape);
     let step = step(item);
-    let state = window.use_keyed_state(field.id("input"), cx, |window, cx| {
+    let state = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
         let input = cx.new(|cx| {
             // No number mask: it would swallow what isn't a number instead of saying why, and change a number
             // outside the range on leaving. The bounds then only stop the steps.
@@ -102,7 +102,7 @@ pub(super) fn parse(shape: &Shape, text: &str) -> Result<Value, String> {
 }
 
 fn line(field: &SettingField, password: bool, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state(field.id("input"), cx, |window, cx| {
+    let state = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
         let input = cx.new(|cx| InputState::new(window, cx).masked(password));
         Editor::new(field.clone(), input, window, cx)
     });
@@ -239,6 +239,9 @@ impl<M: InputModeKind> Editor<M> {
             }
             // In a multiline, Enter is a line break.
             InputEvent::PressEnter { .. } if !M::MULTI_LINE && self.typed => self.write(cx),
+            // Another app coming to the front blurs too, but the input keeps the focus then: what is typed isn't
+            // done yet.
+            InputEvent::Blur if self.input.focus_handle(cx).is_focused(window) => {}
             InputEvent::Blur if self.typed => self.write(cx),
             // Untouched: the value may have been reloaded meanwhile.
             InputEvent::Blur => self.show(window, cx),
@@ -316,13 +319,21 @@ impl<M: InputModeKind> Editor<M> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use beals_config::{FileType, Shape, StrRule, Value};
-    use gpui_kit::test::TestQueryExt;
-    use gpui_kit::{Role, TestAppContext};
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui_kit::{
+        AppContext, Context, Entity, IntoElement, Render, Role, TestAppContext, VisualTestContext,
+        Window,
+    };
 
     use super::{float_text, limits, parse, step};
-    use crate::settings::testing::Page;
-    use crate::settings::{Controls, SaveMode, Tree, key_path};
+    use crate::settings::testing::{Memory, Page};
+    use crate::settings::{
+        Controls, Descriptions, Form, SaveMode, SettingField, Tree, key_path, row,
+    };
 
     #[derive(Clone, Debug, PartialEq, FileType)]
     struct Settings {
@@ -457,6 +468,78 @@ mod tests {
         page.type_into("Name", "they", cx);
         page.show(false, cx);
         assert_eq!((page.get("name", cx), page.saves()), (name("they"), 3));
+    }
+
+    /// Brings another window to the front, and then this one again.
+    fn switch_away(page: &Page, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(page.window, cx).deactivate_window();
+        page.settle(cx);
+        page.update(cx, |window, _| window.activate_window());
+        page.settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn another_window_in_front_does_not_rewrite_a_typed_number(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Ratio {
+            ratio: f32,
+        }
+        let page = Page::open(&Ratio::default(), SaveMode::Draft, Controls::new(), cx);
+        page.type_into("Ratio", "1.", cx);
+        switch_away(&page, cx);
+        assert_eq!(only_input(&page, cx), "1.");
+        page.update(cx, |window, cx| window.input("5", cx));
+        assert_eq!(page.get("ratio", cx), Some(Value::Float(1.5)));
+    }
+
+    #[gpui_kit::test]
+    fn with_each_another_window_in_front_saves_nothing(cx: &mut TestAppContext) {
+        let page = open(SaveMode::Each, cx);
+        page.type_into("Name", "yo", cx);
+        switch_away(&page, cx);
+        assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
+        page.update(cx, |window, cx| window.input("u", cx));
+        page.press("enter", cx);
+        assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+    }
+
+    /// The name's row, of the form that is in there.
+    struct Profile(Rc<RefCell<Entity<Form>>>);
+
+    impl Render for Profile {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let form = self.0.borrow().clone();
+            let tree = Tree::new(form.read(cx).shape());
+            let (_, item) = tree.items().next().unwrap();
+            let field = SettingField::new(&form, item, &Controls::new());
+            row(&field, Descriptions::Below, window, cx)
+        }
+    }
+
+    /// An app with a form per profile draws each at the same place.
+    #[gpui_kit::test]
+    fn another_form_at_the_same_place_has_its_own_text(cx: &mut TestAppContext) {
+        let make = |name: &str, cx: &mut TestAppContext| {
+            let store = Memory::new(&Settings {
+                name: name.into(),
+                ..Settings::default()
+            });
+            cx.new(|_| Form::new(store))
+        };
+        let (one, two) = (make("one", cx), make("two", cx));
+        let shown = Rc::new(RefCell::new(one.clone()));
+        let drawn = shown.clone();
+        let (page, _) = Page::with_view(one.clone(), cx, move |_, cx| cx.new(|_| Profile(drawn)));
+        assert_eq!(page.text("Name", cx), "one");
+        *shown.borrow_mut() = two.clone();
+        page.draw(cx);
+        assert_eq!(page.text("Name", cx), "two");
+        page.type_into("Name", "three", cx);
+        let name_of = |form: &Entity<Form>, cx: &mut TestAppContext| {
+            form.read_with(cx, |form, _| form.get(&key_path("name")))
+        };
+        assert_eq!(name_of(&one, cx), name("one"));
+        assert_eq!(name_of(&two, cx), name("three"));
     }
 
     #[gpui_kit::test]

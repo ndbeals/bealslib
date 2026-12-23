@@ -1,6 +1,6 @@
 //! Short lists, and what has no control.
 
-use beals_config::{Shape, Value};
+use beals_config::{Presence, Shape, Value};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::tag::Tag;
@@ -17,19 +17,17 @@ use crate::settings::values::resolved;
 /// The input for a new entry.
 struct NewEntry {
     input: Entity<InputState>,
+    /// What the input was last given.
+    placeholder: &'static str,
     _subscriptions: [Subscription; 3],
 }
 
 impl NewEntry {
     fn new(field: &SettingField, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = field.item().hints.placeholder.unwrap_or("Add");
         // A refused text comes back when the row was off the page meanwhile.
         let refused = field.problem(cx).and_then(|problem| problem.text);
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .default_value(refused.unwrap_or_default())
-        });
+        let input =
+            cx.new(|cx| InputState::new(window, cx).default_value(refused.unwrap_or_default()));
         let own = field.clone();
         let typed = cx.subscribe_in(
             &input,
@@ -64,6 +62,7 @@ impl NewEntry {
         });
         NewEntry {
             input,
+            placeholder: "",
             _subscriptions: [typed, restored, dropped],
         }
     }
@@ -132,12 +131,23 @@ fn shown(value: &Value) -> String {
 }
 
 pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
-    let entry = window.use_keyed_state(field.id("input"), cx, |window, cx| {
+    let entry = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
         NewEntry::new(field, window, cx)
     });
     let input = entry.read(cx).input.clone();
     let disabled = field.read_only(cx);
     let item = field.item();
+    // An optional list that isn't set is not an empty one, and a reset or an entry changes which it is.
+    let placeholder = match field.value(cx) {
+        None if item.presence == Presence::Optional => "Not set",
+        _ => item.hints.placeholder.unwrap_or("Add"),
+    };
+    if entry.read(cx).placeholder != placeholder {
+        input.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+        entry.update(cx, |entry, _| entry.placeholder = placeholder);
+    }
     let tags = entries(field, cx).into_iter().enumerate();
     let tags = tags.map(|(index, value)| {
         let text = shown(&value);
@@ -154,7 +164,15 @@ pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEleme
                 let mut list = entries(&field, cx);
                 if index < list.len() {
                     list.remove(index);
+                    let refused = field.problem(cx);
                     field.set(Value::List(list), cx);
+                    // The refused text is still in the input, so it keeps its reason: without one, it would be
+                    // refused again when the row leaves the page, and hold up saving unseen.
+                    if let Some(problem) = refused
+                        && let Some(text) = problem.text
+                    {
+                        field.refuse(text, problem.message, cx);
+                    }
                 }
             });
         Tag::secondary().small().gap_1().child(text).child(remove)
@@ -203,7 +221,7 @@ mod tests {
 
     use beals_config::{FileType, Value};
     use gpui_kit::TestAppContext;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
 
     use crate::settings::testing::Page;
     use crate::settings::{Controls, SaveMode, key_path};
@@ -214,6 +232,7 @@ mod tests {
         numbers: Vec<i64>,
         #[file(fixed)]
         pair: Vec<i64>,
+        spare: Option<Vec<String>>,
     }
 
     const WORDS: &str = "Add to Words";
@@ -273,6 +292,36 @@ mod tests {
         assert_eq!(page.get("words", cx), list(&["b"]));
         page.click_label("Remove b", cx);
         assert_eq!(page.get("words", cx), list(&[]));
+    }
+
+    #[gpui_kit::test]
+    fn removing_an_entry_keeps_the_refused_one_and_its_reason(cx: &mut TestAppContext) {
+        let page = open(&[], cx);
+        page.type_into(NUMBERS, "7", cx);
+        page.press("enter", cx);
+        page.type_into(NUMBERS, "x", cx);
+        page.press("enter", cx);
+        page.click("remove:numbers:0", cx);
+        assert_eq!(page.get("numbers", cx), Some(Value::List(Vec::new())));
+        assert_eq!(page.text(NUMBERS, cx), "x");
+        assert!(page.shows("not a whole number", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_optional_list_says_that_it_is_not_set(cx: &mut TestAppContext) {
+        let page = open(&[], cx);
+        let placeholder = |label: &str, cx: &mut TestAppContext| {
+            page.update(cx, |window, _| {
+                let input = window.find_by_label(label);
+                input.placeholder().map(str::to_owned)
+            })
+        };
+        let spare = "Add to Spare";
+        assert_eq!(placeholder(spare, cx).as_deref(), Some("Not set"));
+        assert_eq!(placeholder(WORDS, cx).as_deref(), Some("Add"));
+        page.type_into(spare, "a", cx);
+        page.press("enter", cx);
+        assert_eq!(placeholder(spare, cx).as_deref(), Some("Add"));
     }
 
     #[gpui_kit::test]
