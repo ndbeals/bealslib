@@ -8,7 +8,7 @@ use gpui_kit::{Context, EventEmitter, SharedString};
 
 use super::items::plain;
 use super::merge::by_field;
-use super::values::{Child, at, child_at, put, tag_of};
+use super::values::{Child, at, child_at, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
 
 /// What is wrong with a setting.
@@ -456,7 +456,14 @@ impl Form {
                 None => true,
                 Some(saved) => *len < keys && self.is_other_variant(&path[..*len], saved),
             };
-            let path = &path[..(0..=keys).find(is_new).unwrap_or(keys)];
+            let mut path = &path[..(0..=keys).find(is_new).unwrap_or(keys)];
+            // A new entry of a map may be a renamed one. Without it, the old one would be gone too.
+            if let Some((_, map)) = path.split_last()
+                && at(&self.saved, path).is_none()
+                && self.lost_an_entry(map)
+            {
+                path = map;
+            }
             if path.is_empty() {
                 return self.saved.clone();
             }
@@ -468,6 +475,19 @@ impl Form {
             );
         }
         value
+    }
+
+    /// Whether there is a map at `path` that has entries in what is saved that aren't in the draft.
+    fn lost_an_entry(&self, path: &[Seg]) -> bool {
+        let shape = child_at(&self.shape, &self.draft, path).map(|child| resolved(&child.shape).0);
+        let values = (at(&self.saved, path), at(&self.draft, path));
+        let (Some(Shape::Map { .. }), (Some(Value::Table(saved)), Some(Value::Table(draft)))) =
+            (shape, values)
+        else {
+            return false;
+        };
+        let is_there = |key: &String| draft.iter().any(|(other, _)| other == key);
+        !saved.iter().all(|(key, _)| is_there(key))
     }
 
     /// Whether the draft has another variant of a tagged table at `path` than `saved`.
@@ -577,7 +597,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::Duration;
 
-    use beals_config::{FileType, KeyPath, Seg, Shape, Value};
+    use beals_config::{FileType, KeyPath, KeyRule, MapOptions, Seg, Shape, Value};
     use gpui_kit::{App, AppContext, Context, Entity, Task, TestAppContext};
 
     use super::{Form, FormEvent, Problem, SaveMode, Status, key_path};
@@ -1034,6 +1054,31 @@ mod tests {
             form.set(&key_path("on"), Value::Bool(true), cx);
         });
         assert_eq!(*sent.borrow(), [Host { on: true, ..host }.to_value()]);
+    }
+
+    #[gpui_kit::test]
+    fn a_renamed_entry_with_a_problem_is_not_lost(cx: &mut TestAppContext) {
+        let shape = Shape::Map {
+            keys: KeyRule::ID,
+            value: Box::new(Size::shape()),
+            options: MapOptions::default(),
+        };
+        let map = |key: &str, width| {
+            let size = Size { width, note: None };
+            Value::Table(vec![(key.to_owned(), size.to_value())])
+        };
+        let store = Memory::of(map("one", 1), shape);
+        let sent = store.sent.clone();
+        let form = cx.new(|_| Form::new(store).save_mode(SaveMode::Each));
+        let set = |map: Value, cx: &mut TestAppContext| {
+            form.update(cx, |form, cx| form.set(&KeyPath::default(), map, cx));
+            cx.run_until_parked();
+        };
+        set(map("one", 999), cx);
+        set(map("two", 999), cx);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        set(map("two", 9), cx);
+        assert_eq!(*sent.borrow(), [map("two", 9)]);
     }
 
     #[gpui_kit::test]
