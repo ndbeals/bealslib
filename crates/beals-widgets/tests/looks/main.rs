@@ -5,17 +5,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use beals_widgets::{Style, set_style};
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, ElementId,
+    AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, Div, ElementId,
     FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Quad, Render, Rgba,
-    Styled, TestAppContext, TestSupportExt, Window, WindowOptions, div, px, rgba,
+    Stateful, Styled, TestAppContext, TestSupportExt, Window, WindowOptions, div, px, rgba,
 };
 
 mod button;
 mod menu;
 mod popover;
 mod select;
+mod slider;
 mod switch_segmented;
 
 #[path = "../../examples/looks/pcpanel.rs"]
@@ -32,7 +34,7 @@ struct Page {
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        // PCPanel-rs's line height, and what a text field would be.
+        // What a text field would be.
         let field = div().id("field").test_support();
         let field = field.track_focus(&self.field).size(px(10.));
         div()
@@ -41,9 +43,23 @@ impl Render for Page {
             .items_start()
             .gap(px(20.))
             .p(px(20.))
-            .line_height(gpui_kit::relative(1.3))
             .child(field)
             .child((self.build)())
+    }
+}
+
+/// PCPanel-rs's line height, for the whole window as in the app: dialogs and notices aren't in the page.
+struct Lines;
+
+impl Render for Lines {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl RootPlugin for Lines {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, _: &mut App) {
+        surface.style().text.line_height = Some(gpui_kit::relative(1.3));
     }
 }
 
@@ -61,6 +77,7 @@ fn open<E: IntoElement>(
     let field = cx.update(|cx| {
         gpui_kit::init(cx);
         set_style(style, cx);
+        Root::register_plugin::<Lines>(cx, |_, _| Lines);
         let field = cx.focus_handle();
         let page = Page {
             build: Rc::new(move || build().into_any_element()),
@@ -111,6 +128,17 @@ impl Bench {
                 .rfind(|quad| quad.bounds == bounds)
                 .expect("it is painted")
         })
+    }
+
+    /// The fill and the border of the box that is painted for the element. `gpui-fast` paints them apart.
+    fn boxed(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) -> (u32, u32) {
+        let bounds = self.update(cx, |window, _| window.find(id).bounds());
+        let quads = self.painted(bounds, cx);
+        let fills = quads.iter().filter_map(|quad| quad.background.as_solid());
+        let fill = fills.map(hex).rfind(|fill| fill & 0xff != 0);
+        let mut borders = quads.iter().map(|quad| hex(quad.border_color));
+        let border = borders.rfind(|border| border & 0xff != 0);
+        (fill.unwrap_or(0), border.unwrap_or(0))
     }
 
     /// All that is painted with exactly these bounds.

@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    DotLook, LineLook, MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, SpinnerDraw,
-    SpinnerLook, SwitchFace, SwitchLook,
+    DotLook, LineLook, MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, SliderLook,
+    SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -26,6 +26,8 @@ impl Kind {
     pub const DANGER: Kind = Kind("danger");
     pub const DANGER_GHOST: Kind = Kind("danger-ghost");
     pub const LINK: Kind = Kind("link");
+    pub const SUCCESS: Kind = Kind("success");
+    pub const WARNING: Kind = Kind("warning");
     /// A button with only an icon.
     pub const ICON: Kind = Kind("icon");
 }
@@ -270,6 +272,7 @@ pub struct Style {
     pub menu: MenuLook,
     /// Of a right click.
     pub context_menu: MenuLook,
+    pub slider: SliderLook,
 }
 
 impl Style {
@@ -380,6 +383,7 @@ impl Style {
             select: Looks::new(plain_select(theme)),
             menu: plain_menu(theme),
             context_menu: plain_menu(theme),
+            slider: plain_slider(theme),
         }
     }
 }
@@ -599,6 +603,51 @@ fn plain_menu(theme: &Theme) -> MenuLook {
             Some(c.muted_foreground),
         ),
         sub_gap: px(4.),
+    }
+}
+
+/// The kit's ring.
+fn plain_focus(theme: &Theme, always: bool) -> Option<FocusRing> {
+    Some(FocusRing {
+        color: theme.colors.ring.opacity(0.5),
+        width: px(3.),
+        always,
+        edge: None,
+    })
+}
+
+fn plain_slider(theme: &Theme) -> SliderLook {
+    let c = &theme.colors;
+    SliderLook {
+        track: c.slider_bar.opacity(0.2),
+        track_pressed: Some(c.slider_bar.opacity(0.4)),
+        fill: c.slider_bar.into(),
+        glow: Vec::new(),
+        height: px(6.),
+        hit: px(24.),
+        radius: theme.radius_full(),
+        thumb: c.slider_thumb,
+        thumb_size: px(16.),
+        thumb_border: Some((px(1.), c.slider_bar.opacity(0.5))),
+        thumb_shadow: Vec::new(),
+        cursor: None,
+        focus: plain_focus(theme, true),
+        ring_on_hover: true,
+        value: sized(14.),
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+/// Text at a size, with the kit's line height.
+fn sized(size: f32) -> TextLook {
+    TextLook {
+        font: Font {
+            size: Some(px(size)),
+            line: Some(px(size * 1.25)),
+            ..Font::default()
+        },
+        ..TextLook::default()
     }
 }
 

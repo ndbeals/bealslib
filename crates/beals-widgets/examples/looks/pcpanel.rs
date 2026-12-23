@@ -2,8 +2,8 @@
 
 use beals_widgets::{
     DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
-    SwitchLook, TextLook,
+    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
+    SwitchFace, SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -24,6 +24,19 @@ pub const LARGE: Kind = Kind("large");
 
 const UI_FONT: &str = "IBM Plex Sans";
 const MONO_FONT: &str = "IBM Plex Mono";
+
+const DISPLAY_FONT: &str = "Space Grotesk";
+
+/// A chip or a text field for paths, ports and numbers.
+pub const MONO: Kind = Kind("mono");
+/// A text field with its label inside the box.
+pub const FIELD: Kind = Kind("field");
+/// A chip that is dragged, with a grip for its icon.
+pub const DRAG: Kind = Kind("drag");
+/// A chip that adds one.
+pub const ADD: Kind = Kind("add");
+/// A chip that is on or off.
+pub const TOGGLE: Kind = Kind("toggle");
 
 pub struct Palette {
     pub input: Hsla,
@@ -46,6 +59,13 @@ pub struct Palette {
     pub err: Hsla,
     pub err_text: Hsla,
     pub danger_ink: Hsla,
+    pub canvas: Hsla,
+    pub accent_press: Hsla,
+    pub accent_border_2: Hsla,
+    pub accent_tint_soft: Hsla,
+    pub hint_text: Hsla,
+    pub ok: Hsla,
+    pub scrim: Hsla,
 }
 
 impl Palette {
@@ -73,6 +93,13 @@ impl Palette {
             err: color(0xf25268),
             err_text: color(0xff8a9a),
             danger_ink: color(0x1a0608),
+            canvas: color(0x0b0c0f),
+            accent_press: color(0xc77e12),
+            accent_border_2: accent.opacity(0.4),
+            accent_tint_soft: accent.opacity(0.06),
+            hint_text: color(0xc7a86b),
+            ok: color(0x43c08a),
+            scrim: gpui_kit::black().opacity(0.55),
         }
     }
 }
@@ -104,6 +131,7 @@ pub fn style() -> Style {
     style.select = Looks::new(select(p));
     style.menu = menu(p);
     style.context_menu = menu(p);
+    style.slider = slider(p);
     style
 }
 
@@ -552,4 +580,43 @@ fn buttons(p: &Palette) -> Looks<Look> {
         .with(Kind::DANGER_GHOST, lined(none, p.err_text, p.err_text))
         .with(Kind::ICON, icon)
         .with(MORE, more)
+}
+
+fn slider(p: &Palette) -> SliderLook {
+    SliderLook {
+        track: p.canvas,
+        track_pressed: None,
+        fill: linear_gradient(
+            90.,
+            linear_color_stop(p.accent_press, 0.),
+            linear_color_stop(p.accent, 1.),
+        ),
+        glow: vec![shadow(p.accent_glow, 0., 10., 0.)],
+        height: px(6.),
+        hit: px(15.),
+        radius: px(4.),
+        thumb: gpui_kit::white(),
+        thumb_size: px(15.),
+        thumb_border: None,
+        thumb_shadow: vec![shadow(gpui_kit::black().opacity(0.5), 2., 6., 0.)],
+        cursor: Some(CursorStyle::PointingHand),
+        focus: focus(p),
+        ring_on_hover: false,
+        // The app shows none.
+        value: ui(12., p.text_2),
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+fn ui(size: f32, color: Hsla) -> TextLook {
+    TextLook {
+        font: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(size)),
+            ..Font::default()
+        },
+        color: Some(color),
+        ..TextLook::default()
+    }
 }

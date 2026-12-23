@@ -2,8 +2,8 @@
 
 use beals_widgets::{
     DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
-    SwitchLook, TextLook,
+    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
+    SwitchFace, SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -34,12 +34,26 @@ pub const VALUES: Kind = Kind("values");
 /// A segmented control with small labels.
 pub const SMALL: Kind = Kind("small");
 
-/// A select on a panel of the background's colour.
+/// A select or a text field on a panel of the background's colour.
 pub const SUNKEN: Kind = Kind("sunken");
 /// A select in the title or status bar.
 pub const FLAT: Kind = Kind("flat");
 /// A select in a list row.
 pub const MINI: Kind = Kind("mini");
+
+pub const TAG_MONO: Kind = Kind("tag-mono");
+pub const ACCENT: Kind = Kind("accent");
+pub const WARNING_MONO: Kind = Kind("warning-mono");
+pub const SET_HERE: Kind = Kind("set-here");
+/// With a dot in the accent colour.
+pub const SET_IN: Kind = Kind("set-in");
+pub const INHERITED_FROM: Kind = Kind("inherited-from");
+pub const ACTIVE_NOW: Kind = Kind("active-now");
+pub const LIST_KIND: Kind = Kind("list-kind");
+pub const LIST_KIND_SELECTED: Kind = Kind("list-kind-selected");
+pub const ON_MOUSE: Kind = Kind("on-mouse");
+pub const IN_SOFTWARE: Kind = Kind("in-software");
+pub const USED_BY: Kind = Kind("used-by");
 
 pub struct Palette {
     pub background: Hsla,
@@ -59,6 +73,16 @@ pub struct Palette {
     pub red: Hsla,
     pub red_hover: Hsla,
     pub red_pressed: Hsla,
+    pub green: Hsla,
+    pub yellow: Hsla,
+    pub list_text: Hsla,
+    pub accent_tint: Hsla,
+    pub success_tint: Hsla,
+    pub warning_tint: Hsla,
+    pub danger_tint: Hsla,
+    pub banner_background: Hsla,
+    pub banner_border: Hsla,
+    pub overlay: Hsla,
 }
 
 impl Palette {
@@ -82,6 +106,16 @@ impl Palette {
             red: color(0xf7768eff),
             red_hover: color(0xf7768ee6),
             red_pressed: color(0xf7768ecc),
+            green: color(0x9ece6aff),
+            yellow: color(0xe0af68ff),
+            list_text: color(0xa9b1d6ff),
+            accent_tint: color(0x7aa2f722),
+            success_tint: color(0x9ece6a22),
+            warning_tint: color(0xe0af6822),
+            danger_tint: color(0xf7768e22),
+            banner_background: color(0xf7768e14),
+            banner_border: color(0xf7768e55),
+            overlay: color(0x00000080),
         }
     }
 }
@@ -120,6 +154,7 @@ pub fn style() -> Style {
     style.select = selects(p);
     style.menu = menu(p, 13.);
     style.context_menu = menu(p, 12.25);
+    style.slider = slider(p);
     style
 }
 
@@ -684,4 +719,56 @@ fn buttons(p: &Palette) -> Looks<Look> {
         .with(LIGHTS, lights)
         .with(COMPACT, compact)
         .with(MARKED, marked)
+}
+
+/// The kit's ring.
+fn focus(p: &Palette, always: bool) -> Option<FocusRing> {
+    Some(FocusRing {
+        color: p.accent.opacity(0.5),
+        width: px(3.),
+        always,
+        edge: None,
+    })
+}
+
+/// The kit's, whose sizes are in parts of the app's font size, 14.
+fn slider(p: &Palette) -> SliderLook {
+    SliderLook {
+        track: p.accent.opacity(0.2),
+        track_pressed: Some(p.accent.opacity(0.4)),
+        fill: p.accent.into(),
+        glow: Vec::new(),
+        height: px(5.25),
+        hit: px(21.),
+        radius: px(9999.),
+        thumb: p.accent,
+        thumb_size: px(14.),
+        thumb_border: Some((px(1.), p.accent.opacity(0.5))),
+        thumb_shadow: Vec::new(),
+        cursor: None,
+        focus: focus(p, true),
+        ring_on_hover: true,
+        value: TextLook {
+            font: Font {
+                family: Some(MONO_FONT.into()),
+                size: Some(px(12.)),
+                ..Font::default()
+            },
+            color: Some(p.text),
+            ..TextLook::default()
+        },
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+fn line(size: f32, line: f32) -> TextLook {
+    TextLook {
+        font: Font {
+            size: Some(px(size)),
+            line: Some(px(line)),
+            ..Font::default()
+        },
+        ..TextLook::default()
+    }
 }
