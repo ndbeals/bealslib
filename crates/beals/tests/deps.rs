@@ -126,21 +126,21 @@ fn render_fills_in_what_it_is_given() {
 #[test]
 fn pick_takes_the_newest_allowed() {
     let list = "0.14.0\n0.9.27\nstable\n0.9.28-rc.1\n0.9.26\n";
-    let picked = pick(list, &v("0.9.25"), "^0.9.25").unwrap();
+    let picked = pick(list, &v("0.9.25"), &["^0.9.25"]).unwrap();
     assert_eq!(picked.to, Some(v("0.9.27")));
     assert_eq!(picked.held, Some(v("0.14.0")));
 }
 
 #[test]
 fn pick_never_goes_down() {
-    let picked = pick("1.0.0\n1.1.0\n", &v("1.1.0"), "*").unwrap();
+    let picked = pick("1.0.0\n1.1.0\n", &v("1.1.0"), &["*"]).unwrap();
     assert_eq!((picked.to, picked.held), (None, None));
 }
 
 #[test]
 fn pick_needs_a_version_and_a_rule() {
-    assert!(pick("stable\n", &v("1.0.0"), "*").is_err());
-    assert!(pick("1.0.0\n", &v("1.0.0"), "newest").is_err());
+    assert!(pick("stable\n", &v("1.0.0"), &["*"]).is_err());
+    assert!(pick("1.0.0\n", &v("1.0.0"), &["newest"]).is_err());
 }
 
 #[test]

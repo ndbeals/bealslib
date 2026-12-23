@@ -261,6 +261,75 @@ test = ['git no-such-command']",
     );
 }
 
+const EXTRA_PATH: &str = "templates/extra/files/tool.toml.jinja";
+
+/// [`repo`] with a second template, `extra`, that pins only uv; `more` ends its manifest. uv has
+/// 1.1.0 and 1.3.0.
+fn two_templates(more: &str) -> Proj {
+    let p = repo("");
+    let manifest = MANIFEST.replace("\"jq\", ", "");
+    p.write(
+        "templates/extra/template.toml",
+        &format!("{manifest}{more}"),
+    );
+    p.write(EXTRA_PATH, "uv = \"1.0.0\"\n");
+    p.write("versions/uv", "1.3.0\n1.1.0\n1.0.0\n");
+    p
+}
+
+#[test]
+fn a_tool_in_two_templates_moves_in_both_and_is_reported_once() {
+    let p = two_templates("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.3.0\""));
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.3.0\"\n");
+    let tools: Vec<&str> = done.upgraded.iter().map(|up| up.tool.as_str()).collect();
+    assert_eq!(tools, ["jq", "uv"]);
+}
+
+#[test]
+fn a_test_that_fails_in_one_template_keeps_the_tool_in_all() {
+    let p = two_templates("test = ['git no-such-command']");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.0.0\"\n");
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.0.0\""));
+    assert_eq!(done.subject, "chore(templates): jq 1.1.0");
+    assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
+    assert_eq!(done.failed[0].0, "uv");
+    assert!(done.failed[0].1.contains("extra"), "{:?}", done.failed);
+}
+
+#[test]
+fn the_rules_of_all_templates_count() {
+    let p = two_templates("allow = '<1.2'");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.1.0\""));
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.1.0\"\n");
+    let held: Vec<String> = done
+        .held
+        .iter()
+        .map(|h| format!("{} {}", h.tool, h.to))
+        .collect();
+    assert_eq!(held, ["jq 2.0.0", "uv 1.3.0"]);
+}
+
+#[test]
+fn templates_that_disagree_on_a_tool_stop_the_run() {
+    let p = two_templates("");
+    p.write(EXTRA_PATH, "uv = \"1.1.0\"\n");
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains(PINS_PATH) && e.contains(EXTRA_PATH), "{e}");
+
+    let p = two_templates("[upgrade.override.uv]\nversions = 'git show HEAD:versions/jq'");
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("uv") && e.contains("`versions`"), "{e}");
+}
+
 #[test]
 fn crlf_files_keep_their_line_endings() {
     let p = repo("");

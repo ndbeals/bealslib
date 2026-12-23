@@ -1,6 +1,7 @@
 //! `beals template upgrade-deps`: moves the versions a repository's templates pin to the newest ones
 //! their rules allow, as one commit.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -110,11 +111,15 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
         start,
         commit: None,
     };
+    // One decision for each tool, so the templates that pin it stay on the same version.
+    let mut tools: BTreeMap<&str, Vec<Pin>> = BTreeMap::new();
     for t in &templates {
         for dep in &t.deps {
-            upgrade(&site, &t.name, dep, &mut done)
-                .with_context(|| format!("{}: {}", t.name, dep.tool))?;
+            tools.entry(&dep.tool).or_default().push((&t.name, dep));
         }
+    }
+    for (tool, pins) in tools {
+        upgrade(&site, tool, &pins, &mut done).with_context(|| tool.to_owned())?;
     }
     if done.upgraded.is_empty() {
         return Ok(done);
@@ -205,22 +210,32 @@ fn update(tree: &Path, beals: &str) -> Result<()> {
     execute(&DISK, tree, &plan)
 }
 
-/// Upgrades one tool in all its places, or notes why it stays.
-fn upgrade(site: &Site, template: &str, dep: &Dep, done: &mut Prepared) -> Result<()> {
-    let from = pinned(site, template, dep)?;
-    let picked = list(site.dir, dep, &from).and_then(|list| {
-        let allow = render(&dep.allow, &dep.tool, Some(&from), None)?;
-        pick(&list, &from, &allow)
+/// A template's name and its entry for a tool.
+type Pin<'a> = (&'a str, &'a Dep);
+
+/// Upgrades one tool in all places of all templates that pin it, or notes why it stays.
+fn upgrade(site: &Site, tool: &str, pins: &[Pin], done: &mut Prepared) -> Result<()> {
+    let from = pinned(site, pins)?;
+    let versions = &pins[0].1.versions;
+    if let Some((other, _)) = pins.iter().find(|(_, dep)| dep.versions != *versions) {
+        bail!("{} and {other} differ in `versions`", pins[0].0);
+    }
+    let picked = list(site.dir, tool, versions.as_deref(), &from).and_then(|list| {
+        let rules = pins
+            .iter()
+            .map(|(_, dep)| render(&dep.allow, tool, Some(&from), None))
+            .collect::<Result<Vec<_>>>()?;
+        pick(&list, &from, &rules)
     });
     let picked = match picked {
         Ok(picked) => picked,
         Err(e) => {
-            done.failed.push((dep.tool.clone(), format!("{e:#}")));
+            done.failed.push((tool.to_owned(), format!("{e:#}")));
             return Ok(());
         }
     };
     let entry = |to| Upgraded {
-        tool: dep.tool.clone(),
+        tool: tool.to_owned(),
         from: from.clone(),
         to,
     };
@@ -228,14 +243,17 @@ fn upgrade(site: &Site, template: &str, dep: &Dep, done: &mut Prepared) -> Resul
     let Some(to) = picked.to else {
         return Ok(());
     };
-    let before = replace(site, template, dep, &to)?;
-    if let Err(e) = guard(site, template, dep, &from, &to) {
+    let before = replace(site, pins, &to)?;
+    let tested = pins.iter().try_for_each(|(template, dep)| {
+        guard(site, template, dep, &from, &to).with_context(|| (*template).to_owned())
+    });
+    if let Err(e) = tested {
         // Backwards, so a file with two places ends as it began.
         for (path, bytes) in before.iter().rev() {
             std::fs::write(site.top.join(path), bytes)
                 .with_context(|| format!("restoring {path}"))?;
         }
-        done.failed.push((dep.tool.clone(), format!("{to}: {e:#}")));
+        done.failed.push((tool.to_owned(), format!("{to}: {e:#}")));
         return Ok(());
     }
     done.upgraded.push(entry(to));
@@ -251,47 +269,51 @@ fn read(top: &Path, path: &str) -> Result<(Vec<u8>, Text)> {
     Ok((bytes, text))
 }
 
-/// The version `dep` is pinned to, the same in all its places.
-fn pinned(site: &Site, template: &str, dep: &Dep) -> Result<Version> {
+/// The version a tool is pinned to, the same in all its places.
+fn pinned(site: &Site, pins: &[Pin]) -> Result<Version> {
     let mut pinned: Option<(String, Version)> = None;
-    for place in &dep.places {
-        let path = site.path_of(template, &place.file);
-        let (_, text) = read(site.top, &path)?;
-        let (_, version) =
-            locate(&text.body, &place.find, &dep.tool).with_context(|| path.clone())?;
-        match &pinned {
-            Some((first, other)) => ensure!(
-                *other == version,
-                "{first} pins {other}, but {path} pins {version}"
-            ),
-            None => pinned = Some((path, version)),
+    for (template, dep) in pins {
+        for place in &dep.places {
+            let path = site.path_of(template, &place.file);
+            let (_, text) = read(site.top, &path)?;
+            let (_, version) =
+                locate(&text.body, &place.find, &dep.tool).with_context(|| path.clone())?;
+            match &pinned {
+                Some((first, other)) => ensure!(
+                    *other == version,
+                    "{first} pins {other}, but {path} pins {version}"
+                ),
+                None => pinned = Some((path, version)),
+            }
         }
     }
     Ok(pinned.context("no places")?.1)
 }
 
 /// Writes `to` in every place; returns what each file held before, in order.
-fn replace(site: &Site, template: &str, dep: &Dep, to: &Version) -> Result<Vec<(String, Vec<u8>)>> {
+fn replace(site: &Site, pins: &[Pin], to: &Version) -> Result<Vec<(String, Vec<u8>)>> {
     let mut before = Vec::new();
-    for place in &dep.places {
-        let path = site.path_of(template, &place.file);
-        let (bytes, text) = read(site.top, &path)?;
-        let (range, _) = locate(&text.body, &place.find, &dep.tool)?;
-        let mut body = text.body.clone();
-        body.replace_range(range, &to.to_string());
-        std::fs::write(site.top.join(&path), text.encode(&body))
-            .with_context(|| format!("writing {path}"))?;
-        before.push((path, bytes));
+    for (template, dep) in pins {
+        for place in &dep.places {
+            let path = site.path_of(template, &place.file);
+            let (bytes, text) = read(site.top, &path)?;
+            let (range, _) = locate(&text.body, &place.find, &dep.tool)?;
+            let mut body = text.body.clone();
+            body.replace_range(range, &to.to_string());
+            std::fs::write(site.top.join(&path), text.encode(&body))
+                .with_context(|| format!("writing {path}"))?;
+            before.push((path, bytes));
+        }
     }
     Ok(before)
 }
 
-/// The versions of a tool, one per line.
-fn list(dir: &Path, dep: &Dep, current: &Version) -> Result<String> {
-    match &dep.versions {
-        None => output(dir, "mise", &["ls-remote", &dep.tool]),
+/// The versions of a tool, one per line, from the command `versions` or else from mise.
+fn list(dir: &Path, tool: &str, versions: Option<&str>, current: &Version) -> Result<String> {
+    match versions {
+        None => output(dir, "mise", &["ls-remote", tool]),
         Some(command) => {
-            let command = render(command, &dep.tool, Some(current), None)?;
+            let command = render(command, tool, Some(current), None)?;
             checked(shell(&command).current_dir(dir), &command)
         }
     }
