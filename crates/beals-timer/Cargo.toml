@@ -1,0 +1,34 @@
+[package]
+name = "beals-timer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "High-resolution async timers that leave the system's timer tick rate alone"
+
+[dependencies]
+tokio = { workspace = true, features = ["time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["net"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["event"] }
+tokio = { workspace = true, features = ["net"] }
+
+[target.'cfg(windows)'.dependencies]
+tokio = { workspace = true, features = ["sync"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

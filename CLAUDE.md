@@ -22,6 +22,7 @@ have a README):
   numbers (mostly Windows only so far, focus and window lists also on Wayland; the calls are the
   same on every OS), file syncing
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
+- `beals-timer`: high-resolution async timers for Tokio (Windows, Linux, macOS)
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
 

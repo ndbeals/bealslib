@@ -343,6 +343,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-timer"
+version = "0.3.10"
+dependencies = [
+ "libc",
+ "rustix",
+ "tokio",
+ "windows",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.73.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
