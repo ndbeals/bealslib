@@ -498,6 +498,51 @@ assert_eq!(keep_endings(original, "a\nB\nc\nd\n".into()), "a\r\nB\r\nc\r\nd\n");
 - It doesn't add or remove a byte order mark or a final newline. The edited text needs the mark if the original
   has it.
 
+## What a settings page shows
+
+A field's labels and hints say what a settings page, or a docs page, needs besides the shape. They are only data, in
+`Field.labels` and its `hints`: nothing in this crate draws.
+
+```rust
+use beals_config::{FileFields, FileType};
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+pub struct Settings {
+    /// How long to wait before showing the window.
+    #[file(title = "Delay", group = "Timing", unit = "ms", step = 50, keywords("wait", "pause"))]
+    pub delay_ms: u32,
+    /// Where the log goes.
+    #[file(advanced, placeholder = "The default folder")]
+    pub log_folder: String,
+}
+
+let fields = Settings::fields();
+assert_eq!(fields[0].labels.title.as_deref(), Some("Delay"));
+assert_eq!(fields[0].labels.hints.unit, Some("ms"));
+assert!(fields[1].labels.hints.advanced);
+```
+
+| Attribute | Says | In the JSON Schema | On a `flatten` field |
+|---|---|---|---|
+| `title = ".."` | the field's name on the page | `x-title` | goes on its first field |
+| `group = ".."` | the heading it's under; a field without one joins the field before it | `x-group` | goes on its first field |
+| `icon = ".."` | an icon, by name | `x-icon` | goes on its first field |
+| `custom = ".."` | which control of the app's own draws it | `x-custom` | goes on its first field |
+| `wants = ".."` | what to enter, in words | `x-wants` | goes on its first field |
+| `advanced` | shown only when asked for such fields | `x-advanced` | goes on each of its fields |
+| `hidden` | never on a page; still in the file and its schema | `x-hidden` | goes on each of its fields |
+| `keywords("..", ..)` | other words that a search finds it by | `x-keywords` | error |
+| `unit = ".."` | what a number counts | `x-unit` | error |
+| `step = n` | what one step of a number's control adds, above 0 | `x-step` | error |
+| `placeholder = ".."` | what an empty input shows | `x-placeholder` | error |
+
+- The labels (the first five) go on a struct too. The hints are for fields only.
+- The labels on a `flatten` field replace all of its first field's own, but not that field's hints.
+- A newtype's field counts as a `flatten` field. A `secret` field isn't in the shape, so it has no labels, and a hint
+  on it is an error.
+- `unit` and `step` on a bool, a `String` or a `Vec` are compile errors.
+- `file_struct!` takes the labels, not the hints.
+
 ## A JSON Schema
 
 `schema_for_file` (or `schema_for` for a type without a `version`) builds the schema from the

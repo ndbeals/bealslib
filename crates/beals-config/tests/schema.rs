@@ -401,6 +401,38 @@ fn a_new_generator_at_an_old_ones_address_doesnt_take_its_definitions() {
     );
 }
 
+#[test]
+fn hints_are_x_keywords_in_the_schema() {
+    #[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+    struct Hinted {
+        /// How long.
+        #[file(
+            advanced,
+            unit = "ms",
+            step = 0.5,
+            placeholder = "none",
+            keywords("wait")
+        )]
+        delay: f32,
+        /// Not shown.
+        #[file(hidden)]
+        seen: bool,
+        /// Plain.
+        plain: bool,
+    }
+    let schema = schema_for::<Hinted>().to_value();
+    let properties = &schema["$defs"]["Hinted"]["properties"];
+    let delay = &properties["delay"];
+    assert_eq!(delay["x-advanced"], json!(true));
+    assert_eq!(delay["x-unit"], json!("ms"));
+    assert_eq!(delay["x-step"], json!(0.5));
+    assert_eq!(delay["x-placeholder"], json!("none"));
+    assert_eq!(delay["x-keywords"], json!(["wait"]));
+    assert_eq!(properties["seen"]["x-hidden"], json!(true));
+    let plain = properties["plain"].as_object().expect("an object");
+    assert!(plain.keys().all(|key| !key.starts_with("x-")), "{plain:?}");
+}
+
 // ---- Types that aren't named shapes ----
 
 #[derive(Clone, Debug, PartialEq, beals_config::FileType)]

@@ -1283,6 +1283,7 @@ fn every_attribute_is_in_the_shape() {
         icon: Some("gear"),
         custom: Some("everything"),
         wants: Some("anything"),
+        ..Labels::default()
     };
     assert_eq!(table.labels, labels);
     assert_eq!(table.unknown, Unknown::Error);
@@ -1325,6 +1326,7 @@ fn every_attribute_is_in_the_shape() {
         icon: Some("palette"),
         custom: Some("colour-picker"),
         wants: Some("#rrggbb"),
+        ..Labels::default()
     };
     assert_eq!(colour.labels, labels);
     let Shape::Str(rule) = &colour.shape else {
@@ -1505,6 +1507,77 @@ mod newtype {
         assert_eq!(
             (size.layout, name.layout),
             (Layout::OwnSection, Layout::OwnSection)
+        );
+    }
+}
+
+mod hints {
+    use beals_config::{Field, FileFields, FileType, Hints};
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Timing {
+        /// How long.
+        #[file(unit = "ms", step = 5, keywords("wait", "pause"))]
+        pub delay: u32,
+        /// How see-through.
+        #[file(advanced, step = 0.05, range = 0.0..=1.0)]
+        pub opacity: f32,
+        /// What it's called.
+        #[file(placeholder = "Untitled")]
+        pub name: String,
+        /// Kept for the program.
+        #[file(hidden)]
+        pub seen: bool,
+        /// Nothing special.
+        pub plain: bool,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Outer {
+        #[file(flatten, advanced, title = "Timing")]
+        pub timing: Timing,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    pub struct Newtype(#[file(hidden)] pub Timing);
+
+    fn hints(fields: &[Field], name: &str) -> Hints {
+        let field = fields.iter().find(|field| field.name == name);
+        field.expect("the field").labels.hints.clone()
+    }
+
+    #[test]
+    fn a_field_has_the_hints_it_was_given() {
+        let fields = Timing::fields();
+        let delay = Hints {
+            unit: Some("ms"),
+            step: Some(5.0),
+            keywords: &["wait", "pause"],
+            ..Hints::default()
+        };
+        assert_eq!(hints(&fields, "delay"), delay);
+        let opacity = Hints {
+            advanced: true,
+            step: Some(0.05),
+            ..Hints::default()
+        };
+        assert_eq!(hints(&fields, "opacity"), opacity);
+        assert_eq!(hints(&fields, "name").placeholder, Some("Untitled"));
+        assert!(hints(&fields, "seen").hidden);
+        assert_eq!(hints(&fields, "plain"), Hints::default());
+    }
+
+    #[test]
+    fn a_flattened_field_gives_every_field_its_hints_and_keeps_theirs() {
+        let fields = Outer::fields();
+        assert!(fields.iter().all(|field| field.labels.hints.advanced));
+        // The title replaces the first field's labels, not its hints.
+        assert_eq!(fields[0].labels.title.as_deref(), Some("Timing"));
+        assert_eq!(hints(&fields, "delay").unit, Some("ms"));
+        assert!(
+            Newtype::fields()
+                .iter()
+                .all(|field| field.labels.hints.hidden)
         );
     }
 }
