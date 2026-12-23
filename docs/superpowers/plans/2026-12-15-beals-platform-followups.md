@@ -5,6 +5,19 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 ## Not in this build
 
 - **macOS and Linux backends**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then every neutral call off Windows returns `Unsupported` (`user_id` and `is_elevated` work on Unix).
+- **Linux scope (owner, 2026-12-22):** Wayland only: wlroots compositors first, tested on headless `sway`, then KDE. No X11.
+  The owner won't build GNOME, but others may add it or another compositor, so the interface must leave room for that.
+  - A compositor is one more backend inside this crate: a module, a probe and its place in the order. No public backend
+    trait or plugins: a trait would freeze the internals before a second backend has shown what they need.
+  - To settle before the first Wayland backend (found by reading, nothing built):
+    - `app_windows` promises z-order, which the wlroots protocol doesn't give. Most recently focused first is the
+      likely substitute; it needs a connection that stays open.
+    - Wayland window handles belong to one connection, so `WindowId`s from `app_windows`, `focused` and the watches only
+      match if they share one connection per process. That also saves a connection for each call.
+    - `Choice` keeps only the first backend in the list, so KDE, behind wlroots, would probe again for every watch.
+      Keep a fallback too when the earlier ones are missing for good (the compositor lacks the protocol).
+    - `App`, `Window`, `Focused`, `Backends`, `EventKind`, `WindowEvent` and `SessionEvent` aren't `#[non_exhaustive]`: a new field
+      or event stops the apps from compiling. Decide while few apps use them.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
