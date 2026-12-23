@@ -17,6 +17,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Window, container_query, div, px,
 };
 
+pub(super) use self::collapsible::spoken;
 use super::filter::Found;
 use super::row::extra_row;
 use super::view::{find, top_index};

@@ -113,7 +113,7 @@ pub(super) fn problem_icon(section: &Section, cx: &App) -> AnyElement {
 }
 
 /// A heading or tab as a screen reader says it, with its marks.
-pub(super) fn spoken(title: &str, changed: usize, problem: bool) -> SharedString {
+pub(in crate::settings) fn spoken(title: &str, changed: usize, problem: bool) -> SharedString {
     let mut text = title.to_owned();
     if changed > 0 {
         text += &format!(", {changed} changed");

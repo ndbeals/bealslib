@@ -2,20 +2,23 @@
 
 use std::rc::Rc;
 
+use gpui_kit::base::TestTextExt;
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable, Size};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window,
+    SharedString, Styled, Window, div,
 };
 #[cfg(feature = "widgets")]
-use gpui_kit::{InteractiveElement, TestSupportExt, div};
+use gpui_kit::{InteractiveElement, TestSupportExt};
 
 use super::Controls;
 
@@ -108,7 +111,8 @@ impl Button {
         self
     }
 
-    /// One of a list: whether it is the chosen one, and the colour of its text if not the usual.
+    /// One of a list: whether it is the chosen one, and the colour of its text if not the usual. Its icon marks it:
+    /// the kit's button has it at the end.
     pub fn row(mut self, chosen: bool, color: Option<Hsla>) -> Self {
         self.row = Some((chosen, color));
         self
@@ -138,7 +142,9 @@ impl Button {
             });
             return menu.into_any_element();
         }
-        let menu = self.kit().dropdown_menu(move |menu, _, _| {
+        // With a caret, or it looks like any other button.
+        let button = self.kit().dropdown_caret(true);
+        let menu = button.dropdown_menu(move |menu, _, _| {
             labels.iter().enumerate().fold(menu, |menu, (ix, label)| {
                 let pick = pick.clone();
                 let item = PopupMenuItem::new(label.clone());
@@ -156,19 +162,27 @@ impl Button {
             Kind::Ghost => button.ghost(),
             Kind::Link => button.link(),
         };
-        button
+        let button = button
             .with_size(self.size)
             .when_some(self.color, Styled::text_color)
-            .when_some(self.icon, KitButton::icon)
-            .when_some(self.label, KitButton::label)
             .when_some(self.tooltip, KitButton::tooltip)
             .when_some(self.name, KitButton::accessibility_label)
             .disabled(self.disabled)
-            .when_some(self.row, |button, (chosen, color)| {
-                let button = button.w_full().justify_start().selected(chosen);
-                button.when_some(color, Styled::text_color)
-            })
-            .when_some(self.on_click, KitButton::on_click)
+            .when_some(self.on_click, KitButton::on_click);
+        let Some((chosen, color)) = self.row else {
+            let button = button.when_some(self.icon, KitButton::icon);
+            return button.when_some(self.label, KitButton::label);
+        };
+        // A child over the whole width and not a label, which the button would centre.
+        let title = self.label.unwrap_or_default();
+        let name = div().flex_1().min_w_0().truncate();
+        let name = name.child(title.clone()).test_text(title);
+        let mark = self.icon.map(|mark| mark.small().flex_none());
+        button
+            .w_full()
+            .selected(chosen)
+            .when_some(color.filter(|_| !chosen), Styled::text_color)
+            .child(h_flex().w_full().gap_2().child(name).children(mark))
     }
 
     #[cfg(feature = "widgets")]
@@ -204,12 +218,19 @@ impl Sizable for Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         #[cfg(feature = "widgets")]
         if self.widgets {
             return self.widget().into_any_element();
         }
-        self.kit().into_any_element()
+        // As the current entry of the sidebar.
+        let is_chosen = matches!(self.row, Some((true, _)));
+        let background = cx.theme().tokens.sidebar_accent;
+        let foreground = cx.theme().sidebar_accent_foreground;
+        let button = self.kit().when(is_chosen, |button| {
+            button.bg(background).text_color(foreground)
+        });
+        button.into_any_element()
     }
 }
 

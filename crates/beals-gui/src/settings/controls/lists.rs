@@ -7,21 +7,21 @@ use std::rc::Rc;
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Size, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, Styled, Subscription, Window, div, px,
 };
 
-use super::{Anchor, SettingField};
+use super::{Anchor, Kind, SettingField};
 use crate::settings::form::{WriteTyped, after_typed};
 use crate::settings::items::{
     self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
 };
-use crate::settings::layouts::flat;
+use crate::settings::layouts::{flat, spoken};
 use crate::settings::parts::{Button, Field, Kind as Part};
-use crate::settings::row::{Around, bin, paragraphs, row_with, sentence};
+use crate::settings::row::{Around, bin, next_row, paragraphs, row_with, sentence};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
 use crate::settings::{FormEvent, Item};
@@ -164,7 +164,7 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
                             && before != now
                         {
                             list.removed = Some(Removed {
-                                text: "Reset to the default.".to_owned(),
+                                text: "Reset to the default".to_owned(),
                                 before,
                                 after: now.clone(),
                                 at: None,
@@ -269,11 +269,15 @@ impl Shown<'_> {
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
             let has_problem = form.problem(&self.path_of(entry)).is_some();
             let state = self.state.clone();
+            let title = SharedString::from(entry.title.clone());
             let id = self.id(&format!("entry:{index}"));
+            let mark = has_problem
+                .then(|| Icon::new(IconName::TriangleAlert).text_color(cx.theme().danger));
             Button::new(id, Part::Ghost, &self.field.controls)
-                .label(entry.title.clone())
+                .label(title.clone())
+                .name(spoken(&title, 0, has_problem))
                 .row(index == chosen, (!entry.is_titled).then_some(muted))
-                .when(has_problem, |button| button.icon(IconName::TriangleAlert))
+                .when_some(mark, Button::icon)
                 .on_click(move |_, _, cx| {
                     state.update(cx, |list, cx| {
                         if index != list.index {
@@ -295,9 +299,15 @@ impl Shown<'_> {
                 .gap_2()
                 .text_sm()
                 .text_color(muted)
-                .child(div().child(text.clone()).test_text(text))
                 .child(
-                    Button::new(self.id("undo"), Part::Link, &self.field.controls)
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(text.clone())
+                        .test_text(text),
+                )
+                .child(
+                    Button::new(self.id("undo"), Part::Ghost, &self.field.controls)
                         .label("Undo")
                         .on_click(move |_, _, cx| {
                             let (field, before, at) = (field.clone(), before.clone(), at.clone());
@@ -352,9 +362,8 @@ impl Shown<'_> {
             added(&list, cx);
         };
         if self.rules.kinds.is_empty() {
-            return button
-                .on_click(move |_, _, cx| add(None, cx))
-                .into_any_element();
+            let button = button.on_click(move |_, _, cx| add(None, cx));
+            return h_flex().child(button).into_any_element();
         }
         let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
         menu(button, names.collect(), move |kind, cx| add(Some(kind), cx))
@@ -465,7 +474,7 @@ impl Shown<'_> {
                 .w_full()
                 .child(bar)
                 .children(name)
-                .children(kind.map(|kind| h_flex().py_2().child(kind)))
+                .children(kind.map(|kind| div().py_2().child(kind)))
                 .children(rows)
                 .into_any_element()
         })
@@ -537,7 +546,7 @@ impl Shown<'_> {
                 move |list, after, before, at| {
                     if is_gone {
                         list.removed = Some(Removed {
-                            text: format!("Removed {title}."),
+                            text: format!("Removed {title}"),
                             before,
                             after: after.clone(),
                             at: Some(at.clone()),
@@ -650,7 +659,7 @@ impl Shown<'_> {
         v_flex()
             .py_2()
             .gap_1()
-            .child("Name")
+            .child(div().text_sm().font_medium().child("Name"))
             .child(input)
             .into_any_element()
     }
@@ -673,8 +682,9 @@ fn rows(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+    let muted = cx.theme().muted_foreground;
     let mut rows = Vec::new();
+    let mut is_after_row = false;
     for section in flat(sections) {
         if section.advanced && !field.look.advanced {
             continue;
@@ -684,6 +694,7 @@ fn rows(
             let title = SharedString::from(section.title.clone());
             let heading = div().pt_4().font_semibold().child(title.clone());
             rows.push(heading.test_text(title).into_any_element());
+            is_after_row = false;
             if !section.doc.is_empty() {
                 let doc = div()
                     .text_sm()
@@ -698,8 +709,9 @@ fn rows(
             if let Some(title) = group.title
                 && items.clone().any(|item| is_shown(&item))
             {
-                let title = div().pt_4().text_sm().text_color(muted).child(title);
+                let title = div().pt_4().text_sm().font_semibold().child(title);
                 rows.push(title.into_any_element());
+                is_after_row = false;
             }
             for item in items.by_ref().filter(is_shown) {
                 let child = field.child(item.clone(), anchor);
@@ -713,6 +725,7 @@ fn rows(
                     let inner = item.path.0[path.0.len()..].to_vec();
                     let state = state.clone();
                     Button::new(child.id("inside"), Part::Outline, &field.controls)
+                        .with_size(Size::Medium)
                         .label(label.clone())
                         .name(format!("{}: {label}", item.title))
                         .on_click(move |_, _, cx| {
@@ -729,8 +742,7 @@ fn rows(
                     ..Around::default()
                 };
                 let row = row_with(&child, around, window, cx);
-                let row = div().border_b_1().border_color(border).child(row);
-                rows.push(row.into_any_element());
+                rows.push(next_row(row, &mut is_after_row, cx));
             }
         }
     }
@@ -814,6 +826,7 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .map(words)
         .unwrap_or_else(|| "Not set".to_owned());
     let button = Button::new(field.id("control"), Part::Outline, &field.controls)
+        .with_size(Size::Medium)
         .label(label.clone())
         .name(format!("{}: {label}", item.title))
         .disabled(field.read_only(cx));
@@ -845,7 +858,7 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     });
     v_flex()
         .w_full()
-        .child(h_flex().child(menu))
+        .child(menu)
         .children(rows)
         .into_any_element()
 }
@@ -875,6 +888,7 @@ fn add_key(
     let title = &field.item().title;
     if let Some(keys) = &rules.keys {
         let button = Button::new(field.id("add"), Part::Outline, &field.controls)
+            .with_size(add_size(field))
             .icon(IconName::Plus)
             .label("Add")
             .name(format!("Add to {title}"));
@@ -890,14 +904,23 @@ fn add_key(
     key_input(field, "add", &label, None, add, window, cx)
 }
 
-/// A button that asks for one of `names`. An empty one is "Not set".
+/// Small in the column of a list's items, but not as the control of a map of values.
+fn add_size(field: &SettingField) -> Size {
+    match Kind::of_shape(field.item()) {
+        Kind::Items => Size::Small,
+        _ => Size::Medium,
+    }
+}
+
+/// A button, as wide as its text, that asks for one of `names`. An empty one is "Not set".
 fn menu(button: Button, names: Vec<String>, pick: impl Fn(&str, &mut App) + 'static) -> AnyElement {
     let label = |name: &String| match name.as_str() {
         "" => "Not set".to_owned(),
         name => words(name),
     };
     let labels = names.iter().map(label).collect();
-    button.menu(labels, move |ix, cx| pick(&names[ix], cx))
+    let menu = button.menu(labels, move |ix, cx| pick(&names[ix], cx));
+    h_flex().child(menu).into_any_element()
 }
 
 /// The input of a map's key, and why the last one was refused.
@@ -1024,8 +1047,10 @@ fn key_input(
         let line = div().text_sm().text_color(cx.theme().danger);
         line.child(refused.clone()).test_text(refused)
     });
+    // Small in the column of a list's items, as the Add button there.
+    let is_small = is_new && add_size(field) == Size::Small;
     let input = Field::new(id, label.to_owned(), &input, &field.controls);
-    let input = input.disabled(read_only).small();
+    let input = input.disabled(read_only).when(is_small, Field::small);
     v_flex()
         .w_full()
         .gap_1()
@@ -1088,6 +1113,7 @@ mod tests {
         #[file(required)]
         id: String,
         name: String,
+        #[file(range = 0..=9)]
         level: i64,
         rules: Vec<Rule>,
     }
@@ -1183,10 +1209,31 @@ mod tests {
         );
         click(&page, "remove:profiles", cx);
         assert_eq!(all(&page, "id", cx), ["a", "profile", "b"]);
-        assert!(page.shows("Removed Fourth.", cx));
+        assert!(page.shows("Removed Fourth", cx));
         click(&page, "undo:profiles", cx);
         assert_eq!(all(&page, "id", cx), ["a", "profile", "b", "profile-2"]);
         assert!(!page.has("undo:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_names_of_items_are_in_line(cx: &mut TestAppContext) {
+        let (page, _) = open(cx);
+        let mut level = key_path("profiles");
+        level
+            .0
+            .extend([Seg::Index(1), Seg::Key("level".to_owned())]);
+        page.form
+            .update(cx, |form, cx| form.set(&level, Value::Int(99), cx));
+        page.update(cx, |window, _| {
+            window.find_by_label("Second, needs attention");
+            let texts = gpui_kit::base::test_support::texts(window);
+            let left = |index: usize| {
+                let id = ElementId::Name(format!("entry:{index}:profiles").into());
+                let name = texts.iter().find(|text| text.path().contains(&id));
+                name.expect("the name of an item").bounds().left()
+            };
+            assert_eq!(left(0), left(1));
+        });
     }
 
     #[gpui_kit::test]
@@ -1955,7 +2002,7 @@ mod tests {
             let (page, _) = open_view(&settings(), WIDE, controls, Preset::Live, cx);
             click(&page, "reset:profiles", cx);
             assert!(all(&page, "id", cx).is_empty());
-            assert!(page.shows("Reset to the default.", cx));
+            assert!(page.shows("Reset to the default", cx));
             click(&page, "undo:profiles", cx);
             assert_eq!(all(&page, "id", cx), ["a", "b"]);
             assert!(!page.has("undo:profiles", cx));
