@@ -26,7 +26,7 @@ have a README):
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
 - `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, overlay
-  windows, icons, settings (sections, values, checks, saving, controls) from a `beals-config` struct; empty on macOS.
+  windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct; empty on macOS.
   Building it on Linux needs `libfontconfig-dev` (Debian's name)
 - `beals-window-state`: reopens a GPUI window where it was: size, position, maximized, monitor; empty on macOS, and
   needs the same package on Linux

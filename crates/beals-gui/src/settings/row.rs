@@ -7,8 +7,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use super::SettingField;
@@ -34,8 +34,33 @@ pub fn row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    draw(field, descriptions, None, window, cx)
+}
+
+/// [`row`], with `focus` around the control: to focus the control from outside.
+pub(super) fn revealed_row(
+    field: &SettingField,
+    descriptions: Descriptions,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    draw(field, descriptions, Some(focus), window, cx)
+}
+
+fn draw(
+    field: &SettingField,
+    descriptions: Descriptions,
+    focus: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let item = field.item();
     let control = field.control(window, cx);
+    let control = match focus {
+        Some(focus) => div().track_focus(focus).child(control).into_any_element(),
+        None => control,
+    };
     let problem = field.problem(cx).map(|problem| {
         let colour = if problem.blocks {
             cx.theme().danger
@@ -93,7 +118,6 @@ pub fn row(
 }
 
 /// The row of something that isn't a setting.
-#[expect(dead_code, reason = "the settings view, which comes next, calls it")]
 pub(super) fn extra_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
     let title = Title {
         text: row.title.clone(),
@@ -177,7 +201,7 @@ fn frame(
 }
 
 /// A doc comment for a page: its lines joined, with its paragraphs apart.
-fn paragraphs(doc: &str) -> String {
+pub(super) fn paragraphs(doc: &str) -> String {
     let paragraphs = doc.split("\n\n");
     let joined = paragraphs.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
     joined.collect::<Vec<_>>().join("\n\n")

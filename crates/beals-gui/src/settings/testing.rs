@@ -121,7 +121,17 @@ impl Page {
         cx: &mut TestAppContext,
         view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) -> (Page, Entity<V>) {
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(2000.)));
+        Page::sized(1000., 2000., form, cx, view)
+    }
+
+    pub fn sized<V: Render>(
+        width: f32,
+        height: f32,
+        form: Entity<Form>,
+        cx: &mut TestAppContext,
+        view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> (Page, Entity<V>) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             ..WindowOptions::default()
@@ -163,6 +173,14 @@ impl Page {
 
     pub fn draw(&self, cx: &mut TestAppContext) {
         self.update(cx, |_, _| ());
+    }
+
+    /// Draws until what waits for a frame has had its turn.
+    pub fn settle(&self, cx: &mut TestAppContext) {
+        for _ in 0..4 {
+            self.update(cx, |window, cx| window.simulate_next_frame(cx));
+        }
+        self.draw(cx);
     }
 
     /// Takes the rows off the page, or puts them back.

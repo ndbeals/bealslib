@@ -7,15 +7,21 @@
 
 mod controls;
 mod form;
+mod layouts;
+mod options;
 mod row;
+mod save_bar;
 mod store;
 #[cfg(test)]
 mod testing;
 mod tree;
 mod values;
+mod view;
 
 pub use controls::{Controls, SettingField};
 pub use form::{Form, FormEvent, Problem, SaveMode, Status, key_path};
+pub use options::{Depth, DrawLayout, Layout, Options, Preset};
 pub use row::{Descriptions, row};
 pub use store::{Failure, FileStore, OpenError, Store, Stored};
 pub use tree::{Group, Item, Section, Tree, TreeOptions};
+pub use view::{Page, Save, SettingsView, init};

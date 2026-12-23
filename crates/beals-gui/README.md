@@ -7,7 +7,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 |---|---|
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
-| `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row` |
+| `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
 
 ## Embedded files and fonts
 
@@ -44,6 +44,34 @@ assert_eq!(readable(accent, background, text), text);
 ```
 
 ## Settings from a config struct
+
+A whole settings page, with its list of sections, its controls and a bar to save:
+
+```rust
+use beals_gui::settings::{Controls, Form, Options, Preset, SettingsView};
+use gpui_kit::component::Side;
+use gpui_kit::{App, AppContext, Entity, Window};
+
+fn page(form: &Entity<Form>, window: &mut Window, cx: &mut App) -> Entity<SettingsView> {
+    let options = Options { sidebar: Side::Right, ..Preset::Desktop.into() };
+    cx.new(|cx| SettingsView::new(form, Controls::new(), options, window, cx))
+}
+```
+
+| Preset | Is |
+|---|---|
+| `Desktop` | all sections in one scroll, with Save and Discard |
+| `Pages` | a page for each section |
+| `Compact` | as `Pages`, with descriptions as tooltips |
+| `Live` | as `Desktop`, saving each change |
+
+`Options` has what can be changed in each: `layout`, `sidebar`, `descriptions`, `save` and `content_width`. With
+`Layout::Custom` an app draws its own from the parts of `Page`. `Controls::beside` docks a pane, such as a preview, beside a
+section, and `Controls::badge` puts something small after its name. `SettingsView::show` opens the page of a setting and
+focuses it. Call `settings::init(cx)` once at the start for the keys: Ctrl+S saves. Before it closes, the app asks
+`Form::is_dirty` whether something is unsaved.
+
+### The parts
 
 A `Tree` says which settings a `beals-config` type has, by section and group, with their titles, descriptions and hints. A
 `Form` holds their values and checks, resets and saves them. A `FileStore` keeps them in a config file, with its comments and

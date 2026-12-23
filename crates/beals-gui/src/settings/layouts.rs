@@ -1,0 +1,177 @@
+//! The crate's own layouts: a column of sections beside the list of them.
+
+use std::rc::Rc;
+
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{Side, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, container_query, div, px,
+};
+
+use super::view::find;
+use super::{Depth, Layout, Page, Section, SettingsView};
+
+impl SettingsView {
+    /// The sections that are on the page now, in the order they are drawn, each without those inside it.
+    pub(super) fn on_page<'a>(&self, sections: &'a [Section]) -> Vec<&'a Section> {
+        let depth = match self.options().layout {
+            Layout::Pages { depth } => depth,
+            _ => return flat(sections),
+        };
+        let top = sections
+            .iter()
+            .find(|top| find(std::slice::from_ref(top), &self.at).is_some());
+        let Some(top) = top.or(sections.first()) else {
+            return Vec::new();
+        };
+        match depth {
+            Depth::Section => flat(std::slice::from_ref(top)),
+            Depth::Subsection => vec![find(sections, &self.at).unwrap_or(top)],
+        }
+    }
+
+    /// The sections that are on the page, in one column that scrolls, with the list and the app's pane beside it.
+    pub(super) fn column(
+        &mut self,
+        sections: Rc<Vec<Section>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.mark(&sections);
+        let shown = self.on_page(&sections);
+        let page = self.page(sections.clone(), cx);
+        let last = shown.len().saturating_sub(1);
+        let width = page.options.content_width;
+        let mut children = Vec::new();
+        for (index, section) in shown.into_iter().enumerate() {
+            let section = page.section(section, false, window, cx);
+            let section = div().w_full().max_w(width).mx_auto().child(section);
+            let child = div().w_full().px_6().pt_6().child(section);
+            // Room under the last one, so that it can come to the top as well.
+            let child = child.when(index == last && index > 0, |child| child.min_h_full());
+            children.push(child.flex_none());
+        }
+        let scroll = page.scroll_handle();
+        let column = div()
+            .relative()
+            .size_full()
+            .child(
+                v_flex()
+                    .id("settings:page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .children(children),
+            )
+            .vertical_scrollbar(scroll);
+        let pane = page.current().and_then(|at| page.beside(at, window, cx));
+        let content = match pane {
+            None => column.into_any_element(),
+            Some(pane) => container_query(move |size, _, _| {
+                let pane = div().flex_none().p_4().child(pane);
+                let column = div().flex_1().min_w_0().min_h_0().child(column);
+                if size.width < px(900.) {
+                    v_flex().size_full().child(pane).child(column.w_full())
+                } else {
+                    h_flex()
+                        .items_start()
+                        .size_full()
+                        .child(column.h_full())
+                        .child(pane)
+                }
+            })
+            .into_any_element(),
+        };
+        beside_nav(&page, content, window, cx)
+    }
+
+    /// Makes the section at the top of the page the current one.
+    fn mark(&mut self, sections: &[Section]) {
+        if matches!(
+            self.options().layout,
+            Layout::Pages {
+                depth: Depth::Subsection
+            }
+        ) {
+            // One with nothing of its own opens its first.
+            while let Some(section) = find(sections, &self.at)
+                && section.groups.is_empty()
+                && !self.has_rows(section)
+                && let Some(first) = section.sections.first()
+            {
+                self.at.clone_from(&first.id);
+            }
+            return;
+        }
+        // Asked for in any case: reading the offset is what draws the view again when it is scrolled.
+        let offset = self.scroll.offset();
+        if std::mem::take(&mut self.jumped) {
+            return;
+        }
+        let shown = self.on_page(sections);
+        let tops: Option<Vec<f32>> = (0..shown.len())
+            .map(|index| Some(self.scroll.bounds_for_item(index)?.top().as_f32()))
+            .collect();
+        if let Some(tops) = tops.filter(|tops| !tops.is_empty()) {
+            let top = self.scroll.bounds().top() - offset.y;
+            let at = shown[marked(&tops, top.as_f32())].id.clone();
+            self.at = at;
+        }
+    }
+}
+
+/// The content with the list of sections beside it. The user can drag its width.
+fn beside_nav(
+    page: &Page,
+    content: AnyElement,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let nav = resizable_panel()
+        .size(px(220.))
+        .size_range(px(160.)..px(360.))
+        .fixed()
+        .child(page.nav(window, cx));
+    let content = resizable_panel().child(content);
+    let panes = h_resizable("settings:panes");
+    let panes = match page.options.sidebar {
+        Side::Left => panes.child(nav).child(content),
+        Side::Right => panes.child(content).child(nav),
+    };
+    panes.into_any_element()
+}
+
+/// Every section, each before those inside it.
+fn flat(sections: &[Section]) -> Vec<&Section> {
+    let mut all = Vec::new();
+    for section in sections {
+        all.push(section);
+        all.extend(flat(&section.sections));
+    }
+    all
+}
+
+/// The last one that starts at the top of the view or above it.
+fn marked(tops: &[f32], view_top: f32) -> usize {
+    // Scrolling to one can miss it by a fraction of a pixel.
+    let above = tops.iter().rposition(|top| *top <= view_top + 1.);
+    above.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::marked;
+
+    #[test]
+    fn the_section_at_the_top_is_marked() {
+        let tops = [0., 100., 300.];
+        assert_eq!(marked(&tops, 0.), 0);
+        assert_eq!(marked(&tops, 98.), 0);
+        assert_eq!(marked(&tops, 99.5), 1);
+        assert_eq!(marked(&tops, 250.), 1);
+        assert_eq!(marked(&tops, 900.), 2);
+        assert_eq!(marked(&[40.], 0.), 0);
+    }
+}

@@ -1,0 +1,806 @@
+//! A whole settings page.
+
+use std::rc::Rc;
+
+use beals_config::KeyPath;
+use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
+use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, point,
+    px,
+};
+
+use super::row::{extra_row, named_icon, revealed_row, row};
+use super::save_bar::save_bar;
+use super::{Controls, Form, Item, Layout, Options, Section, SettingField};
+
+gpui_kit::actions!(settings, [Save]);
+
+const CONTEXT: &str = "SettingsView";
+
+/// Binds the keys of the settings pages: Ctrl+S saves. Without it, only the keys are missing.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("ctrl-s", Save, Some(CONTEXT))]);
+}
+
+/// A settings page for a [`Form`], in the layout that its [`Options`] say.
+///
+/// Leaving it with unsaved changes is the app's question to ask: [`Form::is_dirty`].
+pub struct SettingsView {
+    pub(super) form: Entity<Form>,
+    controls: Controls,
+    options: Options,
+    sections: Rc<Vec<Section>>,
+    /// The [`Section::id`] of the current one.
+    pub(super) at: String,
+    /// Set by a jump, until it is drawn: what is at the top until then doesn't count.
+    pub(super) jumped: bool,
+    pub(super) scroll: ScrollHandle,
+    focus: FocusHandle,
+    reveal: Option<Reveal>,
+    _form: Subscription,
+}
+
+/// A setting to bring into view and to focus.
+#[derive(Clone)]
+struct Reveal {
+    path: KeyPath,
+    /// Around its control.
+    focus: FocusHandle,
+}
+
+impl SettingsView {
+    /// Sets the form's [`SaveMode`](super::SaveMode) from the options.
+    pub fn new(
+        form: &Entity<Form>,
+        controls: Controls,
+        options: impl Into<Options>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let options = options.into();
+        form.update(cx, |form, _| form.set_save_mode(options.save));
+        let sections = controls.tree(form.read(cx).shape()).sections;
+        let at = sections.first().map(|section| section.id.clone());
+        SettingsView {
+            form: form.clone(),
+            controls,
+            options,
+            sections: Rc::new(sections),
+            at: at.unwrap_or_default(),
+            jumped: false,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            reveal: None,
+            _form: cx.observe(form, |_, _, cx| cx.notify()),
+        }
+    }
+
+    pub fn set_options(&mut self, options: impl Into<Options>, cx: &mut Context<Self>) {
+        self.options = options.into();
+        let mode = self.options.save;
+        self.form.update(cx, |form, _| form.set_save_mode(mode));
+        cx.notify();
+    }
+
+    #[must_use]
+    pub fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// The [`Section::id`] of the one that is open, or at the top.
+    #[must_use]
+    pub fn current(&self) -> &str {
+        &self.at
+    }
+
+    /// Opens a section, by [`Section::id`]. One that isn't there changes nothing.
+    pub fn go_to(&mut self, section: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if find(&self.sections, section).is_none() {
+            return;
+        }
+        section.clone_into(&mut self.at);
+        let sections = self.visible();
+        let index = {
+            let shown = self.on_page(&sections);
+            let index = shown.iter().position(|shown| shown.id == section);
+            index.unwrap_or_default()
+        };
+        self.scroll.scroll_to_top_of_item(index);
+        self.jumped = true;
+        cx.notify();
+    }
+
+    /// Opens the page that a setting is on, scrolls to it and focuses its control. A path inside a setting, such as
+    /// that of a list's item, shows the setting.
+    pub fn show(&mut self, path: &KeyPath, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((section, item)) = find_item(&self.sections, path) else {
+            return;
+        };
+        self.at.clone_from(&section.id);
+        self.reveal = Some(Reveal {
+            path: item.path.clone(),
+            focus: cx.focus_handle(),
+        });
+        self.jumped = true;
+        cx.notify();
+    }
+
+    /// Saves, with what is typed but not entered yet.
+    pub(super) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = window.focused(cx);
+        // An input writes when it loses the focus, which GPUI only tells it with the next frame.
+        window.focus(&self.focus, cx);
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |view, window, cx| {
+                view.form.update(cx, Form::save);
+                if let Some(focused) = focused.filter(|_| view.focus.is_focused(window)) {
+                    window.focus(&focused, cx);
+                }
+            });
+        });
+    }
+
+    /// Whether the app added rows to a section.
+    pub(super) fn has_rows(&self, section: &Section) -> bool {
+        self.controls.rows(&section.id).next().is_some()
+    }
+
+    fn visible(&self) -> Rc<Vec<Section>> {
+        self.sections.clone()
+    }
+
+    /// Scrolls to a row that was asked for, and focuses its control.
+    fn reveal(&mut self, row: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reveal) = self.reveal.take() else {
+            return;
+        };
+        let page = self.scroll.bounds();
+        if row.top() < page.top() || row.bottom() > page.bottom() {
+            let offset = self.scroll.offset();
+            let y = offset.y + page.top() - row.top() + px(24.);
+            self.scroll.set_offset(point(offset.x, y.min(px(0.))));
+        }
+        window.focus(&reveal.focus, cx);
+        // On to the control inside, if it takes the focus.
+        window.focus_next(cx);
+        if !reveal.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sections = self.visible();
+        let body = if let Layout::Custom(draw) = &self.options.layout {
+            let draw = draw.clone();
+            draw(&self.page(sections, cx), window, cx)
+        } else {
+            self.column(sections, window, cx)
+        };
+        let read_only = self.form.read(cx).read_only();
+        let read_only = read_only.map(|why| SharedString::from(why.to_owned()));
+        let bar = save_bar(self, cx);
+        v_flex()
+            .id("settings")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &Save, window, cx| view.save(window, cx)))
+            .size_full()
+            .children(read_only.map(|why| {
+                let line = div().px_4().py_2().text_sm().bg(cx.theme().muted);
+                line.child(why.clone()).test_text(why)
+            }))
+            .child(div().flex_1().min_h_0().w_full().child(body))
+            .children(bar)
+    }
+}
+
+/// What there is to draw in this frame, and the parts to draw it with. An app's own [`Layout::Custom`] gets one.
+pub struct Page {
+    /// Those with something to show.
+    pub sections: Rc<Vec<Section>>,
+    pub(super) at: String,
+    pub(super) options: Options,
+    form: Entity<Form>,
+    controls: Controls,
+    scroll: ScrollHandle,
+    reveal: Option<Reveal>,
+    view: WeakEntity<SettingsView>,
+}
+
+impl SettingsView {
+    pub(super) fn page(&self, sections: Rc<Vec<Section>>, cx: &Context<Self>) -> Page {
+        Page {
+            sections,
+            at: self.at.clone(),
+            options: self.options.clone(),
+            form: self.form.clone(),
+            controls: self.controls.clone(),
+            scroll: self.scroll.clone(),
+            reveal: self.reveal.clone(),
+            view: cx.weak_entity(),
+        }
+    }
+}
+
+impl Page {
+    /// The current section.
+    #[must_use]
+    pub fn current(&self) -> Option<&Section> {
+        find(&self.sections, &self.at)
+    }
+
+    /// For the element that scrolls the sections, so that [`SettingsView::show`] can scroll it.
+    #[must_use]
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// A section's heading and description, its settings and the rows that the app added. `nested`: also the sections
+    /// inside it.
+    pub fn section(
+        &self,
+        section: &Section,
+        nested: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> AnyElement {
+        let is_top = self.sections.iter().any(|top| top.id == section.id);
+        let title = SharedString::from(section.title.clone());
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let heading = h_flex()
+            .id(ElementId::Name(format!("section:{}", section.id).into()))
+            .role(Role::Heading)
+            .aria_label(title.clone())
+            .test_support()
+            .gap_2()
+            .font_semibold()
+            .map(|heading| {
+                if is_top {
+                    heading.text_xl()
+                } else {
+                    heading.text_lg()
+                }
+            })
+            .children(section.icon.map(|name| named_icon(name).flex_none()))
+            .child(div().child(title.clone()).test_text(title))
+            .children(self.badge(section, window, cx));
+        let doc = (!section.doc.is_empty()).then(|| {
+            let doc = SharedString::from(super::row::paragraphs(&section.doc));
+            let line = div().text_sm().text_color(muted).child(doc.clone());
+            line.test_text(doc)
+        });
+        let mut parts = Vec::new();
+        for group in &section.groups {
+            if let Some(title) = group.title {
+                let title = div()
+                    .pt_4()
+                    .text_sm()
+                    .font_medium()
+                    .text_color(muted)
+                    .child(title);
+                parts.push(title.into_any_element());
+            }
+            for item in &group.items {
+                let row = self.row(item, window, cx);
+                parts.push(
+                    div()
+                        .border_b_1()
+                        .border_color(border)
+                        .child(row)
+                        .into_any_element(),
+                );
+            }
+        }
+        let extra: Vec<_> = self.controls.rows(&section.id).cloned().collect();
+        for row in &extra {
+            let row = extra_row(row, window, cx);
+            parts.push(
+                div()
+                    .border_b_1()
+                    .border_color(border)
+                    .child(row)
+                    .into_any_element(),
+            );
+        }
+        if nested {
+            for section in &section.sections {
+                let section = self.section(section, true, window, cx);
+                parts.push(div().pt_6().child(section).into_any_element());
+            }
+        }
+        v_flex()
+            .w_full()
+            .child(heading)
+            .children(doc)
+            .children(parts)
+            .into_any_element()
+    }
+
+    /// The list of sections. The current one is marked, and a click opens one.
+    pub fn nav(&self, _: &mut Window, _: &mut Context<SettingsView>) -> AnyElement {
+        let entries = self.sections.iter().map(|section| self.entry(section));
+        Sidebar::new("settings:nav")
+            .side(self.options.sidebar)
+            .collapsible(SidebarCollapsible::None)
+            .w_full()
+            .child(SidebarMenu::new().children(entries))
+            .into_any_element()
+    }
+
+    /// What the app docks beside a section ([`Controls::beside`]), or beside the one that it is in.
+    pub fn beside(
+        &self,
+        section: &Section,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> Option<AnyElement> {
+        let mut around = Vec::new();
+        path_to(&self.sections, &section.id, &mut around);
+        let draw = around.iter().rev().find_map(|id| self.controls.pane(id))?;
+        Some(draw(&self.form, window, cx))
+    }
+
+    fn badge(&self, section: &Section, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let draw = self.controls.badge_of(&section.id)?;
+        Some(draw(&self.form, window, cx))
+    }
+
+    fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let field = SettingField::new(&self.form, item, &self.controls);
+        let descriptions = self.options.descriptions;
+        let Some(reveal) = self
+            .reveal
+            .as_ref()
+            .filter(|reveal| reveal.path == item.path)
+        else {
+            return row(&field, descriptions, window, cx);
+        };
+        let row = revealed_row(&field, descriptions, &reveal.focus, window, cx);
+        let view = self.view.clone();
+        div()
+            .relative()
+            .child(row)
+            .on_prepaint(move |bounds, window, cx| {
+                // The focus can only go to what has been drawn.
+                window.defer(cx, move |window, cx| {
+                    let _ = view.update(cx, |view, cx| view.reveal(bounds, window, cx));
+                });
+            })
+            .into_any_element()
+    }
+
+    fn entry(&self, section: &Section) -> SidebarMenuItem {
+        let id = section.id.clone();
+        let view = self.view.clone();
+        let badge = self.controls.badge_of(&section.id).cloned();
+        SidebarMenuItem::new(section.title.clone())
+            .id(ElementId::Name(format!("nav:{id}").into()))
+            .active(self.at == id)
+            .default_open(true)
+            .when_some(section.icon, |entry, name| {
+                entry.icon(named_icon(name).small())
+            })
+            .when_some(badge, |entry, draw| {
+                let form = self.form.clone();
+                entry.suffix(move |window, cx| draw(&form, window, cx))
+            })
+            .children(section.sections.iter().map(|section| self.entry(section)))
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
+            })
+    }
+}
+
+/// The section with this id, at any depth.
+pub(super) fn find<'a>(sections: &'a [Section], id: &str) -> Option<&'a Section> {
+    sections.iter().find_map(|section| match section.id == id {
+        true => Some(section),
+        false => find(&section.sections, id),
+    })
+}
+
+/// The ids from the top down to `id`.
+fn path_to(sections: &[Section], id: &str, path: &mut Vec<String>) -> bool {
+    sections.iter().any(|section| {
+        path.push(section.id.clone());
+        let found = section.id == id || path_to(&section.sections, id, path);
+        if !found {
+            path.pop();
+        }
+        found
+    })
+}
+
+/// The setting at `path`, or the one that it is inside of.
+fn find_item<'a>(sections: &'a [Section], path: &KeyPath) -> Option<(&'a Section, &'a Rc<Item>)> {
+    sections.iter().find_map(|section| {
+        let mut items = section.groups.iter().flat_map(|group| &group.items);
+        match items.find(|item| path.0.starts_with(&item.path.0)) {
+            Some(item) => Some((section, item)),
+            None => find_item(&section.sections, path),
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use beals_config::{FileType, Seg, Value};
+    use gpui_kit::component::Side;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        AppContext, ElementId, Entity, IntoElement, ParentElement, ScrollDelta, Styled,
+        TestAppContext, div, point, px,
+    };
+
+    use super::{SettingsView, init};
+    use crate::settings::testing::{Memory, Page as Bench};
+    use crate::settings::{
+        Controls, Depth, Form, Layout, Options, Preset, SaveMode, Status, key_path,
+    };
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Colours {
+        front: String,
+        back: String,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Look {
+        size: i64,
+        width: i64,
+        height: i64,
+        colours: Colours,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Shell {
+        inner: Colours,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Settings {
+        start: bool,
+        #[file(range = 0..=50)]
+        delay: i64,
+        names: Vec<String>,
+        /// How it looks.
+        look: Look,
+        shell: Shell,
+    }
+
+    const SECTIONS: [&str; 5] = ["group:", "look", "look.colours", "shell", "shell.inner"];
+
+    type View = Entity<SettingsView>;
+
+    fn open(
+        controls: Controls,
+        options: impl Into<Options> + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Bench, View) {
+        open_wide(1000., controls, options, cx)
+    }
+
+    fn open_wide(
+        width: f32,
+        controls: Controls,
+        options: impl Into<Options> + 'static,
+        cx: &mut TestAppContext,
+    ) -> (Bench, View) {
+        // Low, so that there is something to scroll.
+        let store = Memory::new(&Settings::default());
+        let sent = store.sent.clone();
+        let form = cx.new(|_| Form::new(store));
+        let shared = form.clone();
+        let (mut bench, view) = Bench::sized(width, 300., form, cx, move |window, cx| {
+            init(cx);
+            cx.new(|cx| SettingsView::new(&shared, controls, options, window, cx))
+        });
+        bench.sent = sent;
+        bench.settle(cx);
+        (bench, view)
+    }
+
+    fn pages(depth: Depth) -> Options {
+        Options {
+            layout: Layout::Pages { depth },
+            ..Options::default()
+        }
+    }
+
+    /// The sections whose headings are on the page.
+    fn shown(bench: &Bench, cx: &mut TestAppContext) -> Vec<&'static str> {
+        let mut sections = SECTIONS.to_vec();
+        sections.retain(|id| bench.has(&format!("section:{id}"), cx));
+        sections
+    }
+
+    fn current(view: &View, cx: &mut TestAppContext) -> String {
+        view.read_with(cx, |view, _| view.current().to_owned())
+    }
+
+    fn go_to(bench: &Bench, view: &View, section: &str, cx: &mut TestAppContext) {
+        bench.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.go_to(section, window, cx));
+        });
+        bench.settle(cx);
+    }
+
+    fn show(bench: &Bench, view: &View, path: &beals_config::KeyPath, cx: &mut TestAppContext) {
+        bench.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.show(path, window, cx));
+        });
+        bench.settle(cx);
+    }
+
+    /// The id that the kit's menu makes for an entry of the list.
+    fn entry(id: &str, parent: &str) -> ElementId {
+        let name = ElementId::Name(format!("nav:{id}").into());
+        ElementId::NamedChild(name.into(), parent.to_owned().into())
+    }
+
+    /// Whether an element is inside the part that scrolls, as it is scrolled now.
+    fn in_sight(bench: &Bench, view: &View, id: &str, cx: &mut TestAppContext) -> bool {
+        let page = view.read_with(cx, |view, _| view.scroll.bounds());
+        let name = ElementId::Name(id.to_owned().into());
+        let bounds = bench.update(cx, |window, _| window.find(name).bounds());
+        bounds.top() >= page.top() && bounds.bottom() <= page.bottom()
+    }
+
+    #[gpui_kit::test]
+    fn one_scroll_has_every_section_and_marks_the_one_at_the_top(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Preset::Desktop, cx);
+        assert_eq!(shown(&bench, cx), SECTIONS);
+        assert!(bench.shows("How it looks.", cx));
+        assert_eq!(current(&view, cx), "group:");
+        for section in SECTIONS.iter().rev() {
+            go_to(&bench, &view, section, cx);
+            assert_eq!(current(&view, cx), *section);
+            assert!(in_sight(&bench, &view, &format!("section:{section}"), cx));
+        }
+        bench.update(cx, |window, cx| {
+            let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+            window.scroll("section:group:", down, cx);
+        });
+        bench.settle(cx);
+        assert_eq!(current(&view, cx), "shell.inner");
+    }
+
+    #[gpui_kit::test]
+    fn a_click_in_the_list_goes_there(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Preset::Desktop, cx);
+        let colours = entry("look.colours", "nav:look-0");
+        bench.update(cx, |window, cx| window.click(colours, cx));
+        bench.settle(cx);
+        assert_eq!(current(&view, cx), "look.colours");
+    }
+
+    #[gpui_kit::test]
+    fn a_page_is_a_section_with_or_without_what_is_inside(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), pages(Depth::Section), cx);
+        assert_eq!(shown(&bench, cx), ["group:"]);
+        go_to(&bench, &view, "look.colours", cx);
+        assert_eq!(shown(&bench, cx), ["look", "look.colours"]);
+        assert_eq!(current(&view, cx), "look.colours");
+
+        bench.update(cx, |_, cx| {
+            view.update(cx, |view, cx| {
+                view.set_options(pages(Depth::Subsection), cx)
+            });
+        });
+        assert_eq!(shown(&bench, cx), ["look.colours"]);
+        go_to(&bench, &view, "look", cx);
+        assert_eq!(shown(&bench, cx), ["look"]);
+        // It has only what is inside it.
+        go_to(&bench, &view, "shell", cx);
+        assert_eq!(shown(&bench, cx), ["shell.inner"]);
+        go_to(&bench, &view, "nothing", cx);
+        assert_eq!(shown(&bench, cx), ["shell.inner"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_new_page_starts_at_its_top(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), pages(Depth::Section), cx);
+        go_to(&bench, &view, "look.colours", cx);
+        assert!(!in_sight(&bench, &view, "section:look", cx));
+        go_to(&bench, &view, "shell", cx);
+        assert!(in_sight(&bench, &view, "section:shell", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_setting_is_shown_and_focused_from_anywhere(cx: &mut TestAppContext) {
+        for layout in [
+            Layout::Scroll,
+            Layout::Pages {
+                depth: Depth::Section,
+            },
+            Layout::Pages {
+                depth: Depth::Subsection,
+            },
+        ] {
+            let options = Options {
+                layout,
+                ..Options::default()
+            };
+            let (bench, view) = open(Controls::new(), options, cx);
+            show(&bench, &view, &key_path("look.colours.back"), cx);
+            assert!(in_sight(&bench, &view, "setting:look.colours.back", cx));
+            bench.update(cx, |window, cx| window.input("red", cx));
+            let back = bench.get("look.colours.back", cx);
+            assert_eq!(back, Some(Value::Str("red".into())));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_path_inside_a_setting_shows_the_setting(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Preset::Desktop, cx);
+        let mut path = key_path("names");
+        path.0.push(Seg::Index(2));
+        show(&bench, &view, &path, cx);
+        assert!(in_sight(&bench, &view, "setting:names", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_apps_layout_draws_the_same_parts(cx: &mut TestAppContext) {
+        let layout = Layout::Custom(Rc::new(|page, window, cx| {
+            let look = page.sections[1].clone();
+            div()
+                .size_full()
+                .child(page.section(&look, false, window, cx))
+                .into_any_element()
+        }));
+        let options = Options {
+            layout,
+            ..Options::default()
+        };
+        let (bench, _) = open(Controls::new(), options, cx);
+        assert_eq!(shown(&bench, cx), ["look"]);
+        assert!(bench.has("setting:look.size", cx) && !bench.has("setting:start", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_list_can_be_at_the_right(cx: &mut TestAppContext) {
+        let list_is_left = |side, cx: &mut TestAppContext| {
+            let options = Options {
+                sidebar: side,
+                ..Preset::Desktop.into()
+            };
+            let (bench, view) = open(Controls::new(), options, cx);
+            let page = view.read_with(cx, |view, _| view.scroll.bounds());
+            let entry = bench.update(cx, |window, _| window.find(entry("look", "0")).bounds());
+            entry.left() < page.left()
+        };
+        assert!(list_is_left(Side::Left, cx));
+        assert!(!list_is_left(Side::Right, cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_app_adds_rows_panes_and_badges(cx: &mut TestAppContext) {
+        let text = |text: &'static str| {
+            use gpui_kit::base::TestTextExt;
+            move || div().child(text).test_text(text)
+        };
+        let (preview, badge, secret) = (text("the preview"), text("the badge"), text("a secret"));
+        let controls = Controls::new()
+            .beside("look", move |_, _, _| preview())
+            .badge("shell", move |_, _, _| badge())
+            .row("look", "secret", "Token", move |_, _| secret());
+        let (bench, view) = open(controls, pages(Depth::Section), cx);
+        assert!(!bench.shows("the preview", cx) && !bench.shows("Token", cx));
+        assert!(bench.shows("the badge", cx), "in the list");
+        go_to(&bench, &view, "look.colours", cx);
+        assert!(bench.shows("the preview", cx), "for what is inside too");
+        assert!(bench.shows("Token", cx) && bench.shows("a secret", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_pane_is_beside_the_settings_or_above_them_in_a_narrow_window(cx: &mut TestAppContext) {
+        let place = |width, cx: &mut TestAppContext| {
+            let controls = Controls::new().beside("group:", |_, _, _| Button::new("pane"));
+            let (bench, view) = open_wide(width, controls, Preset::Desktop, cx);
+            let page = view.read_with(cx, |view, _| view.scroll.bounds());
+            let pane = bench.update(cx, |window, _| window.find("pane").bounds());
+            (pane.left() >= page.right(), pane.bottom() <= page.top())
+        };
+        assert_eq!(place(1400., cx), (true, false));
+        assert_eq!(place(1000., cx), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn the_bar_saves_and_discards(cx: &mut TestAppContext) {
+        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
+        assert!(!bench.has("settings:save", cx));
+        bench.click("control:start", cx);
+        assert!(bench.shows("1 unsaved change", cx));
+        bench.click("settings:discard", cx);
+        assert_eq!(bench.get("start", cx), Some(Value::Bool(false)));
+        assert!(!bench.has("settings:save", cx));
+
+        bench.click("control:start", cx);
+        bench.click("settings:save", cx);
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 1);
+        assert!(!bench.has("settings:save", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_stops_saving_and_its_link_goes_there(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), pages(Depth::Section), cx);
+        let set = |path: &str, value, cx: &mut TestAppContext| {
+            let path = key_path(path);
+            bench.form.update(cx, |form, cx| form.set(&path, value, cx));
+        };
+        set("delay", Value::Int(51), cx);
+        go_to(&bench, &view, "shell", cx);
+        assert!(!bench.has("setting:delay", cx));
+        bench.click("settings:save", cx);
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 0);
+        bench.click("settings:first-problem", cx);
+        bench.settle(cx);
+        assert!(in_sight(&bench, &view, "setting:delay", cx));
+        set("delay", Value::Int(50), cx);
+        bench.click("settings:save", cx);
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn ctrl_s_saves_what_is_typed_but_not_entered(cx: &mut TestAppContext) {
+        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
+        bench.click("control:names", cx);
+        bench.update(cx, |window, cx| window.input("a", cx));
+        bench.press("ctrl-s", cx);
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 1);
+        let names = Value::List(vec![Value::Str("a".into())]);
+        assert_eq!(bench.get("names", cx), Some(names));
+        // The input has the focus again.
+        bench.update(cx, |window, cx| window.input("b", cx));
+        bench.press("enter", cx);
+        let names = ["a", "b"].map(|name| Value::Str(name.into()));
+        assert_eq!(bench.get("names", cx), Some(Value::List(names.into())));
+    }
+
+    #[gpui_kit::test]
+    fn saving_each_change_needs_no_bar(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Preset::Live, cx);
+        let mode = view.read_with(cx, |view, cx| view.form.read(cx).mode());
+        assert_eq!(mode, SaveMode::Each);
+        bench.click("control:start", cx);
+        assert_eq!(bench.saves(), 1);
+        assert!(!bench.has("settings:save", cx));
+        let status = bench.form.read_with(cx, |form, _| form.status().clone());
+        assert_eq!(status, Status::Idle);
+    }
+
+    #[gpui_kit::test]
+    fn every_preset_draws(cx: &mut TestAppContext) {
+        for preset in [
+            Preset::Desktop,
+            Preset::Pages,
+            Preset::Compact,
+            Preset::Live,
+        ] {
+            let (bench, _) = open(Controls::new(), preset, cx);
+            assert!(bench.has("setting:start", cx), "{preset:?}");
+        }
+    }
+}

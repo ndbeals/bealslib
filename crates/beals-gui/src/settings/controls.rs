@@ -13,6 +13,7 @@ use super::values::resolved;
 use super::{Form, Item, Problem, SaveMode, Tree, TreeOptions};
 
 type Draw = Rc<dyn Fn(&SettingField, &mut Window, &mut App) -> AnyElement>;
+type DrawPane = Rc<dyn Fn(&Entity<Form>, &mut Window, &mut App) -> AnyElement>;
 type ChangeHints = Rc<dyn Fn(&mut Hints)>;
 type DrawRow = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type OpenFile = Rc<dyn Fn(&KeyPath, &mut Window, &mut App)>;
@@ -36,11 +37,12 @@ struct Inner {
     hints: Vec<(Pattern, ChangeHints)>,
     wide: Vec<Pattern>,
     rows: Vec<Row>,
+    panes: Vec<(String, DrawPane)>,
+    badges: Vec<(String, DrawPane)>,
     open_file: Option<OpenFile>,
 }
 
 /// A row that isn't a setting.
-#[expect(dead_code, reason = "the settings view, which comes next, draws it")]
 #[derive(Clone)]
 pub(super) struct Row {
     pub section: String,
@@ -123,6 +125,29 @@ impl Controls {
         self
     }
 
+    /// Docks a pane, such as a preview, beside a section and those inside it. It stays in view while the settings
+    /// scroll. In a narrow window it is above them.
+    #[must_use]
+    pub fn beside<E: IntoElement>(
+        mut self,
+        section: &str,
+        draw: impl Fn(&Entity<Form>, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().panes.push((section.to_owned(), pane(draw)));
+        self
+    }
+
+    /// Something small after a section's name, such as a connection's state.
+    #[must_use]
+    pub fn badge<E: IntoElement>(
+        mut self,
+        section: &str,
+        draw: impl Fn(&Entity<Form>, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().badges.push((section.to_owned(), pane(draw)));
+        self
+    }
+
     /// What the button of a setting without a control does: it is edited in the file.
     #[must_use]
     pub fn on_open_file(
@@ -162,12 +187,18 @@ impl Controls {
     }
 
     /// The rows that the app added to a section.
-    #[expect(
-        dead_code,
-        reason = "the settings view, which comes next, asks for them"
-    )]
     pub(super) fn rows<'a>(&'a self, section: &'a str) -> impl Iterator<Item = &'a Row> {
         self.0.rows.iter().filter(move |row| row.section == section)
+    }
+
+    pub(super) fn pane(&self, section: &str) -> Option<&DrawPane> {
+        let mut panes = self.0.panes.iter().rev();
+        panes.find(|(id, _)| id == section).map(|(_, draw)| draw)
+    }
+
+    pub(super) fn badge_of(&self, section: &str) -> Option<&DrawPane> {
+        let mut badges = self.0.badges.iter().rev();
+        badges.find(|(id, _)| id == section).map(|(_, draw)| draw)
     }
 
     fn inner(&mut self) -> &mut Inner {
@@ -197,6 +228,12 @@ impl Controls {
 
 fn any<E: IntoElement>(draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static) -> Draw {
     Rc::new(move |field, window, cx| draw(field, window, cx).into_any_element())
+}
+
+fn pane<E: IntoElement>(
+    draw: impl Fn(&Entity<Form>, &mut Window, &mut App) -> E + 'static,
+) -> DrawPane {
+    Rc::new(move |form, window, cx| draw(form, window, cx).into_any_element())
 }
 
 /// `profiles.*.name`: keys and indexes, and `*` for any one of them.
