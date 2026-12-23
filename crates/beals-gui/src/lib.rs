@@ -5,7 +5,7 @@
 #![cfg(not(target_os = "macos"))]
 
 // The README's examples are doc tests.
-#[cfg(all(doctest, feature = "icons"))]
+#[cfg(all(doctest, feature = "icons", feature = "settings"))]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
@@ -13,6 +13,8 @@ mod assets;
 mod contrast;
 #[cfg(feature = "icons")]
 mod icons;
+#[cfg(feature = "settings")]
+pub mod settings;
 
 pub use assets::{Embedded, load_fonts};
 pub use contrast::{contrast, readable};

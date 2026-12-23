@@ -7,6 +7,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 |---|---|
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
+| `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore` |
 
 ## Embedded files and fonts
 
@@ -40,6 +41,37 @@ use gpui_kit::{Hsla, rgb};
 let [accent, background, text] = [0x7f0000, 0x000000, 0xffffff].map(|hex| Hsla::from(rgb(hex)));
 assert!(contrast(accent, background) < 4.5);
 assert_eq!(readable(accent, background, text), text);
+```
+
+## Settings from a config struct
+
+A `Tree` says which settings a `beals-config` type has, by section and group, with their titles, descriptions and hints. A
+`Form` holds their values and checks, resets and saves them. A `FileStore` keeps them in a config file, with its comments and
+hand edits. An app that keeps them elsewhere, such as in its daemon, implements `Store`.
+
+```rust,no_run
+use beals_config::{ConfigFile, FileType, Value};
+use beals_gui::settings::{FileStore, Form, OpenError, SaveMode, Tree, key_path};
+use gpui_kit::{App, AppContext, Entity};
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Settings {
+    /// How long to wait before showing the window.
+    #[file(range = 0..=5000, unit = "ms")]
+    delay: u32,
+}
+
+impl ConfigFile for Settings {}
+
+fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
+    let store = FileStore::<Settings>::open("my-app", "settings.toml")?;
+    let form = cx.new(|_| Form::new(store).save_mode(SaveMode::Each));
+    for (section, item) in Tree::new(form.read(cx).shape()).items() {
+        println!("{} / {}: {:?}", section.title, item.title, form.read(cx).get(&item.path));
+    }
+    form.update(cx, |form, cx| form.set(&key_path("delay"), Value::Int(100), cx));
+    Ok(form)
+}
 ```
 
 ## Not on macOS

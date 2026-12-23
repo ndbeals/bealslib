@@ -10,9 +10,12 @@ description = "GUI code shared by apps on gpui-kit"
 [features]
 # Each builds alone.
 icons = ["dep:beals-platform", "dep:image"]
+settings = ["dep:beals-config", "dep:beals-files"]
 
 # Not on macOS, where the crate is empty (see lib.rs).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+beals-config = { path = "../beals-config", features = ["files"], optional = true }
+beals-files = { path = "../beals-files", optional = true }
 beals-platform = { path = "../beals-platform", features = ["icons"], optional = true }
 gpui-kit = { workspace = true, features = ["assets", "component"] }
 image = { workspace = true, optional = true }
@@ -23,6 +26,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # Without it, a debug build reads the files where they were when it was built: CI runs the Windows tests on
 # another machine.
 rust-embed = { workspace = true, features = ["debug-embed"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

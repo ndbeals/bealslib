@@ -108,6 +108,7 @@ run = [
     "cargo check -q -p beals-gui --lib",
     "cargo check -q -p beals-gui --no-default-features --all-targets",
     "cargo check -q -p beals-gui --no-default-features --features icons --all-targets",
+    "cargo check -q -p beals-gui --no-default-features --features settings --all-targets",
     "cargo check -q -p beals-window-state --lib",
 ]
 

@@ -867,10 +867,13 @@ dependencies = [
 name = "beals-gui"
 version = "0.3.11"
 dependencies = [
+ "beals-config",
+ "beals-files",
  "beals-platform",
  "gpui-kit",
  "image",
  "rust-embed",
+ "tempfile",
 ]
 
 [[package]]
