@@ -1,6 +1,7 @@
 name: Cross test
 
-# Builds the tests for another OS on Linux, then runs them on that OS. Called by test.yml.
+# Builds and lints the tests for another OS on Linux, then runs them on that OS if it has a runner.
+# Called by test.yml.
 on:
   workflow_call:
     inputs:
@@ -8,13 +9,8 @@ on:
         required: true
         type: string
       runner:
-        description: The runner that runs the tests
-        required: true
+        description: The runner that runs the tests. Without one they are only built and linted.
         type: string
-      run:
-        description: Run the tests, not only build and lint them
-        required: true
-        type: boolean
 
 permissions:
   contents: read
@@ -27,7 +23,7 @@ jobs:
       TARGET: ${{ inputs.target }}
       # As in test.yml.
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') && 'READ_WRITE' || 'READ_ONLY' }}
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
       SCCACHE_CACHE_PROC_MACROS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +47,7 @@ jobs:
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
           # Only main saves. Other branches and pull requests restore main's caches, and their own
           # would only be visible to themselves.
-          cache_save: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install && rustup target add "$TARGET"
       # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
@@ -65,9 +61,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ inputs.target }}
-          save-if: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
-          cache-on-failure: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
       # Microsoft's CRT and SDK, which cargo-xwin once took 15 minutes to download. The key is what decides
       # the content: cargo-xwin's version and the architecture that env.sh asks for.
       - id: xwin-version
@@ -107,7 +103,7 @@ jobs:
             -E 'platform(target) and not binary(compile_fail) and not binary(plan_fail)' \
             --archive-file archives/workspace.tar.zst
           cargo nextest archive --cargo-quiet -p beals --all-features --archive-file archives/beals.tar.zst
-      - if: inputs.run
+      - if: inputs.runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tests-${{ inputs.target }}
@@ -123,12 +119,12 @@ jobs:
           mise run lint -- -- -D warnings
       # Before rust-cache saves: sccache has these already. target/debug holds what was built for Linux:
       # proc macros and build scripts.
-      - if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py "target/$TARGET/debug"
 
   run:
     needs: build
-    if: inputs.run
+    if: inputs.runner
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     steps:
@@ -141,7 +137,7 @@ jobs:
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{install_args_hash}}-${{ hashFiles('mise.toml') }}"
           # Only main saves. Other branches and pull requests restore main's caches, and their own
           # would only be visible to themselves.
-          cache_save: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
           # uv for the test of drop-sccache-libs.py.
           install_args: aqua:nextest-rs/nextest/cargo-nextest uv
           # The tests that call cargo use the runner's own Rust: without these, mise would ask rustup for
@@ -166,8 +162,3 @@ jobs:
               -E 'not test(=listed_crates_build)' || failed=1
           done
           exit "$failed"
-      # As in test.yml: needs passwordless sudo, which the macOS runner has.
-      - if: runner.os == 'macOS'
-        env:
-          BEALS_SUDO_TESTS: "1"
-        run: cargo-nextest nextest run --archive-file archives/workspace.tar.zst --workspace-remap . --run-ignored only -E 'test(live_root)'

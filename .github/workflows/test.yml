@@ -86,15 +86,11 @@ jobs:
         include:
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
-            run: true
-          # GitHub is often short of macOS runners, and a job that gets none fails: a pull request
-          # builds and lints for macOS, but only main's pushes run the tests there.
+          # No runner: GitHub is often short of macOS ones, and a job that gets none fails. So the macOS
+          # code is built and linted, but its tests don't run.
           - target: aarch64-apple-darwin
-            runner: macos-latest
-            run: ${{ github.event_name != 'pull_request' || github.head_ref == 'ci-cross' }}
     name: ${{ matrix.target }}
     uses: ./.github/workflows/cross-test.yml
     with:
       target: ${{ matrix.target }}
       runner: ${{ matrix.runner }}
-      run: ${{ matrix.run }}
