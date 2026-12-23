@@ -445,6 +445,22 @@ fn land_refuses_a_moved_branch() {
     assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
 }
 
+/// The other branch is at the same commit, so only its name differs.
+#[test]
+fn land_refuses_another_branch() {
+    let p = repo("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    p.git(&["checkout", "-q", "-b", "other"]);
+    let e = format!("{:#}", land(p.path(), &done).unwrap_err());
+    assert!(e.contains("refs/heads/other"), "{e}");
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), done.start);
+
+    // No branch at all is not the same branch either.
+    p.git(&["checkout", "-q", "--detach"]);
+    assert!(land(p.path(), &done).is_err());
+}
+
 #[test]
 fn land_refuses_a_dirty_tree() {
     let p = repo("");

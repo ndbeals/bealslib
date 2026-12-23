@@ -30,6 +30,8 @@ pub struct Prepared {
     pub subject: String,
     /// HEAD before the upgrades.
     pub start: String,
+    /// The branch checked out then, as its full ref; `HEAD` if there was none.
+    pub branch: String,
     /// `None` if there is nothing to upgrade.
     pub commit: Option<String>,
 }
@@ -80,6 +82,7 @@ impl Site<'_> {
 pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     ensure_clean(dir)?;
     let start = run(dir, "git", &["rev-parse", "HEAD"])?;
+    let branch = run(dir, "git", &BRANCH)?;
     let worktree = Worktree::add(dir)?;
     // `dir` can be a folder inside the repository.
     let prefix = run(dir, "git", &["rev-parse", "--show-prefix"])?;
@@ -109,6 +112,7 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
         diff: String::new(),
         subject: String::new(),
         start,
+        branch,
         commit: None,
     };
     // One decision for each tool, so the templates that pin it stay on the same version.
@@ -149,16 +153,26 @@ pub fn prepare(dir: &Path, beals: &str) -> Result<Prepared> {
     Ok(done)
 }
 
+/// The arguments with which git prints the checked out branch as its full ref, or `HEAD` for none.
+const BRANCH: [&str; 3] = ["rev-parse", "--symbolic-full-name", "HEAD"];
+
 /// Moves the checked out branch to the prepared commit.
 ///
 /// # Errors
 ///
-/// Fails if the project changed since `prepare`, or git cannot move the branch.
+/// Fails if the project changed or another branch was checked out since `prepare`, or git cannot
+/// move the branch.
 pub fn land(dir: &Path, prepared: &Prepared) -> Result<()> {
     let Some(commit) = &prepared.commit else {
         return Ok(());
     };
     ensure_clean(dir)?;
+    let branch = run(dir, "git", &BRANCH)?;
+    ensure!(
+        branch == prepared.branch,
+        "{branch} was checked out in place of {} while the upgrades were made; run it again",
+        prepared.branch
+    );
     ensure!(
         run(dir, "git", &["rev-parse", "HEAD"])? == prepared.start,
         "the branch moved while the upgrades were made; run it again"
