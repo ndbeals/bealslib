@@ -175,13 +175,13 @@ fn way(
 
 #[cfg(test)]
 mod tests {
-    use beals_config::Value;
+    use beals_config::{FileType, Value};
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use gpui_kit::{
         ElementId, MouseButton, NavigationDirection, ScrollDelta, TestAppContext, point, px,
     };
 
-    use super::super::super::testing::Page as Bench;
+    use super::super::super::testing::{Page as Bench, both, open_view};
     use super::super::super::view::tests::{View, current, go_to, open, show, shown};
     use super::super::super::{Controls, Layout, Options, SearchStyle, key_path};
 
@@ -360,5 +360,42 @@ mod tests {
         assert_eq!(rows(&bench, cx), [""; 0]);
         click(&bench, "settings:back", cx);
         assert_eq!(rows(&bench, cx), ["look"]);
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Expert {
+        #[file(advanced)]
+        volume: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Hiding {
+        start: bool,
+        expert: Expert,
+    }
+
+    /// Back from a page that was only there for what was asked for.
+    #[gpui_kit::test]
+    fn going_back_from_a_hidden_page_keeps_the_keys(cx: &mut TestAppContext) {
+        for controls in both() {
+            let options = Options {
+                layout: Layout::DrillDown,
+                advanced_switch: false,
+                ..Options::default()
+            };
+            let (bench, view) = open_view(&Hiding::default(), (1000., 350.), controls, options, cx);
+            show(&bench, &view, &key_path("expert.volume"), cx);
+            assert_eq!(current(&view, cx), "expert");
+            click(&bench, "settings:back", cx);
+            assert_eq!(current(&view, cx), "");
+            assert!(!bench.has("open:expert", cx));
+            press(&bench, "ctrl-f", cx);
+            bench.update(cx, |window, cx| window.input("start", cx));
+            bench.settle(cx);
+            assert_eq!(bench.text("Search settings", cx), "start");
+            press(&bench, "escape", cx);
+            // Nothing takes the focus when the row is there again.
+            assert!(view.read_with(cx, |view, _| view.returned.is_none()));
+        }
     }
 }

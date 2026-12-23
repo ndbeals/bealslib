@@ -236,7 +236,7 @@ impl SettingsView {
 
     /// In [`Layout::DrillDown`], goes to the page that the current one was opened from, as it was left. `false` on the
     /// first page, during a search, and in other layouts.
-    pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.drills() || self.is_list() || self.at.is_empty() {
             return false;
         }
@@ -248,7 +248,9 @@ impl SettingsView {
         let place = self.places.iter().find(|(id, _)| *id == self.at);
         let place = place.map(|(_, place)| *place).unwrap_or_default();
         self.scroll.set_offset(place);
-        self.returned = Some(Returned {
+        // What has the focus goes with its page. If the row that led there is hidden, the view keeps it for its keys.
+        window.focus(&self.focus, cx);
+        self.returned = find(&self.shown, &section).map(|_| Returned {
             section,
             focus: cx.focus_handle(),
         });
