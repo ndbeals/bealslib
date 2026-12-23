@@ -5,7 +5,7 @@ use beals_widgets::{
 };
 use gpui_kit::{Div, IntoElement, ParentElement, Styled, div, px};
 
-use super::{Look, Paper, group, row};
+use super::{Look, Paper, group, judge, row};
 
 pub fn section(paper: Paper) -> impl IntoElement {
     let card = Card::new().title("A card").child("What is in it");
@@ -49,7 +49,10 @@ fn notices(paper: Paper) -> Div {
                 notice(what, window, cx);
             })
     });
-    row(paper, "notices").children(buttons)
+    let note = "their shadow is the kit's, not the app's stronger one";
+    row(paper, "notices")
+        .children(buttons)
+        .children(judge(paper, note))
 }
 
 /// A button that opens one.

@@ -1355,18 +1355,20 @@ pub(super) mod tests {
             look: Colours,
         }
         let row = |_: &mut _, _: &mut _| Button::new("control");
-        let controls = Controls::new()
-            .row("login", "token", "Token", row)
-            .row("group:", "folder", "Folder", row)
-            .row("nowhere", "lost", "Lost", row);
-        let shape = App::shape();
-        let sections = controls.tree(&shape).sections;
-        let lost: Vec<_> = controls.lost_rows(&sections).map(|row| row.id).collect();
-        assert_eq!(lost, ["lost"]);
-        let size = (1000., 600.);
-        let (bench, _) = open_view(&App::default(), size, controls, Preset::Desktop, cx);
-        assert!(bench.has("row:token", cx) && bench.has("row:folder", cx));
-        let plain = Controls::new().tree(&shape).sections;
+        for controls in both() {
+            let controls = controls
+                .row("login", "token", "Token", row)
+                .row("group:", "folder", "Folder", row)
+                .row("nowhere", "lost", "Lost", row);
+            let shape = App::shape();
+            let sections = controls.tree(&shape).sections;
+            let lost: Vec<_> = controls.lost_rows(&sections).map(|row| row.id).collect();
+            assert_eq!(lost, ["lost"]);
+            let size = (1000., 600.);
+            let (bench, _) = open_view(&App::default(), size, controls, Preset::Desktop, cx);
+            assert!(bench.has("row:token", cx) && bench.has("row:folder", cx));
+        }
+        let plain = Controls::new().tree(&App::shape()).sections;
         assert_eq!(plain.iter().map(|s| &*s.id).collect::<Vec<_>>(), ["look"]);
     }
 

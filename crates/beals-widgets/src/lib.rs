@@ -36,7 +36,7 @@ pub use dialog::{
     close_dialogs, dialog_is_open, open_dialog, without_enter,
 };
 pub use dimmed::Dimmed;
-pub use input::{Input, InputLook, NumberField, TextArea};
+pub use input::{Input, InputLook, NumberField};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
 pub use popover::{Popover, PopoverLook, Side};

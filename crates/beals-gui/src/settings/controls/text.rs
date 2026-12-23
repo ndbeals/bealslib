@@ -32,13 +32,6 @@ pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> Any
         let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
         Editor::new(field.clone(), input, window, cx)
     });
-    #[cfg(feature = "widgets")]
-    if field.controls.draws_widgets() {
-        return beals_widgets::TextArea::new(&state.read(cx).input)
-            .name(field.item().title.clone())
-            .disabled(field.read_only(cx))
-            .into_any_element();
-    }
     Textarea::new(&state.read(cx).input)
         .aria_label(field.item().title.clone())
         .disabled(field.read_only(cx))

@@ -193,6 +193,12 @@ fn row(paper: Paper, name: impl Into<SharedString>) -> Div {
         .child(name)
 }
 
+/// Beside what PCPanel-rs's look couldn't take from the app: the owner decides on it.
+fn judge(paper: Paper, why: &'static str) -> Option<Div> {
+    let note = div().text_size(px(12.)).text_color(paper.text);
+    (paper.look == Look::PcPanel).then(|| note.child(format!("Please judge: {why}")))
+}
+
 /// A value that stays from frame to frame.
 fn state<T: 'static>(
     id: impl Into<SharedString>,
