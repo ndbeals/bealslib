@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use beals_config::{
-    ConfigFile, FileType, KeyPath, KeyRule, MapOptions, Node, Presence, ReadCx, Seg, Shape, Value,
-    read_map,
+    ConfigFile, Field, FileType, KeyPath, KeyRule, MapOptions, Node, Presence, ReadCx, Seg, Shape,
+    Value, read_map,
 };
 use beals_files::{Fs, Replaced};
 use gpui_kit::{App, AppContext, Context, Entity, Subscription, Task, TestAppContext};
@@ -25,7 +25,7 @@ use super::values::{child, put};
 
 const SEED: u64 = 0x5EED_2026;
 /// `BEALS_HAND_EDIT_ROUNDS` is for more of them.
-const ROUNDS: u64 = 500;
+const ROUNDS: u64 = 800;
 
 // ---- The settings ----
 
@@ -122,7 +122,41 @@ enum Kind {
     Press { a: Option<i64>, w: i64 },
 }
 
+/// There is none without `r`.
 #[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Login {
+    #[file(required)]
+    r: i64,
+    n: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Slot {
+    u: i64,
+    a: Option<i64>,
+}
+
+/// A map without the entries that have every default, as a missing one is the same.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Sparse(Map<Slot>);
+
+impl FileType for Sparse {
+    fn shape() -> Shape {
+        Map::<Slot>::shape()
+    }
+
+    fn to_value(&self) -> Value {
+        self.0.to_value()
+    }
+
+    fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+        let mut map = Map::<Slot>::from_node(node, cx)?;
+        map.0.retain(|_, slot| *slot != Slot::default());
+        Some(Sparse(map))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, FileType)]
 struct All {
     n: i64,
     a: Option<i64>,
@@ -136,7 +170,44 @@ struct All {
     items: Vec<Item>,
     #[file(edit_variants)]
     steps: Vec<Step>,
-    kind: Option<Kind>,
+    act: Option<Kind>,
+    more: Option<Vec<Item>>,
+    login: Option<Login>,
+    nested: Map<Map<i64>>,
+    /// Always two.
+    #[file(fixed)]
+    pair: Vec<Slot>,
+    loose: Vec<Slot>,
+    #[file(exactly_one)]
+    one: Option<Map<Slot>>,
+    #[file(missing_is_default)]
+    spare: Sparse,
+}
+
+impl Default for All {
+    fn default() -> Self {
+        All {
+            n: 0,
+            a: None,
+            tags: Vec::new(),
+            plain: Plain::default(),
+            opt: None,
+            mix: None,
+            nums: Map::default(),
+            pairs: Map::default(),
+            looks: None,
+            items: Vec::new(),
+            steps: Vec::new(),
+            act: None,
+            more: None,
+            login: None,
+            nested: Map::default(),
+            pair: vec![Slot::default(); 2],
+            loose: Vec::new(),
+            one: None,
+            spare: Sparse::default(),
+        }
+    }
 }
 
 impl ConfigFile for All {}
@@ -199,7 +270,9 @@ fn change(
     let empty = Value::Table(Vec::new());
     let shape = shape.for_value(value.unwrap_or(&empty));
     match &shape {
-        Shape::List { id_key: None, .. } => {
+        Shape::List {
+            item, id_key: None, ..
+        } if matches!(**item, Shape::Int(_)) => {
             let list = (0..rng.below(3)).map(|_| rng.int()).collect();
             Some((path.to_vec(), Some(Value::List(list))))
         }
@@ -211,16 +284,18 @@ fn change(
                 // Its defaults come from reading it.
                 return Some((path.to_vec(), Some(full(&shape, Value::Table(entries)))));
             };
-            // Only in a list can another kind be written into the text.
-            let can_change = by_hand || matches!(path.last(), Some(Seg::Index(_)));
-            if can_change && rng.one_in(4) {
+            if rng.one_in(2) {
                 let new = items::change_kind(&shape, value, kind);
                 return Some((path.to_vec(), Some(with_id(new, value))));
             }
             field(&shape, Some(value), path, by_hand, rng)
         }
         Shape::Table(_) => {
-            if is_optional && value.is_none() && rng.one_in(8) {
+            let fields = shape.fields_for(&empty).unwrap_or_default();
+            let is_required = fields
+                .iter()
+                .any(|field| field.presence == Presence::Required);
+            if is_optional && value.is_none() && (is_required || rng.one_in(8)) {
                 return Some((path.to_vec(), Some(full(&shape, empty))));
             }
             field(&shape, value, path, by_hand, rng)
@@ -229,17 +304,20 @@ fn change(
     }
 }
 
-/// With the default of each field that it lacks.
+/// With the default of each field that it lacks, and 1 for a required number.
 fn full(shape: &Shape, value: Value) -> Value {
     let fields = shape.fields_for(&value).unwrap_or_default();
     let Value::Table(mut entries) = value else {
         return value;
     };
     for field in fields {
-        if let Presence::Default(default) = &field.presence
-            && !entries.iter().any(|(name, _)| name == field.name)
-        {
-            entries.push((field.name.to_owned(), default.clone()));
+        let value = match &field.presence {
+            Presence::Default(default) => default.clone(),
+            Presence::Required if matches!(field.shape, Shape::Int(_)) => Value::Int(1),
+            Presence::Required | Presence::Optional => continue,
+        };
+        if !entries.iter().any(|(name, _)| name == field.name) {
+            entries.push((field.name.to_owned(), value));
         }
     }
     Value::Table(entries)
@@ -264,7 +342,7 @@ fn field(
 ) -> Option<Edit> {
     let empty = Value::Table(Vec::new());
     let mut fields = shape.fields_for(value.unwrap_or(&empty))?.to_vec();
-    fields.retain(|field| field.presence != Presence::Required && field.name != "kind");
+    fields.retain(|field| !["id", "kind"].contains(&field.name));
     let field = &fields[rng.below(fields.len())];
     let is_optional = field.presence == Presence::Optional;
     let path = with(path, Seg::Key(field.name.to_owned()));
@@ -289,15 +367,33 @@ fn entry(
     let value = value.unwrap_or(&none);
     let names: Vec<String> = match value {
         Value::Table(entries) => entries.iter().map(|(name, _)| name.clone()).collect(),
-        Value::List(items) => items.iter().filter_map(id).collect(),
+        Value::List(items) => {
+            let name = |(at, item)| id(item).unwrap_or(format!("{at}"));
+            items.iter().enumerate().map(name).collect()
+        }
         _ => return None,
     };
+    let has_ids = matches!(
+        shape,
+        Shape::List {
+            id_key: Some(_),
+            ..
+        }
+    );
+    let is_fixed = matches!(shape, Shape::List { fixed: true, .. });
+    let is_one = matches!(shape, Shape::Map { options, .. } if options.exactly_one);
     let free: Vec<&str> = ["e", "f", "g"]
         .into_iter()
         .filter(|name| !names.iter().any(|taken| taken == name))
         .collect();
     let whole = |value| Some((path.to_vec(), Some(value)));
-    let what = if names.is_empty() { 0 } else { rng.below(8) };
+    let what = match rng.below(9) {
+        _ if names.is_empty() => 0,
+        // Its number of entries stays.
+        _ if is_fixed => 8,
+        0 | 1 if is_one => 2,
+        what => what,
+    };
     if what == 0 {
         let name = *free.get(rng.below(3))?;
         let kind = Some(if name == "e" { "wait" } else { "press" });
@@ -314,6 +410,10 @@ fn entry(
     match what {
         1 => whole(items::remove(value, &seg, None)),
         2 if is_map => whole(items::rename(shape, value, &names[at], free.first()?).ok()?),
+        2 if has_ids => {
+            let path = with(&with(path, seg), Seg::Key("id".to_owned()));
+            Some((path, Some(Value::Str((*free.first()?).to_owned()))))
+        }
         2 | 3 if !is_map => whole(items::shift(value, at, rng.one_in(2))),
         _ => {
             let child = child(shape, Some(value), &seg)?;
@@ -409,9 +509,14 @@ impl Writer<'_> {
                     }
                     lines += &inner;
                 }
-                Value::List(items) if style != 1 && dotted.is_empty() && has_ids(items) => {
-                    for item in items {
-                        let path = join(&path, &id(item).expect("an id"));
+                Value::List(items) if style != 1 && dotted.is_empty() && has_tables(items) => {
+                    let is_fixed = matches!(shape, Shape::List { fixed: true, .. });
+                    for (at, item) in items.iter().enumerate() {
+                        let path = match id(item) {
+                            Some(id) => join(&path, &id),
+                            None if is_fixed => join(&path, &at.to_string()),
+                            None => path.clone(),
+                        };
                         let comment = self.comment(&path);
                         let Shape::List { item: shape, .. } = &shape else {
                             panic!("a list")
@@ -430,8 +535,8 @@ impl Writer<'_> {
     }
 }
 
-fn has_ids(items: &[Value]) -> bool {
-    items.first().is_some_and(|item| id(item).is_some())
+fn has_tables(items: &[Value]) -> bool {
+    matches!(items.first(), Some(Value::Table(_)))
 }
 
 fn join(path: &str, key: &str) -> String {
@@ -482,7 +587,10 @@ fn by_hand(text: &str, changes: usize, rng: &mut Rng, count: &mut u32) -> Text {
     };
     let (lines, sections) = writer.table(&shape, &value, "", "", "");
     let comments = writer.comments;
-    let text = lines + &sections;
+    let mut text = lines + &sections;
+    if rng.one_in(4) {
+        text = text.replace('\n', "\r\n");
+    }
     assert_eq!(
         leaves(&read(&text)),
         leaves(&value),
@@ -520,10 +628,27 @@ fn add_leaves(shape: &Shape, value: &Value, path: &str, found: &mut Leaves) {
                 add_leaves(item, value, &path, found);
             }
         }
-        (Shape::Map { value: item, .. }, Value::Table(entries)) => {
+        (
+            Shape::List {
+                item, fixed: true, ..
+            },
+            Value::List(items),
+        ) => {
+            for (at, value) in items.iter().enumerate() {
+                add_leaves(item, value, &join(path, &at.to_string()), found);
+            }
+        }
+        (
+            Shape::Map {
+                value: item,
+                options,
+                ..
+            },
+            Value::Table(entries),
+        ) => {
             for (key, value) in entries {
                 let path = join(path, key);
-                if matches!(value, Value::Table(_)) {
+                if matches!(value, Value::Table(_)) && !options.missing_is_default {
                     found.insert(format!("{path}!"), Value::Bool(true));
                 }
                 add_leaves(item, value, &path, found);
@@ -543,13 +668,26 @@ fn add_leaves(shape: &Shape, value: &Value, path: &str, found: &mut Leaves) {
                         let path = path.trim_end_matches("kind").trim_end_matches('.');
                         found.insert(format!("{path}!"), value.clone());
                     }
-                    Presence::Default(default) if default == value => {}
+                    Presence::Default(default)
+                        if default == value && !matches!(value, Value::Table(_)) => {}
                     presence => {
                         let is_tagged =
                             matches!(field.shape.for_value(value), Shape::Tagged { .. });
-                        let is_table = matches!(value, Value::Table(_)) && !is_tagged;
-                        if *presence == Presence::Optional && is_table {
-                            found.insert(format!("{path}?"), Value::Bool(true));
+                        let inner = field.shape.for_value(value);
+                        let has_parts = match (&inner, value) {
+                            (Shape::List { id_key, .. }, _) => id_key.is_some(),
+                            _ => matches!(value, Value::Table(_)) && !is_tagged,
+                        };
+                        if *presence == Presence::Optional && has_parts {
+                            let fields = inner.fields_for(value).unwrap_or_default();
+                            let is_required = |field: &Field| field.presence == Presence::Required;
+                            // Without its required field there is none, so it is one thing too.
+                            let mark = if fields.iter().any(is_required) {
+                                '!'
+                            } else {
+                                '?'
+                            };
+                            found.insert(format!("{path}{mark}"), Value::Bool(true));
                         }
                         add_leaves(&field.shape, value, &path, found);
                     }
@@ -570,6 +708,46 @@ fn difference(base: &Value, draft: &Value) -> Wanted {
     changed
         .map(|path| (path.clone(), draft.get(path).cloned()))
         .collect()
+}
+
+/// The path of a note, as `leaves` has it: `items[0].n` is `items.e.n`.
+fn by_ids(value: &Value, path: &str) -> String {
+    let (mut found, mut value) = (String::new(), Some(value));
+    for part in path.split(['.', '[']) {
+        let item = part
+            .strip_suffix(']')
+            .and_then(|at| at.parse::<usize>().ok());
+        let name = match (item, value) {
+            (Some(at), Some(Value::List(items))) => {
+                value = items.get(at);
+                value.and_then(id).unwrap_or(at.to_string())
+            }
+            _ => {
+                value = get(value, part);
+                part.to_owned()
+            }
+        };
+        found = join(&found, &name);
+    }
+    found
+}
+
+/// A list without ids, if no place was changed on both sides: each is as the side that changed it has it.
+fn by_place([base, draft, now]: [Option<&Value>; 3]) -> Option<Value> {
+    let items = |list: Option<&Value>| match list {
+        Some(Value::List(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let (base, draft, now) = (items(base), items(draft), items(now));
+    let is_apart = |at: usize| draft[at] == base[at] || now[at] == base[at];
+    let is_same_length = base.len() == draft.len() && base.len() == now.len();
+    if !is_same_length || base.is_empty() || !(0..base.len()).all(is_apart) {
+        return None;
+    }
+    let side = |at: usize| if draft[at] == base[at] { &now } else { &draft };
+    Some(Value::List(
+        (0..base.len()).map(|at| side(at)[at].clone()).collect(),
+    ))
 }
 
 /// Whether `path` is `outer` or something in it, whatever says that they are there.
@@ -613,11 +791,14 @@ struct Case<'a> {
 }
 
 impl Case<'_> {
-    /// Whether a note is about the setting: it names a list's item by its place, so only the outermost key counts.
+    /// Whether a note is about the setting, or about something that it is in.
     fn has_note(&self, path: &str) -> bool {
-        let end = |c| ['.', '[', '?', '!', ' '].contains(&c);
-        let key = path.split(end).next();
-        self.notes.iter().any(|note| note.split(end).next() == key)
+        self.notes.iter().any(|note| {
+            let about = note.split(" was ").next().unwrap_or_default();
+            // It names an item by its place in the file or in the form.
+            let mut sides = [self.now, self.draft, self.base, self.result].into_iter();
+            sides.any(|side| is_in(path, &by_ids(side, about)))
+        })
     }
 
     fn check(&self) {
@@ -629,8 +810,11 @@ impl Case<'_> {
             .collect();
         for path in paths {
             let [was, is, got] = [&base, &now, &result].map(|leaves| leaves.get(path));
+            let list = ["tags", "loose"].contains(&path.as_str());
             if let Some(wanted) = self.wanted.get(path) {
-                if got != wanted.as_ref() {
+                if list && let Some(both) = by_place([was, wanted.as_ref(), is]) {
+                    assert_eq!(got, Some(&both), "by place: {path}");
+                } else if got != wanted.as_ref() {
                     // A deleted table can stay for what is new in it.
                     assert!(
                         path.ends_with('?') && wanted.is_none(),
@@ -664,7 +848,7 @@ impl Case<'_> {
                 assert!(self.has_note(path), "no note: {path}");
             }
         }
-        for list in ["items", "steps"] {
+        for list in ["items", "steps", "more"] {
             let [base, draft, now, result] =
                 [self.base, self.draft, self.now, self.result].map(|value| order(value, list));
             if common(&draft, &base) == common(&base, &draft) {
@@ -791,6 +975,10 @@ struct Round {
     /// The hand edit's comments that must still be there.
     comments: Vec<(String, String)>,
     saves: u64,
+    /// The last save found a broken file.
+    is_failed: bool,
+    /// What was changed in the form or by hand before a save, by its outermost key.
+    seen: BTreeSet<String>,
     log: Rc<RefCell<Vec<String>>>,
 }
 
@@ -844,6 +1032,8 @@ impl Round {
             wanted: Wanted::new(),
             comments,
             saves: 0,
+            is_failed: false,
+            seen: BTreeSet::new(),
             log,
         }
     }
@@ -865,6 +1055,9 @@ impl Round {
         let shape = All::shape();
         let (path, value) = change(&shape, Some(&before), false, &[], false, &mut self.rng)?;
         let path = KeyPath(path);
+        if path.0.last() == Some(&Seg::Key("id".to_owned())) {
+            self.seen.insert("a new id".to_owned());
+        }
         let is_reset = self.rng.one_in(5);
         self.say(format!("form: {path} = {value:?}, reset: {is_reset}"));
         let is_slow = self.is_slow;
@@ -938,9 +1131,11 @@ impl Round {
 
     /// Lets the user save, or change something with [`SaveMode::Each`], and checks the file.
     fn save(&mut self, cx: &mut TestAppContext) {
+        let old_draft = self.draft(cx);
         let race = self.rng.one_in(4).then(|| self.hand_edit());
         self.disk.0.lock().unwrap().race = race.as_ref().map(|race| race.text.clone());
         let mut now = self.disk.text();
+        let mut is_missing = self.disk.0.lock().unwrap().text.is_none();
         let is_each = self.form.read_with(cx, |form, _| form.mode()) == SaveMode::Each;
         let draft = if is_each {
             let Some(draft) = self.edit(cx) else {
@@ -958,11 +1153,23 @@ impl Round {
         let race = race.filter(|_| !is_left);
         if let Some(race) = race {
             now = race.text;
+            is_missing = false;
             self.comments = race.comments;
         }
         let result = self.disk.text();
         self.say(format!("saved:\n{result}"));
-        let (now_value, result_value) = (read(&now), read(&result));
+        let (mut now_value, result_value) = (read(&now), read(&result));
+        if is_missing {
+            // All of the form's goes in the new file.
+            now_value = self.base.clone();
+        }
+        if !now.is_empty() && now.replace("\r\n", "").find('\n').is_none() {
+            assert_eq!(
+                result.replace("\r\n", "").find('\n'),
+                None,
+                "a line ending\n{result:?}"
+            );
+        }
 
         // Something else while the form waits for the answer.
         let wanted = std::mem::take(&mut self.wanted);
@@ -997,18 +1204,29 @@ impl Round {
         cx.run_until_parked();
         let after = self.disk.text();
         let status = self.form.read_with(cx, |form, _| form.status().clone());
-        assert_eq!(status, Status::Idle);
         let is_saved = self.is_saved.take();
+        // The failure of a broken file stays until something is saved.
+        let is_old = !is_saved && self.is_failed;
+        self.is_failed &= !is_saved;
+        assert!(status == Status::Idle || is_old, "{status:?}");
         assert!(is_saved || !was_saving);
         assert!(self.is_slow || !was_saving, "a file is saved at once");
         let notes = std::mem::take(&mut *self.notes.borrow_mut());
         if !is_saved {
             assert_eq!(result, now);
-            assert!(wanted.is_empty(), "not saved: {wanted:?}");
+            // What a broken file kept from being saved goes with the next change.
+            let is_waiting = is_each && is_old && draft == old_draft;
+            assert!(wanted.is_empty() || is_waiting, "not saved: {wanted:?}");
+            self.wanted = wanted;
             self.base = base;
             return;
         }
         self.saves += 1;
+        self.see("form", &base, &draft);
+        self.see("hand", &base, &now_value);
+        if now.contains("\r\n") {
+            self.seen.insert("CRLF".to_owned());
+        }
         Case {
             base: &base,
             draft: &draft,
@@ -1058,6 +1276,15 @@ impl Round {
                 let is_known = either
                     .iter()
                     .any(|leaves| leaves.get(path) == known.as_ref());
+                // A list without ids can have each place from another one.
+                let is_place = |(at, item): (usize, &Value)| {
+                    let mut sides = either.iter().filter_map(|leaves| leaves.get(path));
+                    sides.any(
+                        |side| matches!(side, Value::List(items) if items.get(at) == Some(item)),
+                    )
+                };
+                let is_mixed = matches!(&known, Some(Value::List(items)) if items.iter().enumerate().all(is_place));
+                let is_known = is_known || is_mixed;
                 assert!(is_known, "the form's idea of the file: {path}");
             }
         }
@@ -1065,6 +1292,18 @@ impl Round {
             assert_eq!(leaves(&shown), leaves(&self.base), "what the form shows");
         }
         self.wanted = difference(&self.base, &shown);
+    }
+
+    fn see(&mut self, by: &str, from: &Value, to: &Value) {
+        let base = leaves(from);
+        for (path, to) in difference(from, to) {
+            let key = path.split(['.', '?', '!']).next().unwrap_or_default();
+            self.seen.insert(format!("{by}: {key}"));
+            let is_kind = |value: Option<&Value>| matches!(value, Some(Value::Str(_)));
+            if path.ends_with('!') && is_kind(base.get(&path)) && is_kind(to.as_ref()) {
+                self.seen.insert(format!("{by}: the kind of {key}"));
+            }
+        }
     }
 
     /// The comments at what the save didn't change are still there.
@@ -1075,7 +1314,9 @@ impl Round {
         let changed: Vec<&String> = changed.chain(wanted.keys()).collect();
         self.comments.retain(|(path, _)| {
             !changed.iter().any(|changed| {
-                is_in(changed, path) || (changed.ends_with(['?', '!']) && is_in(path, changed))
+                // A list without ids is one setting here.
+                let is_whole = changed.ends_with(['?', '!']) || changed.as_str() == "loose";
+                is_in(changed, path) || (is_whole && is_in(path, changed))
             })
         });
         for (path, comment) in &self.comments {
@@ -1110,8 +1351,41 @@ impl Round {
                 self.wanted.clear();
                 assert_eq!(leaves(&self.draft(cx)), leaves(&self.base));
             }
+            9 if self.rng.one_in(3) => {
+                self.say("deleted".to_owned());
+                self.seen.insert("a deleted file".to_owned());
+                self.disk.0.lock().unwrap().text = None;
+                self.comments.clear();
+                self.save(cx);
+            }
+            9 if self.rng.one_in(2) => self.broken(cx),
             _ => self.save(cx),
         }
+    }
+
+    /// Somebody is in the middle of a hand edit: nothing is saved, and nothing is lost.
+    fn broken(&mut self, cx: &mut TestAppContext) {
+        self.seen.insert("a broken file".to_owned());
+        let broken = "n = 1\ntags = [\n";
+        let whole = self.disk.0.lock().unwrap().text.replace(broken.to_owned());
+        let is_each = self.form.read_with(cx, |form, _| form.mode()) == SaveMode::Each;
+        let draft = if is_each {
+            self.edit(cx)
+        } else {
+            let draft = self.draft(cx);
+            self.form.update(cx, |form, cx| form.save(cx));
+            Some(draft)
+        };
+        cx.run_until_parked();
+        assert_eq!(self.disk.text(), broken);
+        if let Some(draft) = draft {
+            assert_eq!(self.draft(cx), draft, "what the form shows");
+        }
+        let status = self.form.read_with(cx, |form, _| form.status().clone());
+        self.is_failed |= matches!(status, Status::Failed(_));
+        assert!(self.is_failed || self.wanted.is_empty(), "{status:?}");
+        assert!(!self.is_saved.take());
+        self.disk.0.lock().unwrap().text = whole;
     }
 }
 
@@ -1119,7 +1393,7 @@ impl Round {
 fn nothing_is_lost_between_the_form_and_a_hand_edit(cx: &mut TestAppContext) {
     let rounds = std::env::var("BEALS_HAND_EDIT_ROUNDS");
     let rounds = rounds.map_or(ROUNDS, |rounds| rounds.parse().expect("a number"));
-    let mut saves = 0;
+    let (mut saves, mut seen) = (0, BTreeSet::new());
     for number in 0..rounds {
         let log = Rc::new(RefCell::new(Vec::new()));
         let seed = Rng(SEED ^ number).next();
@@ -1130,15 +1404,46 @@ fn nothing_is_lost_between_the_form_and_a_hand_edit(cx: &mut TestAppContext) {
             }
             // At the end, whatever is left.
             round.save(cx);
-            round.saves
+            (round.saves, round.seen)
         }));
         match result {
-            Ok(count) => saves += count,
+            Ok((count, changed)) => {
+                saves += count;
+                seen.extend(changed);
+            }
             Err(panic) => {
                 eprintln!("round {number}\n{}", log.borrow().join("\n"));
                 std::panic::resume_unwind(panic);
             }
         }
+    }
+    // Else it tests less than it says.
+    let Value::Table(settings) = All::default().to_value() else {
+        panic!("a table")
+    };
+    let optional = [
+        "a",
+        "opt",
+        "mix",
+        "looks",
+        "act",
+        "more",
+        "login",
+        "one",
+        "the kind of act",
+        "the kind of steps",
+    ];
+    let keys = settings.iter().map(|(key, _)| key.as_str()).chain(optional);
+    for key in keys {
+        for by in ["form", "hand"] {
+            assert!(
+                seen.contains(&format!("{by}: {key}")),
+                "never changed, {by}: {key}"
+            );
+        }
+    }
+    for case in ["a deleted file", "a broken file", "CRLF", "a new id"] {
+        assert!(seen.contains(case), "never: {case}");
     }
     println!("{rounds} rounds, {saves} saves, seed {SEED:#x}");
 }
@@ -1232,4 +1537,28 @@ fn a_change_against_the_answer_of_a_save_has_a_note(cx: &mut TestAppContext) {
     assert_eq!(notes, [format!("a {NOTE}")]);
     assert_eq!(save(&form, cx, |_, _| ()), [""; 0]);
     assert_eq!(disk.text(), "n = 1\na = 7\n");
+}
+
+#[gpui_kit::test]
+fn items_without_ids_keep_their_hand_edits(cx: &mut TestAppContext) {
+    let file = |first, second| format!("[[loose]]\nu = {first}\n\n[[loose]]\nu = {second}\n");
+    let (disk, form) = open(&file("2", "3"), cx);
+    let mut path = key_path("loose");
+    path.0.extend([Seg::Index(0), Seg::Key("u".to_owned())]);
+    form.update(cx, |form, cx| form.set(&path, Value::Int(4), cx));
+    disk.write(&file("2", "5 # mine"));
+    assert_eq!(save(&form, cx, |_, _| ()), [""; 0]);
+    assert_eq!(disk.text(), file("4", "5 # mine"));
+}
+
+#[gpui_kit::test]
+fn a_kind_changed_by_hand_does_not_block_the_save(cx: &mut TestAppContext) {
+    let (disk, form) = open("[act]\nkind = \"wait\" # why\nn = 1\n", cx);
+    set(&form, "act.n", 2, cx);
+    disk.write("a = 1 # mine\n\n[act]\nkind = \"press\" # why\nw = 1\n");
+    assert_eq!(save(&form, cx, |_, _| ()), [format!("act {NOTE}")]);
+    assert_eq!(
+        disk.text(),
+        "a = 1 # mine\n\n[act]\nkind = \"wait\" # why\nn = 2\n"
+    );
 }

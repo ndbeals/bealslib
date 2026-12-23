@@ -40,6 +40,13 @@
   belong to a place, and the places have changed. The settings keep their last good value.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
   by a taskbar at the top or left. `Window::bounds` doesn't have that place.
+- A store that answers later than it saves shows an old value without a note if a reload brings another one meanwhile: `n = 1` is
+  being saved, by hand it becomes 2, then the answer comes. The form shows 1; what is stored stays 2.
+- With `SaveMode::Each`, one change that can't be merged with a hand edit (a low limit that is now above the high one) fails every
+  later save too, until one of the two is changed. The message says why.
+- What can't be told apart stays one value: if the form and a hand edit both changed it, the form's counts, with a note. That is a
+  list without ids if its length changed or both changed the same place, an entry that one side deleted, and a table that one
+  side made another kind. `MergeRules::by_field` in beals-config has all of them.
 - A store that answers later than it saves, as one for a daemon does: if a setting was changed elsewhere before the save, in the
   form while it runs, and elsewhere again with a reload before the answer, the form can't tell the order and can drop the user's
   change without a note. A `FileStore` answers at once, so it has no such time.
