@@ -145,7 +145,7 @@ fn a_misspelled_format_fails_at_load() {
 
 #[test]
 fn the_builtin_list_is_the_templates_folder() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../templates");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../templates");
     let mut on_disk = BTreeMap::new();
     for dir in fs::read_dir(root).unwrap() {
         let dir = dir.unwrap().path();

@@ -565,8 +565,6 @@ mod schema {
 
     use super::*;
 
-    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/file_key.json");
-
     fn schema() -> Json {
         beals_config::schema_for_file::<GadgetFile>().to_value()
     }
@@ -574,12 +572,14 @@ mod schema {
     #[test]
     fn the_schema_is_current() {
         let fresh = schema();
+        let fixture =
+            std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/tests/fixtures/file_key.json";
         // BEALS_CONFIG_UPDATE_SCHEMA=1 rewrites the file instead of comparing.
         if std::env::var_os("BEALS_CONFIG_UPDATE_SCHEMA").is_some() {
             let text = serde_json::to_string_pretty(&fresh).unwrap() + "\n";
-            std::fs::write(FIXTURE, text).unwrap();
+            std::fs::write(&fixture, text).unwrap();
         }
-        let committed = std::fs::read_to_string(FIXTURE).unwrap_or_default();
+        let committed = std::fs::read_to_string(&fixture).unwrap_or_default();
         assert!(
             serde_json::from_str(&committed).ok() == Some(fresh),
             "file_key.json is stale: BEALS_CONFIG_UPDATE_SCHEMA=1"

@@ -145,7 +145,7 @@ fn pick_needs_a_version_and_a_rule() {
 
 #[test]
 fn every_pinned_place_is_found() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let repo = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let mut tools = Vec::new();
     for t in from_dir(&repo.join("templates")).unwrap() {
         for dep in &t.deps {

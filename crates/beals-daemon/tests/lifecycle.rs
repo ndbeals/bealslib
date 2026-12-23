@@ -39,9 +39,13 @@ fn real_home() -> Home {
     Home::new(app()).unwrap()
 }
 
+fn test_daemon_exe() -> String {
+    std::env::var("CARGO_BIN_EXE_beals-test-daemon").unwrap()
+}
+
 fn opts() -> StartOptions<'static> {
     let mut o = StartOptions::new(SPEC);
-    o.explicit_exe = Some(env!("CARGO_BIN_EXE_beals-test-daemon").into());
+    o.explicit_exe = Some(test_daemon_exe().into());
     o
 }
 
@@ -206,9 +210,9 @@ async fn a_second_daemon_exits_with_the_already_running_code() {
     connect_or_start(&t.daemon, &home(), &t.instance, &opts())
         .await
         .unwrap();
-    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_beals-test-daemon"));
+    let exe = test_daemon_exe();
     // `--exit-after-lock 0` so that a broken lock ends the daemon instead of hanging the test.
-    let status = daemon_command(&t.instance, exe)
+    let status = daemon_command(&t.instance, exe.as_ref())
         .args(["--exit-after-lock", "0"])
         .status()
         .unwrap();
@@ -453,7 +457,7 @@ async fn force_stop_kills_a_daemon_whose_file_was_deleted() {
     let t = TestInstance::new();
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join(SPEC.name);
-    std::fs::copy(env!("CARGO_BIN_EXE_beals-test-daemon"), &exe).unwrap();
+    std::fs::copy(test_daemon_exe(), &exe).unwrap();
     let mut o = opts();
     o.explicit_exe = Some(exe.clone());
     connect_or_start(&t.daemon, &home(), &t.instance, &o)
@@ -563,12 +567,7 @@ async fn live_root_daemon_acts_for_the_user() {
     let t = TestInstance::with(real_home());
     let home = real_home();
     let mut child = Command::new("sudo")
-        .args([
-            "-n",
-            env!("CARGO_BIN_EXE_beals-test-daemon"),
-            "--instance",
-            t.instance.name(),
-        ])
+        .args(["-n", &test_daemon_exe(), "--instance", t.instance.name()])
         .arg("--act-for-invoker")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -638,12 +637,7 @@ async fn live_root_daemon_acts_for_the_user() {
     let _unlink = Unlink(config.clone());
     let t = TestInstance::with(real_home());
     let mut child = Command::new("sudo")
-        .args([
-            "-n",
-            env!("CARGO_BIN_EXE_beals-test-daemon"),
-            "--instance",
-            t.instance.name(),
-        ])
+        .args(["-n", &test_daemon_exe(), "--instance", t.instance.name()])
         .arg("--act-for-invoker")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

@@ -4,7 +4,7 @@ use std::process::Command;
 fn apply_then_diff_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let beals = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        let out = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
             .args(args)
             .current_dir(dir.path())
             .output()
@@ -36,7 +36,7 @@ fn update_accepts_set_and_no_tui() {
             String::from_utf8_lossy(&out.stderr)
         );
     };
-    let beals = |args: &[&str]| run(env!("CARGO_BIN_EXE_beals"), args);
+    let beals = |args: &[&str]| run(&std::env::var("CARGO_BIN_EXE_beals").unwrap(), args);
     run("git", &["init", "-q"]);
     beals(&["apply", "rust", "--set", "holder=Test"]);
     assert!(
@@ -73,7 +73,7 @@ fn update_accepts_set_and_no_tui() {
 fn apply_list_apply_and_help_print_the_same_table() {
     let dir = tempfile::tempdir().unwrap();
     let beals = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+        let out = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
             .args(args)
             .current_dir(dir.path())
             .output()
@@ -107,7 +107,7 @@ fn apply_list_apply_and_help_print_the_same_table() {
 }
 
 fn beals(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_beals"))
+    Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(args)
         .current_dir(dir)
         .output()
@@ -235,7 +235,7 @@ fn holder_defaults_to_a_name_behind_an_include() {
     let global = config.path().join("gitconfig");
     std::fs::write(&global, "[include]\n\tpath = included\n").unwrap();
     let project = dir.path().join("project");
-    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+    let out = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(["apply", "rust", "project", "--no-tui"])
         .env("GIT_CONFIG_GLOBAL", &global)
         .current_dir(dir.path())

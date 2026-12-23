@@ -31,9 +31,9 @@ fn unit(p: &Proj, name: &str, id: u64, kind: &str, output: &str, deps: &[u64]) {
 fn drop_libs(p: &Proj) -> Output {
     Command::new("uv")
         .args(["run", "--no-project"])
-        .arg(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../.github/drop-sccache-libs.py"
+        .arg(format!(
+            "{}/../../.github/drop-sccache-libs.py",
+            std::env::var("CARGO_MANIFEST_DIR").unwrap()
         ))
         .arg(p.path())
         .output()

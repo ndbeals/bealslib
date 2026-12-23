@@ -15,7 +15,7 @@ fn v(text: &str) -> semver::Version {
 }
 
 fn beals(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_beals"))
+    Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(args)
         .output()
         .unwrap()

@@ -13,8 +13,6 @@ use serde_json::json;
 use common::ProfileFile;
 use common::shortcuts::Settings;
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/schema.json");
-
 fn text_of(schema: &schemars::Schema) -> String {
     serde_json::to_string_pretty(schema).expect("a schema is JSON") + "\n"
 }
@@ -22,12 +20,13 @@ fn text_of(schema: &schemars::Schema) -> String {
 #[test]
 fn schema_is_current() {
     let fresh = text_of(&schema_for::<Settings>());
-    let path = Path::new(FIXTURE);
+    let path =
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/schema.json");
     // BEALS_CONFIG_UPDATE_SCHEMA=1 rewrites the file instead of comparing.
     if std::env::var_os("BEALS_CONFIG_UPDATE_SCHEMA").is_some() {
-        std::fs::write(path, &fresh).expect("the fixture can be written");
+        std::fs::write(&path, &fresh).expect("the fixture can be written");
     } else {
-        let committed = std::fs::read_to_string(path)
+        let committed = std::fs::read_to_string(&path)
             .unwrap_or_default()
             .replace("\r\n", "\n");
         // Compared as JSON, not as text: another crate in the workspace can turn on serde_json's

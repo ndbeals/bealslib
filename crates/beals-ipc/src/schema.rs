@@ -261,12 +261,13 @@ fn error_refs(names: &[&str]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const GOLDEN: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/golden/test.openrpc.json"
-    );
-    const GOLDEN_BUNDLE: &str =
-        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/test.schema.json");
+
+    fn golden(name: &str) -> String {
+        format!(
+            "{}/tests/golden/{name}",
+            std::env::var("CARGO_MANIFEST_DIR").unwrap()
+        )
+    }
 
     #[derive(schemars::JsonSchema)]
     #[allow(dead_code)]
@@ -468,12 +469,12 @@ mod tests {
     fn document_is_golden() {
         // BEALS_UPDATE_GOLDEN=1 rewrites the file instead of comparing.
         let fresh = serde_json::to_string_pretty(&api().openrpc_document()).unwrap() + "\n";
-        beals_golden::check(GOLDEN, &fresh, "BEALS_UPDATE_GOLDEN");
+        beals_golden::check(golden("test.openrpc.json"), &fresh, "BEALS_UPDATE_GOLDEN");
     }
 
     #[test]
     fn bundle_is_golden() {
         let fresh = serde_json::to_string_pretty(&api().json_schema_bundle()).unwrap() + "\n";
-        beals_golden::check(GOLDEN_BUNDLE, &fresh, "BEALS_UPDATE_GOLDEN");
+        beals_golden::check(golden("test.schema.json"), &fresh, "BEALS_UPDATE_GOLDEN");
     }
 }

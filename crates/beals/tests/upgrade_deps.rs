@@ -387,7 +387,7 @@ fn a_crlf_manifest_with_a_find_of_two_lines_matches() {
 }
 
 fn cli(p: &Proj, flags: &[&str]) -> (Option<i32>, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+    let out = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(["template", "upgrade-deps"])
         .args(flags)
         .current_dir(p.path())
@@ -500,7 +500,7 @@ fn an_inherited_git_dir_is_ignored() {
     let p = repo("");
     p.commit();
     let start = git(&p, &["rev-parse", "HEAD"]);
-    let out = Command::new(env!("CARGO_BIN_EXE_beals"))
+    let out = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(["template", "upgrade-deps", "--dry-run"])
         .current_dir(p.path())
         .env("GIT_DIR", p.path().join(".git"))

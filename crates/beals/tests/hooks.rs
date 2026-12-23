@@ -24,7 +24,7 @@ fn prepend_changes_only_the_command() {
 /// Exit code 2 would block the tool call.
 #[test]
 fn a_broken_hook_exits_1() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_beals"))
+    let mut child = Command::new(std::env::var("CARGO_BIN_EXE_beals").unwrap())
         .args(["hooks", "ai", "run", "mise-path-pwsh"])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
