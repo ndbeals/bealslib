@@ -28,6 +28,8 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 
 use self::mailbox::Mailbox;
 use self::model::Model;
+#[cfg(feature = "session")]
+use crate::App;
 use crate::backend::{Choice, Failed, Probe, WINDOWS};
 use crate::watch::guarded;
 #[cfg(feature = "focus")]
@@ -58,6 +60,8 @@ struct Open {
     windows: Vec<Arc<Mailbox<WindowEvent>>>,
     #[cfg(feature = "focus")]
     focus: Vec<(FocusFilter, Arc<Mailbox<Option<Focused>>>)>,
+    #[cfg(feature = "session")]
+    attention: Vec<Arc<Mailbox<App>>>,
     /// The compositor sends no more.
     finished: bool,
 }
@@ -68,6 +72,10 @@ impl Open {
         let changes = self.model.settle();
         for event in changes.windows {
             self.windows.retain(|watch| watch.send(event));
+        }
+        #[cfg(feature = "session")]
+        for app in changes.attention {
+            self.attention.retain(|watch| watch.send(app.clone()));
         }
         #[cfg(feature = "focus")]
         if changes.focus.is_some() {
@@ -83,6 +91,8 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         self.windows.iter().for_each(|watch| watch.end());
+        #[cfg(feature = "session")]
+        self.attention.iter().for_each(|watch| watch.end());
         #[cfg(feature = "focus")]
         self.focus.iter().for_each(|(_, watch)| watch.end());
     }
@@ -362,6 +372,19 @@ pub(crate) fn watch_windows(
     let mailbox = Arc::new(Mailbox::default());
     let (backend, ()) = choose(&WINDOWS, |open| open.windows.push(Arc::clone(&mailbox)))?;
     watch("beals-windows", backend, mailbox, on)
+}
+
+/// Only KDE tells of it.
+#[cfg(feature = "session")]
+pub(crate) fn watch_attention(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
+    let mailbox = Arc::new(Mailbox::default());
+    let join = with(plasma::NAME, |open| {
+        open.attention.push(Arc::clone(&mailbox))
+    });
+    join.map_err(|failed| Unsupported {
+        tried: vec![(plasma::NAME, failed.why())],
+    })?;
+    watch("beals-attention", plasma::NAME, mailbox, on)
 }
 
 #[cfg(feature = "session")]

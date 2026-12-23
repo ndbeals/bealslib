@@ -27,8 +27,6 @@ pub(crate) use unix::{is_elevated, user_id};
 pub(crate) use unsupported::entries;
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "processes"))]
 pub(crate) use unsupported::process_stats;
-#[cfg(all(not(windows), feature = "session"))]
-pub(crate) use unsupported::watch_attention;
 #[cfg(not(windows))]
 pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "icons"))]
@@ -38,13 +36,13 @@ pub(crate) use unsupported::{app_windows, watch_windows};
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "focus"))]
 pub(crate) use unsupported::{focused, watch_focus};
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "session"))]
-pub(crate) use unsupported::{idle_time, watch_session};
-#[cfg(all(target_os = "linux", feature = "session"))]
-pub(crate) use wayland::idle_time;
+pub(crate) use unsupported::{idle_time, watch_attention, watch_session};
 #[cfg(all(target_os = "linux", feature = "windows-list"))]
 pub(crate) use wayland::{app_windows, watch_windows};
 #[cfg(all(target_os = "linux", feature = "focus"))]
 pub(crate) use wayland::{focused, watch_focus};
+#[cfg(all(target_os = "linux", feature = "session"))]
+pub(crate) use wayland::{idle_time, watch_attention};
 #[cfg(windows)]
 pub(crate) use windows::{Process, attach_parent_console, is_elevated, turn_on_colour, user_id};
 #[cfg(all(windows, feature = "icons"))]

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use beals_platform::{
     FocusFilter, Focused, Window, WindowEvent, WindowId, app_icon, app_windows, backends, exe_icon,
-    focused, idle_time, watch_focus, watch_windows,
+    focused, idle_time, watch_attention, watch_focus, watch_windows,
 };
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
@@ -89,6 +89,12 @@ fn workspace(n: u8) {
             workspace.currentDesktop = workspace.desktops[{n} - 1];"
         ),
     );
+}
+
+/// Runs KWin's `change` of the window `w` with this app id.
+fn kwin_window(name: &str, change: &str) {
+    let find = format!("workspace.windowList().find(w => w.resourceClass == '{name}')");
+    compositor("nop", &format!("const w = {find}; {change};"));
 }
 
 /// A terminal window, closed on drop.
@@ -353,6 +359,66 @@ fn live_the_idle_time_counts_from_the_last_input() {
     thread::sleep(Duration::from_millis(1500));
     let idle = idle_time().unwrap();
     assert!(idle >= least && idle <= moved.elapsed() + early, "{idle:?}");
+}
+
+#[test]
+#[ignore = "live: needs a compositor's container"]
+fn live_kde_tells_which_windows_are_on_the_current_desktop() {
+    if !in_the_container() {
+        return;
+    }
+    let is_here = |id| {
+        let windows = app_windows().unwrap();
+        let window = windows.iter().find(|w| w.id == id).unwrap();
+        window.on_current_desktop
+    };
+    let (_a, a) = open("a");
+    if !on_kwin() {
+        return assert_eq!(is_here(a), None);
+    }
+    assert_eq!(is_here(a), Some(true));
+    let (send, events) = channel();
+    let _watch = watch_windows(move |event| {
+        let _ = send.send(event);
+    })
+    .unwrap();
+    for (n, here) in [(2, false), (1, true)] {
+        workspace(n);
+        until(&events, &WindowEvent::Appeared(a));
+        wait_for("the desktop", || (is_here(a) == Some(here)).then_some(()));
+    }
+    // One on all desktops is on the second too. The other window tells when the switch is done.
+    let (_b, b) = open("b");
+    kwin_window("a", "w.onAllDesktops = true");
+    workspace(2);
+    wait_for("the switch", || (is_here(b) == Some(false)).then_some(()));
+    assert_eq!(is_here(a), Some(true));
+}
+
+#[test]
+#[ignore = "live: needs a compositor's container"]
+fn live_kde_tells_which_apps_want_attention() {
+    if !in_the_container() {
+        return;
+    }
+    let (_a, _) = open("a");
+    let (_b, _) = open("b");
+    let (send, apps) = channel();
+    let watch = watch_attention(move |app| {
+        let _ = send.send(app.id);
+    });
+    if !on_kwin() {
+        return assert!(watch.is_err());
+    }
+    let watch = watch.unwrap();
+    assert_eq!(watch.backend(), "plasma-window-management");
+    kwin_window("a", "w.demandsAttention = true");
+    assert_eq!(apps.recv_timeout(SOON), Ok(Some("a".into())));
+    // The end of it isn't told, and the next time is.
+    kwin_window("a", "w.demandsAttention = false");
+    assert!(apps.recv_timeout(Duration::from_millis(300)).is_err());
+    kwin_window("a", "w.demandsAttention = true");
+    assert_eq!(apps.recv_timeout(SOON), Ok(Some("a".into())));
 }
 
 /// The compositor's end ends the watches, and the calls say so instead of giving old windows.

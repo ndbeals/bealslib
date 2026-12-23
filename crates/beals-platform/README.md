@@ -1,8 +1,8 @@
 # beals-platform
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
-PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list` and
-`idle_time` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
+PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
+`idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
 [logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
 `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
@@ -19,7 +19,7 @@ alone:
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
-| `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
+| `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
 No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
@@ -60,6 +60,8 @@ The types an app only reads (`App`, `Window`, `Focused`, `Backends`, and the eve
 |---|---|---|
 | `App::pid`, `App::exe` | `None`: an app is known by its `app_id` only | yes |
 | order of `app_windows` | the most recently focused first, as far as known since the first call | z-order |
+| `on_current_desktop` | `None` | yes, also with a desktop for each screen |
+| `watch_attention` | `Unsupported` | when a window begins to ask |
 | panels and launchers in front | no window (`None`) | their window, or none |
 
 On others, such as GNOME, the calls return `Unsupported`, which names what is missing. No X11.

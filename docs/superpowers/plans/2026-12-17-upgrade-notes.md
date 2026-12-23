@@ -279,6 +279,9 @@ start.
 **New:** `beals_platform`'s `app_icon`, `exe_icon` and `default_icon` work on Linux, from `.desktop` files and the icon
 theme. `window_icon` gives `None` there instead of an error. The `icons` feature builds `resvg` on Linux.
 
+**New:** on KDE Plasma, `Window::on_current_desktop` is known, a switch of the virtual desktop comes as `Appeared`, and
+`beals_platform::watch_attention` works. Other Wayland compositors tell of neither.
+
 **New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
 the shared crates' warnings.
 

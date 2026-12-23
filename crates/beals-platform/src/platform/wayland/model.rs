@@ -1,6 +1,7 @@
 //! The windows a Wayland compositor tells of, whichever protocol it does it with. A backend feeds it
 //! each change; the change counts once the compositor says the window's details are complete.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use crate::{App, Window, WindowEvent, WindowId};
@@ -18,6 +19,9 @@ pub(super) struct Details {
     pub exe: Option<PathBuf>,
     /// Not for a task switcher: a panel or the desktop, say.
     pub hidden: bool,
+    pub wants_attention: bool,
+    /// The virtual desktops it is on, by the compositor's ids: on all of them if there are none here.
+    pub desktops: HashSet<String>,
 }
 
 #[derive(Default)]
@@ -28,7 +32,10 @@ pub(super) struct Model {
     focused: Option<WindowId>,
     /// The compositor tells the stacking order.
     stacked: bool,
+    /// The virtual desktops that are shown: one, or one for each screen. `None` if the compositor doesn't tell.
+    shown_desktops: Option<HashSet<String>>,
     changes: Vec<WindowEvent>,
+    attention: Vec<App>,
 }
 
 struct Toplevel {
@@ -36,6 +43,8 @@ struct Toplevel {
     /// `None` until its details are complete for the first time.
     now: Option<Details>,
     next: Details,
+    /// Whether it was on a shown desktop at the last `settle`, if there was one since it is listed.
+    was_here: Option<Option<bool>>,
 }
 
 /// What changed since the last `settle`.
@@ -44,6 +53,8 @@ pub(super) struct Changes {
     pub windows: Vec<WindowEvent>,
     /// The window now in front, if that changed.
     pub focus: Option<Option<WindowId>>,
+    /// The apps that began to ask for attention.
+    pub attention: Vec<App>,
 }
 
 impl Model {
@@ -52,6 +63,7 @@ impl Model {
             id,
             now: None,
             next: Details::default(),
+            was_here: None,
         });
     }
 
@@ -73,16 +85,21 @@ impl Model {
         let next = &window.next;
         let was_activated = before.as_ref().is_some_and(|b| b.activated);
         let to_front = next.activated && !was_activated && !self.stacked;
+        if next.wants_attention && !before.as_ref().is_some_and(|b| b.wants_attention) {
+            self.attention.push(app(next));
+        }
         match before {
             None => self.changes.push(WindowEvent::Appeared(id)),
             Some(before) => {
                 if before.title != next.title {
                     self.changes.push(WindowEvent::TitleChanged(id));
                 }
-                // The focus has its own event.
+                // The focus and the attention have events of their own, and `settle` tells of the desktops.
                 let same_otherwise = Details {
                     title: next.title.clone(),
                     activated: next.activated,
+                    wants_attention: next.wants_attention,
+                    desktops: next.desktops.clone(),
                     ..before
                 };
                 if same_otherwise != *next {
@@ -111,6 +128,22 @@ impl Model {
             .sort_by_cached_key(|w| place(w).unwrap_or(order.len()));
     }
 
+    /// A virtual desktop is shown now, or no longer.
+    pub(super) fn show_desktop(&mut self, desktop: String, shown: bool) {
+        let all = self.shown_desktops.get_or_insert_default();
+        if shown {
+            all.insert(desktop);
+        } else {
+            all.remove(&desktop);
+        }
+    }
+
+    /// Whether a window with these details is on a desktop that is shown.
+    fn is_here(shown: Option<&HashSet<String>>, now: &Details) -> Option<bool> {
+        let shown = shown?;
+        Some(now.desktops.is_empty() || !now.desktops.is_disjoint(shown))
+    }
+
     /// What changed since the last call. Call it once everything the compositor sent has been read: it
     /// takes the focus from one window before it gives it to the next.
     pub(super) fn settle(&mut self) -> Changes {
@@ -123,8 +156,19 @@ impl Model {
         let focus = (front != self.focused).then_some(front);
         self.focused = front;
         let mut windows = std::mem::take(&mut self.changes);
+        for window in &mut self.windows {
+            let Some(now) = &window.now else { continue };
+            let here = Self::is_here(self.shown_desktops.as_ref(), now);
+            if window.was_here.replace(here).is_some_and(|was| was != here) {
+                windows.push(WindowEvent::Appeared(window.id));
+            }
+        }
         windows.extend(focus.flatten().map(WindowEvent::Focused));
-        Changes { windows, focus }
+        Changes {
+            windows,
+            focus,
+            attention: std::mem::take(&mut self.attention),
+        }
     }
 
     pub(super) fn windows(&self) -> Vec<Window> {
@@ -137,7 +181,7 @@ impl Model {
                 app: app(now),
                 title: now.title.clone(),
                 minimized: now.minimized,
-                on_current_desktop: None,
+                on_current_desktop: Self::is_here(self.shown_desktops.as_ref(), now),
                 started: None,
             })
             .collect()
@@ -307,6 +351,63 @@ mod tests {
         assert!(model.windows()[0].minimized);
         change(&mut model, A, |_| {});
         assert_eq!(model.settle().windows, []);
+    }
+
+    #[test]
+    fn a_switch_of_the_desktop_makes_windows_appear_again() {
+        let here = |model: &Model| -> Vec<_> {
+            let windows = model.windows().into_iter();
+            windows.map(|w| w.on_current_desktop).collect()
+        };
+        let mut model = Model::default();
+        for (id, desktop) in [(A, Some("1")), (B, Some("2")), (C, None)] {
+            open(&mut model, id, false);
+            change(&mut model, id, |w| {
+                w.desktops = desktop.into_iter().map(String::from).collect();
+            });
+        }
+        assert_eq!(here(&model), [None, None, None]);
+        model.show_desktop("1".into(), true);
+        model.settle();
+        assert_eq!(here(&model), [Some(true), Some(false), Some(true)]);
+        assert_eq!(model.settle(), Changes::default());
+
+        model.show_desktop("2".into(), true);
+        model.show_desktop("1".into(), false);
+        let appeared = [A, B].map(WindowEvent::Appeared);
+        assert_eq!(model.settle().windows, appeared);
+        assert_eq!(here(&model), [Some(false), Some(true), Some(true)]);
+
+        // The window moves instead of the user.
+        change(&mut model, A, |w| w.desktops = ["2".into()].into());
+        assert_eq!(model.settle().windows, [WindowEvent::Appeared(A)]);
+        assert_eq!(here(&model), [Some(true); 3]);
+    }
+
+    #[test]
+    fn a_new_window_appears_once() {
+        let mut model = Model::default();
+        model.show_desktop("1".into(), true);
+        open(&mut model, A, false);
+        assert_eq!(model.settle().windows, [WindowEvent::Appeared(A)]);
+    }
+
+    #[test]
+    fn an_app_asks_for_attention_once_until_it_stops() {
+        let mut model = Model::default();
+        open(&mut model, A, false);
+        model.settle();
+        let mut asks = |wants| {
+            change(&mut model, A, |w| w.wants_attention = wants);
+            let changes = model.settle();
+            assert_eq!(changes.windows, []);
+            changes.attention.len()
+        };
+        assert_eq!([true, true, false, true].map(&mut asks), [1, 0, 0, 1]);
+        // As one that KWin didn't let take the focus.
+        model.opened(B);
+        change(&mut model, B, |w| w.wants_attention = true);
+        assert_eq!(model.settle().attention.len(), 1);
     }
 
     #[test]

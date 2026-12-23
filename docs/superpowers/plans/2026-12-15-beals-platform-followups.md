@@ -4,7 +4,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 
 ## Not in this build
 
-- **macOS and Linux backends**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then every neutral call off Windows returns `Unsupported` (`user_id` and `is_elevated` work on Unix).
+- **macOS backends, and other processes and priority on Linux**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then those calls return `Unsupported` (`user_id` and `is_elevated` work on Unix).
 - **Linux scope (owner, 2026-12-22):** Wayland only: wlroots compositors first, tested on headless `sway`, then KDE. No X11.
   The owner won't build GNOME, but others may add it or another compositor, so the interface must leave room for that.
   - A compositor is one more backend inside this crate: a module, a probe and its place in the order. No public backend
@@ -17,8 +17,9 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
     little CPU (2 of 60 runs).
   - KWin's rule for who sees its windows changed in 6.8 (read in its source, `src/wayland_server.cpp`): before, a
     `.desktop` file with `X-KDE-Wayland-Interfaces`; since, everyone but Flatpaks and snaps.
-  - KDE could also give `on_current_desktop` (with `org_kde_plasma_virtual_desktop_management`) and `watch_attention`
-    (the state `demands_attention`). Not done.
+  - Done (2026-12-23): on KDE, `on_current_desktop` (`org_kde_plasma_virtual_desktop_management`) and `watch_attention`
+    (the state `demands_attention`). A switch of the desktop is an `Appeared` for each window that comes or goes. Not
+    tried: a desktop for each screen, KWin newer than 6.3.
   - Done (2026-12-23): session events from logind (`src/platform/logind.rs`), tested by `mise run test-wayland`
     against python-dbusmock's logind. `Locked` follows `LockedHint` only: `Lock` and `Unlock` are requests, and with
     swaylock an unlock would never have followed. The callback runs outside `zbus::block_on`, which one runtime

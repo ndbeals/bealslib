@@ -7,6 +7,12 @@ use std::collections::{HashMap, HashSet};
 
 use wayland_client::globals::GlobalList;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols_plasma::plasma_virtual_desktop::client::org_kde_plasma_virtual_desktop::{
+    self as desktop, OrgKdePlasmaVirtualDesktop as Desktop,
+};
+use wayland_protocols_plasma::plasma_virtual_desktop::client::org_kde_plasma_virtual_desktop_management::{
+    self as desktops, OrgKdePlasmaVirtualDesktopManagement as Desktops,
+};
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_stacking_order::{
     self as stacking, OrgKdePlasmaStackingOrder as Stacking,
 };
@@ -40,6 +46,8 @@ pub(super) fn bind(globals: &GlobalList, queue: &QueueHandle<Open>) -> Result<()
         if manager.version() >= 17 {
             manager.get_stacking_order(queue, ());
         }
+        // Without it, only the desktops stay unknown.
+        let _ = globals.bind::<Desktops, _, _>(queue, 1..=1, ());
         return Ok(());
     }
     let name = Manager::interface().name;
@@ -82,6 +90,40 @@ impl Dispatch<Manager, ()> for Open {
             }
             manager::Event::StackingOrderChanged2 => {
                 manager.get_stacking_order(queue, ());
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<Desktops, ()> for Open {
+    fn event(
+        _: &mut Self,
+        desktops: &Desktops,
+        event: desktops::Event,
+        (): &(),
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+    ) {
+        if let desktops::Event::DesktopCreated { desktop_id, .. } = event {
+            desktops.get_virtual_desktop(desktop_id.clone(), queue, desktop_id);
+        }
+    }
+}
+
+impl Dispatch<Desktop, String> for Open {
+    fn event(
+        open: &mut Self,
+        _: &Desktop,
+        event: desktop::Event,
+        id: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            desktop::Event::Activated => open.model.show_desktop(id.clone(), true),
+            desktop::Event::Deactivated | desktop::Event::Removed => {
+                open.model.show_desktop(id.clone(), false);
             }
             _ => {}
         }
@@ -150,6 +192,13 @@ impl Dispatch<Handle, WindowId> for Open {
                         next.maximized = has(manager::State::Maximized);
                         next.fullscreen = has(manager::State::Fullscreen);
                         next.hidden = has(manager::State::Skipswitcher);
+                        next.wants_attention = has(manager::State::DemandsAttention);
+                    }
+                    handle::Event::VirtualDesktopEntered { id } => {
+                        next.desktops.insert(id);
+                    }
+                    handle::Event::VirtualDesktopLeft { is } => {
+                        next.desktops.remove(&is);
                     }
                     _ => return,
                 }

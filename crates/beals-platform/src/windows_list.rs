@@ -33,7 +33,7 @@ pub struct Window {
     pub title: String,
     pub minimized: bool,
     /// `None` when the desktop can't be read (on Windows, when the calling thread didn't initialise
-    /// COM itself).
+    /// COM itself; on Wayland, except on KDE).
     pub on_current_desktop: Option<bool>,
     /// The process's start time, so a reused id is told apart.
     pub started: Option<SystemTime>,
@@ -57,8 +57,8 @@ impl fmt::Debug for Window {
 /// compositors, which have no z-order to read, the most recently focused first, since the process's
 /// first call here. A window that closes while it is read is left out.
 ///
-/// On Wayland `on_current_desktop` and `started` are `None`, and except on KDE `App::pid` and `App::exe`
-/// too. The first call connects to the compositor and waits for it, at most 1 s; the connection then stays open.
+/// On Wayland `started` is `None`, and except on KDE `on_current_desktop`, `App::pid` and `App::exe` too. The
+/// first call connects to the compositor and waits for it, at most 1 s; the connection then stays open.
 ///
 /// On Windows, `App::id` and `on_current_desktop` are read only if the calling thread initialised
 /// COM itself (any apartment): sharing another thread's multithreaded apartment isn't enough.
