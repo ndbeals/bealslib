@@ -43,25 +43,36 @@ pub fn remove_frame(window: &Window) -> Result<(), String> {
     .map_err(|e| format!("DwmSetWindowAttribute: {e}"))
 }
 
+fn check_last_error(call: &str) -> Result<(), String> {
+    // SAFETY: only reads this thread's last error.
+    let error = unsafe { GetLastError() };
+    if error == ERROR_SUCCESS {
+        return Ok(());
+    }
+    Err(format!("{call}: Win32 error {}", error.0))
+}
+
 pub fn click_through(window: &Window) -> Result<(), String> {
     let hwnd = hwnd(window)?;
 
+    // Both calls give the (previous) value, so 0 is a failure only if the thread's last error changed: clear that first.
+    // SAFETY: only writes this thread's last error.
+    unsafe { SetLastError(ERROR_SUCCESS) };
     // SAFETY: `hwnd` as in the module's comment; no pointers.
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) };
+    if style == 0 {
+        // Else GPUI's own styles would be written over.
+        check_last_error("GetWindowLongPtrW")?;
+    }
     // Added to GPUI's own extended styles (topmost, tool window).
     let style = style | (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
 
-    // It gives the previous value, so 0 is a failure only if the thread's last error changed: clear that first.
     // SAFETY: only writes this thread's last error.
     unsafe { SetLastError(ERROR_SUCCESS) };
     // SAFETY: `hwnd` as in the module's comment; no pointers.
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style) };
     if previous == 0 {
-        // SAFETY: only reads this thread's last error.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_SUCCESS {
-            return Err(format!("SetWindowLongPtrW: Win32 error {}", error.0));
-        }
+        check_last_error("SetWindowLongPtrW")?;
     }
 
     // A layered window is invisible until its attributes are set. 255 is opaque: GPUI's own alpha is what shows.
