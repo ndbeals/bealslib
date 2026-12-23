@@ -60,7 +60,7 @@ pub use idle::idle_time;
 #[cfg(windows)]
 pub use platform::windows;
 #[cfg(feature = "priority")]
-pub use priority::{make_thread_urgent, raise_process};
+pub use priority::{Urgency, make_thread_urgent, raise_process};
 #[cfg(feature = "processes")]
 pub use process::processes;
 pub use process::{Process, ProcessEntry, exe_of_pid};
