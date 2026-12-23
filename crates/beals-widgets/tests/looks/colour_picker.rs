@@ -428,3 +428,80 @@ fn a_preset_shows_that_it_has_the_focus(cx: &mut TestAppContext) {
     picking.bench.press("tab", cx);
     assert!(ring(cx));
 }
+
+/// A picker of green that an app stops drawing, or whose window it closes.
+fn left_while(
+    act: impl Fn(&Bench, &mut TestAppContext),
+    closes: bool,
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let (log, gone) = (Log::default(), Rc::new(Cell::new(false)));
+    let build = {
+        let (log, gone) = (log.clone(), gone.clone());
+        move || {
+            let (picked, last) = (log.clone(), log.clone());
+            let picker = ColourPicker::new("pick", RED)
+                .on_pick(move |color, _, _| picked.borrow_mut().push(color.hex(false)))
+                .on_pick_at_close(move |color, _| last.borrow_mut().push(color.hex(false)));
+            div().children((!gone.get()).then_some(picker))
+        }
+    };
+    let bench = open(plain(), build, cx);
+    bench.update(cx, |window, cx| window.click("pick", cx));
+    act(&bench, cx);
+    assert!(log.borrow().is_empty());
+    match closes {
+        true => bench.update(cx, |window, _| window.remove_window()),
+        false => {
+            gone.set(true);
+            bench.update(cx, |window, _| window.refresh());
+            bench.update(cx, |_, _| {});
+        }
+    }
+    cx.run_until_parked();
+    log.take()
+}
+
+#[gpui_kit::test]
+fn a_colour_is_not_lost_with_its_picker(cx: &mut TestAppContext) {
+    let typed = |text: &'static str| {
+        move |bench: &Bench, cx: &mut TestAppContext| {
+            bench.update(cx, |window, cx| window.click(part("hex"), cx));
+            bench.press("ctrl-a", cx);
+            bench.update(cx, |window, cx| window.input(text, cx));
+        }
+    };
+    let dragged = |bench: &Bench, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| {
+            let event = MouseDownEvent {
+                button: MouseButton::Left,
+                position: window.find(part("hue")).bounds().center(),
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            };
+            window.dispatch_event(PlatformInput::MouseDown(event), cx);
+        });
+    };
+    for closes in [false, true] {
+        assert_eq!(
+            left_while(typed("00ff00"), closes, cx),
+            ["00FF00"],
+            "{closes}"
+        );
+        assert_eq!(left_while(typed("0f0"), closes, cx), ["00FF00"], "{closes}");
+        assert_eq!(left_while(dragged, closes, cx).len(), 1, "{closes}");
+        assert!(left_while(typed("12345"), closes, cx).is_empty());
+        assert!(left_while(|_, _| {}, closes, cx).is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn an_app_can_give_back_another_colour(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    picking.echoes.set(false);
+    picking.click(part("preset-00FF00"), cx);
+    // As one that allows only some.
+    picking.comes_back(Rgba8::rgb(0, 254, 0), cx);
+    assert_eq!(picking.shown(cx), color(0x00fe00ff).into());
+}

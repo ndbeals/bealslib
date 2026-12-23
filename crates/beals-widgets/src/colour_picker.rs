@@ -22,6 +22,7 @@ use crate::style::{Drawn, focus_ring};
 use crate::{Face, FocusRing, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
+type PickAtClose = Rc<dyn Fn(Rgba8, &mut App)>;
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut ColourLook)>;
 
@@ -91,8 +92,8 @@ struct Edit {
     with_alpha: bool,
     /// The value taken in or given out last.
     last: Rgba8,
-    /// The value given out last, until it comes back in. What comes before it is late.
-    awaited: Option<Rgba8>,
+    /// The value before and those given out since, until the last comes back in. The others are late then.
+    awaited: Vec<Rgba8>,
     /// What runs now.
     part: Option<Part>,
     by_pointer: bool,
@@ -107,7 +108,7 @@ impl Edit {
             alpha: f32::from(value.a) / 255.,
             with_alpha,
             last: value,
-            awaited: None,
+            awaited: Vec::new(),
             part: None,
             by_pointer: false,
             changed: false,
@@ -124,12 +125,14 @@ impl Edit {
 
     /// Follows the caller's value. Whether that changed the colour.
     fn take_in(&mut self, value: Rgba8) -> bool {
-        if self.awaited == Some(value) {
-            self.awaited = None;
+        if self.awaited.last() == Some(&value) {
+            self.awaited.clear();
         }
-        if self.part.is_some() || self.awaited.is_some() || self.last == value {
+        if self.part.is_some() || self.last == value || self.awaited.contains(&value) {
             return false;
         }
+        // Else another one, which the app made of it.
+        self.awaited.clear();
         self.set(value);
         self.last = value;
         true
@@ -172,7 +175,12 @@ impl Edit {
         if self.last == color {
             return None;
         }
-        (self.last, self.awaited, self.changed) = (color, Some(color), true);
+        if self.awaited.is_empty() {
+            self.awaited.push(self.last);
+        }
+        self.awaited.retain(|other| *other != color);
+        self.awaited.push(color);
+        (self.last, self.changed) = (color, true);
         Some(color)
     }
 
@@ -221,6 +229,7 @@ struct Memory {
     sign: bool,
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
+    on_pick_at_close: Option<PickAtClose>,
 }
 
 impl Memory {
@@ -327,13 +336,27 @@ impl Memory {
         self.change(window, cx);
     }
 
-    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.part == Some(Part::Hex)
-            && let Some(color) = self.edit.typed(&self.hex(cx), false)
-        {
-            self.edit.set(color);
-            self.change(window, cx);
+    /// What is typed at its end, which can be a short one. The colour to give out, if it is a new one.
+    fn end_typing(&mut self, cx: &App) -> Option<Rgba8> {
+        if self.edit.part != Some(Part::Hex) {
+            return None;
         }
+        let color = self.edit.typed(&self.hex(cx), false)?;
+        self.edit.set(color);
+        self.edit.give_out()
+    }
+
+    /// The window closed. Whatever else takes the picker away closes its panel first.
+    fn drop_out(&mut self, cx: &mut App) {
+        self.end_typing(cx);
+        if let (Some(color), Some(handler)) = (self.edit.finish(), &self.on_pick_at_close) {
+            handler(color, cx);
+        }
+    }
+
+    fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let color = self.end_typing(cx);
+        self.send(&self.on_change, color, window, cx);
         let color = self.edit.finish();
         self.send(&self.on_pick, color, window, cx);
         self.write_hex(window, cx);
@@ -373,7 +396,7 @@ fn arrow(key: &Keystroke) -> Option<(f32, f32)> {
 }
 
 /// A swatch that opens a panel. The caller passes the new colour back in. One that comes back late doesn't pull the
-/// panel's back: until the last one is there, others are left alone.
+/// panel's back: until the last one is there, those given out before are left alone.
 #[derive(IntoElement)]
 pub struct ColourPicker {
     id: ElementId,
@@ -385,6 +408,7 @@ pub struct ColourPicker {
     disabled: bool,
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
+    on_pick_at_close: Option<PickAtClose>,
     on_open_change: Option<OnOpenChange>,
     change: Option<Change>,
 }
@@ -401,6 +425,7 @@ impl ColourPicker {
             disabled: false,
             on_change: None,
             on_pick: None,
+            on_pick_at_close: None,
             on_open_change: None,
             change: None,
         }
@@ -445,10 +470,20 @@ impl ColourPicker {
         self
     }
 
-    /// Given a colour when it is chosen: at the end of a drag, a key press or typing, and a preset.
+    /// Given a colour when it is chosen: at the end of a drag, a key press or typing, and a preset. Also if the picker
+    /// isn't drawn any more in the middle of that, but not if its window closes: see
+    /// [`ColourPicker::on_pick_at_close`].
     #[must_use]
     pub fn on_pick(mut self, handler: impl Fn(Rgba8, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    /// Given the colour that was being chosen when the window closed: there is no window left for
+    /// [`ColourPicker::on_pick`]. An app that saves there needs this too.
+    #[must_use]
+    pub fn on_pick_at_close(mut self, handler: impl Fn(Rgba8, &mut App) + 'static) -> Self {
+        self.on_pick_at_close = Some(Rc::new(handler));
         self
     }
 
@@ -485,15 +520,20 @@ impl RenderOnce for ColourPicker {
             value.a = 255;
         }
         let sign = look.hex_sign.is_none();
-        let memory = window.use_keyed_state(self.id.clone(), cx, |_, _| Memory {
-            edit: Edit::new(value, self.alpha),
-            panel: None,
-            sign,
-            on_change: None,
-            on_pick: None,
+        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            cx.on_release(Memory::drop_out).detach();
+            Memory {
+                edit: Edit::new(value, self.alpha),
+                panel: None,
+                sign,
+                on_change: None,
+                on_pick: None,
+                on_pick_at_close: None,
+            }
         });
         let shown = memory.update(cx, |memory, cx| {
             (memory.on_change, memory.on_pick) = (self.on_change, self.on_pick);
+            memory.on_pick_at_close = self.on_pick_at_close;
             memory.sign = sign;
             memory.edit.with_alpha = self.alpha;
             if memory.panel.is_none() {
