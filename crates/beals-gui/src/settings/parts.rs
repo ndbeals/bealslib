@@ -214,8 +214,11 @@ impl Button {
         };
         Button::new(self.id)
             .kind(kind)
-            // Fits in a line of text, as the kit's.
-            .when(self.smaller, |button| button.size(Looks::SMALL))
+            // Fits in a line of text, as the kit's. The look's own small size can be higher, and have a border.
+            .when(self.smaller, |button| {
+                let button = button.size(Looks::SMALL).size_5();
+                button.border_color(gpui_kit::transparent_black())
+            })
             .when_some(self.icon, Button::icon)
             .when_some(self.label, Button::label)
             .when_some(self.tooltip, Button::tooltip)

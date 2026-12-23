@@ -349,10 +349,13 @@ mod tests {
     use beals_config::{ConfigFile, FileType, Value};
     use gpui_kit::component::button::Button;
     use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
+    #[cfg(feature = "widgets")]
+    use gpui_kit::px;
+    use gpui_kit::test::TestWindowExt;
     use gpui_kit::{AppContext, TestAppContext};
 
     use super::{danger_text, paragraphs, warning_text};
-    use crate::settings::testing::Page;
+    use crate::settings::testing::{Page, both};
     use crate::settings::{Controls, FileStore, Form, SaveMode, key_path};
 
     #[derive(Clone, Debug, PartialEq, FileType)]
@@ -442,6 +445,29 @@ mod tests {
             assert_eq!(danger_text(cx), cx.theme().danger);
             assert_eq!(warning_text(cx), cx.theme().warning);
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_reset_button_covers_no_text(cx: &mut TestAppContext) {
+        for controls in both() {
+            let page = Page::open(&Settings::default(), SaveMode::Draft, controls, cx);
+            #[cfg(feature = "widgets")]
+            page.update(cx, |_, cx| {
+                // As large as in PCPanel-rs's look.
+                let mut style = beals_widgets::style(cx).clone();
+                fn large(shape: &mut beals_widgets::Shape) {
+                    (shape.width, shape.height) = (Some(px(30.)), Some(px(30.)));
+                }
+                style.sizes = beals_widgets::Looks::new(large as fn(&mut _));
+                beals_widgets::set_style(style, cx);
+            });
+            page.form.update(cx, |form, cx| {
+                form.set(&key_path("delay"), Value::Int(9), cx);
+            });
+            let hint = page.texts("How long to wait.", cx)[0];
+            let reset = page.update(cx, |window, _| window.find("reset:delay").bounds());
+            assert!(reset.bottom() <= hint.top(), "{reset:?} over {hint:?}");
+        }
     }
 
     #[test]
