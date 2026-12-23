@@ -910,6 +910,7 @@ fn plain_row(theme: &Theme) -> RowLook {
         label: TextLook {
             font: Font {
                 line: Some(r(20.)),
+                weight: Some(FontWeight::MEDIUM),
                 ..sized(theme, 14.).font
             },
             color: Some(theme.colors.foreground),
@@ -994,7 +995,10 @@ fn plain_card(theme: &Theme) -> CardLook {
     CardLook {
         surface: Surface {
             text: Some(c.group_box_foreground),
+            border: Some(c.border),
+            border_width: px(1.),
             radius: theme.radius,
+            padding: Edges::all(r(16.)),
             ..Surface::default()
         },
         gap: Some(r(16.)),

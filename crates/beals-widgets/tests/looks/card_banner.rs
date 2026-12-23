@@ -1,12 +1,25 @@
 //! Cards and banners.
 
-use beals_widgets::{Banner, Button, Card};
-use gpui_kit::component::Icon;
+use beals_widgets::{Banner, Button, Card, Style};
+use gpui_kit::component::{Icon, Theme, ThemeColor};
 use gpui_kit::{
     InteractiveElement, ParentElement, Styled, TestAppContext, TestSupportExt, div, px,
 };
 
-use crate::{open, pcpanel, tavo};
+use crate::{hex, open, pcpanel, tavo};
+
+#[gpui_kit::test]
+fn a_plain_card_is_a_box(cx: &mut TestAppContext) {
+    let theme = Theme::from(&*ThemeColor::light());
+    let build = || {
+        let card = div().id("card").test_support().w(px(300.));
+        card.child(Card::new().child(div().w_full().h(px(10.))))
+    };
+    let bench = open(Style::plain(&theme), build, cx);
+    // The border and 16 at each side, and the part.
+    assert_eq!(bench.size("card", cx), (300., 44.));
+    assert_eq!(bench.boxed("card", cx), (0, hex(theme.colors.border)));
+}
 
 #[gpui_kit::test]
 fn cards_and_banners_have_the_apps_boxes(cx: &mut TestAppContext) {

@@ -3,13 +3,12 @@
 use std::rc::Rc;
 
 use beals_widgets::{
-    Button, Card, Checkbox, Entry, Input, Kind, Menu, MenuEntry, MenuItem, Popover, Segment,
-    Segmented, Select, Style, Switch, Tag, set_style,
+    Button, Checkbox, Entry, Input, Kind, Menu, MenuEntry, MenuItem, Popover, Segment, Segmented,
+    Select, Style, Switch, Tag, set_style,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component as kit;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, Theme, ThemeMode};
@@ -526,21 +525,8 @@ fn plain_widgets_are_painted_as_the_kits(cx: &mut TestAppContext) {
                 Segmented::new("t", segments, Some("One")).on_change(|_, _, _| {})
             },
         );
-        let card = pair(
-            "bare card",
-            |_, _| {
-                GroupBox::new()
-                    .title("Title")
-                    .child(div().size_4().bg(gpui_kit::red()))
-            },
-            |_, _| {
-                Card::new()
-                    .title("Title")
-                    .child(div().size_4().bg(gpui_kit::red()))
-            },
-        );
         let mut pairs = tags();
-        pairs.extend([segments, card]);
+        pairs.push(segments);
         let mut compared = Compared::new(pairs, theme, cx);
         compared.at_rest(cx);
         for popup in popups() {
