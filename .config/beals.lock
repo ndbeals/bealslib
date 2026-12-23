@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.10"
+beals = "0.3.13"
 skipped = []
 
 [template.ai-coding.vars]
@@ -258,7 +258,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.10"
+beals = "0.3.13"
 skipped = []
 
 [template.path-guard.vars]
@@ -643,7 +643,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.10"
+beals = "0.3.13"
 skipped = []
 
 [template.rust.vars]
@@ -1076,7 +1076,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.10", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.3.13", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -1146,15 +1146,78 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.10"
+beals = "0.3.13"
 skipped = []
 
 [template.rust-ci.vars]
 linux = true
 macos = true
 windows = true
+windows_cross = true
 
 [template.rust-ci.files]
+".github/cross/env.sh" = """
+# Source this from the repo's root, on Linux, with TARGET set: plain cargo then builds for that target.
+# Nothing is run natively there: use `cargo nextest archive`, and run the archive on the target's OS.
+#
+#   export TARGET=aarch64-apple-darwin; . .github/cross/env.sh; cargo nextest archive ...
+
+# beals, which can write these files, leaves out the executable bit.
+chmod +x .github/cross/zig*.sh
+
+export CARGO_BUILD_TARGET="$TARGET"
+case "$TARGET" in
+*-windows-msvc)
+    # Downloads Microsoft's CRT and SDK the first time, which accepts their licence.
+    xwin_env="$(XWIN_ARCH=x86_64 cargo-xwin xwin env --target "$TARGET")" || exit
+    eval "$xwin_env"
+    # aws-lc-sys has its assembly prebuilt, so nasm isn't needed.
+    export AWS_LC_SYS_PREBUILT_NASM=1
+    # For a resource that a crate embeds, such as a manifest or an icon; the runner has no llvm-rc.
+    export RC_x86_64_pc_windows_msvc="$PWD/.github/cross/zigrc.sh"
+    ;;
+aarch64-apple-darwin)
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$PWD/.github/cross/zigcc-macos.sh"
+    export CC_aarch64_apple_darwin="$PWD/.github/cross/zigcc-macos.sh"
+    export AR_aarch64_apple_darwin="$PWD/.github/cross/zigar.sh"
+    # zig has no macOS frameworks. For each one the project links, put a stub in this folder:
+    # <Name>.framework/<Name>.tbd, listing the symbols it uses.
+    if [ -d .github/cross/frameworks ]; then
+        export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="-Lframework=$PWD/.github/cross/frameworks"
+    fi
+    ;;
+*)
+    echo "env.sh: no cross setup for '$TARGET'" >&2
+    exit 1
+    ;;
+esac
+"""
+".github/cross/zigar.sh" = """
+#!/bin/sh
+# The host's ar can't index macOS objects.
+exec cargo-zigbuild zig ar -- "$@"
+"""
+".github/cross/zigcc-macos.sh" = """
+#!/bin/sh
+# Linker and C compiler for macOS. cargo-zigbuild's wrapper drops the arguments zig doesn't know.
+# The flags are the ones cargo-zigbuild passes itself.
+exec cargo-zigbuild zig cc -- -g -fno-sanitize=all -target aarch64-macos-none "$@"
+"""
+".github/cross/zigrc.sh" = """
+#!/bin/sh
+# Resource compiler for Windows: zig's. embed-resource calls it as it would llvm-rc.
+case "$*" in
+*"/?"*)
+    # It asks which compiler this is.
+    echo "LLVM Resource Converter"
+    exit
+    ;;
+esac
+# The last argument is the script, which cc has preprocessed. zig doesn't take cc's line markers.
+for script; do :; done
+sed -i '/^# [0-9]/d' "$script"
+exec zig rc "$@"
+"""
 ".github/dependabot.yml" = """
 version: 2
 updates:
@@ -1213,6 +1276,158 @@ for folder in libs.values():
     shutil.rmtree(folder)
 print(f"dropped {len(libs)} of {found} compiled libraries, {size / 1e6:.0f} MB")
 '''
+".github/workflows/cross-test.yml" = '''
+name: Cross test
+
+# Builds and lints the tests for another OS on Linux, then runs them on that OS if it has a runner.
+# Called by test.yml.
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      runner:
+        description: The runner that runs the tests. Without one they are only built and linted.
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ inputs.target }}
+      # As in test.yml.
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      SCCACHE_CACHE_PROC_MACROS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rust-toolchain.toml is the only place the Rust version is set.
+      - id: rust
+        shell: bash
+        run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      # The runners have rustup and a stable Rust, but not the pinned one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          # The file's components are part of what the cache holds.
+          key: rustup-${{ inputs.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # mise.toml pins the tool versions.
+          cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
+          # Only main saves. Other branches and pull requests restore main's caches, and their own
+          # would only be visible to themselves.
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+      # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
+      - run: rustup toolchain install && rustup target add "$TARGET"
+      # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
+      - if: contains(inputs.target, 'windows')
+        run: rustup component add llvm-tools
+      # The project's own sccache version, so that CI never runs two different ones.
+      - id: sccache
+        run: echo "version=$(mise current sccache)" >> "$GITHUB_OUTPUT"
+      # Hands sccache the cache service's token, and prints its hit rate when the job ends.
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v${{ steps.sccache.outputs.version }}
+      # The cargo registry and target/, without the libraries the last step drops.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ inputs.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Built dependencies are still worth keeping when a test fails.
+          cache-on-failure: true
+      # Microsoft's CRT and SDK, which cargo-xwin once took 15 minutes to download. The key is what decides
+      # the content: cargo-xwin's version and the architecture that env.sh asks for.
+      - id: xwin-version
+        if: contains(inputs.target, 'windows')
+        run: echo "version=$(cargo-xwin --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - id: xwin
+        if: contains(inputs.target, 'windows')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin/xwin
+          key: xwin-${{ steps.xwin-version.outputs.version }}-x86_64
+      # A step of its own, because cargo-xwin's downloads never time out.
+      - name: Set up the target
+        timeout-minutes: 25
+        shell: bash
+        run: . .github/cross/env.sh
+      # Now, not at the job's end, so that a failed build keeps the download.
+      - if: contains(inputs.target, 'windows') && steps.xwin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin/xwin
+          key: ${{ steps.xwin.outputs.cache-primary-key }}
+      # From here on cargo builds for the target, so the mise tasks do too.
+      # The same tests as `mise run test`, without those built for the host (proc macros). One that needs
+      # the compiler can't run from an archive: leave it out with `and not binary(<name>)`.
+      - name: Build the tests
+        shell: bash
+        run: |
+          . .github/cross/env.sh
+          mkdir archives
+          cargo nextest archive --cargo-quiet --workspace -E 'platform(target)' --archive-file archives/tests.tar.zst
+      - if: inputs.runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tests-${{ inputs.target }}
+          path: archives/
+          # The archives are zstd already.
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Clippy
+        shell: bash
+        run: |
+          . .github/cross/env.sh
+          mise run lint -- -- -D warnings
+      # Before rust-cache saves: sccache has these already. target/debug holds what was built for Linux:
+      # proc macros and build scripts.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        run: uv run --no-project .github/drop-sccache-libs.py "target/$TARGET/debug"
+
+  run:
+    needs: build
+    if: inputs.runner
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          # mise.toml pins the tool versions.
+          cache_key: "{{cache_key_prefix}}-{{platform}}-{{install_args_hash}}-${{ hashFiles('mise.toml') }}"
+          # Only main saves. Other branches and pull requests restore main's caches, and their own
+          # would only be visible to themselves.
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
+          install_args: aqua:nextest-rs/nextest/cargo-nextest
+          # The tests that call cargo use the runner's own Rust: without these, mise would ask rustup for
+          # the pinned one, and cargo for sccache.
+          env: false
+          add_shims_to_path: false
+      # Which env: false leaves out too.
+      - shell: bash
+        run: mise bin-paths >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tests-${{ inputs.target }}
+          path: archives
+      - name: Tests
+        shell: bash
+        run: cargo-nextest nextest run --archive-file archives/tests.tar.zst --workspace-remap . --no-tests=pass
+'''
 ".github/workflows/test.yml" = '''
 name: Test
 
@@ -1236,11 +1451,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        # GitHub is often short of macOS runners, and a job that gets none fails: only main's pushes
-        # use one.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -1292,16 +1503,38 @@ jobs:
           cache-on-failure: true
       - run: mise run test
       # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
-      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
+      # own cfg code, so a warning only Linux has fails here. bash, so that PowerShell on
       # Windows can't change how the `--` arguments reach mise.
       - shell: bash
         run: mise run lint -- -- -D warnings
       # Before rust-cache saves: sccache has these already.
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py target/debug
+
+  # Linux builds the tests for the other OSes too, and their runners only run them. Each OS is a call of
+  # its own, so its tests don't wait for another OS's build.
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+          # No runner: GitHub is often short of macOS ones, and a job that gets none fails. So the macOS
+          # code is built and linted, but its tests don't run.
+          - target: aarch64-apple-darwin
+    name: ${{ matrix.target }}
+    uses: ./.github/workflows/cross-test.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ matrix.runner }}
 '''
 "mise.toml" = """
 [tools]
 # Runs .github/drop-sccache-libs.py in CI.
 uv = "0.14.0"
+# Build the tests for other OSes on Linux (.github/cross/).
+cargo-zigbuild = { version = "0.25.1", os = ["linux"] }
+"github:rust-cross/cargo-xwin" = { version = "0.25.0", os = ["linux"] }
+zig = { version = "0.17.1", os = ["linux"] }
 """
