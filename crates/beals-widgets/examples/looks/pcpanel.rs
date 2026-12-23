@@ -1,8 +1,8 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, Kind, LineLook, Look,
-    Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook,
+    Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
     SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
     TextLook,
 };
@@ -136,6 +136,7 @@ pub fn style() -> Style {
     style.checkbox = Looks::new(checkbox(p));
     style.tag = tags(p);
     style.row = row(p);
+    style.input = inputs(p);
     style
 }
 
@@ -733,4 +734,61 @@ fn tags(p: &Palette) -> Looks<TagLook> {
         .with(DRAG, drag)
         .with(ADD, add)
         .with(TOGGLE, toggle)
+}
+
+fn inputs(p: &Palette) -> Looks<InputLook> {
+    let font = |family: &'static str, size: f32| Font {
+        family: Some(family.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let line = InputLook {
+        field: Look {
+            shape: Shape {
+                // The kit's 2rem at a font of 16, and the border.
+                height: Some(px(34.)),
+                padding: Edges {
+                    left: px(11.),
+                    right: px(11.),
+                    ..Edges::default()
+                },
+                border: Edges::all(px(1.)),
+                radius: px(6.),
+                font: font(UI_FONT, 13.),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.input.into()),
+                text: Some(p.text_1),
+                border: Some(p.raised_line),
+                ..Face::default()
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(p.accent_border_2),
+            ..Face::default()
+        },
+        ..InputLook::default()
+    };
+    let mut mono = line.clone();
+    mono.field.shape.font = font(MONO_FONT, 13.);
+    let mut field = line.clone();
+    field.field.shape.padding = Edges {
+        top: px(7.),
+        bottom: px(7.),
+        left: px(10.),
+        right: px(10.),
+    };
+    field.field.shape.radius = px(7.);
+    field.field.shape.font = font(MONO_FONT, 12.);
+    field.focus = Face::default();
+    field.label = font(UI_FONT, 9.);
+    field.label_color = Some(p.text_3);
+    field.label_gap = px(2.);
+    Looks::new(line).with(MONO, mono).with(FIELD, field)
 }

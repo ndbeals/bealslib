@@ -1,8 +1,8 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, Kind, LineLook, Look,
-    Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook,
+    Look, Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
     SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
     TextLook,
 };
@@ -159,6 +159,7 @@ pub fn style() -> Style {
     style.checkbox = Looks::new(checkbox(p));
     style.tag = tags(p);
     style.row = row(p);
+    style.input = inputs(p);
     style
 }
 
@@ -906,4 +907,58 @@ fn tags(p: &Palette) -> Looks<TagLook> {
         .with(ON_MOUSE, runs(p.success_tint, p.green))
         .with(IN_SOFTWARE, runs(p.panel, p.list_text))
         .with(USED_BY, used_by)
+}
+
+fn inputs(p: &Palette) -> Looks<InputLook> {
+    let text = InputLook {
+        field: Look {
+            shape: Shape {
+                height: Some(px(28.)),
+                padding: Edges {
+                    top: px(8.),
+                    bottom: px(8.),
+                    ..across(10.)
+                },
+                border: Edges::all(px(1.)),
+                radius: px(6.),
+                gap: px(6.),
+                font: Font {
+                    size: Some(px(13.)),
+                    ..Font::default()
+                },
+                icon: px(14.),
+                focus: Some(FocusRing {
+                    color: p.accent.opacity(0.5),
+                    width: px(3.),
+                    always: true,
+                    edge: None,
+                }),
+                ..Shape::default()
+            },
+            rest: Face {
+                text: Some(p.text),
+                icon: Some(p.muted_text),
+                border: Some(p.border),
+                ..fill(p.background)
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(p.accent),
+            ..Face::default()
+        },
+        ..InputLook::default()
+    };
+    let mut sunken = text.clone();
+    sunken.field.rest.fill = Some(p.frame.into());
+    let mut number = text.clone();
+    number.field.shape.font = Font {
+        family: Some(MONO_FONT.into()),
+        size: Some(px(12.)),
+        ..Font::default()
+    };
+    number.unit_gap = px(14.);
+    Looks::new(text)
+        .with(SUNKEN, sunken)
+        .with(Kind::NUMBER, number)
 }

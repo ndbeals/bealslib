@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    CheckboxFace, CheckboxLook, Columns, DotLook, LineLook, MenuLook, PopoverLook, RowLook,
-    SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace,
-    SwitchLook, TagLook,
+    CheckboxFace, CheckboxLook, Columns, DotLook, InputLook, LineLook, MenuLook, PopoverLook,
+    RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook,
+    SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -277,6 +277,7 @@ pub struct Style {
     pub checkbox: Looks<CheckboxLook>,
     pub tag: Looks<TagLook>,
     pub row: RowLook,
+    pub input: Looks<InputLook>,
 }
 
 impl Style {
@@ -391,6 +392,7 @@ impl Style {
             checkbox: Looks::new(plain_checkbox(theme)),
             tag: Looks::new(plain_tag(theme)),
             row: plain_row(theme),
+            input: Looks::new(plain_input(theme)).with(Kind::NUMBER, plain_input(theme)),
         }
     }
 }
@@ -734,6 +736,45 @@ fn sized(size: f32) -> TextLook {
             ..Font::default()
         },
         ..TextLook::default()
+    }
+}
+
+/// The kit's medium input.
+fn plain_input(theme: &Theme) -> InputLook {
+    let c = &theme.colors;
+    InputLook {
+        field: Look {
+            shape: Shape {
+                height: Some(px(32.)),
+                padding: sides(px(8.), px(10.)),
+                border: Edges::all(px(1.)),
+                radius: theme.radius,
+                gap: px(6.),
+                icon: px(16.),
+                focus: Some(FocusRing {
+                    color: c.ring.opacity(0.5),
+                    width: px(3.),
+                    always: true,
+                    edge: None,
+                }),
+                ..Shape::default()
+            },
+            rest: Face {
+                border: Some(c.input),
+                icon: Some(c.muted_foreground),
+                ..face(theme.input_background(), c.foreground)
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(c.ring),
+            ..Face::default()
+        },
+        ..InputLook::default()
     }
 }
 
