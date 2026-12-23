@@ -111,7 +111,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         field.set(Value::Str(text), cx);
     };
     let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
-    let picker = ColourPicker::new(field.id("picker"), value.unwrap_or(Rgba8::rgb(0, 0, 0)))
+    let picker = ColourPicker::new(field.id("picker"), value)
         .disabled(field.read_only(cx))
         .on_change(move |color, _, cx| {
             if dragged.writes_at_once(cx) {

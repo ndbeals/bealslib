@@ -321,7 +321,9 @@ pub fn tag(
 ) -> AnyElement {
     #[cfg(feature = "widgets")]
     if controls.draws_widgets() {
-        let tag = beals_widgets::Tag::new(beals_widgets::Kind::DEFAULT, text).id(remove);
+        let tag = beals_widgets::Tag::new(beals_widgets::Kind::DEFAULT, text)
+            .id(ElementId::NamedChild(remove.clone().into(), "tag".into()))
+            .remove_id(remove);
         let tag = tag.disabled(disabled).on_remove(move |_, cx| on_remove(cx));
         return tag.into_any_element();
     }

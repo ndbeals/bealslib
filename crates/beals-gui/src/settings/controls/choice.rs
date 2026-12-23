@@ -742,6 +742,38 @@ mod tests {
         assert_eq!(page.saves(), before + 1);
     }
 
+    /// Black is a colour like any other, and not the look of none.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_that_is_not_set_is_not_black(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Maybe {
+            #[file(custom = "colour")]
+            accent: Option<String>,
+        }
+        for start in [None, Some("no colour".to_owned())] {
+            for mode in [SaveMode::Draft, SaveMode::Each] {
+                let controls = Controls::new().with_widgets();
+                let value = Maybe {
+                    accent: start.clone(),
+                };
+                let page = Page::open(&value, mode, controls, cx);
+                page.update(cx, |window, _| window.find_by_label("Colour not set"));
+                page.click("picker:accent", cx);
+                let hex = ElementId::NamedChild(
+                    ElementId::Name("picker:accent".into()).into(),
+                    "hex".into(),
+                );
+                page.update(cx, |window, cx| window.click(hex, cx));
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input("#000000", cx));
+                page.press("enter", cx);
+                assert_eq!(page.get("accent", cx), text("#000000"), "{mode:?}");
+                page.update(cx, |window, _| window.find_by_label("Colour #000000"));
+            }
+        }
+    }
+
     /// There is no release then, and no window for a handler.
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]

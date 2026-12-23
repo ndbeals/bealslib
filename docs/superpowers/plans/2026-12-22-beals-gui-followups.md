@@ -38,8 +38,6 @@
   entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
 - With `Controls::with_widgets`, a dropdown or colour picker that is open in a list's item closes when a reload moves the item:
   its state is kept by its place. Text that is typed stays. Known from reading, not from a test.
-- With `Controls::with_widgets`, a colour that isn't set, or a text that is no colour, shows as black, and picking black for it
-  writes nothing. A tag's remove button doesn't have the id that `parts::tag` promises. Both wait for `beals-widgets`.
 - Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
   belong to a place, and the places have changed. The settings keep their last good value.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off

@@ -305,6 +305,16 @@ mod tests {
         }
     }
 
+    /// The id is the button's, and not the whole tag's.
+    #[gpui_kit::test]
+    fn a_long_entry_is_removed_by_its_buttons_id(cx: &mut TestAppContext) {
+        for controls in both() {
+            let page = open(controls, &["a rather long entry", "b"], cx);
+            page.click("remove:words:0", cx);
+            assert_eq!(page.get("words", cx), list(&["b"]));
+        }
+    }
+
     #[gpui_kit::test]
     fn removing_an_entry_keeps_the_refused_one_and_its_reason(cx: &mut TestAppContext) {
         for controls in both() {
