@@ -25,8 +25,10 @@ agy -p '## Project
 …multi-line prompt: context header + task, see templates below…' --model gemini-helium-high --mode auto --output-format json --print-timeout 900s --dangerously-skip-permissions
 ```
 
-Output is one JSON object on stdout: read `status`, `response` (the answer) and keep
-`conversation_id` for follow-ups.
+Output is one small JSON object on stdout: only the final answer (`response`) with `status`,
+`conversation_id` and token counts, never the conversation. From a REPL script, parse it and return
+only `status`, `response` and `conversation_id` (for follow-ups). Say in the prompt how long the
+answer may be: that is what fills your context.
 
 Rules:
 - It must be **one plain `agy` command**: the prompt is a single-quoted literal (multi-line is
