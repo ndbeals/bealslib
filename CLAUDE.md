@@ -52,8 +52,8 @@ variable's `default` is `initial`, and `when` needs backticks. A new manifest ke
 newest their rules allow, in the templates and this repo's own copies, as one local commit
 (`--dry-run` shows it first). It exits 1 if it left a tool out. A new pin is an entry
 in `tools`, `["name"] {}`, which sets only what's unusual about its place or rule. Not covered: `beals` itself, which
-`apply` and `update` pin at the version that runs them (after a release, install it and run `beals update` here before
-`upgrade-deps`, which otherwise says the project is behind its templates), mise's `min_version`,
+`apply` and `update` pin at the version that runs them (a release needs no `beals update` here: the pin goes up with the
+next upgrade; run that only once the release is published, as CI installs what is pinned), mise's `min_version`,
 `rust-version` and the action pinned in the path-guard template.
 
 ## What a template gives only once
