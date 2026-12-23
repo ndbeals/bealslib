@@ -31,7 +31,7 @@ elevated runs, REALTIME.
 | 4 | In HIGH, HIGHEST and `TIME_CRITICAL` perform the same | **Confirmed** | [M] No difference seen in every comparison that had enough samples. |
 | 5 | Other threads at 15 delay a `TIME_CRITICAL` one | **Confirmed for load on most CPUs, not seen for alt-tab's case** | [M] Bursts at 15 on every CPU it may use: 18.00% over 1 ms. One busy HIGHEST thread in the same process: 0.00%. |
 | 6 | For `TIME_CRITICAL`, NORMAL or HIGH class makes no difference | **Confirmed** | [M] No difference seen in every comparison that had enough samples. |
-| 7 | Elevation changes nothing without REALTIME | **Unclear** | Not run yet. |
+| 7 | Elevation changes nothing without REALTIME | **Unclear** | Not run yet. `plan baseline` is the run to compare it with. |
 | 8 | REALTIME without the privilege gives HIGH | **Unclear** | Not run yet. |
 | 9 | When the CPU is idle the choice makes no practical difference | **Confirmed** | [M] Event p99 under 0.13 ms for all. The middle MMCSS wake-up took 4 µs, against 36 µs for the others. |
 | 10 | MMCSS limits a spinning thread, `TIME_CRITICAL` lets it take a core | **Confirmed on a busy CPU** | [M] With every CPU busy, MMCSS threads got 76 to 81% of a core and `TIME_CRITICAL` 100%. On an idle PC both got 100%: a lowered thread still runs if nothing else wants the CPU. |
@@ -41,7 +41,25 @@ elevated runs, REALTIME.
 **Read "over 1 ms" with care.** [M] The signaller wakes on Windows' 1 ms timer tick, so late MMCSS wake-ups clump at 0.5, 1.0 and
 2.0 ms, and many land right on the 1 ms line. Under `full`, with Pro Audio critical, 20.1% of events were over 0.5 ms late, 17.4% over 0.9,
 16.0% over 1.0 and 8.0% over 1.1. The 20% is the solid figure: it is the share of the time that MMCSS lowers the thread. Real input doesn't
-follow that tick, so its delays should spread evenly from 0 to 2 ms. [I]
+follow that tick.
+
+**Repeated with signals at truly random moments** (`plan baseline`, 5 runs of 12 s each): the delays spread evenly over the 2 ms. [M]
+
+| Events later than, under `full` | 0.1 ms | 0.5 ms | 1.0 ms | 1.5 ms | max |
+|---|--:|--:|--:|--:|--:|
+| Pro Audio critical (HIGH) | 19.4% | 14.6% | 10.4% | 4.8% | 2.5 ms |
+| TIME_CRITICAL (HIGH) | 0.32% | 0.02% | 0% | 0% | 0.7 ms |
+
+Under `games`, 53% of `TIME_CRITICAL` events were over 1 ms late (max 8.5 ms), against 0.28% with Pro Audio critical (max 2.5 ms). In the last
+of the 5 rounds something else was compiling on the PC, so three of its four "idle" runs had 80 to 100% CPU use and don't count as idle.
+
+**By the worst delay instead of the share**, the order can turn around. [M] Longest event delay:
+
+| CPUs busy with | TIME_CRITICAL (HIGH) | Pro Audio critical (HIGH) |
+|---|--:|--:|
+| normal threads (`full`, `double`, `memory`, `disk`) | 0.7 ms | 2.9 ms |
+| Games threads (`games`) | 8.5 ms | 8.0 ms |
+| threads at 15 (`p15`) | 208 ms | 2.5 ms |
 
 Each cell: share of wake-ups over 1 ms, p99, max. All runs of a combination together: 5 runs of 14 s.
 
@@ -161,11 +179,11 @@ No API change is proposed. The input and elevated runs could still change that.
 
 ## What each app should change
 
-- **alt-tab** (v0.3.11, MMCSS for the `hook` and `mask` threads): move to v0.3.13 or later and pass `Urgency::Unthrottled` for both.
-  They mostly wait, and a late hook lets the key through.
-- **tavo** (v0.3.13): no change to the code. The comment in `crates/tavo-daemon/src/priority.rs` ("stalled 1 press in 5 for 2 ms")
+- **alt-tab** (v0.3.11, MMCSS for the `hook` and `mask` threads): **wait for the hook runs.** It must work when a game takes the whole
+  CPU, so its worst delay counts more than a delay of 3 ms that no one notices. By events alone that favours `Throttled`.
+- **tavo** (v0.3.13): the same question, so no change to the code yet. Its mouse events and virtual HID driver aren't measured. The comment in `crates/tavo-daemon/src/priority.rs` ("stalled 1 press in 5 for 2 ms")
   should say what was measured: with every CPU busy, about 1 wake-up in 5 was 0.5 to 3 ms late.
-- **lghub-rs** (its own `priority_win.rs`, MMCSS): use `Unthrottled` for `sendinput`. Its `runtime` call raises Tokio's
+- **lghub-rs** (its own `priority_win.rs`, MMCSS): for `sendinput`, whatever tavo ends up with. Its `runtime` call raises Tokio's
   workers, which do all kinds of work: give the button path a thread of its own first, as tavo did with `hotpath`, and leave the workers
   at normal. `focus-hook` can stay on MMCSS.
 - **PCPanel-rs** (v0.3.2, only the focus watch): nothing to change.
@@ -181,7 +199,7 @@ The tool is `crates/beals-platform/examples/priority_bench/`.
 - **The signaller has the last logical CPU**, where nothing at 15 or above runs but itself. In a trial without this it starved
   too, and hid most of the late wake-ups.
 - **Gaps** between samples are random, 0.5 to 10.5 ms, but the sleep that made them ended on the 1 ms timer tick (see Results).
-  The tool now waits out the last 2 ms on the clock. All figures here are from before that fix.
+  The tool now waits out the last 2 ms on the clock. All figures are from before that fix, unless they name `plan baseline`.
 - **Three waiters per run**: event, posted message, timer. An early pilot with one at a time (before the signaller had its own CPU) gave the same: 15.6% against 15.4% of
   events over 1 ms with MMCSS, and none with `TIME_CRITICAL`.
 - **Runs**: 146 combinations, 5 rounds, each in a new random order; each run a new process, with its load in another. 730 runs and 108
@@ -217,7 +235,10 @@ $bench = "target/release/examples/priority_bench.exe"
 & $bench plan main 5 14     # 3 h 20 min
 & $bench plan trace 3 10    # 20 min
 
-# Sends a harmless key release and hooks the keyboard: 30 min. Close apps with their own keyboard hook first.
+& $bench plan baseline      # 12 min: the match for `elevated`
+
+# Sends a harmless key release and hooks the keyboard: 36 min. Close apps with their own keyboard hook first, and
+# don't type: under the heaviest loads keys can be late.
 $env:BEALS_LIVE_INPUT = "1"; & $bench plan input; $env:BEALS_LIVE_INPUT = $null
 & $bench realtime           # at once: what REALTIME gives without admin rights
 & $bench plan elevated      # 15 min, in an administrator's PowerShell

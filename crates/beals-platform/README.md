@@ -223,6 +223,8 @@ Measured on one Windows 10 PC ([report](../../docs/research/windows-thread-prior
 - **Every CPU busy with normal threads:** `Unthrottled` threads woke on time. `Throttled` ones were 0.5 to 3 ms late 1 time in
   5.
 - **Games or audio (MMCSS) on most CPUs:** the other way round. `Unthrottled` threads were up to 9 ms late.
+- **Threads at priority 15 on most CPUs:** `Unthrottled` ones were up to 0.2 s late, `Throttled` ones 2.5 ms. If the worst
+  case matters more to you than a frequent 1 to 3 ms, use `Throttled`.
 - **`raise_process`** gives its calling thread the same priority as `Unthrottled`. Don't let that thread spin.
 - **Neither helps** when a call waits for something a normal thread holds.
 
