@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use beals_widgets::{ColourPicker, Rgba8, Style};
 use gpui_kit::component::Theme;
-use gpui_kit::test::TestWindowExt;
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     Bounds, ElementId, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Styled,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Role, Styled,
     TestAppContext, div, point, px,
 };
 
@@ -560,6 +560,15 @@ fn a_colour_that_is_not_set(cx: &mut TestAppContext) {
         value.set(None);
         bench.update(cx, |window, _| window.refresh());
         assert_eq!(looks(cx), (0, "Colour not set".into()));
+        // A press alone puts the colour in the field.
+        bench.update(cx, |window, cx| {
+            let square = window.find(part("square")).bounds();
+            window.pointer_down(square.center(), MouseButton::Left, cx);
+        });
+        bench.update(cx, |window, _| {
+            let hex = window.find_all_by_role(Role::TextInput);
+            assert!(!hex[0].value().unwrap_or_default().is_empty());
+        });
     }
 }
 

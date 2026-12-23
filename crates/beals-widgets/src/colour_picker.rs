@@ -348,8 +348,8 @@ impl Memory {
         }
         self.edit.start(part, by_pointer);
         self.edit.move_to(part, to);
-        self.write_hex(window, cx);
         self.change(window, cx);
+        self.write_hex(window, cx);
     }
 
     /// A colour typed in full was taken when it was.
