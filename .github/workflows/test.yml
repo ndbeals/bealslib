@@ -65,6 +65,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
+      # GPUI finds fonts with fontconfig, and its build needs the development files.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev
       - run: mise run test
       # Needs passwordless sudo, which the runner has.
       - env:
