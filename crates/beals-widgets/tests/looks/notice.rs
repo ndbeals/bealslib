@@ -31,12 +31,12 @@ fn wait(bench: &Bench, seconds: u64, cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn notices_have_the_apps_boxes(cx: &mut TestAppContext) {
-    // The kind, how wide the row in it is, its fill and its border.
+    // The kind, how wide the row in it is, its fill and its border. PCPanel-rs's tints are opaque here: notices stack.
     let cases = [
         (tavo::style(), Kind::DEFAULT, 0x1a1b26ff, 0x3d4462ff),
         (pcpanel::style(), Kind::DEFAULT, 0x16181dff, 0x2a2e37ff),
-        (pcpanel::style(), Kind::SUCCESS, 0x3be06a14, 0x3be06a4d),
-        (pcpanel::style(), Kind::DANGER, 0xf2526814, 0xf252684d),
+        (pcpanel::style(), Kind::SUCCESS, 0x192823ff, 0x3be06a4d),
+        (pcpanel::style(), Kind::DANGER, 0x281d23ff, 0xf252684d),
     ];
     for (style, kind, fill, border) in cases {
         let bench = shown(style, Notice::new(kind, "Saved"), cx);

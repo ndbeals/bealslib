@@ -98,8 +98,18 @@ fn pcpanels_variants_are_as_in_the_app() {
         assert_eq!(hover.text.map(hex), Some(hover_text), "{kind:?}");
         assert_eq!(hover.border.map(hex), Some(0x3a3f4bff), "{kind:?}");
     }
+    // A chosen one, which the app has no sign of.
+    for kind in [Kind::DEFAULT, Kind::GHOST, Kind::ICON, pcpanel::MORE] {
+        let (rest, on) = (face(&style, kind, REST), face(&style, kind, ON));
+        assert_ne!(on.fill, rest.fill, "{kind:?}");
+        assert_ne!(on.text, rest.text, "{kind:?}");
+    }
     let primary = face(&style, Kind::PRIMARY, HOVER);
     assert_eq!(primary.text.map(hex), Some(0x1a1206ff));
+    let on = face(&style, Kind::PRIMARY, ON);
+    assert_ne!(on.fill, face(&style, Kind::PRIMARY, REST).fill);
+    let spinner = |kind| style.button.get(kind).spinner.clone();
+    assert_ne!(spinner(Kind::PRIMARY), spinner(Kind::DEFAULT));
     let danger = face(&style, Kind::DANGER, REST);
     assert_eq!(danger.fill, fill(0xf25268ff));
     assert_eq!(danger.text.map(hex), Some(0x1a0608ff));
@@ -418,7 +428,7 @@ fn the_ring_shows_for_the_keyboard_only(cx: &mut TestAppContext) {
     let has_ring = |cx: &mut TestAppContext| {
         bench.update(cx, |window, _| {
             let mut quads = window.painted_quads().into_iter();
-            quads.any(|quad| hex(quad.border_color) == 0xffb02066)
+            quads.any(|quad| hex(quad.border_color) == 0xffb02099)
         })
     };
     bench.update(cx, |window, cx| window.click("one", cx));

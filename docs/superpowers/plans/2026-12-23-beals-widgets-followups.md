@@ -6,7 +6,6 @@
 - PCPanel-rs's look has parts that the app doesn't: a checkbox (made up from its switch), keyboard focus on its buttons, lists and sliders, and an icon in a text field.
 - A part that a look gives no size is drawn with none, and only the log says so ("can't render at a zero size"). An app that starts to use a new part looks at that part's fields in its style.
 - PCPanel-rs's notice can't have its stronger shadow: gpui-kit 1.1 sets its own on every frame.
-- The plain look in the gallery is the dark one only.
 - Stays in the apps: what the migration notes list, and all that knows a device.
 
 What the review of the button, switch, popover, select, menu and colour picker found and left as it is. No page of either app
@@ -43,8 +42,9 @@ needs it today, unless it says so.
 
 - The app sets a line height of 1.3 for its whole window, and has to go on doing so: the look has none of its own. The gallery and
   the tests set it as the app does.
-- The app's `confirm` and `prompt_text` are 80 narrower inside than their dialog, buttons too. That isn't in the look, as its
-  other dialogs aren't: `narrow_dialog` in the example's look does it.
+- The app's `confirm` and `prompt_text` are 80 narrower inside than their dialog. That isn't in the look, as its other
+  dialogs aren't: `narrow_dialog` in the example's look does it for the text. In the app the buttons are narrower too, and end
+  42 short of the right edge: a flaw to mend there.
 - A popover opens when the button goes down, not when it comes up.
 - A press on a disabled button isn't passed on: the disabled "Reset" of a built-in curve no longer folds the curve.
 - A disabled icon button shows its tooltip. The app can leave it out, but then has to give a `name`.

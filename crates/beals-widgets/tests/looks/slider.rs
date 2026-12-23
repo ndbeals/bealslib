@@ -46,7 +46,7 @@ fn sliders_have_the_apps_sizes(cx: &mut TestAppContext) {
     // How high it is, the track, the thumb, and their colours.
     let cases = [
         (tavo::style(), 21., 5.25, 14., 0x7aa2f733, 0x7aa2f780),
-        (pcpanel::style(), 15., 6., 15., 0x0b0c0fff, 0xffffffff),
+        (pcpanel::style(), 15., 6., 15., 0x2a2e37ff, 0xffffffff),
     ];
     for (style, height, track, thumb, track_color, thumb_color) in cases {
         let (bench, _) = sliders(style, cx);

@@ -95,8 +95,12 @@ fn pcpanels_confirm_is_narrower_than_its_dialog(cx: &mut TestAppContext) {
     bench.settle(cx);
     assert_eq!(bench.size("text", cx).0, 280.);
     bench.update(cx, |window, _| {
-        let right = window.find("text").bounds().right();
-        assert_eq!(window.find("dialog-confirm").bounds().right(), right);
+        // Only the text is: the buttons end at the card's 18 of padding, and its border.
+        let right = window.find("dialog-card").bounds().right();
+        assert_eq!(
+            window.find("dialog-confirm").bounds().right(),
+            right - px(19.)
+        );
     });
 }
 

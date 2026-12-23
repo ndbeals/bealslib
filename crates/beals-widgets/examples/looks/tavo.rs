@@ -461,6 +461,7 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
             ..kit_surface(p)
         },
         gap: px(6.),
+        grows: true,
         // 280 with the list's padding.
         max_height: px(272.),
         scrollbar: true,

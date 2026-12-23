@@ -170,7 +170,7 @@ fn pcpanels_select(cx: &mut TestAppContext) {
     assert_eq!(inside("Gaming"), color(0xffb020ff).opacity(0.1).into());
     bench.hover(row("Work"), cx);
     let mut inside = |label| bench.quad(row(label), cx).background;
-    assert_eq!(Some(inside("Work")), fill(0x14161bff));
+    assert_eq!(Some(inside("Work")), fill(0x23262eff));
     // At least as wide as the field, and 160.
     let field = bench.size("pick", cx).0;
     assert!(bench.size(row("list"), cx).0 >= field.max(160.));
@@ -495,7 +495,7 @@ fn the_pointer_takes_the_light_from_the_value(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_list_is_as_wide_as_its_rows(cx: &mut TestAppContext) {
     const LABEL: &str = "A much longer label than the field";
-    for style in [plain()] {
+    for style in [plain(), tavo::style()] {
         let build = || {
             let mut row = Row::new(1, LABEL);
             // It takes several lines before the list gets too wide.

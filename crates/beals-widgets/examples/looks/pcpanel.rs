@@ -64,7 +64,6 @@ pub struct Palette {
     pub err: Hsla,
     pub err_text: Hsla,
     pub danger_ink: Hsla,
-    pub canvas: Hsla,
     pub accent_press: Hsla,
     pub accent_border_2: Hsla,
     pub accent_tint_soft: Hsla,
@@ -100,7 +99,6 @@ impl Palette {
             err: color(0xf25268),
             err_text: color(0xff8a9a),
             danger_ink: color(0x1a0608),
-            canvas: color(0x0b0c0f),
             accent_press: color(0xc77e12),
             accent_border_2: accent.opacity(0.4),
             accent_tint_soft: accent.opacity(0.06),
@@ -364,7 +362,8 @@ fn select(p: &Palette) -> SelectLook {
     row.shape.icon = px(13.);
     row.rest.text = Some(p.text_soft);
     row.rest.cursor = Some(CursorStyle::PointingHand);
-    row.hover.fill = Some(p.panel.into());
+    // The app's `panel` can't be told from the list. This is its menus'.
+    row.hover.fill = Some(p.line.into());
     row.selected.fill = Some(p.accent_tint.into());
     row.selected.text = Some(p.accent_text);
     row.disabled.opacity = Some(0.4);
@@ -471,7 +470,7 @@ fn panel(p: &Palette) -> Surface {
 /// The keyboard's, which the app has no sign of.
 fn focus(p: &Palette) -> Option<FocusRing> {
     Some(FocusRing {
-        color: p.accent.opacity(0.4),
+        color: p.accent.opacity(0.6),
         width: px(2.),
         always: false,
         edge: None,
@@ -668,6 +667,10 @@ fn buttons(p: &Palette) -> Looks<Look> {
         look.rest.border = Some(p.raised_line);
         look.hover.text = Some(hover);
         look.hover.border = Some(p.line_2);
+        // As the chosen row of its selects.
+        look.selected.fill = Some(p.accent_tint.into());
+        look.selected.text = Some(p.accent_text);
+        look.selected.border = Some(p.accent_border_2);
         look
     };
     let none = transparent_black();
@@ -678,6 +681,16 @@ fn buttons(p: &Palette) -> Looks<Look> {
         p.accent_ink,
     );
     primary.shape.font.weight = Some(FontWeight::SEMIBOLD);
+    primary.selected.fill = Some(p.accent_press.into());
+    // The other buttons' amber ring can't be seen on amber.
+    primary.spinner = Some(SpinnerLook {
+        size: px(13.),
+        draw: SpinnerDraw::Ring {
+            width: px(2.),
+            track: p.accent_ink.opacity(0.25),
+            arc: p.accent_ink,
+        },
+    });
 
     let mut icon = lined(none, p.text_2, p.text_1);
     icon.shape.width = Some(px(34.));
@@ -699,6 +712,8 @@ fn buttons(p: &Palette) -> Looks<Look> {
     more.rest.text = Some(p.text_3);
     more.hover.fill = Some(p.raised.into());
     more.hover.text = Some(p.text_1);
+    more.selected.fill = Some(p.accent_tint.into());
+    more.selected.text = Some(p.accent_text);
 
     Looks::new(lined(p.panel, p.text_soft, p.text_1))
         .with(Kind::PRIMARY, primary)
@@ -714,7 +729,8 @@ fn buttons(p: &Palette) -> Looks<Look> {
 
 fn slider(p: &Palette) -> SliderLook {
     SliderLook {
-        track: p.canvas,
+        // The app's is the canvas's colour, and can't be seen on it.
+        track: p.raised_line,
         track_pressed: None,
         fill: linear_gradient(
             90.,
@@ -898,7 +914,11 @@ fn toasts(p: &Palette) -> Looks<NoticeLook> {
             width: px(380.),
         }
     };
-    let tinted = |dot, tint: Hsla| toast(dot, tint.opacity(0.08), tint.opacity(0.3));
+    // The app's tints, but opaque: the kit stacks its notices.
+    let tinted = |dot, tint: Hsla| {
+        let fill = p.popover.blend(tint.opacity(0.08));
+        toast(dot, fill, tint.opacity(0.3))
+    };
     Looks::new(toast(p.text_3, p.popover, p.raised_line))
         .with(Kind::SUCCESS, tinted(p.ok, rgb(0x3be06a).into()))
         .with(Kind::DANGER, tinted(p.err, p.err))
@@ -1004,15 +1024,14 @@ fn hint(p: &Palette) -> BannerLook {
     }
 }
 
-/// The card's 18 of padding is shared out to the parts, so that the body's scroll box doesn't cut off focus rings
-/// and glows.
 /// A [`Dialog::look`](beals_widgets::Dialog::look) for what the app's `confirm` and `prompt_text` open: their text
-/// and buttons are 80 narrower than the dialog.
+/// is 80 narrower than the dialog. In the app their buttons are too, and end 42 short of its edge.
 pub fn narrow_dialog(look: &mut DialogLook) {
     look.header.body.right = px(60.);
-    look.footer.padding.right = px(60.);
 }
 
+/// The card's 18 of padding is shared out to the parts, so that the body's scroll box doesn't cut off focus rings
+/// and glows.
 fn dialog(p: &Palette) -> DialogLook {
     let room = |top: f32, bottom: f32| Edges {
         top: px(top),
