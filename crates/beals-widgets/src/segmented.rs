@@ -65,6 +65,7 @@ pub struct Segmented<V: Clone + PartialEq + 'static> {
     disabled: bool,
     muted: bool,
     fill: bool,
+    name: Option<SharedString>,
     on_change: Option<OnChange<V>>,
     change: Option<Change>,
 }
@@ -83,9 +84,17 @@ impl<V: Clone + PartialEq + 'static> Segmented<V> {
             disabled: false,
             muted: false,
             fill: false,
+            name: None,
             on_change: None,
             change: None,
         }
+    }
+
+    /// For screen readers: what its segments are of.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
     }
 
     #[must_use]
@@ -179,6 +188,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Segmented<V> {
         div()
             .id(self.id)
             .role(Role::Group)
+            .when_some(self.name, |group, name| group.aria_label(name))
             .flex()
             .flex_none()
             .items_center()

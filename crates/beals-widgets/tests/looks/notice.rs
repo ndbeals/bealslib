@@ -80,8 +80,29 @@ fn a_notices_action_runs_and_closes_it(cx: &mut TestAppContext) {
         let detail = window.find("notice-detail");
         assert_eq!(detail.label(), Some("The disk is full"));
     });
-    bench.update(cx, |window, cx| window.click("notice-action", cx));
+    // Twice: the second one while it slides away.
+    for _ in 0..2 {
+        bench.update(cx, |window, cx| window.click("notice-action", cx));
+    }
     wait(&bench, 1, cx);
     assert_eq!(*log.borrow(), ["report"]);
     assert_eq!(count(&bench, cx), 0);
+}
+
+#[gpui_kit::test]
+fn a_notices_action_has_the_keys_too(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let to = log.clone();
+    let mut error = Notice::new(Kind::DANGER, "Couldn't save");
+    error.action = Some(NoticeAction {
+        label: "Report this".into(),
+        on_click: Rc::new(move |_, _| to.borrow_mut().push("report".into())),
+    });
+    let bench = shown(pcpanel::style(), error, cx);
+    bench.update(cx, |window, cx| window.focus(&bench.field, cx));
+    // The first one is on the notices, which then stay.
+    for key in ["tab", "tab", "enter"] {
+        bench.press(key, cx);
+    }
+    assert_eq!(*log.borrow(), ["report"]);
 }

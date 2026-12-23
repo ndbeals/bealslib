@@ -2,7 +2,7 @@
 //!
 //! The card is in the kit surface's footer slot, with the surface itself bare: the other slots clip what they draw.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::future::poll_fn;
 use std::mem;
@@ -227,6 +227,8 @@ fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<DialogHandle> {
 struct Shown {
     dialog: Dialog,
     reply: Rc<RefCell<Reply>>,
+    /// Enter pressed the confirm, and wasn't let go of since.
+    enter_is_down: Cell<bool>,
 }
 
 /// Let go unanswered: the window closed, or something else closed the dialog.
@@ -258,7 +260,11 @@ impl Shown {
             dialog.handle.finish(false, window, cx);
             return false;
         }
-        if dialog.confirm.is_none() || dialog.enter_needs_focus || !self.press(window, cx) {
+        if dialog.confirm.is_none() || dialog.enter_needs_focus {
+            return false;
+        }
+        // A text field hands on every repeat of a held Enter, without saying that it is one.
+        if self.enter_is_down.replace(true) || !self.press(window, cx) {
             return false;
         }
         let open = opened(window, cx);
@@ -314,6 +320,7 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
     let shown = Rc::new(Shown {
         dialog,
         reply: reply.clone(),
+        enter_is_down: Cell::new(false),
     });
     // Where the focus goes from a confirm button that stays.
     let rest = cx.focus_handle();
@@ -381,6 +388,11 @@ fn card(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
+    // Its release goes elsewhere then.
+    if !rest.contains_focused(window, cx) || !window.is_window_active() {
+        shown.enter_is_down.set(false);
+    }
+    let let_go = shown.clone();
     let dialog = &shown.dialog;
     let content = (dialog.body)(window, cx);
     let left = dialog.left.as_ref().map(|left| left(window, cx));
@@ -429,7 +441,7 @@ fn card(
     });
 
     // Room for the title, the footer and the margins.
-    let body_limit = window.viewport_size().height - px(160.);
+    let body_limit = (window.viewport_size().height - px(160.)).max(px(0.));
     let body = div()
         .id("dialog-body")
         .max_h(body_limit)
@@ -450,6 +462,11 @@ fn card(
                 window.prevent_default();
             }
         })
+        .capture_key_up(move |event, _, _| {
+            if event.keystroke.key == "enter" {
+                let_go.enter_is_down.set(false);
+            }
+        })
         .child(
             pad(div(), &look.header.title)
                 .draw_font(&look.title)
@@ -468,7 +485,7 @@ mod tests {
     use gpui_kit::component::input::{Input, InputState};
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AnyWindowHandle, App, AppContext, Empty, InputEvent, KeyDownEvent, Keystroke,
+        AnyWindowHandle, App, AppContext, Empty, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke,
         MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, TestAppContext,
         Window, div, point, px, red,
     };
@@ -684,6 +701,63 @@ mod tests {
             assert!(answers.borrow().is_empty() && up(window, cx));
             update(window, cx, close_dialogs);
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_held_enter_in_a_field_is_one_press(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let input = update(window, cx, |window, cx| {
+            cx.new(|cx| InputState::new(window, cx))
+        });
+        let (field, pressed) = (input.clone(), Rc::new(Cell::new(0)));
+        let count = pressed.clone();
+        let mut dialog = Dialog::new("Name", move |_, _| div().child(Input::new(&field)));
+        dialog.confirm = Some(Confirm {
+            on_press: Some(Rc::new(move |_, _| {
+                count.set(count.get() + 1);
+                false
+            })),
+            ..Confirm::new("Save")
+        });
+        show(window, dialog, cx);
+        update(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        let enter = |is_held, cx: &mut TestAppContext| {
+            update(window, cx, |window, cx| {
+                let down = KeyDownEvent {
+                    keystroke: Keystroke::parse("enter").unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                };
+                window.dispatch_event(down.to_platform_input(), cx);
+            });
+        };
+        let up = |cx: &mut TestAppContext| {
+            update(window, cx, |window, cx| {
+                let keystroke = Keystroke::parse("enter").unwrap();
+                window.dispatch_event(KeyUpEvent { keystroke }.to_platform_input(), cx);
+            });
+        };
+        enter(false, cx);
+        for _ in 0..3 {
+            enter(true, cx);
+        }
+        assert_eq!(pressed.get(), 1);
+        up(cx);
+        enter(false, cx);
+        assert_eq!(pressed.get(), 2);
+        // Another dialog got its release.
+        let over = ask();
+        let handle = over.handle.clone();
+        show(window, over, cx);
+        up(cx);
+        update(window, cx, |window, cx| handle.close(window, cx));
+        update(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        enter(false, cx);
+        assert_eq!(pressed.get(), 3);
     }
 
     #[gpui_kit::test]

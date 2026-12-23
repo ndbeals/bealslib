@@ -118,6 +118,11 @@ impl RenderOnce for Slider {
         let is_focused = focus.is_focused(window);
         let pointer = window.use_keyed_state(("slider-pointer", id), cx, |_, _| Pointer::default());
 
+        // Nothing says so any more when the pointer leaves it.
+        if disabled && (pointer.read(cx).over || pointer.read(cx).pressed) {
+            pointer.update(cx, |pointer, _| *pointer = Pointer::default());
+        }
+
         let ring = look.focus.map(|ring| {
             let Pointer { over, pressed } = *pointer.read(cx);
             // Pressed too: a drag moves the thumb from under the pointer for a frame.
@@ -180,7 +185,11 @@ impl RenderOnce for Slider {
                         });
                     })
                     // The base thumb keeps the press to itself, so it is read before.
-                    .capture_any_mouse_down(move |_, _, cx| down(cx))
+                    .capture_any_mouse_down(move |event, _, cx| {
+                        if event.button == MouseButton::Left {
+                            down(cx);
+                        }
+                    })
                     .capture_any_mouse_up(move |_, _, cx| up(cx))
                     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| up_out(cx))
             })

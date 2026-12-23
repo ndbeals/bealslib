@@ -6,7 +6,7 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, Entity, FocusHandle, Focusable, Global, Hsla, InteractiveElement, IntoElement,
+    App, Entity, EntityId, FocusHandle, Focusable, Global, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, TestSupportExt,
     WeakFocusHandle, Window, div,
 };
@@ -187,7 +187,8 @@ impl RenderOnce for NumberField {
 impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state;
-        pass_on_if_disabled(&state.focus_handle(cx), self.disabled, window, cx);
+        let (id, handle) = (state.entity_id(), state.focus_handle(cx));
+        pass_on_if_disabled(id, &handle, self.disabled, window, cx);
         let mut look = style(cx).input.get(self.kind).clone();
         if let Some(change) = self.change {
             change(&mut look);
@@ -314,7 +315,7 @@ impl TextArea {
 impl RenderOnce for TextArea {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = self.state.focus_handle(cx);
-        pass_on_if_disabled(&focus, self.disabled, window, cx);
+        pass_on_if_disabled(self.state.entity_id(), &focus, self.disabled, window, cx);
         let look = style(cx).input.get(Kind::DEFAULT);
         let focused = !self.disabled && focus.is_focused(window);
         let mut face = look.field.face(State {
@@ -346,20 +347,46 @@ impl RenderOnce for TextArea {
     }
 }
 
-/// The disabled ones, for as long as they are there.
+/// The disabled ones, for as long as they are drawn so.
 #[derive(Default)]
-struct Disabled(Vec<WeakFocusHandle>);
+struct Disabled {
+    fields: Vec<WeakFocusHandle>,
+    /// Whether the last key was Shift+Tab. Shift itself can be up again when the focus is seen on one.
+    back: bool,
+}
 
 impl Global for Disabled {}
 
 /// The kit leaves a disabled input in the Tab order, so focus that lands there goes on, the way it was going.
-fn pass_on_if_disabled(handle: &FocusHandle, disabled: bool, window: &mut Window, cx: &mut App) {
-    let others = &mut cx.default_global::<Disabled>().0;
-    others.retain(|other| other.upgrade().is_some() && *other != *handle);
+fn pass_on_if_disabled(
+    id: EntityId,
+    handle: &FocusHandle,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !disabled {
         return;
     }
-    others.push(handle.downgrade());
+    if !cx.has_global::<Disabled>() {
+        cx.set_global(Disabled::default());
+        cx.intercept_keystrokes(|event, _, cx| {
+            let key = &event.keystroke;
+            cx.global_mut::<Disabled>().back = key.key == "tab" && key.modifiers.shift;
+        })
+        .detach();
+    }
+    window.use_keyed_state(("disabled", id), cx, |_, cx| {
+        let field = handle.downgrade();
+        cx.global_mut::<Disabled>().fields.push(field.clone());
+        cx.on_release(move |(), cx| {
+            let fields = &mut cx.global_mut::<Disabled>().fields;
+            if let Some(at) = fields.iter().position(|other| *other == field) {
+                fields.swap_remove(at);
+            }
+        })
+        .detach();
+    });
     if !handle.is_focused(window) {
         return;
     }
@@ -369,10 +396,11 @@ fn pass_on_if_disabled(handle: &FocusHandle, disabled: bool, window: &mut Window
         if !handle.is_focused(window) {
             return;
         }
-        let disabled = cx.global::<Disabled>().0.clone();
+        let Disabled { fields, back } = cx.global::<Disabled>();
+        let (disabled, back) = (fields.clone(), *back);
         // Past all of them at once: one by one, it would go round for ever where there is nothing else.
         for _ in 0..disabled.len() {
-            match window.modifiers().shift {
+            match back {
                 true => window.focus_prev(cx),
                 false => window.focus_next(cx),
             }
@@ -387,20 +415,20 @@ fn pass_on_if_disabled(handle: &FocusHandle, disabled: bool, window: &mut Window
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use gpui_kit::assets::IconName;
     use gpui_kit::component::ActiveTheme;
     use gpui_kit::component::input::InputState;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{ClickOptions, TestWindowExt};
     use gpui_kit::{
         AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, Focusable,
-        InteractiveElement, IntoElement, Modifiers, ParentElement, Render, Styled, TestAppContext,
+        InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
         TestSupportExt, Window, WindowOptions, div, point, px,
     };
 
-    use super::{Input, NumberField};
+    use super::{Input, KitInput, NumberField};
     use crate::{Style, set_style};
 
     type Build = fn(usize, &Entity<InputState>) -> AnyElement;
@@ -625,10 +653,56 @@ mod tests {
         bench.focus(0, cx);
         bench.update(cx, |window, cx| window.press("tab", cx));
         assert!(bench.focused(2, cx));
-        bench.update(cx, |window, cx| {
-            window.set_modifiers(Modifiers::shift());
-            window.press("shift-tab", cx);
-        });
+        // Shift is up again by the time the focus is seen there.
+        bench.update(cx, |window, cx| window.press("shift-tab", cx));
         assert!(bench.focused(0, cx));
+    }
+
+    thread_local! {
+        static KITS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[gpui_kit::test]
+    fn one_that_was_disabled_is_not_passed_by_for_ever(cx: &mut TestAppContext) {
+        KITS.set(false);
+        let bench = open(
+            |at, state| match at == 1 && KITS.get() {
+                true => KitInput::new(state).into_any_element(),
+                false => Input::new(state).disabled(at < 2).into_any_element(),
+            },
+            cx,
+        );
+        KITS.set(true);
+        bench.update(cx, |window, _| window.refresh());
+        bench.focus(0, cx);
+        assert!(bench.focused(1, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_press_in_a_labelled_ones_text_places_the_cursor(cx: &mut TestAppContext) {
+        let bench = open(
+            |_, state| Input::new(state).label("Host").into_any_element(),
+            cx,
+        );
+        bench.update(cx, |window, cx| {
+            bench.fields[0].update(cx, |state, cx| state.set_value("hello world", window, cx));
+        });
+        let height = bench.update(cx, |window, _| {
+            window.find(("at", 0usize)).bounds().size.height
+        });
+        let line = f32::from(height) - 14.;
+        // Before the first letter, then after the last.
+        assert_eq!(bench.typed(0, (12., line), "1", cx), "1hello world");
+        assert_eq!(bench.typed(0, (140., line), "2", cx), "1hello world2");
+        // Twice on a word selects it.
+        bench.update(cx, |window, cx| {
+            let options = ClickOptions::new()
+                .with_offset(point(px(20.), px(line)))
+                .with_count(2);
+            window.click_with_options(("at", 0usize), options, cx);
+            window.input("x", cx);
+        });
+        let value = bench.update(cx, |_, cx| bench.fields[0].read(cx).value().to_string());
+        assert_eq!(value, "x world2");
     }
 }

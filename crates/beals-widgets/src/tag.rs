@@ -117,7 +117,8 @@ impl Tag {
         self
     }
 
-    /// Shows the icon that removes it. Not for one that is clicked: a button can't be in a button.
+    /// Shows the icon that removes it. Better not in one that is clicked: screen readers don't find a button in a
+    /// button.
     #[must_use]
     pub fn on_remove(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_remove = Some(Rc::new(handler));
@@ -149,6 +150,7 @@ impl RenderOnce for Tag {
             disabled: self.disabled,
             ..State::default()
         });
+        let is_button = self.on_click.is_some() || self.open.is_some();
         let remove = self.on_remove.map(|on_remove| {
             let id = ElementId::NamedChild(Arc::new(self.id.clone()), "remove".into());
             let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
@@ -171,9 +173,20 @@ impl RenderOnce for Tag {
                 .when(!self.disabled, |button| {
                     button
                         .cursor_pointer()
-                        .on_any_mouse_down(|_, window, cx| on_press(window, cx))
+                        .on_any_mouse_down(move |_, window, cx| {
+                            on_press(window, cx);
+                            if is_button {
+                                cx.stop_propagation();
+                            }
+                        })
                 })
-                .on_click(move |_, window, cx| on_remove(window, cx))
+                .on_click(move |_, window, cx| {
+                    // Not a click on the tag too.
+                    if is_button {
+                        cx.stop_propagation();
+                    }
+                    on_remove(window, cx);
+                })
                 .child(icon.when_some(color, Styled::text_color));
             button.children(focus_ring(&ring)).into_any_element()
         });
@@ -186,6 +199,10 @@ impl RenderOnce for Tag {
             let dot = div().flex_none().size(look.dot).rounded_full().bg(color);
             dot.into_any_element()
         });
+        let name = match &self.suffix {
+            Some(suffix) => format!("{}{suffix}", self.text).into(),
+            None => self.text.clone(),
+        };
         let suffix = self.suffix.map(|text| {
             let suffix = div().when_some(look.suffix, Styled::text_color);
             suffix.child(text).into_any_element()
@@ -195,7 +212,7 @@ impl RenderOnce for Tag {
             .into_iter()
             .flatten()
             .collect();
-        if self.on_click.is_none() && self.open.is_none() {
+        if !is_button {
             return div()
                 .id(self.id)
                 .test_support()
@@ -205,7 +222,7 @@ impl RenderOnce for Tag {
                 .gap(shape.gap)
                 .draw_shape(shape)
                 .draw_face(&face)
-                .aria_label(self.text)
+                .aria_label(name)
                 .children(parts)
                 .into_any_element();
         }
@@ -224,7 +241,7 @@ impl RenderOnce for Tag {
             .draw_face(&face)
             .disabled(self.disabled)
             .track_focus(&focus)
-            .accessibility_label(self.text)
+            .accessibility_label(name)
             .when_some(self.toggled, |button, on| {
                 button.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })

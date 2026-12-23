@@ -1,5 +1,6 @@
 //! Notices: the kit's notifications (stacking, the slide-in, gone after 5 s) with our content.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::notification::Notification;
@@ -91,6 +92,8 @@ pub fn notice(notice: Notice, window: &mut Window, cx: &mut App) {
         .autohide(!notice.stays)
         .when_some(surface.fill, Styled::bg)
         .when_some(surface.border, Styled::border_color);
+    // It can still be pressed while it slides away.
+    let acted = Rc::new(Cell::new(false));
     let note = note.content(move |_, _, cx| {
         let Notice {
             title,
@@ -123,11 +126,20 @@ pub fn notice(notice: Notice, window: &mut Window, cx: &mut App) {
         });
         let action = action.map(|NoticeAction { label, on_click }| {
             let link = look.action.around().id("notice-action").test_support();
+            let acted = acted.clone();
             link.role(Role::Button)
                 .aria_label(label.clone())
                 .cursor_pointer()
                 .hover(Styled::underline)
+                .focusable()
+                .tab_index(0)
+                .focus_visible(Styled::underline)
+                // A click leaves the focus where it is.
+                .on_any_mouse_down(|_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |note, _, window, cx| {
+                    if acted.replace(true) {
+                        return;
+                    }
                     on_click(window, cx);
                     note.dismiss(window, cx);
                 }))
