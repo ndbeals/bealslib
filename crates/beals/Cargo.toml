@@ -9,7 +9,7 @@ license.workspace = true
 ansi-to-tui = "9"
 anyhow = "1"
 beals-config = { path = "../beals-config" }
-beals-files = { path = "../beals-files" }
+beals-files = { path = "../beals-files", features = ["memory"] }
 gix = { version = "0.91", default-features = false, features = ["sha1", "status", "blob-diff", "index", "revision"] }
 gix-merge = { version = "0.24.0", features = ["sha1"] }
 jiff.workspace = true
@@ -25,7 +25,6 @@ tempfile.workspace = true
 toml = { version = "1", features = ["preserve_order"] }
 toml_edit = "0.25"
 usage-rs = "7"
-vfs = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs"] }

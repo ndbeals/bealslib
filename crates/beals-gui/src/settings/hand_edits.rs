@@ -903,6 +903,10 @@ impl Fs for Shared {
         Ok(None)
     }
 
+    fn metadata(&self, _: &Path) -> io::Result<Option<beals_files::Meta>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn create_dir(&self, _: &Path, _: bool) -> io::Result<()> {
         Ok(())
     }

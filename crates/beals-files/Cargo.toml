@@ -12,6 +12,7 @@ description = "Safe config-file saves, watching, backups and undo history"
 watch = ["dep:notify", "dep:tokio", "dep:tracing"]
 backup = ["dep:jiff", "dep:tracing"]
 history = []
+memory = []
 testing = []
 serde-file = ["dep:serde", "dep:toml_edit"]
 
