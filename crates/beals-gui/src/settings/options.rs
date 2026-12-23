@@ -25,6 +25,9 @@ pub enum Layout {
     Collapsible {
         open: Open,
     },
+    /// A page for each section, opened from the one that it is in, with a way back. For a narrow window or a deep tree.
+    /// A search shows what it finds in one list, whatever [`Options::search`] says.
+    DrillDown,
     Custom(DrawLayout),
 }
 

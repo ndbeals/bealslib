@@ -67,7 +67,8 @@ fn page(form: &Entity<Form>, window: &mut Window, cx: &mut App) -> Entity<Settin
 
 `Options` has what can be changed in each, such as `layout`, `sidebar`, `descriptions` and `save`. With
 `Layout::Collapsible` the sections fold: a closed one says how many of its settings were changed and whether one has a
-problem. With `Layout::Custom` an app draws its own from the parts of `Page`. `Controls::beside` docks a pane, such as a preview, beside a
+problem. With `Layout::DrillDown` each section is a page of its own, with a way back:
+`SettingsView::back`, Alt+Left, Escape or the mouse's back button. With `Layout::Custom` an app draws its own from the parts of `Page`. `Controls::beside` docks a pane, such as a preview, beside a
 section, and `Controls::badge` puts something small after its name. `SettingsView::show` opens the page of a setting and
 focuses it. Call `settings::init(cx)` once at the start for the keys: Ctrl+S saves, Ctrl+F
 searches, Escape ends the search. Before it closes, the app asks

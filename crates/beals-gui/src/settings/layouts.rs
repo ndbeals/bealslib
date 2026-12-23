@@ -1,6 +1,7 @@
 //! The crate's own layouts: a column of sections, and the list or tabs of them around it.
 
 mod collapsible;
+mod drill_down;
 mod tabs;
 
 use std::rc::Rc;
@@ -37,6 +38,7 @@ impl SettingsView {
                 }
                 return all;
             }
+            Layout::DrillDown => return find(sections, &self.at).into_iter().collect(),
             Layout::Scroll | Layout::Custom(_) => return flat(sections),
         };
         let top = top_index(sections, &self.at).unwrap_or_default();
@@ -56,6 +58,9 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if matches!(self.options().layout, Layout::DrillDown) {
+            return self.drill_down(&sections, window, cx);
+        }
         self.mark(&sections);
         let shown = self.on_page(&sections);
         let page = self.page(sections.clone(), cx);
@@ -82,24 +87,7 @@ impl SettingsView {
             children.push(child.flex_none());
         }
         let column = scrolled(&page, children);
-        let pane = page.current().and_then(|at| page.beside(at, window, cx));
-        let content = match pane {
-            None => column.into_any_element(),
-            Some(pane) => container_query(move |size, _, _| {
-                let pane = div().flex_none().p_4().child(pane);
-                let column = div().flex_1().min_w_0().min_h_0().child(column);
-                if size.width < px(900.) {
-                    v_flex().size_full().child(pane).child(column.w_full())
-                } else {
-                    h_flex()
-                        .items_start()
-                        .size_full()
-                        .child(column.h_full())
-                        .child(pane)
-                }
-            })
-            .into_any_element(),
-        };
+        let content = with_pane(&page, column, window, cx);
         match page.options.layout {
             Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
             Layout::Collapsible { .. } => content,
@@ -211,6 +199,33 @@ fn scrolled(page: &Page, children: impl IntoIterator<Item = Div>) -> Div {
                 .children(children),
         )
         .vertical_scrollbar(scroll)
+}
+
+/// The column with the app's pane for the current section, if it has one.
+fn with_pane(
+    page: &Page,
+    column: Div,
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let pane = page.current().and_then(|at| page.beside(at, window, cx));
+    match pane {
+        None => column.into_any_element(),
+        Some(pane) => container_query(move |size, _, _| {
+            let pane = div().flex_none().p_4().child(pane);
+            let column = div().flex_1().min_w_0().min_h_0().child(column);
+            if size.width < px(900.) {
+                v_flex().size_full().child(pane).child(column.w_full())
+            } else {
+                h_flex()
+                    .items_start()
+                    .size_full()
+                    .child(column.h_full())
+                    .child(pane)
+            }
+        })
+        .into_any_element(),
+    }
 }
 
 /// The content with the list of sections beside it. The user can drag its width.

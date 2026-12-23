@@ -460,6 +460,14 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn with_each_a_text_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
+        let page = open(SaveMode::Each, cx);
+        page.type_into("Name", "you", cx);
+        page.update(cx, |window, _| window.remove_window());
+        assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+    }
+
+    #[gpui_kit::test]
     fn a_reload_leaves_a_focused_input_alone_and_a_reset_does_not(cx: &mut TestAppContext) {
         let page = open(SaveMode::Draft, cx);
         page.click_label("Name", cx);

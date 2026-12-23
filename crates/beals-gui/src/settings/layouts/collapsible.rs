@@ -43,11 +43,7 @@ pub(super) fn section(
     // What an open one has can be seen.
     let changed = if is_open { 0 } else { mark.changed };
     let problem = mark.problem && !is_open;
-    let count = (changed > 0).then(|| {
-        let text = SharedString::from(format!("{changed} changed"));
-        let line = div().text_sm().text_color(cx.theme().muted_foreground);
-        line.child(text.clone()).test_text(text)
-    });
+    let count = changed_text(changed, cx);
     let arrow = match is_open {
         true => IconName::ChevronDown,
         false => IconName::ChevronRight,
@@ -89,6 +85,14 @@ pub(super) fn section(
         .child(heading)
         .children(is_open.then(|| page.body(section, false, window, cx)))
         .into_any_element()
+}
+
+/// How many settings of a section aren't at their default, if any.
+pub(super) fn changed_text(changed: usize, cx: &App) -> Option<AnyElement> {
+    let text = SharedString::from(format!("{changed} changed"));
+    let line = div().flex_none().text_sm();
+    let line = line.text_color(cx.theme().muted_foreground);
+    (changed > 0).then(|| line.child(text.clone()).test_text(text).into_any_element())
 }
 
 /// The mark of a section that has a problem in it.

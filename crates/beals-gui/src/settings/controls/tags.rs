@@ -17,7 +17,7 @@ use crate::settings::values::resolved;
 /// The input for a new entry.
 struct NewEntry {
     input: Entity<InputState>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl NewEntry {
@@ -35,10 +35,10 @@ impl NewEntry {
             &input,
             window,
             move |_, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => add(&own, input, window, cx),
+                InputEvent::PressEnter { .. } => enter(&own, input, window, cx),
                 // Another app coming to the front blurs too, but the input keeps the focus then.
                 InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
-                    add(&own, input, window, cx);
+                    enter(&own, input, window, cx);
                 }
                 _ => {}
             },
@@ -56,9 +56,15 @@ impl NewEntry {
                 }
             },
         );
+        let own = field.clone();
+        // The page changed or the window closed under it, which is no blur that counts above.
+        let dropped = cx.on_release(move |entry: &mut Self, cx| {
+            let text = entry.input.read(cx).value().to_string();
+            add(&own, &text, cx);
+        });
         NewEntry {
             input,
-            _subscriptions: [typed, restored],
+            _subscriptions: [typed, restored, dropped],
         }
     }
 }
@@ -70,12 +76,20 @@ fn entries(field: &SettingField, cx: &App) -> Vec<Value> {
     }
 }
 
-/// Adds what is typed to the end of the list. A text that is no value stays, with the reason.
-fn add(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-    if field.read_only(cx) {
-        return;
+/// Adds what is typed. A text that is no value stays, with the reason.
+fn enter(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    let text = input.read(cx).value().to_string();
+    if add(field, &text, cx) {
+        input.update(cx, |input, cx| input.set_value("", window, cx));
     }
-    let text = input.read(cx).value().trim().to_owned();
+}
+
+/// Adds `text` to the end of the list, or keeps it as a refused one. Whether it was added.
+fn add(field: &SettingField, text: &str, cx: &mut App) -> bool {
+    if field.read_only(cx) {
+        return false;
+    }
+    let text = text.trim().to_owned();
     if text.is_empty() {
         // A refused text that was deleted takes its problem with it, or it would hold up saving.
         if field.problem(cx).is_some_and(|p| p.text.is_some()) {
@@ -84,10 +98,10 @@ fn add(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx
                 None => field.clear(cx),
             }
         }
-        return;
+        return false;
     }
     let Shape::List { item, .. } = &field.item().shape else {
-        return;
+        return false;
     };
     let value = match resolved(item).0 {
         Shape::Choice { .. } => Ok(Value::Str(text.clone())),
@@ -98,9 +112,12 @@ fn add(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx
             let mut list = entries(field, cx);
             list.push(value);
             field.set(Value::List(list), cx);
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+            true
         }
-        Err(message) => field.refuse(text, message, cx),
+        Err(message) => {
+            field.refuse(text, message, cx);
+            false
+        }
     }
 }
 
@@ -235,6 +252,18 @@ mod tests {
         page.blur(cx);
         assert_eq!(page.get("words", cx), list(&["a", "b"]));
         assert_eq!(page.text(WORDS, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn an_entry_is_added_when_the_page_changes_or_the_window_closes(cx: &mut TestAppContext) {
+        let page = open(&["a"], cx);
+        page.type_into(WORDS, "b", cx);
+        page.show(false, cx);
+        assert_eq!(page.get("words", cx), list(&["a", "b"]));
+        page.show(true, cx);
+        page.type_into(WORDS, "c", cx);
+        page.update(cx, |window, _| window.remove_window());
+        assert_eq!(page.get("words", cx), list(&["a", "b", "c"]));
     }
 
     #[gpui_kit::test]

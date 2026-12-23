@@ -7,7 +7,7 @@ use beals_config::{
 use gpui_kit::{Context, EventEmitter, SharedString};
 
 use super::items::plain;
-use super::values::{Child, at, child_at, put};
+use super::values::{Child, at, child_at, put, tag_of};
 use super::{Failure, Store, Stored};
 
 /// What is wrong with a setting.
@@ -27,8 +27,8 @@ pub enum SaveMode {
     /// On [`Form::save`], and only without problems.
     #[default]
     Draft,
-    /// After every change. A setting with a problem is sent as it was saved, so that it doesn't hold up the
-    /// others. If it is in a list, the whole list is; if it is in a table that wasn't saved yet, the whole table.
+    /// After every change. A setting with a problem, or that the store refused, is sent as it was saved, so that
+    /// it doesn't hold up the others. If it is in a list, the whole list is; if it is in a table that wasn't saved yet, the whole table.
     Each,
 }
 
@@ -67,6 +67,10 @@ pub struct Form {
     status: Status,
     /// Another save was asked for while one runs.
     again: bool,
+    /// The draft was discarded while a save runs, so it is based on `saved`, not on what is being saved.
+    discarded: bool,
+    /// With [`SaveMode::Each`]: what the store itself refused. It is sent as it was saved until it changes.
+    rejected: Vec<Problem>,
     read_only: Option<String>,
     /// A setting inside a list that a page is to open. The list's control takes it when it is drawn.
     pub(super) asked: Option<KeyPath>,
@@ -88,6 +92,8 @@ impl Form {
             mode: SaveMode::default(),
             status: Status::default(),
             again: false,
+            discarded: false,
+            rejected: Vec::new(),
             asked: None,
         };
         form.check();
@@ -233,7 +239,11 @@ impl Form {
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         self.draft = self.saved.clone();
         self.problems.clear();
-        if self.status != Status::Saving {
+        self.rejected.clear();
+        if self.status == Status::Saving {
+            self.again = false;
+            self.discarded = true;
+        } else {
             self.status = Status::Idle;
         }
         self.check();
@@ -244,6 +254,12 @@ impl Form {
     /// Saves the draft through the store. While a save runs, one more is remembered. Both finish even if nothing
     /// else holds the form any more.
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        // Asked for, so what the store refused is tried again: its reason may be gone.
+        self.rejected.clear();
+        self.send(cx);
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
         if self.read_only.is_some() {
             return;
         }
@@ -284,6 +300,7 @@ impl Form {
         if value == self.saved {
             return;
         }
+        self.rejected.clear();
         let base = std::mem::replace(&mut self.saved, value);
         let notes = self.merge_saved(&base);
         cx.emit(FormEvent::Reloaded(notes));
@@ -318,17 +335,29 @@ impl Form {
         put(&mut self.draft, &self.shape, &path.0, value);
         self.problems
             .retain(|problem| !is_within(&problem.path, path));
+        self.rejected
+            .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
         self.check();
+        if matches!(self.status, Status::Failed(_)) {
+            self.status = Status::Idle;
+        }
         cx.emit(event);
         cx.notify();
         if self.mode == SaveMode::Each {
-            self.save(cx);
+            self.send(cx);
         }
     }
 
     /// Finds the draft's problems and unsaved changes. Refused texts stay.
     fn check(&mut self) {
         self.problems.retain(|problem| problem.text.is_some());
+        self.add_problems(self.rejected.clone());
+        self.add_problems(self.found());
+        self.unsaved = changed_paths(&self.saved, &self.draft, &self.shape);
+    }
+
+    /// What is wrong with the draft's values, by their shape and by the store.
+    fn found(&self) -> Vec<Problem> {
         let found = check_field(&self.shape, &KeyPath::default(), &self.draft);
         let found = found.err().unwrap_or_default().into_iter();
         let found = found.map(|diagnostic| Problem {
@@ -337,8 +366,7 @@ impl Form {
             text: None,
             blocks: true,
         });
-        self.add_problems(found.chain(self.store.check(&self.draft)).collect());
-        self.unsaved = changed_paths(&self.saved, &self.draft, &self.shape);
+        found.chain(self.store.check(&self.draft)).collect()
     }
 
     /// One for each path: the first.
@@ -353,19 +381,21 @@ impl Form {
     /// The draft, with each setting that has a problem as it was saved.
     fn without_problems(&self) -> Value {
         let mut value = self.draft.clone();
-        // A refused text isn't in the draft.
-        let bad = self
-            .problems
-            .iter()
-            .filter(|p| p.blocks && p.text.is_none());
+        // Not `self.problems`: a refused text there hides what is wrong with the value under it.
+        let mut bad = self.found();
+        bad.retain(|problem| problem.blocks);
+        bad.extend_from_slice(&self.rejected);
         for problem in bad {
             // The items of a list may have moved, so the whole list.
             let keys = problem.path.0.iter();
             let keys = keys.take_while(|seg| matches!(seg, Seg::Key(_))).count();
             let path = &problem.path.0[..keys];
-            // And the whole of a table that isn't saved yet.
-            let missing = (0..=keys).find(|len| at(&self.saved, &path[..*len]).is_none());
-            let path = &path[..missing.unwrap_or(keys)];
+            // And the whole of a table that isn't saved yet, or is saved as another variant.
+            let is_new = |len: &usize| match at(&self.saved, &path[..*len]) {
+                None => true,
+                Some(saved) => *len < keys && self.is_other_variant(&path[..*len], saved),
+            };
+            let path = &path[..(0..=keys).find(is_new).unwrap_or(keys)];
             if path.is_empty() {
                 return self.saved.clone();
             }
@@ -379,6 +409,15 @@ impl Form {
         value
     }
 
+    /// Whether the draft has another variant of a tagged table at `path` than `saved`.
+    fn is_other_variant(&self, path: &[Seg], saved: &Value) -> bool {
+        let shape = child_at(&self.shape, &self.draft, path).map(|child| child.shape);
+        let (Some(shape), Some(draft)) = (shape, at(&self.draft, path)) else {
+            return false;
+        };
+        tag_of(&shape, draft) != tag_of(&shape, saved)
+    }
+
     fn finish_save(
         &mut self,
         sent: &Value,
@@ -386,12 +425,13 @@ impl Form {
         cx: &mut Context<Self>,
     ) {
         self.status = Status::Idle;
+        let discarded = std::mem::take(&mut self.discarded);
         match result {
             Ok(stored) => {
                 let before = self.draft.clone();
-                self.saved = stored.value;
+                let old = std::mem::replace(&mut self.saved, stored.value);
                 // What was edited meanwhile stays.
-                self.merge_saved(sent);
+                self.merge_saved(if discarded { &old } else { sent });
                 if self.draft != before {
                     cx.emit(FormEvent::Reloaded(Vec::new()));
                 }
@@ -399,12 +439,22 @@ impl Form {
                 cx.notify();
             }
             Err(Failure { message, problems }) => {
-                self.add_problems(problems);
+                if self.mode == SaveMode::Each {
+                    // Not one that was changed meanwhile.
+                    let is_same = |p: &Problem| at(&self.draft, &p.path.0) == at(sent, &p.path.0);
+                    self.rejected.extend(problems.into_iter().filter(is_same));
+                    self.check();
+                    // The others can go without it. If that is the same again, it would never end.
+                    let rest = self.without_problems();
+                    self.again |= !self.rejected.is_empty() && rest != self.saved && rest != *sent;
+                } else {
+                    self.add_problems(problems);
+                }
                 self.failed(message.into(), cx);
             }
         }
         if std::mem::take(&mut self.again) {
-            self.save(cx);
+            self.send(cx);
         }
     }
 
@@ -459,6 +509,7 @@ mod tests {
     use gpui_kit::{App, AppContext, Context, Entity, Task, TestAppContext};
 
     use super::{Form, FormEvent, Problem, SaveMode, Status, key_path};
+    use crate::settings::testing::Memory;
     use crate::settings::{Failure, Store, Stored};
 
     #[derive(Clone, Debug, PartialEq, FileType)]
@@ -808,6 +859,112 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_refused_text_over_a_bad_value_does_not_let_it_through(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Each, cx);
+        bench.set("delay", 99, cx);
+        bench.form.update(cx, |form, cx| {
+            form.refuse(&key_path("delay"), "99x".into(), "no number".into(), cx);
+        });
+        bench.set("enabled", true, cx);
+        assert_eq!(bench.sent(0, "delay"), value(5));
+    }
+
+    #[gpui_kit::test]
+    fn what_the_store_refuses_does_not_hold_up_the_others(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Each, cx);
+        let refuse = |shared: &mut Shared| {
+            shared.fail = Some(Failure {
+                message: "the daemon refused it".into(),
+                problems: vec![Problem {
+                    path: key_path("nick"),
+                    message: "in use".into(),
+                    text: None,
+                    blocks: true,
+                }],
+            });
+        };
+        bench.set("nick", "al", cx);
+        refuse(&mut bench.shared.borrow_mut());
+        a_second(cx);
+        // Taken by the first save, which went well. Now the one that is refused, and one that waits for it.
+        bench.set("nick", "bo", cx);
+        bench.set("enabled", true, cx);
+        a_second(cx);
+        assert_eq!(bench.problems(cx), ["nick: in use"]);
+        a_second(cx);
+        let last = bench.saves() - 1;
+        assert_eq!(
+            (bench.sent(last, "nick"), bench.sent(last, "enabled")),
+            (value("al"), value(true))
+        );
+        // It stays in the draft with its problem, and out of the next save.
+        bench.set("delay", 9, cx);
+        a_second(cx);
+        assert_eq!(bench.sent(last + 1, "nick"), value("al"));
+        assert_eq!(bench.problems(cx), ["nick: in use"]);
+        assert_eq!(bench.unsaved(cx), ["nick"]);
+        // Another value is tried again, and so is the same one on a save that was asked for.
+        bench.form.update(cx, |form, cx| form.save(cx));
+        a_second(cx);
+        assert_eq!(bench.sent(last + 2, "nick"), value("bo"));
+        assert_eq!(bench.problems(cx), [""; 0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_discard_during_a_save_shows_what_was_saved(cx: &mut TestAppContext) {
+        let bench = Bench::new(SaveMode::Draft, cx);
+        bench.set("delay", 9, cx);
+        bench.form.update(cx, |form, cx| form.save(cx));
+        bench.set("enabled", true, cx);
+        bench.form.update(cx, |form, cx| {
+            form.save(cx);
+            form.discard(cx);
+        });
+        bench.set("name", "you", cx);
+        a_second(cx);
+        a_second(cx);
+        // Neither put back nor saved again.
+        assert_eq!(bench.saves(), 1);
+        assert_eq!(bench.get("delay", cx), value(9));
+        assert_eq!(bench.get("enabled", cx), value(false));
+        assert_eq!(bench.unsaved(cx), ["name"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_bad_field_of_another_variant_holds_back_the_whole_table(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, PartialEq, FileType)]
+        #[file(tag = "type")]
+        enum Action {
+            Key {
+                code: i64,
+            },
+            Wait {
+                #[file(range = 1..=50)]
+                ms: i64,
+            },
+        }
+        #[derive(Clone, Debug, PartialEq, FileType)]
+        #[file(default = Host { action: Action::Key { code: 7 }, on: false })]
+        struct Host {
+            action: Action,
+            on: bool,
+        }
+        let host = Host {
+            action: Action::Key { code: 7 },
+            on: false,
+        };
+        let store = Memory::new(&host);
+        let sent = store.sent.clone();
+        let form = cx.new(|_| Form::new(store).save_mode(SaveMode::Each));
+        form.update(cx, |form, cx| {
+            let wait = Action::Wait { ms: 99 }.to_value();
+            form.set(&key_path("action"), wait, cx);
+            form.set(&key_path("on"), Value::Bool(true), cx);
+        });
+        assert_eq!(*sent.borrow(), [Host { on: true, ..host }.to_value()]);
+    }
+
+    #[gpui_kit::test]
     fn a_refused_text_stays_until_the_next_value(cx: &mut TestAppContext) {
         let bench = Bench::new(SaveMode::Draft, cx);
         let delay = key_path("delay");
@@ -904,6 +1061,10 @@ mod tests {
             bench.events().last(),
             Some(&FormEvent::SaveFailed(message.into()))
         );
+        // The next change is unsaved, not failed.
+        bench.set("enabled", true, cx);
+        let status = bench.form.read_with(cx, |form, _| form.status().clone());
+        assert_eq!(status, Status::Idle);
         // It can be tried again.
         bench.form.update(cx, |form, cx| form.save(cx));
         a_second(cx);
