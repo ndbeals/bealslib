@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::{Button as Base, GlobalState, Selectable};
+use gpui_kit::base::{Button as Base, GlobalState, Selectable, TestTextExt};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -270,7 +270,8 @@ impl RenderOnce for Button {
             div()
                 .whitespace_nowrap()
                 .when(shape.shrinks, |label| label.min_w_0().truncate())
-                .child(label)
+                .child(label.clone())
+                .test_text(label)
         });
         let row = || {
             let row = div().flex().items_center();

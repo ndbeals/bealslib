@@ -77,7 +77,11 @@ fn a_narrow_row_has_its_controls_under_the_text(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn what_is_beside_a_label_adds_no_height(cx: &mut TestAppContext) {
-    for style in [Style::plain(&Theme::default()), pcpanel::style()] {
+    for style in [
+        Style::plain(&Theme::default()),
+        pcpanel::style(),
+        tavo::style(),
+    ] {
         let build = || {
             let part = |id: &'static str| div().id(id).test_support();
             let reset = part("reset").size(px(24.));
@@ -91,13 +95,41 @@ fn what_is_beside_a_label_adds_no_height(cx: &mut TestAppContext) {
         assert_eq!(bench.size("reset", cx), (24., 24.));
         // In the middle of the label's line.
         let padding = style.row.padding;
-        let line = px(bench.size("label", cx).1) - padding.top - padding.bottom;
+        let above = padding.top + style.row.label.padding.top;
+        let line = px(bench.size("label", cx).1) - above - padding.bottom;
         bench.update(cx, |window, _| {
             let middle = window.find("reset").bounds().center().y;
             let row = window.find("with").bounds();
-            assert!((middle - row.top() - padding.top - line / 2.).abs() <= px(0.5));
+            assert!((middle - row.top() - above - line / 2.).abs() <= px(0.5));
         });
     }
+}
+
+#[gpui_kit::test]
+fn controls_that_can_wrap_or_shrink_stay_beside_a_fixed_column(cx: &mut TestAppContext) {
+    let build = || {
+        let part = |id: &'static str| div().id(id).test_support();
+        let tags = || {
+            let tag = || div().flex_none().size(px(100.));
+            div().flex().flex_wrap().children((0..9).map(|_| tag()))
+        };
+        let row = |label: &'static str, id| {
+            let row = SettingRow::new(label).control(part(id).child(tags()));
+            div().w(px(700.)).child(row)
+        };
+        div()
+            .child(part("row").child(row("Words", "a")))
+            .child(row("", "b"))
+            // Nothing is under a text without controls.
+            .child(part("bare").w(px(150.)).child(SettingRow::new("Theme")))
+            .child(part("text").child(SettingRow::new("Theme")))
+    };
+    let bench = open(tavo::style(), build, cx);
+    let [row, a, b] = rows(&bench, cx);
+    assert_eq!(a.left() - row.left(), px(260.));
+    assert_eq!(b.left() - row.left(), px(260.));
+    assert!(a.right() <= row.right() && b.right() <= row.right());
+    assert_eq!(bench.size("bare", cx).1, bench.size("text", cx).1);
 }
 
 #[test]

@@ -126,6 +126,8 @@ impl RenderOnce for SettingRow {
                     // It adds no height: rows with and without it are as high.
                     .children(self.beside.into_iter().map(|element| {
                         let beside = div().flex().flex_none().items_center();
+                        // In the middle of the label's line, not of its box.
+                        let beside = beside.mt(look.label.padding.top);
                         beside.h(px(0.)).child(element)
                     }))
                     .into_any_element(),
@@ -155,7 +157,8 @@ impl RenderOnce for SettingRow {
                 .items_start()
                 .gap_y_2()
                 .child(text.w(width).max_w_full().flex_none().pr(look.gap))
-                .child(controls.flex_auto()),
+                // A basis, so that controls that wrap or shrink stay beside the text: a number field's width.
+                .children(has_controls.then(|| controls.flex_auto().flex_basis(rems(10.)))),
             Columns::Ends => row
                 .items_center()
                 .gap(look.gap)

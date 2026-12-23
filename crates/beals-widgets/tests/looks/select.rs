@@ -527,6 +527,33 @@ fn a_list_is_as_wide_as_its_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_list_and_its_hint_are_cut_where_there_is_no_room(cx: &mut TestAppContext) {
+    let label: &'static str = "A label that goes on and on ".repeat(20).leak();
+    for style in [plain(), tavo::style(), pcpanel::style()] {
+        for (long, id) in [(true, label), (false, "One")] {
+            let build = move || {
+                let select = Select::new("pick", [Entry::new(1, id)], None);
+                let select = select.custom(|_| 2);
+                div().w(px(80.)).child(select.fill())
+            };
+            let bench = open(style.clone(), build, cx);
+            click(&bench, "pick", cx);
+            bench.settle(cx);
+            bench.update(cx, |window, _| {
+                let list = window.find(row("list")).bounds();
+                let room = window.viewport_size().width - px(16.);
+                assert!(list.left() >= px(8.) && list.size.width <= room, "{list:?}");
+                assert_eq!(list.size.width == room, long, "{list:?}");
+                assert!(window.find(row(id)).bounds().right() <= list.right());
+                let texts = gpui_kit::base::test_support::texts(window);
+                let hint = texts.iter().find(|text| text.text().starts_with("Filter"));
+                assert!(hint.expect("the hint").bounds().right() <= list.right());
+            });
+        }
+    }
+}
+
+#[gpui_kit::test]
 fn the_first_match_is_lit_as_in_the_app(cx: &mut TestAppContext) {
     for (style, fills) in [(tavo::style(), true), (pcpanel::style(), false)] {
         let picks = Picks::new(style, fruit(), |select| select.searchable(true), cx);

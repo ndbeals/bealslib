@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::actions::Confirm;
-use gpui_kit::base::{PopoverState, Selectable};
+use gpui_kit::base::{PopoverState, Selectable, TestTextExt};
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState, MoveDown, MoveUp};
 use gpui_kit::component::scroll::ScrollableElement;
@@ -945,7 +945,10 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .when(!is_placed, |list| list.opacity(0.))
             .map(|list| match (self.width, look.grows) {
                 (Some(width), _) => list.w(width),
-                (None, true) => list.min_w(width.max(look.min_width)),
+                (None, true) => {
+                    let list = list.min_w(width.max(look.min_width));
+                    list.max_w(window.viewport_size().width - 2. * MARGIN)
+                }
                 (None, false) => list.w(width.max(look.min_width)),
             })
             // A click on a heading doesn't take the focus from the search.
@@ -1152,12 +1155,18 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             div()
                 .absolute()
                 .inset_0()
+                // Over the field's own room too, before it is cut.
+                .right(-look.field.shape.padding.right)
                 .flex()
                 .items_center()
-                .overflow_hidden()
-                .whitespace_nowrap()
                 .when_some(look.placeholder, Styled::text_color)
-                .child(hint)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(hint.clone())
+                        .test_text(hint),
+                )
         });
         let icon = look.icon.clone().map(|path| {
             let icon = Icon::empty().path(path).size(look.field.shape.icon);
