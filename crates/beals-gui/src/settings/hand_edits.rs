@@ -211,9 +211,7 @@ fn change(
                 // Its defaults come from reading it.
                 return Some((path.to_vec(), Some(full(&shape, Value::Table(entries)))));
             };
-            // Only in a list can another kind be written into the text.
-            let can_change = by_hand || matches!(path.last(), Some(Seg::Index(_)));
-            if can_change && rng.one_in(4) {
+            if rng.one_in(4) {
                 let new = items::change_kind(&shape, value, kind);
                 return Some((path.to_vec(), Some(with_id(new, value))));
             }
