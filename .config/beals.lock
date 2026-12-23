@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.5"
+beals = "0.3.7"
 skipped = []
 
 [template.ai-coding.vars]
@@ -258,7 +258,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.5"
+beals = "0.3.7"
 skipped = []
 
 [template.path-guard.vars]
@@ -643,7 +643,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.5"
+beals = "0.3.7"
 skipped = []
 
 [template.rust.vars]
@@ -1075,8 +1075,8 @@ idiomatic_version_file_enable_tools = ["rust"]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
-# beals runs the PowerShell PATH hook in .claude/settings.json.
-"github:ndbeals/bealslib" = "0.3.5"
+# beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
+"github:ndbeals/bealslib" = { version = "0.3.7", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -1146,7 +1146,7 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.5"
+beals = "0.3.7"
 skipped = []
 
 [template.rust-ci.vars]
