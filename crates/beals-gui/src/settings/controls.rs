@@ -517,19 +517,21 @@ impl Kind {
     /// The crate's control with this name, if it can draw `shape`.
     fn named(name: &str, shape: &Shape) -> Option<Kind> {
         /// A slider works with `f32`s, which have every whole number up to this one. A number without a range has
-        /// that of its type, which is mostly wider.
-        const WIDEST: f64 = 16_777_216.0;
+        /// that of its type, which mostly goes further.
+        const FURTHEST: f64 = 16_777_216.0;
         #[allow(
             clippy::cast_precision_loss,
             reason = "only compared with a smaller number"
         )]
-        let width = match shape {
-            Shape::Int(range) => *range.end() as f64 - *range.start() as f64,
-            Shape::Float(range) => range.end() - range.start(),
+        let furthest = match shape {
+            Shape::Int(range) => (*range.start() as f64)
+                .abs()
+                .max((*range.end() as f64).abs()),
+            Shape::Float(range) => range.start().abs().max(range.end().abs()),
             _ => f64::INFINITY,
         };
         match (name, shape) {
-            ("slider", _) if width <= WIDEST => Some(Kind::Slider),
+            ("slider", _) if furthest <= FURTHEST => Some(Kind::Slider),
             ("password", Shape::Str(_)) => Some(Kind::Password),
             ("multiline", Shape::Str(_)) => Some(Kind::Multiline),
             ("colour", Shape::Str(_)) => Some(Kind::Colour),
@@ -824,11 +826,18 @@ impl SettingField {
             .iter()
             .any(|pattern| pattern.fits(path))
             || match custom {
-                None => matches!(
-                    Kind::of_shape(&self.item),
-                    Kind::Checks | Kind::Tags | Kind::Items | Kind::Pairs | Kind::Tagged
+                Some(_) if self.controls.own(&self.item, Level::Name).is_some() => false,
+                custom => matches!(
+                    custom
+                        .and_then(|name| Kind::named(name, shape))
+                        .unwrap_or_else(|| Kind::of_shape(&self.item)),
+                    Kind::Multiline
+                        | Kind::Checks
+                        | Kind::Tags
+                        | Kind::Items
+                        | Kind::Pairs
+                        | Kind::Tagged
                 ),
-                Some(name) => Kind::named(name, shape) == Some(Kind::Multiline),
             }
     }
 
@@ -849,8 +858,8 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::{IntoElement, ParentElement, TestAppContext, div};
 
-    use super::{Controls, Kind, Pattern, ShapeKind};
-    use crate::settings::testing::Page;
+    use super::{Controls, Kind, Pattern, SettingField, ShapeKind};
+    use crate::settings::testing::{Page, both};
     use crate::settings::values::resolved;
     use crate::settings::{Item, SaveMode, Tree, key_path};
 
@@ -1034,6 +1043,42 @@ mod tests {
         assert!(!pattern.fits(&path(vec![Seg::Index(0), Seg::Index(1)])));
         assert!(Pattern::new("profiles.3.name").fits(&path(vec![Seg::Index(3)])));
         assert!(!pattern.fits(&KeyPath::default()));
+    }
+
+    /// It works with `f32`s, which leave out whole numbers from 2^24 on.
+    #[test]
+    fn a_slider_can_have_every_number_of_its_range() {
+        let slider = |shape| Kind::named("slider", &shape) == Some(Kind::Slider);
+        assert!(slider(Shape::Int(-16_777_216..=0)));
+        assert!(slider(Shape::Float(0.0..=1.0)));
+        assert!(!slider(Shape::Int(100_000_000..=100_000_010)));
+        assert!(!slider(Shape::Int(-100_000_010..=-100_000_000)));
+        assert!(!slider(Shape::Float(1e8..=1e8 + 10.0)));
+    }
+
+    /// A name that nothing has, or that can't draw the setting, leaves it the control of its shape.
+    #[gpui_kit::test]
+    fn a_name_without_a_control_leaves_the_room_of_the_shapes(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Host {
+            #[file(custom = "slider")]
+            words: Vec<String>,
+            #[file(custom = "nobodys")]
+            points: Vec<Point>,
+            #[file(custom = "nobodys")]
+            count: i64,
+            #[file(custom = "mine")]
+            own: Vec<String>,
+        }
+        for controls in both() {
+            let controls = controls.named("mine", |_, _, _| div());
+            let page = Page::open(&Host::default(), SaveMode::Draft, controls.clone(), cx);
+            let tree = controls.tree(&Host::shape());
+            let wide = tree
+                .items()
+                .map(|(_, item)| SettingField::new(&page.form, item, &controls).is_wide());
+            assert_eq!(wide.collect::<Vec<_>>(), [true, true, false, false]);
+        }
     }
 
     #[test]
