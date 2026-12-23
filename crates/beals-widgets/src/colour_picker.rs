@@ -26,6 +26,8 @@ type PickAtClose = Rc<dyn Fn(Rgba8, &mut App)>;
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut ColourLook)>;
 
+const BLACK: Rgba8 = Rgba8::rgb(0, 0, 0);
+
 /// The round cursor of the square.
 const CURSOR: f32 = 13.;
 /// The cursor of a strip.
@@ -91,9 +93,10 @@ struct Edit {
     alpha: f32,
     with_alpha: bool,
     /// The value taken in or given out last.
-    last: Rgba8,
+    /// `None` for one that isn't set, which is shown as black in the panel.
+    last: Option<Rgba8>,
     /// The value before and those given out since, until the last comes back in. The others are late then.
-    awaited: Vec<Rgba8>,
+    awaited: Vec<Option<Rgba8>>,
     /// What runs now.
     part: Option<Part>,
     by_pointer: bool,
@@ -102,10 +105,12 @@ struct Edit {
 }
 
 impl Edit {
-    fn new(value: Rgba8, with_alpha: bool) -> Self {
+    fn new(value: impl Into<Option<Rgba8>>, with_alpha: bool) -> Self {
+        let value = value.into();
+        let color = value.unwrap_or(BLACK);
         Edit {
-            hsv: Hsv::of(value),
-            alpha: f32::from(value.a) / 255.,
+            hsv: Hsv::of(color),
+            alpha: f32::from(color.a) / 255.,
             with_alpha,
             last: value,
             awaited: Vec::new(),
@@ -124,7 +129,8 @@ impl Edit {
     }
 
     /// Follows the caller's value. Whether that changed the colour.
-    fn take_in(&mut self, value: Rgba8) -> bool {
+    fn take_in(&mut self, value: impl Into<Option<Rgba8>>) -> bool {
+        let value = value.into();
         if self.awaited.last() == Some(&value) {
             self.awaited.clear();
         }
@@ -133,7 +139,7 @@ impl Edit {
         }
         // Else another one, which the app made of it.
         self.awaited.clear();
-        self.set(value);
+        self.set(value.unwrap_or(BLACK));
         self.last = value;
         true
     }
@@ -172,15 +178,15 @@ impl Edit {
     /// The colour to give out, if it is a new one.
     fn give_out(&mut self) -> Option<Rgba8> {
         let color = self.color();
-        if self.last == color {
+        if self.last == Some(color) {
             return None;
         }
         if self.awaited.is_empty() {
             self.awaited.push(self.last);
         }
-        self.awaited.retain(|other| *other != color);
-        self.awaited.push(color);
-        (self.last, self.changed) = (color, true);
+        self.awaited.retain(|other| *other != Some(color));
+        self.awaited.push(Some(color));
+        (self.last, self.changed) = (Some(color), true);
         Some(color)
     }
 
@@ -233,11 +239,12 @@ struct Memory {
 }
 
 impl Memory {
-    fn open(&mut self, value: Rgba8, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, value: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.edit.hsv;
         self.edit = Edit::new(value, self.edit.with_alpha);
         // Grey and black have no hue of their own.
-        if before.rgba(value.a) == value {
+        let color = value.unwrap_or(BLACK);
+        if before.rgba(color.a) == color {
             self.edit.hsv = before;
         }
         let hex = cx.new(|cx| InputState::new(window, cx));
@@ -400,7 +407,7 @@ fn arrow(key: &Keystroke) -> Option<(f32, f32)> {
 #[derive(IntoElement)]
 pub struct ColourPicker {
     id: ElementId,
-    value: Rgba8,
+    value: Option<Rgba8>,
     label: Option<SharedString>,
     alpha: bool,
     presets: Vec<Rgba8>,
@@ -414,10 +421,11 @@ pub struct ColourPicker {
 }
 
 impl ColourPicker {
-    pub fn new(id: impl Into<ElementId>, value: Rgba8) -> Self {
+    /// With `None` for a colour that isn't set, the swatch is empty and the panel starts at black.
+    pub fn new(id: impl Into<ElementId>, value: impl Into<Option<Rgba8>>) -> Self {
         ColourPicker {
             id: id.into(),
-            value,
+            value: value.into(),
             label: None,
             alpha: false,
             presets: Vec::new(),
@@ -515,10 +523,10 @@ impl RenderOnce for ColourPicker {
             look.swatch.disabled.opacity = None;
             look.row.disabled.opacity = None;
         }
-        let mut value = self.value;
-        if !self.alpha {
-            value.a = 255;
-        }
+        let value = self.value.map(|value| match self.alpha {
+            true => value,
+            false => Rgba8 { a: 255, ..value },
+        });
         let sign = look.hex_sign.is_none();
         let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
             cx.on_release(Memory::drop_out).detach();
@@ -542,7 +550,7 @@ impl RenderOnce for ColourPicker {
             if memory.edit.take_in(value) {
                 memory.write_hex(window, cx);
             }
-            memory.edit.color()
+            memory.edit.last.map(|_| memory.edit.color())
         });
 
         let filled = self.label.is_some();
@@ -589,7 +597,7 @@ impl RenderOnce for ColourPicker {
 #[derive(IntoElement)]
 struct Trigger {
     id: ElementId,
-    color: Rgba8,
+    color: Option<Rgba8>,
     alpha: bool,
     label: Option<SharedString>,
     disabled: bool,
@@ -623,9 +631,9 @@ impl RenderOnce for Trigger {
             ..state
         };
         let (mut face, mut over) = (look.face(state), look.face(over));
-        let color = Hsla::from(self.color);
+        let color = self.color.map(Hsla::from);
         if self.label.is_none() {
-            (face.fill, over.fill) = (Some(color.into()), Some(color.into()));
+            (face.fill, over.fill) = (color.map(Into::into), color.map(Into::into));
         }
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
@@ -639,10 +647,13 @@ impl RenderOnce for Trigger {
                 FocusRing::on_border(shape, face);
             }
         }
-        let hex = self.color.hex(self.alpha);
+        let hex = match self.color {
+            Some(color) => format!("#{}", color.hex(self.alpha)),
+            None => "not set".to_owned(),
+        };
         let name = match &self.label {
-            Some(label) => format!("{label}: #{hex}"),
-            None => format!("Colour #{hex}"),
+            Some(label) => format!("{label}: {hex}"),
+            None => format!("Colour {hex}"),
         };
         let small = &self.look.row_swatch;
         let line = window.text_style().line_height;
@@ -666,7 +677,8 @@ impl RenderOnce for Trigger {
                     cursor: None,
                     ..small.rest.clone()
                 };
-                row.child(label).child(swatch.draw_face(&face).bg(color))
+                row.child(label)
+                    .child(swatch.draw_face(&face).when_some(color, Styled::bg))
             })
             .when(ringed, |trigger| trigger.children(focus_ring(shape)))
     }
