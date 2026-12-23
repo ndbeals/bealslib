@@ -16,10 +16,11 @@ What was left on 2026-12-22, after [the plan](2026-12-22-rust-ci-template.md) wa
 
 - **The new workflow has not finished once.** Run `51186756200` (`ff80ce3`) was the first, with empty caches. At
   22:46 UTC: Linux tests passed, but took 912 s (134 s the run before, with a warm `rust-cache`); Windows was
-  still testing after 16 minutes. The job stops at 30 minutes. If Windows hits that, `rust-cache` saves nothing,
+  still testing after 16 minutes. The job stopped at 30 minutes (60 since). If Windows hits that, `rust-cache` saves nothing,
   though sccache should keep what it already uploaded.
 - **Run `51187006645` (v0.2.2) was waiting behind it** and is the first that can show sccache hits.
-- **Whether it is faster is unknown.** Compare a warm run after a `Cargo.lock` change with the old numbers: about
+- **It is slower so far, and the owner accepts that for the better cache hits (2026-12-22).** v0.3.0 with warm
+  caches: test step 261 s on Linux, 511 s on Windows, about 80% sccache hits. How it was to be judged: compare a warm run after a `Cargo.lock` change with the old numbers: about
   90 s of test builds on Linux, 105 s on Windows; test step 134 s and 242 s. The dropped libraries are fetched
   one by one on every run, which costs time. If it is slower, remove the drop step first: it only saves storage.
 - **The drop step has only run on Linux, by hand.** On Windows and macOS it is untested, `uv` finding a Python

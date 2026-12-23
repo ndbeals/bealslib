@@ -79,6 +79,6 @@ It relies on the `rust` template: `rust-toolchain.toml`, sccache in `mise.toml`,
 
 - All three OSes are on by default.
 - `dependabot.yml` is included, because the workflow pins its actions by commit.
-- No variable for the timeout (30 minutes) or for Linux packages: a project edits its copy.
+- No variable for the timeout (60 minutes) or for Linux packages: a project edits its copy.
 - `beals bump` (its design is waiting for approval) should list sccache's place in this template's
   workflow once both exist.
