@@ -136,7 +136,7 @@ struct All {
     items: Vec<Item>,
     #[file(edit_variants)]
     steps: Vec<Step>,
-    kind: Option<Kind>,
+    act: Option<Kind>,
 }
 
 impl ConfigFile for All {}
@@ -789,6 +789,8 @@ struct Round {
     /// The hand edit's comments that must still be there.
     comments: Vec<(String, String)>,
     saves: u64,
+    /// What was changed in the form or by hand before a save, by its outermost key.
+    seen: BTreeSet<String>,
     log: Rc<RefCell<Vec<String>>>,
 }
 
@@ -842,6 +844,7 @@ impl Round {
             wanted: Wanted::new(),
             comments,
             saves: 0,
+            seen: BTreeSet::new(),
             log,
         }
     }
@@ -1007,6 +1010,8 @@ impl Round {
             return;
         }
         self.saves += 1;
+        self.see("form", &base, &draft);
+        self.see("hand", &base, &now_value);
         Case {
             base: &base,
             draft: &draft,
@@ -1065,6 +1070,18 @@ impl Round {
         self.wanted = difference(&self.base, &shown);
     }
 
+    fn see(&mut self, by: &str, from: &Value, to: &Value) {
+        let base = leaves(from);
+        for (path, to) in difference(from, to) {
+            let key = path.split(['.', '?', '!']).next().unwrap_or_default();
+            self.seen.insert(format!("{by}: {key}"));
+            let is_kind = |value: Option<&Value>| matches!(value, Some(Value::Str(_)));
+            if path.ends_with('!') && is_kind(base.get(&path)) && is_kind(to.as_ref()) {
+                self.seen.insert(format!("{by}: the kind of {key}"));
+            }
+        }
+    }
+
     /// The comments at what the save didn't change are still there.
     fn check_comments(&mut self, wanted: &Wanted, now: &Value, result: &Value, text: &str) {
         let (now, result) = (leaves(now), leaves(result));
@@ -1117,7 +1134,7 @@ impl Round {
 fn nothing_is_lost_between_the_form_and_a_hand_edit(cx: &mut TestAppContext) {
     let rounds = std::env::var("BEALS_HAND_EDIT_ROUNDS");
     let rounds = rounds.map_or(ROUNDS, |rounds| rounds.parse().expect("a number"));
-    let mut saves = 0;
+    let (mut saves, mut seen) = (0, BTreeSet::new());
     for number in 0..rounds {
         let log = Rc::new(RefCell::new(Vec::new()));
         let seed = Rng(SEED ^ number).next();
@@ -1128,14 +1145,39 @@ fn nothing_is_lost_between_the_form_and_a_hand_edit(cx: &mut TestAppContext) {
             }
             // At the end, whatever is left.
             round.save(cx);
-            round.saves
+            (round.saves, round.seen)
         }));
         match result {
-            Ok(count) => saves += count,
+            Ok((count, changed)) => {
+                saves += count;
+                seen.extend(changed);
+            }
             Err(panic) => {
                 eprintln!("round {number}\n{}", log.borrow().join("\n"));
                 std::panic::resume_unwind(panic);
             }
+        }
+    }
+    // Else it tests less than it says.
+    let Value::Table(settings) = All::default().to_value() else {
+        panic!("a table")
+    };
+    let optional = [
+        "a",
+        "opt",
+        "mix",
+        "looks",
+        "act",
+        "the kind of act",
+        "the kind of steps",
+    ];
+    let keys = settings.iter().map(|(key, _)| key.as_str()).chain(optional);
+    for key in keys {
+        for by in ["form", "hand"] {
+            assert!(
+                seen.contains(&format!("{by}: {key}")),
+                "never changed, {by}: {key}"
+            );
         }
     }
     println!("{rounds} rounds, {saves} saves, seed {SEED:#x}");
