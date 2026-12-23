@@ -11,9 +11,9 @@ use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, point,
-    px,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement,
+    Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, WeakEntity, Window, div, point, px,
 };
 
 use super::controls::Row;
@@ -25,17 +25,18 @@ use super::save_bar::save_bar;
 use super::search::Query;
 use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
 
-gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch]);
+gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch, Back]);
 
 const CONTEXT: &str = "SettingsView";
 
-/// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. Without it, only the
-/// keys are missing.
+/// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. In
+/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it, only the keys are missing.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
         KeyBinding::new("ctrl-f", Find, Some(CONTEXT)),
         KeyBinding::new("escape", ClearSearch, Some(CONTEXT)),
+        KeyBinding::new("alt-left", Back, Some(CONTEXT)),
     ]);
 }
 
@@ -66,9 +67,20 @@ pub struct SettingsView {
     pub(super) open: Vec<String>,
     /// Of the bar of tabs.
     pub(super) tabs: ScrollHandle,
+    /// Where the pages of [`Layout::DrillDown`] were scrolled to when they were left, by section.
+    places: Vec<(String, Point<Pixels>)>,
+    pub(super) returned: Option<Returned>,
     focus: FocusHandle,
     reveal: Option<Reveal>,
     _subscriptions: [Subscription; 2],
+}
+
+/// The row of the section that was just left, to focus.
+#[derive(Clone)]
+pub(super) struct Returned {
+    pub section: String,
+    /// Around the row.
+    pub focus: FocusHandle,
 }
 
 /// A setting to bring into view and to focus.
@@ -108,6 +120,8 @@ impl SettingsView {
         let mut view = SettingsView {
             open: Vec::new(),
             tabs: ScrollHandle::new(),
+            places: Vec::new(),
+            returned: None,
             form: form.clone(),
             controls,
             sections: Rc::new(sections),
@@ -151,21 +165,51 @@ impl SettingsView {
         &self.options
     }
 
-    /// The [`Section::id`] of the one that is open, or at the top.
+    /// The [`Section::id`] of the one that is open, or at the top. Empty on the first page of [`Layout::DrillDown`].
     #[must_use]
     pub fn current(&self) -> &str {
         &self.at
     }
 
     /// Opens a section, by [`Section::id`]. One that isn't there changes nothing. If a search or a switch hides it, that
-    /// ends.
+    /// ends. An empty one is the first page of [`Layout::DrillDown`].
     pub fn go_to(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if section.is_empty() && self.drills() {
+            self.enter("", cx);
+            self.jump(cx);
+            return;
+        }
         if find(&self.sections, section).is_none() {
             return;
         }
         self.uncover(|shown| find(shown, section).is_some(), window, cx);
         self.enter(section, cx);
         self.jump(cx);
+    }
+
+    /// In [`Layout::DrillDown`], goes to the page that the current one was opened from, as it was left. `false` on the
+    /// first page, during a search, and in other layouts.
+    pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.drills() || self.is_list() || self.at.is_empty() {
+            return false;
+        }
+        let mut way = Vec::new();
+        path_to(&self.sections, &self.at, &mut way);
+        let section = way.pop().unwrap_or_default();
+        self.enter(&way.pop().unwrap_or_default(), cx);
+        let place = self.places.iter().find(|(id, _)| *id == self.at);
+        let place = place.map(|(_, place)| *place).unwrap_or_default();
+        self.scroll.set_offset(place);
+        self.returned = Some(Returned {
+            section,
+            focus: cx.focus_handle(),
+        });
+        cx.notify();
+        true
+    }
+
+    fn drills(&self) -> bool {
+        matches!(self.options.layout, Layout::DrillDown)
     }
 
     /// Opens the page that a setting is on, scrolls to it and focuses its control. A path inside a setting, such as
@@ -247,7 +291,9 @@ impl SettingsView {
         match self.options.search {
             Some(SearchStyle::First) => true,
             Some(SearchStyle::Results) => !self.query.is_empty(),
-            Some(SearchStyle::Filter) | None => false,
+            // A filtered first page would hide where the matches are.
+            Some(SearchStyle::Filter) => self.drills() && !self.query.is_empty(),
+            None => false,
         }
     }
 
@@ -305,7 +351,8 @@ impl SettingsView {
         path_to(&self.sections, &self.at, &mut around);
         let mut around = around.into_iter().rev();
         let at = around.find(|id| find(&self.shown, id).is_some());
-        let at = at.or_else(|| Some(self.shown.first()?.id.clone()));
+        let first = self.shown.first().filter(|_| !self.drills());
+        let at = at.or_else(|| Some(first?.id.clone()));
         self.at = at.unwrap_or_default();
     }
 
@@ -313,6 +360,11 @@ impl SettingsView {
     fn enter(&mut self, section: &str, cx: &App) {
         let page = |view: &Self| view.on_page(&view.shown).first().map(|top| top.id.clone());
         let before = page(self);
+        if self.drills() {
+            self.places.retain(|(id, _)| *id != self.at);
+            self.places.push((self.at.clone(), self.scroll.offset()));
+            self.returned = None;
+        }
         section.clone_into(&mut self.at);
         if self.only_changed && page(self) != before {
             self.kept.clear();
@@ -488,12 +540,27 @@ impl Render for SettingsView {
             .on_action(cx.listener(|view, _: &FirstMatch, window, cx| view.first_match(window, cx)))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
                 if view.search.read(cx).value().is_empty() {
-                    // The app may close the window on Escape.
-                    cx.propagate();
+                    let contexts = window.context_stack();
+                    let in_input = contexts.iter().any(|context| context.contains("Input"));
+                    if in_input || !view.back(window, cx) {
+                        // The app may close the window on Escape.
+                        cx.propagate();
+                    }
                 } else {
                     view.set_query("", window, cx);
                 }
             }))
+            .on_action(cx.listener(|view, _: &Back, window, cx| {
+                if !view.back(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|view, _, window, cx| {
+                    view.back(window, cx);
+                }),
+            )
             .size_full()
             .children(read_only.map(|why| {
                 let line = div().px_4().py_2().text_sm().bg(cx.theme().muted);
@@ -568,6 +635,16 @@ impl Page {
     #[must_use]
     pub fn current(&self) -> Option<&Section> {
         find(&self.sections, &self.at)
+    }
+
+    /// The sections from the top down to this one, with it.
+    #[must_use]
+    pub fn path_to(&self, section: &str) -> Vec<&Section> {
+        let mut way = Vec::new();
+        path_to(&self.sections, section, &mut way);
+        way.iter()
+            .filter_map(|id| find(&self.sections, id))
+            .collect()
     }
 
     /// For the element that scrolls the sections, so that [`SettingsView::show`] can scroll it.
@@ -1017,6 +1094,7 @@ pub(super) mod tests {
             },
             Layout::Tabs,
             Layout::Collapsible { open: Open::None },
+            Layout::DrillDown,
         ] {
             let options = Options {
                 layout,
