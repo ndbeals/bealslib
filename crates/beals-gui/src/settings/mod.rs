@@ -20,8 +20,8 @@ mod view;
 
 pub use controls::{Controls, SettingField};
 pub use form::{Form, FormEvent, Problem, SaveMode, Status, key_path};
-pub use options::{Depth, DrawLayout, Layout, Options, Preset};
+pub use options::{Depth, DrawLayout, Layout, Open, Options, Preset};
 pub use row::{Descriptions, row};
 pub use store::{Failure, FileStore, OpenError, Store, Stored};
 pub use tree::{Group, Item, Section, Tree, TreeOptions};
-pub use view::{Page, Save, SettingsView, init};
+pub use view::{Mark, Page, Save, SettingsView, init};
