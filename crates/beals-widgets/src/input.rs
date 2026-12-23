@@ -12,6 +12,8 @@ use gpui_kit::{
 use crate::style::{Drawn, focus_ring};
 use crate::{Face, Font, Kind, Look, Shape, State, style};
 
+type Change = Box<dyn FnOnce(&mut InputLook)>;
+
 impl Kind {
     /// The look of a [`NumberField`].
     pub const NUMBER: Kind = Kind("number");
@@ -39,11 +41,13 @@ pub struct Input {
     kind: Kind,
     icon: Option<Icon>,
     label: Option<SharedString>,
+    name: Option<SharedString>,
     unit: Option<SharedString>,
     right: bool,
     color: Option<Hsla>,
     no_menu: bool,
     disabled: bool,
+    change: Option<Change>,
 }
 
 impl Input {
@@ -53,12 +57,28 @@ impl Input {
             kind: Kind::DEFAULT,
             icon: None,
             label: None,
+            name: None,
             unit: None,
             right: false,
             color: None,
             no_menu: false,
             disabled: false,
+            change: None,
         }
+    }
+
+    /// For screen readers. Else the label, or the placeholder.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    /// Changes the look of this one only.
+    #[must_use]
+    pub fn look(mut self, change: impl FnOnce(&mut InputLook) + 'static) -> Self {
+        self.change = Some(Box::new(change));
+        self
     }
 
     #[must_use]
@@ -95,6 +115,13 @@ pub struct NumberField(Input);
 impl NumberField {
     pub fn new(state: &Entity<InputState>) -> Self {
         NumberField(Input::new(state).kind(Kind::NUMBER))
+    }
+
+    /// For screen readers.
+    #[must_use]
+    pub fn name(mut self, name: impl Into<SharedString>) -> Self {
+        self.0 = self.0.name(name);
+        self
     }
 
     #[must_use]
@@ -141,7 +168,11 @@ impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = self.state;
         pass_on_if_disabled(&state, self.disabled, window, cx);
-        let look = style(cx).input.get(self.kind).clone();
+        let mut look = style(cx).input.get(self.kind).clone();
+        if let Some(change) = self.change {
+            change(&mut look);
+        }
+        let name = self.name.or_else(|| self.label.clone());
         let focused = !self.disabled && state.focus_handle(cx).is_focused(window);
         let mut face = look.field.face(State {
             disabled: self.disabled,
@@ -165,6 +196,7 @@ impl RenderOnce for Input {
         let input = KitInput::new(&state)
             .appearance(false)
             .disabled(self.disabled)
+            .when_some(name, KitInput::aria_label)
             .when_some(self.icon, |input, icon| {
                 let icon = icon.size(shape.icon);
                 input.prefix(icon.when_some(icon_color, Styled::text_color))
@@ -200,7 +232,6 @@ impl RenderOnce for Input {
             .child(label.to_uppercase());
         // The kit sets its own text size and colour, so the box's have to be set on it again.
         let input = input
-            .aria_label(label)
             .px_0()
             .py_0()
             .draw_font(&shape.font)
@@ -464,6 +495,38 @@ mod tests {
             bench.fields[0].read(cx).value().to_string()
         });
         assert_eq!(value, "");
+    }
+
+    #[gpui_kit::test]
+    fn the_only_field_lets_the_focus_go_when_it_is_disabled(cx: &mut TestAppContext) {
+        let bench = open(
+            |at, state| match at {
+                0 => Input::new(state).disabled(true).into_any_element(),
+                _ => div().into_any_element(),
+            },
+            cx,
+        );
+        // It would go round for ever.
+        bench.focus(0, cx);
+        assert!(!bench.focused(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn one_differs_on_the_spot_and_has_a_name(cx: &mut TestAppContext) {
+        let bench = open(
+            |_, state| {
+                let input = Input::new(state).name("Port");
+                let input = input.look(|look| look.field.shape.height = Some(px(50.)));
+                input.into_any_element()
+            },
+            cx,
+        );
+        let (height, name) = bench.update(cx, |window, _| {
+            let input = window.find(("input", bench.fields[0].entity_id()));
+            let name = input.label().map(str::to_owned);
+            (window.find(("at", 0usize)).bounds().size.height, name)
+        });
+        assert_eq!((height, name.as_deref()), (px(50.), Some("Port")));
     }
 
     #[gpui_kit::test]
