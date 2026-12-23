@@ -32,6 +32,7 @@ fn m_with(
     let rules = MergeRules {
         conflicts: Conflicts::KeepCurrent,
         deletions: Deletions::Report,
+        by_field: false,
     };
     let current_value = value(current);
     let merged = merge(

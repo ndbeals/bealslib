@@ -385,6 +385,8 @@ struct Step {
     change: Change,
     /// It becomes an empty list, which isn't the same as a missing one: `[[…]]` blocks can't say that.
     is_empty_list: bool,
+    /// It stays, but nothing of it would be left in the file: it's written anew, as an empty table.
+    vanishes: bool,
 }
 
 enum Change {
@@ -522,6 +524,7 @@ impl Patcher<'_> {
                     matches!(new, Value::List(items) if items.is_empty())
                         && !layout::is_default(new, field)
                 }),
+                vanishes: false,
             });
         }
         // What only the old variant has. Last, so that no new key goes after one of these.
@@ -534,6 +537,7 @@ impl Patcher<'_> {
                 layout: Layout::Auto,
                 change: Change::Remove,
                 is_empty_list: false,
+                vanishes: false,
             }));
         }
         Ok(steps)
@@ -600,6 +604,7 @@ impl Patcher<'_> {
                 layout: Layout::Auto,
                 change,
                 is_empty_list: false,
+                vanishes: false,
             });
         }
         Ok(steps)
@@ -760,7 +765,8 @@ impl Patcher<'_> {
             let (last, table) = path.0.split_last().expect("a key's path");
             table == self.path.0 && matches!(last, Seg::Key(key) if *key == step.key)
         };
-        step.changes_form(place, new, self.in_new_variant())
+        step.vanishes
+            || step.changes_form(place, new, self.in_new_variant())
             || (!matches!(place, Place::Line(_)) && self.rewritten.iter().any(is_rewritten))
     }
 
@@ -777,7 +783,21 @@ impl Patcher<'_> {
     ) -> Patched {
         let in_file: Vec<&str> = place.entries.iter().map(|(key, _)| key.as_str()).collect();
         self.note_new_tag(old, new, shape, &in_file);
-        let steps = self.steps(old, new, shape, &in_file)?;
+        let mut steps = self.steps(old, new, shape, &in_file)?;
+        for step in &mut steps {
+            if let (Change::Edit(old, value), Some(Place::Table(inner))) =
+                (&step.change, place.get(&step.key))
+                && !layout::can_be_missing(value, new, &step.key, shape)
+            {
+                let vanishes = self.within_key(&step.key, |patcher| {
+                    patcher.vanishes(inner, old, value, &step.shape)
+                })?;
+                if vanishes {
+                    step.change = Change::Edit(old.clone(), minimal(value, &step.shape));
+                    step.vanishes = true;
+                }
+            }
+        }
 
         // A place doesn't include anything that's added in it. So add things before changing what's
         // in the places they go next to.
@@ -802,6 +822,42 @@ impl Patcher<'_> {
             })?;
         }
         Ok(())
+    }
+
+    /// Whether this edit leaves nothing of a table that has no header: dotted keys, or only the headers of what is in
+    /// it.
+    fn vanishes(
+        &mut self,
+        place: &TablePlace,
+        old: &Value,
+        new: &Value,
+        shape: &Shape,
+    ) -> Patched<bool> {
+        if matches!(place.kind, TableKind::Section(_)) || !matches!(new, Value::Table(_)) {
+            return Ok(false);
+        }
+        let shape = resolve(shape, new);
+        let in_file: Vec<&str> = place.entries.iter().map(|(key, _)| key.as_str()).collect();
+        let steps = self.steps(old, new, &shape, &in_file)?;
+        if steps.iter().any(Step::adds) {
+            return Ok(false);
+        }
+        for (key, entry) in &place.entries {
+            let step = steps.iter().find(|step| step.key == *key);
+            let is_gone = match (step.map(|step| (&step.change, &step.shape)), entry) {
+                (Some((Change::Remove, _)), _) => true,
+                (Some((Change::Edit(old, value), inner)), Place::Table(entry)) => {
+                    layout::can_be_missing(value, new, key, &shape)
+                        && self
+                            .within_key(key, |patcher| patcher.vanishes(entry, old, value, inner))?
+                }
+                _ => false,
+            };
+            if !is_gone {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Adds a table's new keys, each after the nearest earlier one. `layout` is that of the table's
@@ -843,9 +899,13 @@ impl Patcher<'_> {
             let draft = self.draft.as_ref();
             let found =
                 draft.and_then(|draft| draft.find(&self.path, &self.draft_items, &step.key, value));
-            // Any TOML that the draft has in a line stays in one.
-            let is_line =
-                matches!(step.shape, Shape::Any) && matches!(found, Some((_, Place::Line(_))));
+            // Any TOML that the draft has in a line stays in one, and so does what had dotted keys.
+            let had_dotted_keys = matches!(
+                place.get(&step.key),
+                Some(Place::Table(table)) if matches!(table.kind, TableKind::Dotted(_))
+            );
+            let is_line = (step.vanishes && had_dotted_keys)
+                || (matches!(step.shape, Shape::Any) && matches!(found, Some((_, Place::Line(_)))));
             let key = key_text(&step.key);
             let name = format!("{}{key}", place.header_prefix);
             let inside = form.in_entries(shape, layout);

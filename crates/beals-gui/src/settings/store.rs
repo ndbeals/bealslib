@@ -5,18 +5,20 @@ use std::{fmt, io};
 
 use beals_config::{
     ConfigFile, Diagnostic, KeyPath, Mode, Node, Parsed, PatchError, ReadCx, SaveError, Severity,
-    Shape, Value, changed_paths,
+    Shape, Value, changed_paths, merge, save_over,
 };
 use beals_files::{Fs, RealFs};
 use gpui_kit::{App, Task};
 
 use super::Problem;
-use super::form::note_text;
-use super::merge::by_field;
+use super::form::{RULES, note_text};
 
 const PKL: &str = "a .pkl file is only changed by hand";
+const UNMERGEABLE: &str = "the file was changed by hand in a way that can't be merged";
 const RAW_ITEM: &str = "the file has an item that can't be read; fix it by hand first";
 const BY_HAND: &str = "fix this in the file by hand";
+/// How many times a save starts again because the file changed under it.
+const ATTEMPTS: usize = 3;
 
 /// Where a [`Form`](super::Form)'s values come from and go to: a config file ([`FileStore`]), or an app's own
 /// daemon.
@@ -35,12 +37,6 @@ pub trait Store: 'static {
     /// Why nothing can be changed, such as a `.pkl` file.
     fn read_only(&self) -> Option<String> {
         None
-    }
-
-    /// Told before each save: every path that the user changed and that isn't saved yet. A table here was written as a
-    /// whole. For a store that merges, as `saved` and `draft` don't say that.
-    fn edited(&mut self, paths: &[KeyPath]) {
-        let _ = paths;
     }
 
     /// Told on [`Form::reload`](super::Form::reload), for a store that keeps something about what it holds.
@@ -76,14 +72,11 @@ pub struct FileStore<T, F = RealFs> {
     fs: F,
     path: PathBuf,
     value: T,
-    /// The file as it was last read or written. `None`: there was none.
-    bytes: Option<Vec<u8>>,
     lenient: bool,
     private: bool,
     /// What was wrong with the file when it was last looked at.
     warnings: Vec<Diagnostic>,
     read_only: Option<String>,
-    edited: Vec<KeyPath>,
 }
 
 /// Why a file couldn't be opened.
@@ -126,12 +119,10 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
             fs,
             path,
             value,
-            bytes: loaded.bytes,
             lenient,
             private: false,
             warnings: problems,
             read_only,
-            edited: Vec::new(),
         })
     }
 
@@ -144,35 +135,22 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
         }
     }
 
-    /// Reads the file again for what is wrong with it: that may be fixed by now, or new. `None` if it can't be read,
+    /// Reads the file again for what is wrong with it: that may be fixed by now, or new. Not if it can't be read,
     /// which a save says.
-    fn look(&mut self) -> Option<T> {
-        let loaded = beals_config::load::<T>(&self.fs, &self.path, &mode(self.lenient)).ok()?;
-        let Parsed { value, problems } = loaded.read.ok()?;
-        self.warnings = problems;
-        self.read_only = why_read_only(&self.path, self.lenient, &value);
-        Some(value)
+    fn look(&mut self) {
+        let loaded = beals_config::load::<T>(&self.fs, &self.path, &mode(self.lenient));
+        if let Ok(Ok(read)) = loaded.map(|loaded| loaded.read) {
+            self.took(&read);
+        }
     }
 
+    /// Merges once, into the file as it is now, and writes that. If it changes in between, all of it again.
     fn write(&mut self, saved: &Value, draft: &Value) -> Result<Stored, Failure> {
-        let now = self.fs.read(&self.path);
-        let now = now.map_err(|error| self.failure(SaveError::Io(error), saved, draft))?;
-        let (mut base, mut new) = (saved.clone(), draft.clone());
-        let mut settled = Vec::new();
-        if now != self.bytes
-            && let Some(current) = self.look()
-        {
-            if let Some(message) = self.read_only.clone() {
-                let problems = Vec::new();
-                return Err(Failure { message, problems });
-            }
-            let current = current.to_value();
-            settled = by_field(&mut base, &mut new, &current, &T::shape(), &self.edited);
-        }
-        // The merge's base is `saved`, not `self.value`: after a reload they differ.
-        let (base, new) = (read_back::<T>(&base)?, read_back::<T>(&new)?);
-        let failed = |error| self.failure(error, saved, draft);
-        let io_failed = |error| failed(SaveError::Io(error));
+        let whole = read_back::<T>(draft)?;
+        let io_failed = |error| Failure {
+            message: format!("couldn't write the file: {error}"),
+            problems: Vec::new(),
+        };
         if let Some(folder) = self
             .path
             .parent()
@@ -182,22 +160,51 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
                 .create_dir(folder, self.private)
                 .map_err(io_failed)?;
         }
-        // `save` patches `seen` before it looks at the file, and that can fail for a file that was fixed by hand
-        // since. So bytes that are out of date aren't passed: it then merges with what is there.
-        let seen = self
-            .bytes
-            .as_deref()
-            .filter(|&bytes| now.as_deref() == Some(bytes));
-        let mode = mode(self.lenient);
-        let file = beals_config::save(&self.fs, &self.path, &base, &new, seen, &mode, self.private)
-            .map_err(failed)?;
-        let stored = Stored {
-            value: file.value.to_value(),
-            notes: file.notes.iter().chain(&settled).map(note_text).collect(),
-        };
-        self.value = file.value;
-        self.bytes = Some(file.bytes);
-        Ok(stored)
+        for _ in 0..ATTEMPTS {
+            let loaded = beals_config::load::<T>(&self.fs, &self.path, &mode(self.lenient));
+            let loaded = loaded.map_err(io_failed)?;
+            let (value, notes) = if loaded.bytes.is_some() {
+                let current = loaded.read.map_err(|diagnostics| {
+                    let error = SaveError::Patch(PatchError::Unreadable(diagnostics));
+                    self.failure(error, saved, draft)
+                })?;
+                self.took(&current);
+                if let Some(message) = self.read_only.clone() {
+                    let problems = Vec::new();
+                    return Err(Failure { message, problems });
+                }
+                let current = current.value.to_value();
+                let merged = merge(saved, draft, &current, &T::shape(), &RULES);
+                let value = typed::<T>(&merged.value).map_err(|errors| Failure {
+                    message: format!(
+                        "{UNMERGEABLE}: {}",
+                        errors.first().map_or("", |error| &error.message)
+                    ),
+                    problems: Vec::new(),
+                })?;
+                (value, merged.notes)
+            } else {
+                // Nobody's settings are in a file that is gone, so all of the user's go in the new one.
+                (whole.clone(), Vec::new())
+            };
+            let bytes = loaded.bytes.as_deref();
+            let mode = mode(self.lenient);
+            let file = save_over(&self.fs, &self.path, &value, bytes, &mode, self.private)
+                .map_err(|error| self.failure(error, saved, draft))?;
+            if let Some(file) = file {
+                let value = file.value.to_value();
+                self.value = file.value;
+                let notes = notes.iter().map(note_text).collect();
+                return Ok(Stored { value, notes });
+            }
+        }
+        Err(self.failure(SaveError::Busy, saved, draft))
+    }
+
+    /// What is wrong with the file, as it was just read.
+    fn took(&mut self, read: &Parsed<T>) {
+        self.warnings.clone_from(&read.problems);
+        self.read_only = why_read_only(&self.path, self.lenient, &read.value);
     }
 
     /// Why a save failed, for the user. Never with the file's text in it.
@@ -207,9 +214,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
             SaveError::Io(error) => format!("couldn't write the file: {error}"),
             SaveError::Busy => "the file keeps changing; try again".to_owned(),
             SaveError::ReadOnly => PKL.to_owned(),
-            SaveError::Unmergeable => {
-                "the file was changed by hand in a way that can't be merged".to_owned()
-            }
+            SaveError::Unmergeable => UNMERGEABLE.to_owned(),
             SaveError::Patch(PatchError::Mismatch) if self.lenient => {
                 let changed = changed_paths(saved, draft, &T::shape());
                 let is_changed = |path: &KeyPath| {
@@ -264,10 +269,6 @@ impl<T: ConfigFile + 'static, F: Fs> Store for FileStore<T, F> {
 
     fn read_only(&self) -> Option<String> {
         self.read_only.clone()
-    }
-
-    fn edited(&mut self, paths: &[KeyPath]) {
-        self.edited = paths.to_vec();
     }
 
     fn reloaded(&mut self) {
@@ -354,7 +355,7 @@ mod tests {
     };
     use gpui_kit::{AppContext, Entity, TestAppContext};
 
-    use super::{BY_HAND, FileStore, OpenError, PKL, RAW_ITEM};
+    use super::{BY_HAND, FileStore, OpenError, PKL, RAW_ITEM, UNMERGEABLE};
     use crate::settings::{Form, SaveMode, Status, key_path};
 
     #[derive(Clone, Debug, PartialEq, FileType)]
@@ -766,8 +767,9 @@ mod tests {
         }
     }
 
+    /// The form never had the font, so it isn't the form's to take out.
     #[gpui_kit::test]
-    fn a_table_written_as_a_whole_wins_as_a_whole(cx: &mut TestAppContext) {
+    fn a_table_written_as_a_whole_keeps_what_is_new_in_the_file(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("config.toml");
         fs::write(&path, "[look]\naccent = \"red\"\n").unwrap();
@@ -777,7 +779,7 @@ mod tests {
         fs::write(&path, "[look]\nfont = \"New\"\n").unwrap();
         assert_eq!(save(&form, cx), Status::Idle);
         assert_eq!(get(&form, "look.accent", cx), Some(text("blue")));
-        assert_eq!(get(&form, "look.font", cx), None);
+        assert_eq!(get(&form, "look.font", cx), Some(text("New")));
     }
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -877,6 +879,65 @@ mod tests {
             read(&path),
             "delay = 2\n\n# Why.\n[action]\ntype = \"play\" # tag\nname = \"n\" # name\nsound = \"s\"\n"
         );
+    }
+
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    struct Limits {
+        #[file(default = 0)]
+        low: i64,
+        #[file(default = 9)]
+        high: i64,
+    }
+
+    /// Both have to fit each other.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Checked(Limits);
+
+    impl Default for Checked {
+        fn default() -> Self {
+            Checked(Limits { low: 0, high: 9 })
+        }
+    }
+
+    impl FileType for Checked {
+        fn shape() -> Shape {
+            Limits::shape()
+        }
+
+        fn to_value(&self) -> Value {
+            self.0.to_value()
+        }
+
+        fn from_node(node: &Node, cx: &mut ReadCx) -> Option<Self> {
+            let limits = Limits::from_node(node, cx)?;
+            if limits.low > limits.high {
+                cx.error(&node.span, "`low` is above `high`");
+                return None;
+            }
+            Some(Checked(limits))
+        }
+    }
+
+    impl ConfigFile for Checked {}
+
+    #[gpui_kit::test]
+    fn a_merge_that_is_not_valid_changes_nothing(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, "low = 1\nhigh = 5\n").unwrap();
+        let form = form::<Checked>(&path, cx);
+        set(&form, "low", Value::Int(4), cx);
+        let by_hand = "low = 1\nhigh = 2 # less\n";
+        fs::write(&path, by_hand).unwrap();
+        let message = format!("{UNMERGEABLE}: `low` is above `high`");
+        assert_eq!(save(&form, cx), Status::Failed(message.into()));
+        assert_eq!(read(&path), by_hand);
+        assert_eq!(get(&form, "low", cx), Some(Value::Int(4)));
+        assert_eq!(get(&form, "high", cx), Some(Value::Int(5)));
+        // With one that fits it goes.
+        set(&form, "low", Value::Int(2), cx);
+        assert_eq!(save(&form, cx), Status::Idle);
+        assert_eq!(read(&path), "low = 2\nhigh = 2 # less\n");
     }
 
     #[gpui_kit::test]

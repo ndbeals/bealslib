@@ -37,6 +37,7 @@ pub fn merge_toml(
     let rules = MergeRules {
         conflicts: Conflicts::KeepCurrent,
         deletions: Deletions::Report,
+        by_field: false,
     };
     let merged = beals_config::merge(&base_v, &new_v, &current_v, &Shape::Any, &rules);
     let mut value = merged.value;

@@ -459,7 +459,11 @@ let base = "run = [\n  \"a\", # one\n  \"b\",\n]\n";
 let file = "run = [\n  \"a\", # one\n  \"b\", # mine\n]\n";
 let template = "run = [\n  \"a x\", # first\n  \"b\",\n]\n";
 
-let rules = MergeRules { conflicts: Conflicts::KeepCurrent, deletions: Deletions::Report };
+let rules = MergeRules {
+    conflicts: Conflicts::KeepCurrent,
+    deletions: Deletions::Report,
+    ..MergeRules::default()
+};
 let old = value(file);
 let new = merge(&value(base), &value(template), &old, &Shape::Any, &rules).value;
 

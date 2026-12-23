@@ -107,18 +107,8 @@ pub fn save<T: ConfigFile>(
     let mut expected = seen.map(<[u8]>::to_vec);
     let (mut value, mut notes) = (draft.clone(), Vec::new());
     for attempt in 1..=ATTEMPTS {
-        let (bytes, untouched) = render(&value, expected.as_deref(), mode)?;
-        // Nothing to write: check the file is still what was expected, and if so, don't touch it.
-        let unchanged = expected.as_deref() == Some(&bytes[..]) && fs.read(path)? == expected;
-        if unchanged
-            || fs.replace(path, expected.as_deref(), Some(&bytes), private)? == Replaced::Done
-        {
-            return Ok(SavedFile {
-                value,
-                bytes,
-                notes,
-                untouched,
-            });
+        if let Some(file) = save_over(fs, path, &value, expected.as_deref(), mode, private)? {
+            return Ok(SavedFile { notes, ..file });
         }
         if attempt == ATTEMPTS {
             break;
@@ -135,6 +125,38 @@ pub fn save<T: ConfigFile>(
         };
     }
     Err(SaveError::Busy)
+}
+
+/// One attempt of [`save`], for a caller that merges by itself: writes `value` to `path` as it is, if the file still
+/// has the bytes `seen`. `None` if it has others: nothing is written then.
+///
+/// # Errors
+///
+/// As [`save`], but never [`SaveError::Unmergeable`] or [`SaveError::Busy`].
+pub fn save_over<T: ConfigFile>(
+    fs: &impl Fs,
+    path: &Path,
+    value: &T,
+    seen: Option<&[u8]>,
+    mode: &Mode,
+    private: bool,
+) -> Result<Option<SavedFile<T>>, SaveError> {
+    if is_pkl(path) {
+        return Err(SaveError::ReadOnly);
+    }
+    let (bytes, untouched) = render(value, seen, mode)?;
+    // Nothing to write: check the file is still what was expected, and if so, don't touch it.
+    let is_saved = if seen == Some(&bytes[..]) {
+        fs.read(path)?.as_deref() == seen
+    } else {
+        fs.replace(path, seen, Some(&bytes), private)? == Replaced::Done
+    };
+    Ok(is_saved.then(|| SavedFile {
+        value: value.clone(),
+        bytes,
+        notes: Vec::new(),
+        untouched,
+    }))
 }
 
 fn is_pkl(path: &Path) -> bool {

@@ -34,7 +34,7 @@ pub use diagnostic::*;
 pub use file::*;
 pub use file_type::*;
 #[cfg(feature = "files")]
-pub use files::{Loaded, SaveError, SavedFile, load, save};
+pub use files::{Loaded, SaveError, SavedFile, load, save, save_over};
 pub use kinds::*;
 pub use labels::*;
 pub use merge::*;

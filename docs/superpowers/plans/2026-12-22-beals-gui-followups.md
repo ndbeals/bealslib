@@ -42,9 +42,10 @@
   belong to a place, and the places have changed. The settings keep their last good value.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
   by a taskbar at the top or left. `Window::bounds` doesn't have that place.
-- A table whose fields are all optional is merged by field where the user changed only fields of it, but not inside a list:
-  there one side's whole table wins, as in beals-config. The items may have moved.
-- An optional table that a change made goes again when a reset leaves nothing set in it. It stays if the setting is put back
+- A store that answers later than it saves, as one for a daemon does: if a setting was changed elsewhere before the save, in the
+  form while it runs, and elsewhere again with a reload before the answer, the form can't tell the order and can drop the user's
+  change without a note. A `FileStore` answers at once, so it has no such time.
+- An optional table that a change made goes again when a reset or `Form::clear` leaves nothing set in it. It stays if the setting is put back
   by hand (a switch on and off), if it is in a list's item, and once the form was opened anew. No page has a button to take one out; an
   app can with `Form::clear`, from a `Controls::row`. tavo, the app that would save each change, has no optional table in its settings.
 - An app's `Controls::row` can't use the whole width (`Controls::wide` is for settings), and there are none inside a list's item. PCPanel-rs'

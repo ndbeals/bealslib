@@ -175,6 +175,21 @@ pub(super) fn is_default(value: &Value, field: &Field) -> bool {
     }
 }
 
+/// Whether leaving out `key`, which has `value` in `table`, means the same. `shape` is the table's, and must be
+/// [resolved](resolve).
+pub(super) fn can_be_missing(value: &Value, table: &Value, key: &str, shape: &Shape) -> bool {
+    if let Some(fields) = fields(shape, table) {
+        let mut fields = fields.iter();
+        let field = fields.find(|field| field.name == key);
+        return field.is_some_and(|field| is_default(&minimal(value, &field.shape), field));
+    }
+    let Shape::Map { options, .. } = shape else {
+        return false;
+    };
+    let shape = shape.map_value(key);
+    options.missing_is_default && shape.is_some_and(|shape| is_empty(&minimal(value, &shape)))
+}
+
 /// Whether `value` is a table with nothing in it.
 pub(super) fn is_empty(value: &Value) -> bool {
     matches!(value, Value::Table(entries) if entries.is_empty())
