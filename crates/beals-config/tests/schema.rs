@@ -417,8 +417,15 @@ fn hints_are_x_keywords_in_the_schema() {
         /// Not shown.
         #[file(hidden)]
         seen: bool,
+        /// Each called by its text.
+        #[file(item_title = "text")]
+        notes: Vec<Note>,
         /// Plain.
         plain: bool,
+    }
+    #[derive(Clone, Debug, Default, PartialEq, beals_config::FileType)]
+    struct Note {
+        text: String,
     }
     let schema = schema_for::<Hinted>().to_value();
     let properties = &schema["$defs"]["Hinted"]["properties"];
@@ -428,6 +435,7 @@ fn hints_are_x_keywords_in_the_schema() {
     assert_eq!(delay["x-step"], json!(0.5));
     assert_eq!(delay["x-placeholder"], json!("none"));
     assert_eq!(delay["x-keywords"], json!(["wait"]));
+    assert_eq!(properties["notes"]["x-item-title"], json!("text"));
     assert_eq!(properties["seen"]["x-hidden"], json!(true));
     let plain = properties["plain"].as_object().expect("an object");
     assert!(plain.keys().all(|key| !key.starts_with("x-")), "{plain:?}");

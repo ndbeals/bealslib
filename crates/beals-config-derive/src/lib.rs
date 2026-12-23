@@ -50,8 +50,9 @@ use syn::{
 /// - `default = expr` (an error on a struct's flattened field, which has its own type's defaults; a
 ///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
 /// - Hints for a settings page (see `Hints`): `advanced`, `hidden`, `keywords("..", ..)`, `unit = ".."` and
-///   `step = n` (a number above 0), both for a number, and `placeholder = ".."`. A flattened field takes only the
-///   first two, and they go on each of its fields. A `secret` takes none.
+///   `step = n` (a number above 0), both for a number, and `placeholder = ".."`, and `item_title = "key"` (a
+///   list or map: the field that an item is called by). A flattened field takes only the first two, and they go on
+///   each of its fields. A `secret` takes none.
 /// - Options of the field's own shape: `fixed`, `edit_variants` and `match_by = "key"` (a list; an
 ///   item that becomes another variant is edited where it is, see `VariantMatch`),
 ///   `missing_is_default`, `order = path`, `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section`, `inline` or `blocks`
@@ -203,6 +204,7 @@ struct FieldOpts {
     unit: Option<LitStr>,
     step: Option<SpannedValue<Step>>,
     placeholder: Option<LitStr>,
+    item_title: Option<LitStr>,
     #[darling(flatten)]
     labels: LabelOpts,
 }
@@ -824,6 +826,7 @@ fn hints(
     ];
     let of_one_field = [
         ("placeholder", field.placeholder.as_ref().map(LitStr::span)),
+        ("item_title", field.item_title.as_ref().map(LitStr::span)),
         (
             "keywords",
             words.map(|words| words.first().map_or(ident.span(), LitStr::span)),
@@ -846,6 +849,14 @@ fn hints(
             }
         }
     }
+    if let Some(title) = &field.item_title
+        && !flatten
+        && let Some(known) = known_shape(ty)
+        && known != "a list"
+    {
+        let message = format!("`item_title` is for a list or a map, and this field is {known}");
+        errors.push(Error::custom(message).with_span(&title.span()));
+    }
     let mut set = TokenStream::new();
     if field.advanced.is_present() {
         set.extend(quote!(__hints.advanced = true;));
@@ -856,7 +867,11 @@ fn hints(
     if let Some(words) = words {
         set.extend(quote!(__hints.keywords = &[#(#words),*];));
     }
-    for (name, text) in [("unit", &field.unit), ("placeholder", &field.placeholder)] {
+    for (name, text) in [
+        ("unit", &field.unit),
+        ("placeholder", &field.placeholder),
+        ("item_title", &field.item_title),
+    ] {
         if let Some(text) = text {
             let name = format_ident!("{name}");
             set.extend(quote!(__hints.#name = ::std::option::Option::Some(#text);));
@@ -1785,6 +1800,8 @@ mod tests {
                 "\"ms\"",
             ),
             ("struct S(#[file(placeholder = \"x\")] T);", "\"x\""),
+            ("struct S(#[file(item_title = \"x\")] T);", "\"x\""),
+            ("struct S { #[file(item_title = \"x\")] a: u8 }", "\"x\""),
             (
                 "struct S { #[file(secret = \"there\", advanced)] a: u8 }",
                 "a",

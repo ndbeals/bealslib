@@ -366,6 +366,8 @@ pub struct Hints {
     pub step: Option<f64>,
     /// What an empty input shows.
     pub placeholder: Option<&'static str>,
+    /// For a list or map of tables: the field whose text an item is called by.
+    pub item_title: Option<&'static str>,
 }
 
 /// What reading does with a key that isn't a field of the table.

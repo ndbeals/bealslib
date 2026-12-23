@@ -535,6 +535,7 @@ assert!(fields[1].labels.hints.advanced);
 | `unit = ".."` | what a number counts | `x-unit` | error |
 | `step = n` | what one step of a number's control adds, above 0 | `x-step` | error |
 | `placeholder = ".."` | what an empty input shows | `x-placeholder` | error |
+| `item_title = "key"` | the field that an item of a list or map is called by | `x-item-title` | error |
 
 - The labels (the first five) go on a struct too. The hints are for fields only.
 - The labels on a `flatten` field replace all of its first field's own, but not that field's hints.
