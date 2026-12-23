@@ -17,16 +17,14 @@ struct Extra {
 }
 
 fn open(path: PathBuf, cx: &mut App) {
-    let min = size(px(960.), px(640.));
     let saved = beals_window_state::load::<Extra>(&path);
-    let (bounds, display) = saved.place(size(px(1280.), px(760.)), min, cx);
     let sidebar = saved.app.sidebar;
     let options = WindowOptions {
-        window_bounds: Some(bounds),
-        display_id: display,
-        window_min_size: Some(min),
+        window_min_size: Some(size(px(960.), px(640.))),
         ..WindowOptions::default()
     };
+    // The app id is the `name` in the app's `beals_instance::App`.
+    let options = saved.options("my-app", size(px(1280.), px(760.)), options, cx);
     cx.open_window(options, move |window, cx| {
         beals_window_state::keep(path, window, cx, move |_| Extra { sidebar });
         cx.new(|_| Empty)
@@ -39,7 +37,11 @@ fn open(path: PathBuf, cx: &mut App) {
   lose the other.
 - **On its monitor**, the window is moved and shrunk to be wholly inside the visible area. **Without that monitor** it is
   centred on the main one, shrunk if it doesn't fit there. It is never smaller than the minimum, even on a smaller screen.
-- **On Wayland** the compositor places it, and it keeps its size even if the monitor is smaller now.
+- **On Wayland** the size and maximized come back, also if the monitor is smaller now, but an app can't know or set where its
+  window is. The compositor can: `Saved::options` gives the window the app's id, and a rule for that id remembers the position.
+  In KDE, once per app: System Settings, Window Rules, a rule for the window class with Position set to "Remember". In Sway a
+  rule sets a fixed place: `for_window [app_id="my-app"] floating enable, move position 100 100`.
+  `Saved::place` is for an app that sets the options itself.
 - **A fullscreen window** reopens as a normal one.
 - **It saves when the window has closed, and when the app quits with it open.** A killed process keeps the older file. A failed
   save is a warning through `tracing`.

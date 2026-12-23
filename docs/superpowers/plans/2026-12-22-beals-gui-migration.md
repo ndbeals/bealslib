@@ -21,7 +21,7 @@ An app keeps its own `gpui-kit` entry at 1.1, so that cargo gives both one versi
 |---|---|
 | `tavo-gui/src/pages/settings.rs` (2,080 lines), `settings_vm.rs` | `Preset::Live` (each change at once, as now) over a `Store` that sends to the daemon. All controls come from the struct, but not today's sections: `SettingsFile` as it is gives "General" (all root and daemon settings) and "Gui". The backup list and buttons such as "open folder" are `Controls::row`s in one of those; its placement picker is a control of its own |
 | `assets.rs`, `theme/files.rs`, `theme/resolve.rs` | `Embedded`, `load_fonts`, `theme::{scan, keep_broken, Keys}` |
-| window always centred at 1280x760 (`main.rs:116`) | `beals-window-state` |
+| window always centred at 1280x760 (`main.rs:116`) | `beals-window-state`: `saved.options(APP.name, ..)`, which also gives the window its app id on Wayland |
 
 To settle first:
 
@@ -51,7 +51,7 @@ Stay: the pages Profiles, Buttons, Macros, Lighting, DPI, Device. They are edito
 
 | Now | Then |
 |---|---|
-| `window_state.rs` | `beals-window-state`, with `add_width` as the app's own value; the existing `window.json` still reads |
+| `window_state.rs` | `beals-window-state`: `saved.options(APP.name, ..)`, with `add_width` as the app's own value; the existing `window.json` still reads |
 | `theme/files.rs`, `theme/resolve.rs`, `theme/fonts.rs`, `assets.rs` | as for tavo. A colour such as `blue-ish` is reported now, not shown as blue |
 | `pcpanel-overlay/src/win32.rs`: frame, click-through, `exe_icon` | `overlay` functions; `beals_platform::exe_icon` with `icon_image` |
 

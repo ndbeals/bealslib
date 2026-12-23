@@ -9,7 +9,7 @@ use std::rc::Rc;
 use beals_files::{Fs, RealFs, Replaced};
 use gpui_kit::{
     App, AppContext, Bounds, Context, DisplayId, Pixels, Size, Subscription, Window, WindowBounds,
-    point, px, size,
+    WindowOptions, point, px, size,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -43,6 +43,29 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Saved<T> {
 }
 
 impl<T> Saved<T> {
+    /// `options` for reopening the window: its place ([`Saved::place`], never smaller than their
+    /// `window_min_size`) and `app_id`, the app's `name` in `beals_instance::App`.
+    ///
+    /// On Wayland an app can neither know nor set where its window is. The compositor can, and `app_id` is what
+    /// its window rules know the app by, so it must stay the same.
+    #[must_use]
+    pub fn options(
+        &self,
+        app_id: &str,
+        default: Size<Pixels>,
+        options: WindowOptions,
+        cx: &App,
+    ) -> WindowOptions {
+        let min = options.window_min_size.unwrap_or_default();
+        let (bounds, display_id) = self.place(default, min, cx);
+        WindowOptions {
+            window_bounds: Some(bounds),
+            display_id,
+            app_id: Some(app_id.into()),
+            ..options
+        }
+    }
+
     /// Where to open the window: `window_bounds` and `display_id` of its `WindowOptions`.
     ///
     /// It goes back to its monitor, moved and shrunk to fit if the monitor's size or scale changed. Without
@@ -248,8 +271,8 @@ mod tests {
     use std::rc::Rc;
 
     use gpui_kit::{
-        Bounds, Pixels, Size, TestAppContext, VisualTestContext, WindowBounds, WindowVisibility,
-        point, px, size,
+        Bounds, Pixels, Size, TestAppContext, VisualTestContext, WindowBounds, WindowOptions,
+        WindowVisibility, point, px, size,
     };
     use serde::{Deserialize, Serialize};
 
@@ -382,6 +405,32 @@ mod tests {
             };
             let (bounds, _) = Saved { placement, app: () }.place(default, min, cx);
             assert!(matches!(bounds, WindowBounds::Maximized(_)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn options_have_the_place_and_the_app_id(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let placement = Placement {
+                bounds: Some([10., 20., 300., 200.]),
+                maximized: false,
+                display: Some(cx.displays()[0].uuid().unwrap().to_string()),
+            };
+            let min = sized(960., 640.);
+            let options = WindowOptions {
+                window_min_size: Some(min),
+                is_resizable: false,
+                ..WindowOptions::default()
+            };
+            let saved = Saved { placement, app: () };
+            let options = saved.options("tavo", sized(1280., 760.), options, cx);
+            let at = Bounds::new(point(px(10.), px(20.)), min);
+            assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(at)));
+            assert_eq!(options.app_id.as_deref(), Some("tavo"));
+            assert!(options.display_id.is_some());
+            // The app's own stay.
+            assert_eq!(options.window_min_size, Some(min));
+            assert!(!options.is_resizable);
         });
     }
 
