@@ -116,6 +116,50 @@ After the review, from the new pictures:
 36. The list of sections marks one with a problem, as the tabs, folds and drill-down rows do.
 37. The sample's group "Actions" is "Automation", as it has a setting "Actions", and its badge is muted.
 
+## The final look
+
+A last round over all pictures, also of `beals-widgets` and of the settings pages drawn with them, in the plain look and in the looks of
+tavo and PCPanel-rs. None of the 37 decisions above is reversed. The two apps keep their character: only what couldn't be seen, read or
+reached is changed.
+
+### `beals-widgets`
+
+38. A settings row stacks when it is narrow, as the kit's does (1): the controls go under the label, also after tavo's fixed column.
+39. What is beside a label adds no height, so a row with a reset arrow is as high as one without.
+40. A select's list grows with its rows, in plain and tavo too, and a search hint is cut at its field. A long text under a label takes more
+    lines, so that it doesn't make the list wider than the window.
+41. One row of a list is lit. While the pointer is on another row, the value gives up its fill and keeps its check, as it did for the keys.
+42. The plain card is the kit's outlined box. A plain row's title is medium (2), and a select's prefix is muted.
+
+### The looks of the two apps
+
+43. PCPanel-rs: a chosen button has the tint, text and border of a chosen select row. The keyboard's ring is stronger, and a busy primary
+    button's spinner is in the ink of its label.
+44. PCPanel-rs: notices are opaque, as the kit stacks them now, and the slider's track is that of the switch, as it also lies on the page.
+45. **Two places depart from the app, which has the same flaws.** The buttons of a confirm dialog end at its padding and not 42 px before it,
+    and the row under the pointer in a select has the fill of the menu's rows, as the app's can't be told from the list.
+46. The gallery has all of lucide's icons, as its samples ask for some that aren't in the kit's default set.
+
+### The settings pages
+
+47. The text of a problem is the theme's `danger` where that reads on the page (4.5:1), else its `red`: 4.83:1 in the kit's light theme, from
+    3.76:1. The icons have the same colour, so that there is one red. A problem that doesn't block is `warning` or else the text's colour:
+    the kit has no yellow that reads on white.
+48. The reset arrow is bare in every look (3), and its box is 20 px, as the kit's: under the pointer it covers no text. With a look's own
+    small size it reached over the description. The keyboard's ring goes 2 or 3 px further, into the space above the letters.
+
+### Left on purpose
+
+- The kit's focus ring, about 1.5:1 in light, and the plain look's copy of it. An app sets `ring` in its theme.
+- The kit's plain danger button, the place of a tooltip, and "Search..." in search fields.
+- With widgets, a chosen list entry is the look's toggled ghost button and not the sidebar's surface (17), and "Add", "Back" and list entries
+  are 32 px high: `beals-widgets` has one size.
+- The apps' own: hints under 4.5:1 (PCPanel-rs 3.38, tavo 2.76), PCPanel-rs's border around "1 setting needs fixing" and its plain card
+  titles, and tavo's fixed label column.
+- What `docs/superpowers/plans/2026-12-23-beals-widgets-followups.md` lists for the plain look: banners, a notice's link, the colour picker,
+  number fields without steppers.
+- In the pictures the sidebar and the sample's own button keep the kit's colours: the gallery sets only a few. An app themes its kit.
+
 ## Left as it is
 
 - The kit's own geometry: the sidebar's gaps, switches, number inputs, segmented buttons.
