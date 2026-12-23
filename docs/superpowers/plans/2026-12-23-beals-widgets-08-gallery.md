@@ -29,3 +29,4 @@ Commits: `feat(beals-widgets): a gallery of both looks`, `docs(beals-widgets): R
 - It showed that a look has no size for a part that its app never draws: the x of a tag in tavo's, the icon in a text field in PCPanel-rs's. Both looks now have one.
 - The migration notes are files of their own: [tavo](2026-12-23-beals-widgets-migration-tavo.md), [PCPanel-rs](2026-12-23-beals-widgets-migration-pcpanel-rs.md), and what moving to gpui-kit 1.1 means for
   [PCPanel-rs](2026-12-23-gpui-kit-1.1-upgrade-pcpanel-rs.md) and [alt-tab](2026-12-23-gpui-kit-1.1-upgrade-alt-tab.md). They were checked by reading; nothing in them was compiled.
+- What the reviews found in `beals-gui` with widgets is fixed there or in its [follow-ups](2026-12-22-beals-gui-followups.md).

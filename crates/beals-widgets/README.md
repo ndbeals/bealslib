@@ -36,7 +36,7 @@ fn small() -> Button {
 |---|---|
 | `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
 | `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
-| `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer |
+| `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
 | `ColourPicker` | with opacity and presets if wanted |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |
 | `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |

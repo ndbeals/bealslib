@@ -160,13 +160,15 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - `confirm`: `confirm: Some(Confirm { label, kind: Some(..), on_press: None })`, `cancel: Some(cancel_label)`; the `Task<bool>` is the answer, so `Reply` goes. `ButtonVariant` -> `Kind`.
 - `prompt_text`: the same with `live` giving `DialogNow { enabled: !blank, confirm: Some(label), .. }` (asked again at the confirm, so a blank one stays open). Read the input after `true`. `PromptForm` goes; keep the deferred focus and select-all.
 - For both, keep the 280 wide body and the buttons' place: `look.header.body.right` and `look.footer.padding.right` = `px(60.)`.
-- `on_enter` and `on_dismiss` are gone: await the answer.
+- `on_enter` and `on_dismiss` are gone: await the answer. Two dialogs have one button, inside the body: "Done" in `panel_test` and the one in `onboarding`. It can stay there:
+  `confirm: None`, `cancel: None` and `enter_closes: true`, and the button closes with a clone of the dialog's `handle` (`handle.close(window, cx)`). The answer is then always `false`.
+  Whether it moves to the footer, as `confirm: Some(Confirm::new(..))`, is the owner's choice and no step of the move.
   - `report/mod.rs`: call `form.dismissed()` after the await (it only clears `open`). Enter still does nothing.
-  - `panel_test/mod.rs`: give it `confirm: Some(Confirm::new("Done"))` in place of the body's button, and `test.close(cx)` after the await, whatever the answer. Enter still closes.
-  - `onboarding`: likewise, its button as `confirm` and no Cancel; closing it in any way still acknowledges.
+  - `panel_test/mod.rs`: `test.close(cx)` after the await, whatever the answer. Enter still closes.
+  - `onboarding`: `acknowledge_onboarding` after the await: closing it in any way still acknowledges.
   - `settings/leave.rs` ("Unsaved changes"): set `enter_closes`, so Enter closes it and stays on the page, as now.
 - Differs: a held Enter is one press. Only the body scrolls, without a scrollbar (the whole dialog scrolled, with one). Enter on a focused Cancel cancels.
-- Tests: `confirm-ok`, `prompt-ok` -> `dialog-confirm`; `panel-test-done`, `onboarding-ok` -> `dialog-confirm`; `confirm-cancel`, `prompt-cancel` -> `dialog-cancel` (`widgets/tests.rs`, `settings/tests/general.rs`, `looks.rs`, the `onboarding`, `panel_test` and `shell` tests). `widgets/tests.rs:1247` (`on_dismiss`) goes; `dialog.rs`'s unit tests change with the helpers.
+- Tests: `confirm-ok`, `prompt-ok` -> `dialog-confirm`; `panel-test-done` and `onboarding-ok` stay while their buttons are in the body; `confirm-cancel`, `prompt-cancel` -> `dialog-cancel` (`widgets/tests.rs`, `settings/tests/general.rs`, `looks.rs`, the `onboarding`, `panel_test` and `shell` tests). `widgets/tests.rs:1247` (`on_dismiss`) goes; `dialog.rs`'s unit tests change with the helpers.
 
 ## Checkbox and settings pages
 
