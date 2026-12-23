@@ -7,8 +7,8 @@ use beals_widgets::{Button, Popover, Side, Style};
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, ElementId, InteractiveElement, ParentElement, Pixels, Styled, TestAppContext,
-    TestSupportExt, div, point, px, size,
+    AppContext, Bounds, ElementId, InteractiveElement, ParentElement, Pixels, Styled,
+    TestAppContext, TestSupportExt, div, point, px, size,
 };
 
 use super::{Bench, Log, color, fill, open, pcpanel, tavo};
@@ -332,4 +332,109 @@ fn closing_it_by_the_apps_own_flag_is_told_too(cx: &mut TestAppContext) {
     }
     assert!(!shows(&bench, "content", cx));
     assert_eq!(log.take(), ["popover false"]);
+}
+
+#[gpui_kit::test]
+fn an_app_can_close_it_in_an_update_of_its_own(cx: &mut TestAppContext) {
+    let count = cx.new(|_| 0);
+    let told = count.clone();
+    let build = move || {
+        let told = told.clone();
+        popover().on_open_change(move |_, _, cx| told.update(cx, |count, _| *count += 1))
+    };
+    let bench = open(tavo::style(), build, cx);
+    bench.update(cx, |window, cx| window.click("open", cx));
+    bench.update(cx, |window, cx| {
+        count.update(cx, |_, cx| beals_widgets::close_popovers(window, cx));
+    });
+    assert_eq!(count.read_with(cx, |count, _| *count), 2);
+}
+
+#[gpui_kit::test]
+fn what_its_content_does_after_closing_it_comes_first(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let to = log.clone();
+    let build = move || {
+        let (edits, told) = (to.clone(), to.clone());
+        Popover::new("popover")
+            .trigger(Button::new("open").label("Open"))
+            .content(move |_, _| {
+                Button::new("done")
+                    .label("Done")
+                    .on_click(move |_, window, cx| {
+                        beals_widgets::close_popover(window, cx);
+                        edits.borrow_mut().push("edit".into());
+                    })
+            })
+            .on_open_change(move |open, _, _| told.borrow_mut().push(open.to_string()))
+    };
+    let bench = open(tavo::style(), build, cx);
+    for id in ["open", "done"] {
+        bench.update(cx, |window, cx| window.click(id, cx));
+    }
+    assert_eq!(log.take(), ["true", "edit", "false"]);
+}
+
+#[gpui_kit::test]
+fn one_that_goes_as_it_opens_is_told_to_close(cx: &mut TestAppContext) {
+    use beals_widgets::{ColourPicker, Entry, Menu, MenuItem, Rgba8, Select};
+    use gpui_kit::IntoElement;
+    // The menu isn't drawn then, the popover is closed by its app, and the others are disabled.
+    for (what, key) in [
+        ("popover", "enter"),
+        ("menu", "enter"),
+        ("picker", "enter"),
+        ("select", "enter"),
+        ("select", "down"),
+    ] {
+        let (log, off) = (Log::default(), Rc::new(Cell::new(false)));
+        let build = {
+            let (log, off) = (log.clone(), off.clone());
+            move || {
+                let (log, set, off) = (log.clone(), off.clone(), off.get());
+                let tell =
+                    move |open: bool, window: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+                        log.borrow_mut().push(open.to_string());
+                        set.set(true);
+                        window.refresh();
+                    };
+                let button = Button::new("open").label("Open");
+                match what {
+                    "popover" => {
+                        let content = |_: &mut _, _: &mut _| div().id("content").test_support();
+                        let popover = Popover::new("popover").trigger(button).content(content);
+                        popover.open(false).on_open_change(tell).into_any_element()
+                    }
+                    "menu" if off => div().into_any_element(),
+                    "menu" => {
+                        let item = |_: &mut _| vec![MenuItem::new("Item", |_, _| {}).into()];
+                        let menu = Menu::new("menu", button, item);
+                        menu.on_open_change(tell).into_any_element()
+                    }
+                    "picker" => ColourPicker::new("open", Rgba8::rgb(1, 2, 3))
+                        .disabled(off)
+                        .on_open_change(tell)
+                        .into_any_element(),
+                    _ => Select::new("open", [Entry::new(1, "One")], None)
+                        .disabled(off)
+                        .on_open_change(tell)
+                        .into_any_element(),
+                }
+            }
+        };
+        let bench = open(tavo::style(), build, cx);
+        bench.update(cx, |window, cx| window.focus_next(cx));
+        bench.press(key, cx);
+        bench.update(cx, |_, _| {});
+        assert_eq!(log.take(), ["true", "false"], "{what} {key}");
+        // It stays closed.
+        off.set(false);
+        bench.update(cx, |window, _| window.refresh());
+        bench.update(cx, |_, _| {});
+        assert!(log.borrow().is_empty(), "{what} {key}");
+        for part in ["list", "panel"] {
+            let part = ElementId::NamedChild(std::sync::Arc::new("open".into()), part.into());
+            assert!(!shows(&bench, part, cx), "{what} {key}");
+        }
+    }
 }

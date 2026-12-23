@@ -3,7 +3,6 @@
 //! The card is in the kit surface's footer slot, with the surface itself bare: the other slots clip what they draw.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::future::poll_fn;
 use std::mem;
 use std::rc::Rc;
@@ -16,10 +15,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Div, Edges, FocusHandle, Global, Hsla, InputEvent, InteractiveElement,
     IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Role, SharedString,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, WindowId, div, px,
-    transparent_black,
+    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, px, transparent_black,
 };
 
+use crate::per_window::per_window;
+use crate::popover::{self, close_others};
 use crate::style::Drawn;
 use crate::{Button, Font, Kind, Surface, style};
 
@@ -168,6 +168,8 @@ fn answer(reply: &RefCell<Reply>, confirmed: bool) -> bool {
 struct Open {
     reply: Rc<RefCell<Reply>>,
     id: DialogId,
+    /// The popovers that were open before it. Later ones are in it, or in a dialog that closes with it.
+    popovers: popover::Opened,
 }
 
 /// One dialog, from outside: clone it before handing the [`Dialog`] to [`open_dialog`].
@@ -201,36 +203,42 @@ impl DialogHandle {
     }
 
     /// The dialog to close, if this answer counted: whoever sends it is the one that closes.
-    fn send(&self, confirmed: bool) -> Option<DialogId> {
+    fn send(&self, confirmed: bool, window: &mut Window, cx: &mut App) -> Option<DialogId> {
         let open = self.0.borrow_mut().take()?;
+        // The dialog is still there for a moment, and they could be used in it.
+        close_others(&open.popovers, window, cx);
         answer(&open.reply, confirmed).then_some(open.id)
     }
 
     fn finish(&self, confirmed: bool, window: &mut Window, cx: &mut App) {
-        if let Some(id) = self.send(confirmed) {
+        if let Some(id) = self.send(confirmed, window, cx) {
             window.close_dialog_by_id(id, cx);
         }
     }
 }
 
-/// The dialogs of each window, the newest last.
-#[derive(Default)]
-struct Opened(HashMap<WindowId, Vec<DialogHandle>>);
-
-impl Global for Opened {}
-
+/// The dialogs of the window, the newest last.
 fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<DialogHandle> {
-    let id = window.window_handle().window_id();
-    cx.default_global::<Opened>().0.entry(id).or_default()
+    per_window(window, cx)
 }
 
-/// The key context of a dialog that [is new](Shown::is_new).
-const NEW: &str = "NewDialog";
+/// The key context of what gets Enter as a key, whatever in it has the focus: no binding makes it an action, which
+/// wouldn't say that the key is held.
+pub(crate) const ENTER_AS_KEY: &str = "EnterAsKey";
 
 /// Whether the binding for it is there.
-struct NewKeys;
+struct EnterAsKey;
 
-impl Global for NewKeys {}
+impl Global for EnterAsKey {}
+
+pub(crate) fn bind_enter_as_key(cx: &mut App) {
+    if !cx.has_global::<EnterAsKey>() {
+        cx.set_global(EnterAsKey);
+        // In all contexts below it too, so that it is the deepest one.
+        let anywhere = format!("{ENTER_AS_KEY} || ({ENTER_AS_KEY} > (Input || !Input))");
+        cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&anywhere))]);
+    }
+}
 
 /// What the kit's layer holds of an open dialog.
 struct Shown {
@@ -281,7 +289,7 @@ impl Shown {
         let open = opened(window, cx);
         let newest = open.iter().rfind(|other| other.is_open());
         if newest.is_some_and(|newest| newest.is(&dialog.handle)) {
-            return dialog.handle.send(true).is_some();
+            return dialog.handle.send(true, window, cx).is_some();
         }
         // The confirm opened another on top, which stays.
         dialog.handle.finish(true, window, cx);
@@ -292,7 +300,7 @@ impl Shown {
 /// Closes every dialog of the window, each answering `false`: what they belong to is going away.
 pub fn close_dialogs(window: &mut Window, cx: &mut App) {
     for dialog in mem::take(opened(window, cx)).iter().rev() {
-        dialog.send(false);
+        dialog.send(false, window, cx);
     }
     window.close_all_dialogs(cx);
 }
@@ -334,12 +342,7 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
         enter_is_down: Cell::new(false),
         is_new: Cell::new(true),
     });
-    if !cx.has_global::<NewKeys>() {
-        cx.set_global(NewKeys);
-        // No binding takes Enter in a new one, whatever has the focus: an action doesn't say that the key is held.
-        let anywhere = format!("{NEW} > !{NEW}");
-        cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&anywhere))]);
-    }
+    bind_enter_as_key(cx);
     // Where the focus goes from a confirm button that stays.
     let rest = cx.focus_handle();
     let held = rest.clone();
@@ -369,6 +372,7 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
     *handle.0.borrow_mut() = Some(Open {
         reply: reply.clone(),
         id,
+        popovers: popover::opened(window, cx).clone(),
     });
     let open = opened(window, cx);
     open.retain(DialogHandle::is_open);
@@ -474,7 +478,7 @@ fn card(
         .flex()
         .flex_col()
         .draw_surface(&look.card)
-        .when(shown.is_new.get(), |card| card.key_context(NEW))
+        .when(shown.is_new.get(), |card| card.key_context(ENTER_AS_KEY))
         .capture_key_down(move |event, window, cx| {
             if event.keystroke.key != "enter" || !first.is_new.get() {
                 return;

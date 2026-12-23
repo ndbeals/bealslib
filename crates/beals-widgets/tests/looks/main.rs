@@ -9,8 +9,9 @@ use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, Div, ElementId,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Quad, Render, Rgba,
-    Stateful, Styled, TestAppContext, TestSupportExt, Window, WindowOptions, div, px, rgba,
+    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
+    ParentElement, Pixels, PlatformInput, Quad, Render, Rgba, Stateful, Styled, TestAppContext,
+    TestSupportExt, Window, WindowOptions, div, px, rgba,
 };
 
 mod button;
@@ -172,6 +173,24 @@ impl Bench {
 
     fn press(&self, key: &str, cx: &mut TestAppContext) {
         self.update(cx, |window, cx| window.press(key, cx));
+    }
+
+    /// Holds the key down for some repeats, then lets go.
+    fn hold(&self, key: &'static str, cx: &mut TestAppContext) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        for is_held in [false, true, true, true, true, true, true] {
+            let down = KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            };
+            self.update(cx, |window, cx| {
+                window.dispatch_event(PlatformInput::KeyDown(down), cx);
+            });
+        }
+        self.update(cx, |window, cx| {
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        });
     }
 }
 

@@ -492,3 +492,17 @@ fn the_first_match_is_lit_as_in_the_app(cx: &mut TestAppContext) {
         assert_eq!(picks.picked(), ["apple"]);
     }
 }
+
+#[gpui_kit::test]
+fn a_held_key_chooses_no_row(cx: &mut TestAppContext) {
+    for (key, searches) in [("enter", false), ("space", false), ("enter", true)] {
+        let picks = Picks::new(plain(), fruit(), move |s| s.searchable(searches), cx);
+        picks.bench.update(cx, |window, cx| window.focus_next(cx));
+        picks.bench.hold(key, cx);
+        assert!(picks.picked().is_empty(), "{key} {searches}");
+        assert!(picks.is_open(cx), "{key} {searches}");
+        // A press of its own does, once.
+        picks.bench.hold(key, cx);
+        assert_eq!(picks.picked(), ["apple"], "{key} {searches}");
+    }
+}

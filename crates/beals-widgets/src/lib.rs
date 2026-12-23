@@ -14,6 +14,7 @@ mod dimmed;
 mod input;
 mod menu;
 mod notice;
+mod per_window;
 mod popover;
 mod rows;
 mod segmented;
