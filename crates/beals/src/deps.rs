@@ -208,7 +208,8 @@ pub fn render(
 /// Fails unless `find` has `{{ version }}` once and matches exactly once.
 pub fn locate(text: &str, find: &str, tool: &str) -> Result<(Range<usize>, Version)> {
     const MARK: &str = "\u{1}";
-    let pattern = render(find, tool, None, Some(MARK))?;
+    // `text` is LF, but a manifest with CRLF gives a `find` with CRLF.
+    let pattern = render(find, tool, None, Some(MARK))?.replace("\r\n", "\n");
     let parts: Vec<&str> = pattern.split(MARK).collect();
     let &[before, after] = parts.as_slice() else {
         bail!("`find` {find:?} must have {{{{ version }}}} exactly once");

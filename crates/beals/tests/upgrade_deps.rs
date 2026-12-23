@@ -343,6 +343,27 @@ fn crlf_files_keep_their_line_endings() {
     );
 }
 
+#[test]
+fn a_crlf_manifest_with_a_find_of_two_lines_matches() {
+    let p = repo("");
+    let manifest = MANIFEST.replace(
+        "find = '{{ tool }} = \"{{ version }}\"'",
+        "find = '''\n[{{ tool }}]\nversion = \"{{ version }}\"'''",
+    );
+    p.write(
+        "templates/demo/template.toml",
+        &manifest.replace('\n', "\r\n"),
+    );
+    let pins = "[jq]\nversion = \"1.0.0\"\n[uv]\nversion = \"1.0.0\"\n";
+    p.write(PINS_PATH, pins);
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(
+        committed(&p, &done, PINS_PATH),
+        pins.replacen("1.0.0", "1.1.0", 1)
+    );
+}
+
 fn cli(p: &Proj, flags: &[&str]) -> (Option<i32>, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_beals"))
         .args(["template", "upgrade-deps"])
