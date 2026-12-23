@@ -1012,6 +1012,47 @@ fn a_second_template_never_merges_into_a_file_another_owns() {
 }
 
 #[test]
+fn templates_that_ship_the_same_file_share_it() {
+    let p = Proj::new();
+    let both = |text| {
+        [
+            plain("a", &[("x.txt", text)]),
+            plain("b", &[("x.txt", text)]),
+        ]
+    };
+    let v1 = both("1\n2\n3\n");
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.git_init();
+    for name in ["a", "b"] {
+        let plan = engine.plan_apply(p.path(), name, &[]).unwrap();
+        assert!(plan.notes.is_empty(), "{name}: {:?}", plan.notes);
+        p.put(&plan);
+        p.commit();
+    }
+
+    // The project's own change is merged once, and conflicts once.
+    let v2 = both("1\n2\nthree\n");
+    let update = || {
+        let engine = Engine {
+            templates: &v2,
+            version: "0.2.0",
+        };
+        engine.plan_update(p.path(), None).unwrap()
+    };
+    p.write("x.txt", "1\n2\nmine\n");
+    assert_eq!(update().conflicts.len(), 1);
+    p.write("x.txt", "one\n2\n3\n");
+    let plan = update();
+    assert_eq!(plan.writes["x.txt"], "one\n2\nthree\n");
+    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    p.put(&plan);
+    assert!(update().writes.is_empty());
+}
+
+#[test]
 fn refusals_say_why() {
     let p = Proj::new();
     let templates = [tpl("a", &[("x.txt", "x\n")])];

@@ -19,7 +19,7 @@ cmake = "4.5.2"
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json.
 "github:ndbeals/bealslib" = "0.3.0"
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hk-install
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
@@ -51,8 +51,8 @@ SCCACHE_CLIENT_SIDE = "1"
 
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
 
-[tasks.hk-install]
-description = "Turn on the hk git hooks (.config/hk/) in this clone"
+[tasks.hooks]
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
 run = "hk install --mise"
 

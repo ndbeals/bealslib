@@ -6,5 +6,4 @@ Commit subjects read `type(scope): summary` (`feat`, `fix`, `docs`, `style`, `re
 `chore`); the body says why, not what. Never skip hooks.
 
 hk runs the git hooks in `.config/hk/`; its `commit-msg` hook rejects other subjects. Turn them on once
-per clone with `mise run hk-install`. A hook of the project's own goes in a new file there. Beside
-another `core.hooksPath` (the path guard's), they need Git 2.54 or newer.
+per clone with `mise run hooks`. A hook of the project's own goes in a new file there.

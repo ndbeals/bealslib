@@ -1,3 +1,8 @@
 description = "Git hooks and CI that keep machine paths and personal emails out of commits"
 
 [vars]
+
+# What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
+[[upgrade]]
+from = "mise"
+tools = ["hk"]

@@ -1,13 +1,13 @@
-# Git hooks that keep machine paths and personal emails out of commits (.githooks/).
+[tools]
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.18.0"
+
 [tasks.hooks]
-description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
-# The hooks need the executable bit on Linux and macOS; a file written by beals may lack it.
-run = [
-    "git config core.hooksPath .githooks",
-    "chmod +x .githooks/pre-commit .githooks/pre-push",
-]
-# Windows has no executable bit, and no chmod outside Git Bash.
-run_windows = "git config core.hooksPath .githooks"
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
+# The same: replaces the one from before hk, which an update would otherwise leave in place.
+run_windows = "hk install --mise"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"

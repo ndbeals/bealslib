@@ -94,10 +94,11 @@ expect 1 "a range that does not exist fails" sh "$guard" commits "no-such-ref..H
 git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
 expect 1 "a commit with another author email fails" sh "$guard" commits "HEAD~1..HEAD"
 
-# The hooks, wired up as git would.
-git config core.hooksPath "$here"
-stage ok.md "fine"
-expect 0 "pre-commit lets a clean change in" git commit -q -m ok
-stage bad.md "see $drive"
-expect 1 "pre-commit stops a path" git commit -q -m bad
+# A push, as git's pre-push hook describes it on stdin.
+zero=0000000000000000000000000000000000000000
+push() { printf '%s' "$1" | PATH_GUARD_REMOTE="origin ../x" sh "$(dirname "$guard")/check-push.sh"; }
+expect 1 "a push holding a leaked commit fails" push "refs/heads/main $(git rev-parse HEAD~1) refs/heads/main $base"
+expect 0 "a push of a clean commit passes" push "refs/heads/main $(git rev-parse HEAD~1) refs/heads/main $(git rev-parse HEAD~2)"
+expect 1 "a new branch holding a leaked commit fails" push "refs/heads/new $(git rev-parse HEAD~1) refs/heads/new $zero"
+expect 0 "a deleted branch passes" push "(delete) $zero refs/heads/old $base"
 exit $failed
