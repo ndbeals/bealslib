@@ -22,7 +22,7 @@ Gemini has not seen this conversation and has no sunk-cost bias. Use it for inde
 
 ```bash
 agy -p '## Project
-…multi-line prompt: context header + task, see templates below…' --model gemini-helium-high --mode auto --output-format json --print-timeout 570s
+…multi-line prompt: context header + task, see templates below…' --model gemini-helium-high --mode auto --output-format json --print-timeout 900s --dangerously-skip-permissions
 ```
 
 Output is one JSON object on stdout: read `status`, `response` (the answer) and keep
@@ -36,7 +36,13 @@ Rules:
   sandbox agy cannot reach its login token (keyring over D-Bus) and hangs on an OAuth prompt.
 - Bash already runs in the project directory (or the current worktree), which becomes Gemini's
   workspace; it reads project files itself, so cite paths relative to the repo root instead of
-  pasting code or diffs. Use Bash `timeout: 600000` (its maximum in the foreground).
+  pasting code or diffs. `900s` is longer than Bash's foreground maximum (600000 ms), so use
+  `run_in_background: true` and read the output when it ends; from a REPL script, give `$` a timeout
+  of 960000.
+- `--dangerously-skip-permissions`: headless mode can't ask, so without it Gemini's file reads and
+  commands are refused and the answer is empty. Nothing stops Gemini then but the prompt: always say
+  which files it may change, and check `git status` afterwards, also in the main checkout.
+- A run that ends at the timeout with 0 tokens used never reached the model: run it once more.
 - If the output shows "Authentication required" / an OAuth URL, or a D-Bus connection error, and the
   Bash sandbox is on, the call ran sandboxed: retry once with `dangerouslyDisableSandbox: true`. If
   it still asks to log in, or the sandbox is off, stop and ask the user to run `! agy login`.
