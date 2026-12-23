@@ -14,7 +14,7 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 - "Save to mouse" stays in the app as a function: `Button::new(id).label("Save to mouse").icon(IconName::Cpu).icon_color(p.yellow)` (`src/pages/header.rs:203`, `src/fake/gallery.rs:144`, `src/widgets/tests.rs:127,238`).
 
 ## Order
-Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then those that are not final. One step per commit.
+Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then `Card`, `SettingRow`, `Banner`, `Checkbox`, `Tag`, `Slider`, `TextInput` and `NumberField`, `notice`, `Dialog`. One step per commit.
 
 ## tooltip
 
@@ -93,20 +93,48 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 - Typed hex: `on_change` at the 6th digit, `on_pick` at Enter or on leaving the field; closing mid-drag gives `on_pick`. With `on_pick` alone nothing is sent per keystroke.
 - Tests: in `src/pages/lighting.rs`, `colour-square` -> `NamedChild(id, "square")`, `colour-hex` -> `"hex"`, `("colour-preset", 1)` -> `"preset-7AA2F7"`. In `src/widgets/colour_picker.rs`, drop `colours_survive_hsv` and `hues_are_true` (the library has its own); keep `hex_field_parses`.
 
-## Not final: `Dialog`, `Slider`, `Card`, `SettingRow`, `Tag`, `TextInput`, `NumberField`, `notice`, `Banner`, `Checkbox`
+## Card, SettingRow, Slider, NumberField, Checkbox
 
-| Widget | Calls in tavo |
-|---|---|
-| `Dialog` (`open_dialog`, `confirm`, `close_dialogs`, `dialog_is_open`, `without_enter`) | 30, in `dialogs/`, `fake/`, `pages/`, `shell/`, `widgets/tests.rs` |
-| `Slider::new` | 3 |
-| `Card::new` | 3 |
-| `SettingRow::new` | 38, 34 of them in `pages/settings.rs` |
-| `Tag::new` | 28 |
-| `TextInput::new` | 16 |
-| `NumberField::new` | 10, one inside `colour_picker.rs` |
-| `notice(` | 6 |
-| `Banner::new` | 4 |
-| `Checkbox::new` | 5 |
+- 3 `Card::new`, 38 `SettingRow::new` (34 in `pages/settings.rs`), 3 `Slider::new`, 10 `NumberField::new` (the one in `colour_picker.rs` goes with the colour picker), 5 `Checkbox::new`.
+- Swap: the import only; every method the app uses has the same name and arguments.
+- Tests: `slider-bar-container` (`pages/lighting.rs:1148`) and the number field tests (`src/widgets/tests.rs:540,547`) stay.
+
+## Banner
+
+- 4 calls (`pages/header.rs`, `lighting.rs`, the gallery).
+- Swap: `.location(x)` -> `.detail(x)`; add `.icon(IconName::CircleAlert)`, as ours draws none unasked. `action` takes our `Button`.
+
+## Tag
+
+- 28 calls.
+- Swap: `Tag::new(TagKind::X, text)` -> `beals_widgets::Tag::new(kind, text)`. `Neutral` -> `Kind::DEFAULT`; `Success`, `Warning`, `Danger` -> the same in `Kind`; `Accent`, `SetHere`, `SetIn`, `InheritedFrom`, `ActiveNow`, `ListKind`, `ListKindSelected`, `OnMouse`, `InSoftware`, `UsedBy` -> the look's constant of that name (`tavo::SET_HERE`).
+- `SetIn` also needs `.dot(p.accent)`.
+- `.mono()` is a kind: `Neutral` -> `tavo::TAG_MONO`, `Warning` -> `tavo::WARNING_MONO` (`pages/buttons.rs:564` picks between the two). `icon` stays.
+
+## TextInput
+
+- 16 calls.
+- Swap: `TextInput::new(&s)` -> `beals_widgets::Input::new(&s)`; `.sunken()` -> `.kind(tavo::SUNKEN)`; `prefix_icon` and `disabled` stay.
+- `input.rs`'s `pass_on_if_disabled` and `focus_on_press` go with `number.rs`: ours do both.
+
+## notice
+
+- 6 calls.
+- Swap: the app keeps `notice()` and `NoticeKind`, and its body becomes `beals_widgets::notice(Notice { icon: Some(Icon::new(icon)), detail, ..Notice::new(kind, title) }, window, cx)`. `Info`, `Warning`, `Error` -> `Kind::DEFAULT`, `WARNING`, `DANGER`.
+- Tests: ours has no `notice-close` id: cut that end of `src/widgets/tests.rs:962`. `notice` stays.
+
+## Dialog
+
+- 30 calls: `open_dialog` (4 dialogs and the gallery), `confirm` (`dialogs/confirm.rs`, `delete_profile.rs`, `pages/settings.rs`, `macros.rs`), `without_enter`, `close_dialogs` (`shell/mod.rs:366`), `dialog_is_open`.
+- Swap: `open_dialog(window, cx, DialogSpec { .. })` -> `beals_widgets::open_dialog(dialog, window, cx)` (the order changed). Start from `Dialog::new(title, body)` and set fields: `confirm: Some((label, kind))` -> `Some(Confirm { label, kind: Some(kind), on_press })`, where `on_press` is the old `on_confirm`; `width` -> `Some(width)` (default 460). `left`, `live`, `handle`, `enter_needs_focus` and `DialogNow` stay; `DialogBody`, `DialogLive` -> `Body`, `Live`. `close_dialogs`, `dialog_is_open`, `without_enter`, `DialogHandle` are the same.
+- Delete the app's `dialog::bind_keys` and its call (`src/widgets/mod.rs:141`).
+- The app keeps `ConfirmSpec` and `confirm()`: they build a `Dialog` with the text and item rows as body, `Kind::DANGER` when destructive, `enter_needs_focus: destructive || enter_needs_focus`, and `look: Some(Rc::new(move |l| { l.header.body.top = px(2.); l.header.body.bottom = below; }))`.
+- Differs: a dialog that a confirm opens now stays open when that confirm closes its own.
+- Tests: `dialog-confirm` and `dialog-cancel` stay. In `src/widgets/tests.rs:662-958`, those that build a `DialogSpec` (`:681,775,828`) need the new shape; most of what they check the library now tests itself.
+
+## Settings pages
+
+Pages built with `beals-gui` (the app has none): `Controls::new().with_widgets()`, feature `widgets`.
 
 ## Left in `../tavo`
 

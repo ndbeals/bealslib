@@ -15,7 +15,7 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 
 ## Order
 
-`tooltip`, `Spinner`; `Button`, `IconButton`; `Switch`, `Segmented`; `Popover`, `Select`, `Menu`, `ColourPicker`; then those that are not final.
+`tooltip`, `Spinner`; `Button`, `IconButton`; `Switch`, `Segmented`; `Card`, `SettingRow`, `Banner`, `Tag`; `Popover`, `Select`, `Menu`, `ColourPicker`; `Slider`, `Input`, `Notice`, `Dialog`. One step per commit.
 
 Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`, `history_buttons.rs`, `status_dot.rs`, `micro_label.rs`.
 
@@ -56,12 +56,37 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Differs: keyboard focus ring.
 - Tests: `widgets/tests.rs:122`, `curves/tests.rs:93`, `assignments/tests/forms.rs:308`.
 
+## Card
+
+- 8 `Card::new` in 5 files.
+- Swap: `crate::widgets::Card::new().pad()` -> `beals_widgets::Card::new()`; without `pad()` (`gallery.rs:443`) add `.p_0()`. Layout calls on it stay.
+
+## SettingRow
+
+- 8 calls in 3 files.
+- Swap: `.sub(t)` -> `.hint(t)`; `new`, `disabled` and `control` stay. The app keeps `stack()`.
+
+## Banner (`hint`, `hint_box`)
+
+- 7 calls in 5 files.
+- Swap: `hint(p, text)` -> `Banner::new(text)`; `hint_box(p).text_color(c).child(t)` -> `Banner::new(t).text_color(c)`. Children go under the text, not after it on the line (only `gallery.rs:631`).
+- A banner has no id: wrap the one in `settings/discord.rs:188` in `div().id("discord-error").test_support()`.
+- `not_available_tag(p, id)`: the app keeps it, or adds a tag kind with its sizes to its `style()` and returns a `Tag` with `.id(id)`. `NOT_AVAILABLE` and `START_WITH_WINDOWS_UNAVAILABLE` stay.
+
+## Tag (`Chip`)
+
+- 18 `Chip::new/add` in 9 files, and `Chip::toggle`.
+- Swap: `Chip::new(id, l)` -> `Tag::new(Kind::DEFAULT, l).id(id)`; `.mono(true)` -> kind `pcpanel::MONO`; `.drag(true)` -> kind `pcpanel::DRAG` and `.icon(icon(PcIcon::Grip))`; `Chip::add` -> `pcpanel::ADD` and `.icon(icon(PcIcon::Plus))`; `Chip::toggle(id, l, on)` -> `pcpanel::TOGGLE` and `.toggled(on)`. `suffix`, `disabled`, `on_click`, `on_remove` stay.
+- The look names the app's `icons/pc/x.svg` for the remove button: the asset stays.
+- Differs: clickable chips and each remove button are Tab stops with a ring.
+- Tests: ids stay, also `NamedChild(id, "remove")`.
+
 ## Popover
 
 - 14 `Popover::new`, 11 `Popovers::new`.
 - The big change: `Popovers` (one open per page, `Opened`/`Closed`, one search field) goes. Each of ours keeps its own state by its id; Escape or a press outside closes it and gives the focus back.
 - Swap: `Popover::new(id, &popovers).placement(Placement::BelowEnd).trigger(t).content(c)` -> `beals_widgets::Popover::new(pop_id).at_end().trigger(button).content(move |window, cx| ..)`. `BelowStart` is the default; `AboveStart` -> `.side(Side::Above)`.
-- The trigger must be `Selectable + IntoElement`: a `Button`. A plain `Div` or `Chip::add` needs one. Give the button the old id (tests click it) and the popover another.
+- The trigger must be `Selectable + IntoElement`: a `Button`. A plain `Div` needs one; a `Chip::add` is a `Tag` by then, which can be the trigger. Give the button the old id (tests click it) and the popover another.
 - Content is made only while open: drop the `is_open` check around it. It is `FnOnce + 'static`.
 - Ours draws a surface, and the app's panels draw their own: `.look(|look| look.surface = Surface::default())`.
 - `width`: set it in the content (there is no "as wide as the trigger"). `on_open(f)` -> `on_open_change`, when `open`. `disabled`: disable the button. `block`: `w_full` on both.
@@ -103,16 +128,45 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Differs: the state is inside the widget; a value that comes in during a typed edit waits until Enter or leaving the field. Arrows move the square and the strips.
 - Tests: part `sv` is now `square` (`widgets/tests.rs:663`); `hue`, `alpha`, `preset-RRGGBB` stay. `:707` and `:755` read the hex field through `Popovers`: click `hex` and check `on_change`, or drop them for the library's own. `color_picker.rs`'s unit tests go.
 
-## Not final: `Dialog`, `Slider`, `Card`, `SettingRow`, `Tag`, `Input`, `Notice`, `Banner`, `Checkbox`
+## Slider (`PcSlider`)
 
-| Ours | PCPanel-rs | Calls |
-|---|---|---|
-| `Dialog` | `dialog::open/close/confirm/prompt_text` | 27 in 14 files |
-| `Slider` | `PcSlider::new` | 9 in 7 |
-| `Card` | `Card::new` | 8 in 5 |
-| `SettingRow` | `SettingRow::new` | 8 in 3 |
-| `Tag` | `Chip::new/add` | 18 in 9 |
-| `Input` | `PcField::new`, `PcInput::new` | 19 in 8, 18 in 8 |
-| `Notice` | `toast::show`, `Toast::new` | 45 in 18 |
-| `Banner` | `hint`, `hint_box` | 7 in 5 |
-| `Checkbox` | none | 0 |
+- 9 calls in 7 files.
+- Swap: `PcSlider::new(&state)` -> `beals_widgets::Slider::new(&state)`; `disabled` stays. `SliderState` and its events are untouched.
+- Differs: a Tab stop with a ring; arrows, Home, End and Page keys move it, and each press sends `Change` then `Release`, so it is an undo step of its own.
+
+## Input (`PcInput`, `PcField`)
+
+- 19 `PcField::new` in 8 files, 18 `PcInput::new` in 8.
+- Swap: `PcInput::new(&s).mono(m)` -> `Input::new(&s).kind(if m { pcpanel::MONO } else { Kind::DEFAULT })`; `PcField::new(label, &s)` -> `Input::new(&s).kind(pcpanel::FIELD).label(label)`. `disabled` stays. No `NumberField`: the app's number fields keep `parse_clamped` and their subscriptions.
+- The kit inputs used bare in the top bar and the pickers stay.
+- Differs: a press on a field's padding or label now focuses it; focus that lands on a disabled field moves on.
+
+## Notice (`toast`)
+
+- 45 `toast::show` and `Toast::new` calls in 18 files.
+- The app keeps `toast.rs`'s `Toast`, `ToastKind`, `show`, the "Report this" action on errors and `report_prefill`; only the body of `Toast::show` changes, so no caller does.
+- Swap: `notice(Notice { detail: sub, action, stays: !autohide, ..Notice::new(kind, text) }, window, cx)`. `Info`, `Success`, `Error` -> `Kind::DEFAULT`, `SUCCESS`, `DANGER`; the action is a `NoticeAction { label, on_click }`.
+- In the copied look, make the default kind's dot `p.idle` (it says `p.text_3`, which differs in the light palette).
+- Differs: the shadow is the kit's, weaker than the app's (kit 1.1 allows no other).
+- Tests: `toast-message`, `toast-sub`, `toast-action` -> `notice`, `notice-detail`, `notice-action` (`widgets`, `settings`, `shell`, `advanced` and `report` tests).
+
+## Dialog
+
+- 27 `dialog::open/close/confirm/prompt_text` calls in 14 files.
+- The app keeps `dialog.rs` as helpers over ours: `DialogSpec`, `ConfirmSpec`, `PromptSpec`, `confirm`, `prompt_text`, `actions` and `close`. `window.close_dialog(cx)` still works; the dialog then answers `false`.
+- `open`: `Dialog::new(heading, body)` with `width`, `confirm: None`, `cancel: None` for a body with its own buttons, then `open_dialog(dialog, window, cx)`.
+- `confirm`: `confirm: Some(Confirm { label, kind: Some(..), on_press: None })`, `cancel: Some(cancel_label)`; the `Task<bool>` is the answer, so `Reply` goes. `ButtonVariant` -> `Kind`.
+- `prompt_text`: the same with `live` giving `DialogNow { enabled: !blank, confirm: Some(label), .. }` (asked again at the confirm, so a blank one stays open). Read the input after `true`. `PromptForm` goes; keep the deferred focus and select-all.
+- For both, keep the 280 wide body and the buttons' place: `look.header.body.right` and `look.footer.padding.right` = `px(60.)`.
+- `on_enter` and `on_dismiss` are gone: await the answer.
+  - `report/mod.rs`: call `form.dismissed()` after the await (it only clears `open`). Enter still does nothing.
+  - `panel_test/mod.rs`: give it `confirm: Some(Confirm::new("Done"))` in place of the body's button, and `test.close(cx)` after the await, whatever the answer. Enter still closes.
+  - `onboarding`: likewise, its button as `confirm` and no Cancel; closing it in any way still acknowledges.
+  - `settings/leave.rs` ("Unsaved changes"): Enter closed it, now it does nothing.
+- Differs: a held Enter is one press. Only the body scrolls, without a scrollbar (the whole dialog scrolled, with one). Enter on a focused Cancel cancels.
+- Tests: `confirm-ok`, `prompt-ok` -> `dialog-confirm`; `panel-test-done`, `onboarding-ok` -> `dialog-confirm`; `confirm-cancel`, `prompt-cancel` -> `dialog-cancel` (`widgets/tests.rs`, `settings/tests/general.rs`, `looks.rs`, the `onboarding`, `panel_test` and `shell` tests). `widgets/tests.rs:1247` (`on_dismiss`) goes; `dialog.rs`'s unit tests change with the helpers.
+
+## Checkbox and settings pages
+
+- `Checkbox`: the app has none; the look's is made up.
+- Settings pages built with `beals-gui` (the app has none): `Controls::new().with_widgets()`, feature `widgets`.
