@@ -1201,6 +1201,7 @@ fn plain_colour(theme: &Theme) -> ColourLook {
         preview: boxed(None, theme.radius, edge),
         hex,
         hex_sign: None,
+        short_hex: true,
         channel,
         channel_gap: r(4.),
         preset,

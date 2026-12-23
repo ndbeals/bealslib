@@ -355,6 +355,7 @@ fn colour(p: &Palette) -> ColourLook {
         preview: boxed(None, 6., p.border),
         hex,
         hex_sign: None,
+        short_hex: false,
         channel,
         channel_gap: px(4.),
         preset: swatch(p.strong_border),

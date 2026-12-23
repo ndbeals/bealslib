@@ -8,8 +8,9 @@ use beals_widgets::{ColourPicker, Rgba8, Style};
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, ElementId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, PlatformInput, Point, Styled, TestAppContext, div, point, px,
+    Bounds, ElementId, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point, Styled,
+    TestAppContext, div, point, px,
 };
 
 use super::{Bench, Log, color, fill, hex, open, pcpanel, tavo};
@@ -309,13 +310,21 @@ fn typed_colours(cx: &mut TestAppContext) {
     assert_eq!(*picking.log.borrow(), ["~00FF00FF"]);
     picking.bench.press("enter", cx);
     assert_eq!(picking.log.take(), ["~00FF00FF", "=00FF00FF"]);
-    // A short one at the end, by leaving the field.
+    // A short one only by Enter: it may be half of one.
+    for leave in ["shift-tab", "escape"] {
+        hex(cx);
+        picking.typed("ff6", cx);
+        picking.bench.press(leave, cx);
+        assert!(picking.log.borrow().is_empty(), "{leave}");
+        assert_eq!(picking.shown(cx), color(0x00ff00ff).into());
+    }
+    picking.click("pick", cx);
     hex(cx);
     picking.typed("#00f", cx);
     // What comes in meanwhile doesn't touch the text.
     picking.comes_back(RED, cx);
     assert!(picking.log.borrow().is_empty());
-    picking.bench.press("shift-tab", cx);
+    picking.bench.press("enter", cx);
     assert_eq!(picking.log.take(), ["~0000FFFF", "=0000FFFF"]);
     // No colour.
     hex(cx);
@@ -489,7 +498,7 @@ fn a_colour_is_not_lost_with_its_picker(cx: &mut TestAppContext) {
             ["00FF00"],
             "{closes}"
         );
-        assert_eq!(left_while(typed("0f0"), closes, cx), ["00FF00"], "{closes}");
+        assert!(left_while(typed("0f0"), closes, cx).is_empty(), "{closes}");
         assert_eq!(left_while(dragged, closes, cx).len(), 1, "{closes}");
         assert!(left_while(typed("12345"), closes, cx).is_empty());
         assert!(left_while(|_, _| {}, closes, cx).is_empty());
@@ -542,7 +551,7 @@ fn a_colour_that_is_not_set(cx: &mut TestAppContext) {
         // The colour that the panel starts with can be chosen too.
         bench.update(cx, |window, cx| window.click("pick", cx));
         bench.update(cx, |window, cx| window.click(part("hex"), cx));
-        bench.press("ctrl-a", cx);
+        // The field is empty.
         bench.update(cx, |window, cx| window.input("000000", cx));
         bench.press("enter", cx);
         assert_eq!(log.take(), ["~000000", "=000000"]);
@@ -552,4 +561,66 @@ fn a_colour_that_is_not_set(cx: &mut TestAppContext) {
         bench.update(cx, |window, _| window.refresh());
         assert_eq!(looks(cx), (0, "Colour not set".into()));
     }
+}
+
+#[gpui_kit::test]
+fn tavos_picker_takes_no_short_colour(cx: &mut TestAppContext) {
+    for (style, takes) in [(tavo::style(), false), (pcpanel::style(), true)] {
+        let picking = Picking::new(style, false, cx);
+        picking.click(part("hex"), cx);
+        picking.bench.press("ctrl-a", cx);
+        picking.typed("0f0", cx);
+        picking.bench.press("enter", cx);
+        assert_eq!(picking.picks().len(), usize::from(takes));
+    }
+}
+
+#[gpui_kit::test]
+fn a_colour_picked_as_the_window_closes(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let to = log.clone();
+    let build = move || {
+        let (picked, last) = (to.clone(), to.clone());
+        ColourPicker::new("pick", RED)
+            .presets([Rgba8::rgb(0, 255, 0)])
+            .on_pick(move |color, _, _| picked.borrow_mut().push(color.hex(false)))
+            .on_pick_at_close(move |color, _| last.borrow_mut().push(color.hex(false)))
+    };
+    let bench = open(plain(), build, cx);
+    bench.update(cx, |window, cx| window.click("pick", cx));
+    bench.update(cx, |window, cx| {
+        window.click(part("preset-00FF00"), cx);
+        window.remove_window();
+    });
+    assert_eq!(log.take(), ["00FF00"]);
+}
+
+#[gpui_kit::test]
+fn the_keys_and_the_pointer_end_only_their_own(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    let key = |is_down: bool, cx: &mut TestAppContext| {
+        let keystroke = Keystroke::parse("right").unwrap();
+        picking.send(
+            match is_down {
+                true => PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke,
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                false => PlatformInput::KeyUp(KeyUpEvent { keystroke }),
+            },
+            cx,
+        );
+    };
+    let at = picking.at("hue", 0.5, 0.5, cx);
+    picking.down(at, cx);
+    key(false, cx);
+    assert!(picking.picks().is_empty());
+    picking.up(at, cx);
+    assert_eq!(picking.picks().len(), 1);
+    key(true, cx);
+    picking.up(at, cx);
+    assert!(picking.picks().is_empty());
+    key(false, cx);
+    assert_eq!(picking.picks().len(), 1);
 }
