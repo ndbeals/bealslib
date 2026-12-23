@@ -16,9 +16,17 @@ An app keeps its own `gpui-kit` entry at 1.1, so that cargo gives both one versi
 
 | Now | Then |
 |---|---|
-| `tavo-gui/src/pages/settings.rs` (2,080 lines), `settings_vm.rs` | `Preset::Live` (each change at once, as now) over a `Store` that sends to the daemon. General, Layout, Profiles, Devices and most of Advanced come from the struct. The Files section and buttons such as "open folder" are `Controls::row`s; its placement picker is a control of its own |
+| `tavo-gui/src/pages/settings.rs` (2,080 lines), `settings_vm.rs` | `Preset::Live` (each change at once, as now) over a `Store` that sends to the daemon. All controls come from the struct, but not today's sections: `SettingsFile` as it is gives "General" (all root and daemon settings) and "Gui". The backup list and buttons such as "open folder" are `Controls::row`s in one of those; its placement picker is a control of its own |
 | `assets.rs`, `theme/files.rs`, `theme/resolve.rs` | `Embedded`, `load_fonts`, `theme::{scan, keep_broken, Keys}` |
 | window always centred at 1280x760 (`main.rs:116`) | `beals-window-state` |
+
+To settle first:
+
+- **The shape.** The form needs `SettingsFile`'s shape and values, which are in `tavo-config`, and tavo's rule is that the window never
+  links that crate. A shape has functions in it, so the daemon can't send it. Move `SettingsFile`'s description to a crate that the
+  window may link, or change the rule.
+- **The sections.** General, Layout, Profiles, Devices, Files and Advanced need `group` labels on the root's fields. A group is
+  made only of the root's own fields, so those of `gui` stay a section, with groups as headings in it.
 
 Stay: the pages Profiles, Buttons, Macros, Lighting, DPI, Device. They are editors with diagrams, not settings lists.
 

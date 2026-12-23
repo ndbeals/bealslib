@@ -17,7 +17,7 @@
   minimum larger than the screen. On Windows: a window closed while minimized from maximized (it should reopen
   maximized), and signing out with the window open. On Wayland, where the compositor places windows: size and
   maximized, over several restarts, with the kit's own window border and with a fractional scale. The window must
-  neither grow nor shrink. Closing it while fullscreen may still make it larger by its shadow.
+  neither grow nor shrink. Closing it while fullscreen or maximized may still make it larger by its shadow.
 - On Windows with the taskbar at the top or left: a window is now noted from `Window::bounds`, by reading GPUI's code. To
   see: move it, close and open it twice, and it must not move. Then close it from the taskbar while it is minimized, try
   a snapped window, and monitors with different scales.
@@ -38,13 +38,16 @@
   entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
 - Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
   belong to a place, and the places have changed. The settings keep their last good value.
-- With `SaveMode::Each`, a name that is typed and not entered goes to the original, not to the copy, when "Duplicate" is clicked.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
   by a taskbar at the top or left. `Window::bounds` doesn't have that place.
 - A table whose fields are all optional is merged by field where the user changed only fields of it, but not inside a list:
   there one side's whole table wins, as in beals-config. The items may have moved.
 - An optional table that a change made goes again when a reset leaves nothing set in it. It stays if the setting is put back
-  by hand (a switch on and off), if it is in a list's item, and once the form was opened anew.
+  by hand (a switch on and off), if it is in a list's item, and once the form was opened anew. No page has a button to take one out; an
+  app can with `Form::clear`, from a `Controls::row`. tavo, the app that would save each change, has no optional table in its settings.
+- An app's `Controls::row` can't use the whole width (`Controls::wide` is for settings), and there are none inside a list's item. PCPanel-rs'
+  tokens for each Home Assistant server need a control at a path of the item, or a page of the app's own.
+- "Advanced (3 changed)" doesn't count the settings inside a list's items.
 - With "Advanced" off, a top section with only advanced settings has no heading or tab, so nothing marks a problem in it. The
   save bar says it.
 - A theme without a `mode` rejects its whole file, as in the apps today. The kit takes it as light.

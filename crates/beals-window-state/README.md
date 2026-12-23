@@ -38,7 +38,7 @@ fn open(path: PathBuf, cx: &mut App) {
 - **A missing or broken file gives the defaults.** The placement and the app's values are read apart, so a broken half doesn't
   lose the other.
 - **On its monitor**, the window is moved and shrunk to be wholly inside the visible area. **Without that monitor** it is
-  centred on the main one and keeps its size. It is never smaller than the minimum, even on a smaller screen.
+  centred on the main one, shrunk if it doesn't fit there. It is never smaller than the minimum, even on a smaller screen.
 - **On Wayland** the compositor places it, and it keeps its size even if the monitor is smaller now.
 - **A fullscreen window** reopens as a normal one.
 - **It saves when the window has closed, and when the app quits with it open.** A killed process keeps the older file. A failed

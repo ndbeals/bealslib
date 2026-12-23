@@ -60,6 +60,8 @@ pub struct TreeOptions<'a> {
     /// Tables to keep as one item, by path and type name.
     pub whole: Option<&'a dyn Fn(&KeyPath, Option<&'static str>) -> bool>,
     pub hints: Option<&'a dyn Fn(&KeyPath, &mut Hints)>,
+    /// Sections to keep without a setting to show, by [`Section::id`]: a table with only secrets, or "General".
+    pub keep: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 impl Tree {
@@ -92,16 +94,21 @@ impl Tree {
                         let id = format!("group:{group}");
                         match sections.iter_mut().find(|section| section.id == id) {
                             Some(section) => add(&mut section.groups, None, item),
-                            None => sections.push(root_section(id, group, prefix, item)),
+                            None => {
+                                let mut section = root_section(id, group, prefix);
+                                add(&mut section.groups, None, item);
+                                sections.push(section);
+                            }
                         }
                     }
                 },
             }
         }
-        let mut general = general.into_iter();
-        if let Some(first) = general.next() {
-            let mut section = root_section("group:".to_owned(), "General", prefix, first);
-            section.groups[0].items.extend(general);
+        if !general.is_empty() || options.keep.is_some_and(|keep| keep("group:")) {
+            let mut section = root_section("group:".to_owned(), "General", prefix);
+            for item in general {
+                add(&mut section.groups, None, item);
+            }
             sections.insert(0, section);
         }
         Tree { sections }
@@ -212,7 +219,7 @@ impl Builder<'_> {
         })))
     }
 
-    /// Puts a table's fields in its section. `None` if none of them shows.
+    /// Puts a table's fields in its section. `None` if none of them shows and it isn't one to keep.
     fn fill(&mut self, table: &TableShape, mut section: Section) -> Option<Section> {
         for (index, field) in table.fields.iter().enumerate() {
             match self.part(field, &section.path, section.advanced) {
@@ -223,7 +230,8 @@ impl Builder<'_> {
             }
         }
         let is_empty = section.groups.is_empty() && section.sections.is_empty();
-        (!is_empty).then_some(section)
+        let keep = self.options.keep.is_some_and(|keep| keep(&section.id));
+        (!is_empty || keep).then_some(section)
     }
 }
 
@@ -239,9 +247,7 @@ fn add(groups: &mut Vec<Group>, title: Option<&'static str>, item: Rc<Item>) {
 }
 
 /// A section for items right in the root.
-fn root_section(id: String, title: &str, path: &KeyPath, item: Rc<Item>) -> Section {
-    let mut groups = Vec::new();
-    add(&mut groups, None, item);
+fn root_section(id: String, title: &str, path: &KeyPath) -> Section {
     Section {
         id,
         path: path.clone(),
@@ -249,7 +255,7 @@ fn root_section(id: String, title: &str, path: &KeyPath, item: Rc<Item>) -> Sect
         doc: String::new(),
         icon: None,
         advanced: false,
-        groups,
+        groups: Vec::new(),
         sections: Vec::new(),
     }
 }
@@ -415,7 +421,7 @@ mod tests {
         }
         let options = TreeOptions {
             whole: Some(&|path, _| path.to_string() == "kept"),
-            hints: None,
+            ..TreeOptions::default()
         };
         let tree = Tree::with(&Labelled::shape(), &KeyPath::default(), &options);
         let sections = tree.sections.iter();
@@ -511,7 +517,7 @@ mod tests {
         }
         let options = TreeOptions {
             whole: Some(&|path, name| path.to_string() == "asked" && name == Some("Server")),
-            hints: None,
+            ..TreeOptions::default()
         };
         let tree = Tree::with(&App::shape(), &KeyPath::default(), &options);
         assert_eq!(
@@ -554,10 +560,10 @@ mod tests {
             mode: Mode,
         }
         let options = TreeOptions {
-            whole: None,
             hints: Some(&|path: &KeyPath, hints: &mut Hints| {
                 hints.advanced = path.to_string() == "delay";
             }),
+            ..TreeOptions::default()
         };
         let tree = Tree::with(&App::shape(), &KeyPath::default(), &options);
         let hints = tree.items().map(|(_, item)| &item.hints);

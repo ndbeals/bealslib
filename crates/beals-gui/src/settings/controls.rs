@@ -15,7 +15,8 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedS
 
 use super::items::{Entry, entries, id_of};
 use super::values::{at, resolved};
-use super::{Descriptions, Form, Item, Problem, SaveMode, Tree, TreeOptions};
+use super::view::find;
+use super::{Descriptions, Form, Item, Problem, SaveMode, Section, Tree, TreeOptions};
 
 type Draw = Rc<dyn Fn(&SettingField, &mut Window, &mut App) -> AnyElement>;
 type DrawPane = Rc<dyn Fn(&Entity<Form>, &mut Window, &mut App) -> AnyElement>;
@@ -169,7 +170,8 @@ impl Controls {
     }
 
     /// Adds a row that isn't a setting, such as a secret or a preview, at the end of a section, by
-    /// [`Section::id`](super::Section::id).
+    /// [`Section::id`](super::Section::id). In a section that the settings don't have, it isn't shown, with a warning
+    /// in the log.
     #[must_use]
     pub fn row<E: IntoElement>(
         mut self,
@@ -241,9 +243,15 @@ impl Controls {
                 change(changed);
             }
         };
+        // Else a row for a table with only a secret would have no place.
+        // Not "General" in each item of a list.
+        let is_root = prefix.0.is_empty();
+        let keep =
+            |section: &str| (is_root || section != "group:") && self.rows(section).next().is_some();
         let options = TreeOptions {
             whole: Some(&whole),
             hints: Some(&change),
+            keep: Some(&keep),
         };
         Tree::with(shape, prefix, &options)
     }
@@ -251,6 +259,49 @@ impl Controls {
     /// The rows that the app added to a section.
     pub(super) fn rows<'a>(&'a self, section: &'a str) -> impl Iterator<Item = &'a Row> {
         self.0.rows.iter().filter(move |row| row.section == section)
+    }
+
+    /// Whether something in the items of this list or map, or in this table of several kinds, is advanced.
+    pub(super) fn has_advanced_inside(&self, item: &Item) -> bool {
+        self.advanced_within(item, 0)
+    }
+
+    fn advanced_within(&self, item: &Item, depth: u8) -> bool {
+        let mut path = item.path.clone();
+        let shape = match &item.shape {
+            Shape::List { item, .. } => {
+                path.0.push(Seg::Index(0));
+                resolved(item).0
+            }
+            Shape::Map { value, .. } => {
+                path.0.push(Seg::Key("*".to_owned()));
+                resolved(value).0
+            }
+            Shape::Tagged { .. } => item.shape.clone(),
+            _ => return false,
+        };
+        let tables: Vec<Shape> = match shape {
+            Shape::Table(_) => vec![shape],
+            Shape::Tagged { variants, .. } => {
+                let tables = variants.into_iter();
+                tables.map(|(_, table)| Shape::Table(table)).collect()
+            }
+            _ => return false,
+        };
+        // A type can have a list of itself.
+        depth < 4
+            && tables.iter().any(|table| {
+                let tree = self.tree_at(table, &path);
+                tree.items().any(|(_, inner)| {
+                    inner.hints.advanced || self.advanced_within(inner, depth + 1)
+                })
+            })
+    }
+
+    /// The rows whose section isn't there.
+    pub(super) fn lost_rows(&self, sections: &[Section]) -> impl Iterator<Item = &Row> {
+        let rows = self.0.rows.iter();
+        rows.filter(|row| find(sections, &row.section).is_none())
     }
 
     pub(super) fn pane(&self, section: &str) -> Option<&DrawPane> {

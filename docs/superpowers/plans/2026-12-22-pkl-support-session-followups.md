@@ -18,6 +18,26 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
   known. TOML also takes other JSON Schema keywords (`multipleOf`, `const` ...), which those classes lack.
   A keyword for another type (`minLength` on an integer) is an error too, in both kinds of manifest.
 
+### Left by that fix (`83b1c99`, `55af1f0`, `f62d5d6`)
+
+- **They are pushed and in v0.3.11,** but nobody looked at the CI result in this session. The `beals` pinned in `mise.toml`
+  was 0.3.10 at the time, which doesn't have the checks.
+- **A template elsewhere can stop loading** if a variable has a key that did nothing: a typo, or a check for another type. In
+  the folders next to this repo there was no other `template.toml` with `[vars]`; `template.pkl` files were not looked for.
+- **`Var` and `Items` in `Template.pkl` lack keywords that TOML takes:** `multipleOf`, `const`, `not`, `anyOf` ... So the two
+  kinds of manifest are not equal, although `CLAUDE.md` says they give the same thing.
+- **Some valid JSON Schema keywords are refused:** `$id`, `$schema`, `$dynamicRef`, `deprecated`, and those for objects. Add one
+  to `SCHEMA_KEYS` in `vars.rs` when a template needs it.
+- **A schema in `$defs` without a `type` is not checked for keywords of another type,** nor against the variable that points
+  to it with `$ref`.
+- **No test covers** `allOf`, `oneOf`, `prefixItems`, `unevaluatedItems`, `minContains`, `maxContains` or `$anchor`. They are
+  accepted, and `jsonschema` should do the rest.
+- **No test compares the known top-level keys in `template.rs` with `Template.pkl`,** only those of `Var` and `Items`.
+- **The form lists `title`, `examples`, `$comment`, `$ref` and `$defs` as checks,** because `checks` in `vars.rs` leaves out
+  only a few keys. Read from the code, not tried. It did so before the fix too.
+- **The full workspace tests last ran before `f62d5d6`** and before `jsonschema` 0.67. After both, only the tests and clippy
+  of `beals` ran, on Linux.
+
 ## Shortcuts
 
 - **Some errors about a Pkl manifest use the TOML names.** It is turned into TOML first, so what `Template::new` finds

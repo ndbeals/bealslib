@@ -43,7 +43,9 @@ impl ConfigFile for Settings {}
 gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
     gpui_kit::init(cx);
     settings::init(cx);
-    let store = FileStore::<Settings>::open("my-app", "settings.toml").expect("a file without errors");
+    // The path is used as it is: a relative one is in whatever folder the app was started from.
+    let file = std::path::Path::new("the app's config folder").join("settings.toml");
+    let store = FileStore::<Settings>::open("my-app", file).expect("a file without errors");
     let form = cx.new(|_| Form::new(store));
     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
         cx.new(|cx| SettingsView::new(&form, Controls::new(), Preset::Desktop, window, cx))
@@ -65,8 +67,10 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
 |---|---|
 | `Desktop` | all sections in one scroll, with Save and Discard |
 | `Pages` | a page for each section |
-| `Compact` | a tab for each section, with descriptions as tooltips |
+| `Compact` | a tab for each section, with descriptions as tooltips and without the two switches: only a search finds `advanced` settings |
 | `Live` | as `Desktop`, saving each change |
+
+`Options::save` decides when the form saves: a `SettingsView` sets it on the form, over `Form::save_mode`.
 
 | `Layout` | What is on the page |
 |---|---|
@@ -79,12 +83,12 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
 
 - `Controls::beside` docks a pane, such as a preview, beside a section. `Controls::badge` puts something small after its name,
   and `Controls::row` adds a row that isn't a setting. Sections are named by path (`"overlay"`), `"group:<name>"` for a group in
-  the root, or `"group:"` for "General".
+  the root, or `"group:"` for "General". A row whose section isn't there is not shown, with a warning in the log.
 - `SettingsView::show` opens the page of a setting and focuses it.
 - `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
 - Before a window closes, the app asks `Form::is_dirty` whether something is unsaved.
 
-Every layout has a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
+Every layout can have a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
 search finds a setting by the starts of the words in its title, description, key, `keywords`, choices, group and sections.
 `SearchStyle::Results` shows what is found in one list instead, and `SearchStyle::First` has only that list.
 
@@ -95,6 +99,8 @@ A `Tree` says which settings a `beals-config` type has, by section and group, wi
 hand edits. An app that keeps them elsewhere, such as in its daemon, implements `Store`.
 
 ```rust,no_run
+use std::path::PathBuf;
+
 use beals_config::{ConfigFile, FileType, Value};
 use beals_gui::settings::{FileStore, Form, OpenError, SaveMode, Tree, key_path};
 use gpui_kit::{App, AppContext, Entity};
@@ -108,8 +114,8 @@ struct Settings {
 
 impl ConfigFile for Settings {}
 
-fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
-    let store = FileStore::<Settings>::open("my-app", "settings.toml")?;
+fn open(file: PathBuf, cx: &mut App) -> Result<Entity<Form>, OpenError> {
+    let store = FileStore::<Settings>::open("my-app", file)?;
     let form = cx.new(|_| Form::new(store).save_mode(SaveMode::Each));
     for (section, item) in Tree::new(form.read(cx).shape()).items() {
         println!("{} / {}: {:?}", section.title, item.title, form.read(cx).get(&item.path));
@@ -122,6 +128,8 @@ fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
 A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
 itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
 `Store::edited`, which tells a table that was written as a whole from one with a changed field.
+
+`Form::clear` takes an optional setting out, also a whole table, such as for a button of the app's in a `Controls::row`.
 
 ```rust
 use beals_config::{FileType, Shape, Value};
@@ -293,6 +301,8 @@ assert_eq!(palette.accent, rgb(0xff0000).into());
 assert_eq!(palette.accent_tint.h, palette.accent.h);
 assert_eq!(problems.len(), 1); // myapp.acent
 ```
+
+A name in `slots` or `follows` that isn't in `fields` fails a debug build.
 
 To follow changes, watch the folder with gpui-kit's `ThemeRegistry::watch_dir`, scan again on each, and pass the result
 through `theme::keep_broken`: a file that an editor is halfway through saving then keeps its themes.

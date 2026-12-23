@@ -133,8 +133,11 @@ impl SettingsView {
             .collect();
         if let Some(tops) = tops.filter(|tops| !tops.is_empty()) {
             let top = self.scroll.bounds().top() - offset.y;
-            let at = shown[marked(&tops, top.as_f32())].id.clone();
-            self.at = at;
+            let at = &shown[marked(&tops, top.as_f32())].id;
+            if *at != self.at {
+                self.at = at.clone();
+                self.scrolled_away();
+            }
         }
     }
 }

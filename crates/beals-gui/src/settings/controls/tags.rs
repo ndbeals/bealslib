@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::SettingField;
 use crate::settings::FormEvent;
+use crate::settings::form::WriteTyped;
 use crate::settings::values::resolved;
 
 /// The input for a new entry.
@@ -19,7 +20,7 @@ struct NewEntry {
     input: Entity<InputState>,
     /// What the input was last given.
     placeholder: &'static str,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl NewEntry {
@@ -55,6 +56,14 @@ impl NewEntry {
             },
         );
         let own = field.clone();
+        let asked = cx.subscribe_in(
+            field.form(),
+            window,
+            move |entry: &mut Self, _, _: &WriteTyped, window, cx| {
+                enter(&own, &entry.input, window, cx);
+            },
+        );
+        let own = field.clone();
         // The page changed or the window closed under it, which is no blur that counts above.
         let dropped = cx.on_release(move |entry: &mut Self, cx| {
             let text = entry.input.read(cx).value().to_string();
@@ -63,7 +72,7 @@ impl NewEntry {
         NewEntry {
             input,
             placeholder: "",
-            _subscriptions: [typed, restored, dropped],
+            _subscriptions: [typed, restored, asked, dropped],
         }
     }
 }

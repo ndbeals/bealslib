@@ -66,6 +66,8 @@ pub struct SettingsView {
     pub(super) at: String,
     /// Where the user was, while a search or "Only changed" keeps them from there.
     home: Option<String>,
+    /// Whether any setting is advanced, also inside a list's items.
+    has_advanced: bool,
     /// Advanced is on only to show what was asked for, and there is no switch to end that.
     peeked: bool,
     /// Set by a jump, until it is drawn: what is at the top until then doesn't count.
@@ -111,6 +113,13 @@ impl SettingsView {
         let options = options.into();
         form.update(cx, |form, _| form.set_save_mode(options.save));
         let sections = controls.tree(form.read(cx).shape()).sections;
+        for row in controls.lost_rows(&sections) {
+            tracing::warn!(
+                row = row.id,
+                section = row.section,
+                "no such section for the app's row"
+            );
+        }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let subscriptions = [
             cx.observe(form, |view, _, cx| {
@@ -133,6 +142,7 @@ impl SettingsView {
             form: form.clone(),
             controls,
             sections: Rc::new(sections),
+            has_advanced: false,
             shown: Rc::default(),
             search,
             query: Query::default(),
@@ -149,6 +159,10 @@ impl SettingsView {
             reveal: None,
             _subscriptions: subscriptions,
         };
+        let has_advanced = view
+            .items()
+            .any(|item| item.hints.advanced || view.controls.has_advanced_inside(item));
+        view.has_advanced = has_advanced;
         view.refilter(cx);
         view.open = opened(&view.options.layout, &view.sections, &view.at);
         view
@@ -255,6 +269,13 @@ impl SettingsView {
         };
         self.end_peek(cx);
         self.uncover(|shown| find_item(shown, path).is_some(), window, cx);
+        // A setting inside a list's item is not on the page's own list of what is hidden.
+        let is_inside = path.0.len() > item.path.0.len() + 1;
+        if is_inside && !self.advanced && self.controls.has_advanced_inside(item) {
+            self.advanced = true;
+            self.peeked = !self.options.advanced_switch;
+            self.refilter(cx);
+        }
         self.enter(&section.id, cx);
         self.reveal = Some(Reveal {
             path: item.path.clone(),
@@ -344,7 +365,7 @@ impl SettingsView {
     }
 
     pub(super) fn has_advanced(&self) -> bool {
-        self.items().any(|item| item.hints.advanced)
+        self.has_advanced
     }
 
     /// How many advanced settings aren't at their default.
@@ -435,6 +456,11 @@ impl SettingsView {
     /// Before a search or a switch moves the user.
     pub(super) fn remember(&mut self) {
         self.home.get_or_insert_with(|| self.at.clone());
+    }
+
+    /// The user scrolled to another section, so that is where a search or a switch leaves them.
+    pub(super) fn scrolled_away(&mut self) {
+        self.home = None;
     }
 
     /// Makes a section the current one. On another page, what was reset on the last one is no longer kept.
@@ -1315,6 +1341,35 @@ pub(super) mod tests {
         assert!(bench.shows("Token", cx) && bench.shows("a secret", cx));
     }
 
+    /// Neither a secret nor a table is a setting, so the shape alone gives neither section.
+    #[gpui_kit::test]
+    fn an_apps_row_has_a_place_without_a_setting_there(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Login {
+            #[file(secret = "`token` in secrets.toml")]
+            token: String,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            login: Login,
+            look: Colours,
+        }
+        let row = |_: &mut _, _: &mut _| Button::new("control");
+        let controls = Controls::new()
+            .row("login", "token", "Token", row)
+            .row("group:", "folder", "Folder", row)
+            .row("nowhere", "lost", "Lost", row);
+        let shape = App::shape();
+        let sections = controls.tree(&shape).sections;
+        let lost: Vec<_> = controls.lost_rows(&sections).map(|row| row.id).collect();
+        assert_eq!(lost, ["lost"]);
+        let size = (1000., 600.);
+        let (bench, _) = open_view(&App::default(), size, controls, Preset::Desktop, cx);
+        assert!(bench.has("row:token", cx) && bench.has("row:folder", cx));
+        let plain = Controls::new().tree(&shape).sections;
+        assert_eq!(plain.iter().map(|s| &*s.id).collect::<Vec<_>>(), ["look"]);
+    }
+
     #[gpui_kit::test]
     fn a_pane_is_beside_the_settings_or_above_them_in_a_narrow_window(cx: &mut TestAppContext) {
         let place = |width, cx: &mut TestAppContext| {
@@ -1399,6 +1454,7 @@ pub(super) mod tests {
     #[gpui_kit::test]
     fn a_search_or_a_switch_gives_the_page_back(cx: &mut TestAppContext) {
         for layout in [
+            Layout::Scroll,
             Layout::Pages {
                 depth: Depth::Section,
             },
@@ -1429,6 +1485,68 @@ pub(super) mod tests {
             }
             assert_eq!(current(&view, cx), "look");
         }
+    }
+
+    #[gpui_kit::test]
+    fn who_goes_elsewhere_during_a_search_stays_there(cx: &mut TestAppContext) {
+        for layout in [
+            Layout::Scroll,
+            Layout::Pages {
+                depth: Depth::Section,
+            },
+            Layout::Tabs,
+            Layout::DrillDown,
+        ] {
+            let options = Options {
+                layout,
+                ..Options::default()
+            };
+            let (bench, view) = open(Controls::new(), options, cx);
+            // The first that was found, by Enter.
+            go_to(&bench, &view, "look", cx);
+            bench.type_into("Search settings", "delay", cx);
+            bench.settle(cx);
+            bench.press("enter", cx);
+            bench.settle(cx);
+            let found = current(&view, cx);
+            assert_ne!(found, "look");
+            bench.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.set_query("", window, cx));
+            });
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), found);
+
+            // Another page, while the search is on.
+            let other = view.read_with(cx, |view, _| {
+                let mut tops = view.sections.iter().map(|top| top.id.clone());
+                tops.find(|id| *id != found && id != "look").unwrap()
+            });
+            bench.type_into("Search settings", "zz", cx);
+            bench.settle(cx);
+            go_to(&bench, &view, &other, cx);
+            bench.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.set_query("", window, cx));
+            });
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), other);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn who_scrolls_during_a_search_stays_there(cx: &mut TestAppContext) {
+        let (bench, view) = open(Controls::new(), Options::default(), cx);
+        let last = view.read_with(cx, |view, _| view.sections.last().unwrap().id.clone());
+        go_to(&bench, &view, &last, cx);
+        // As a search leaves it that finds nothing in the last one, and then the user scrolls.
+        view.update(cx, |view, _| view.home = Some(last.clone()));
+        view.update(cx, |view, cx| {
+            view.at = view.sections[0].id.clone();
+            view.scroll.scroll_to_top_of_item(1);
+            cx.notify();
+        });
+        bench.settle(cx);
+        assert_ne!(current(&view, cx), last);
+        assert_eq!(view.read_with(cx, |view, _| view.home.clone()), None);
     }
 
     #[gpui_kit::test]
