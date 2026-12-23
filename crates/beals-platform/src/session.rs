@@ -5,6 +5,7 @@ use crate::{Hold, Unsupported, Watch, platform};
 /// What happened to the user's session. A hold keeps the OS waiting until the app drops it, or
 /// until its limit (`SLEEP_HOLD_LIMIT`, `ENDING_HOLD_LIMIT`).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SessionEvent {
     /// The session was locked (true) or unlocked. Also sent after each wake, which may have
     /// locked it.

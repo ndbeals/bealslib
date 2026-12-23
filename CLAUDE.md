@@ -19,7 +19,8 @@ have a README):
   and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
 - `beals-platform`: focus, window lists, session events, attention, icons, processes and this process's
-  numbers (mostly Windows only so far; the calls are the same on every OS), file syncing
+  numbers (mostly Windows only so far, focus and window lists also on wlroots Wayland; the calls are the
+  same on every OS), file syncing
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
@@ -32,6 +33,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 |---|---|
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
 | `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc` and `beals-telemetry` builds alone; library crates build without dev-dependencies |
+| `test-sway` | `beals-platform`'s Wayland tests on a headless sway in Docker (Linux only; not part of `test`) |
 | `install` | install the `beals` binary to cargo's bin dir |
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`); run `mise run install` once first so `beals` has `semver` |
 | `hooks` | turn on the path-guard git hooks (once per clone) |
@@ -70,6 +72,9 @@ General rules for agents are in `.claude/rules/agent-safety.md`; here, in additi
 The opt-in environment variables for `live_*` tests (agents never set them) are
 `BEALS_LIVE_AUTOSTART`, `BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, and `BEALS_LIVE_OTLP_ENDPOINT` with
 `BEALS_LIVE_OTLP_TOKEN` (a real telemetry server; the token is a secret, so never print either).
+
+`BEALS_SWAY_TESTS` is set only inside the container of `mise run test-sway`, which agents may run: it can't
+reach the user's desktop.
 
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for

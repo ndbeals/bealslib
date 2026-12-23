@@ -262,6 +262,14 @@ keys in a `{ }`, say). Since v0.3.0 that is `PatchError::Layout` again, and `pat
 **Stops compiling:** a `beals_telemetry::Options` literal that lists every field: `extra_targets: Vec::new()` is as
 before.
 
+**Stops compiling:** in `beals_platform`, `App`, `Window`, `Focused`, `Backends`, `EventKind`, `WindowEvent` and
+`SessionEvent` are `#[non_exhaustive]`: a `match` on an event needs a `_` arm, a pattern for a struct needs `..`, and an
+app can't build the structs itself. Of the apps only PCPanel-rs has such a `match`, two of them:
+`crates/pcpanel-daemon/src/system_win.rs` (`SessionEvent`) and `crates/alt-tab-windows/src/list/thread.rs` (`WindowEvent`).
+
+**New:** `beals_platform`'s `focused`, `watch_focus`, `app_windows` and `watch_windows` work on Wayland compositors of the
+wlroots kind (its README says what differs).
+
 **New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
 the shared crates' warnings.
 

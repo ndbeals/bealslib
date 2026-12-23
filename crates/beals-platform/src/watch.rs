@@ -37,8 +37,12 @@ pub struct Watch {
 }
 
 #[cfg_attr(
-    not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
-    expect(dead_code, reason = "only the Windows watches make one")
+    not(any(
+        test,
+        all(windows, any(feature = "session", feature = "windows-list")),
+        all(target_os = "linux", feature = "windows-list")
+    )),
+    expect(dead_code, reason = "only a backend's watches make one")
 )]
 impl Watch {
     pub(crate) fn new(
@@ -71,8 +75,9 @@ impl Watch {
     }
 
     /// Whether the watch can still deliver events. One that ended by itself doesn't start again: drop
-    /// it and make a new one. That happens when the app's callback panics, or on Windows when the
-    /// callback ends the thread's message loop (`PostQuitMessage`).
+    /// it and make a new one. That happens when the app's callback panics, on Wayland when the
+    /// compositor ends, or on Windows when the callback ends the thread's message loop
+    /// (`PostQuitMessage`).
     #[must_use]
     pub fn is_running(&self) -> bool {
         self.thread
@@ -165,8 +170,12 @@ impl Release {
 
 /// Runs app code, catching a panic: `None` means it panicked, and the watch's thread ends.
 #[cfg_attr(
-    not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
-    expect(dead_code, reason = "only the Windows watches call it")
+    not(any(
+        test,
+        all(windows, any(feature = "session", feature = "windows-list")),
+        all(target_os = "linux", feature = "windows-list")
+    )),
+    expect(dead_code, reason = "only a backend's watches call it")
 )]
 pub(crate) fn guarded<T>(f: impl FnOnce() -> T) -> Option<T> {
     // The panic's payload is leaked: dropping it could run app code that panics again.

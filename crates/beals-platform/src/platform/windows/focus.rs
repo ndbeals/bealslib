@@ -15,7 +15,7 @@ use super::hook::{WindowEventHook, install_hook};
 use super::list::{app_of_window, listed_now, root_owner};
 use super::msgloop::{Stop, quit, spawn_loop, spawn_loop_then};
 use super::window_id;
-use crate::backend::FOCUS;
+use crate::backend::{FOCUS, Failed};
 use crate::focus::apply_filter;
 use crate::watch::guarded;
 use crate::{FocusFilter, Focused, Unsupported, Watch, WindowId, make_thread_urgent};
@@ -69,9 +69,9 @@ fn report(filter: FocusFilter, window: Option<WindowId>) -> Change {
 }
 
 /// Whether the hook can be installed here, tried on a thread that ends at once.
-fn probe_hook() -> Result<(), String> {
-    let (thread_id, thread) =
-        spawn_loop("beals-focus-probe", || hook(Box::new(|_, _| {}))).map_err(|e| e.to_string())?;
+fn probe_hook() -> Result<(), Failed> {
+    let (thread_id, thread) = spawn_loop("beals-focus-probe", || hook(Box::new(|_, _| {})))
+        .map_err(|e| Failed::Now(e.to_string()))?;
     quit(thread_id);
     let _ = thread.join();
     Ok(())

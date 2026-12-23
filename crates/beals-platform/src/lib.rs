@@ -1,6 +1,7 @@
 //! OS-neutral focus, window lists, session events, icons, processes, user and priority.
 //!
-//! Windows has the implementations; on other OSes the neutral calls return [`Unsupported`], except
+//! Windows has the implementations, and Linux has focus and window lists on Wayland (wlroots compositors
+//! such as Sway); on other OSes the neutral calls return [`Unsupported`], except
 //! [`user_id`], [`is_elevated`], [`attach_parent_console`], [`stderr_takes_colour`], [`sync_file`] and, on Linux,
 //! `process_stats`. No `windows`-crate type appears in a documented signature.
 //!

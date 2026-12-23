@@ -4,6 +4,7 @@ use crate::{App, Unsupported, Watch, WindowId, platform};
 
 /// The window in front, and the app it belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Focused {
     pub window: Option<WindowId>,
     /// `None` when the process can't be named at all (or the window closed since). On Windows the
@@ -26,7 +27,7 @@ pub enum FocusFilter {
 /// What is in front now: `None` when no window is.
 ///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Wayland, or without a backend for this compositor.
 pub fn focused() -> Result<Option<Focused>, Unsupported> {
     #[cfg(windows)]
     {
@@ -47,8 +48,10 @@ pub fn focused() -> Result<Option<Focused>, Unsupported> {
 /// While the watch runs, a thread that never initialised COM can use COM too, but only until the
 /// `Watch` is dropped: a thread that keeps an interface pointer must initialise COM itself.
 ///
+/// On Wayland the taskbar, panels and launchers aren't windows: they show as no window (`None`).
+///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Wayland, or without a backend for this compositor.
 pub fn watch_focus(
     filter: FocusFilter,
     on: impl FnMut(Option<Focused>) + Send + 'static,

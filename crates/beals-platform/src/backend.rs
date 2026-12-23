@@ -1,20 +1,38 @@
-//! The backend chosen for each kind of query and watch. The first of a kind's backends is kept for
-//! the life of the process once it has worked. A fallback, or no backend at all, may come from a
-//! passing failure, so the next watch probes again.
+//! The backend chosen for each kind of query and watch. One that works is kept for the life of the
+//! process if it is the first of its kind, or if those before it can never work here. Otherwise the
+//! earlier ones may have failed in passing, so the next watch probes again.
 
 use std::sync::{Mutex, PoisonError};
 
 use crate::Unsupported;
 
-/// A backend's name and its probe: `Ok`, or why it can't run here.
-pub(crate) type Probe<'a> = (&'static str, &'a dyn Fn() -> Result<(), String>);
+/// Why a backend can't run here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "not every OS's backends fail in both ways")]
+pub(crate) enum Failed {
+    /// It may work the next time.
+    Now(String),
+    /// Not in this process: the compositor lacks the protocol, say.
+    ForGood(String),
+}
+
+impl Failed {
+    pub(crate) fn why(self) -> String {
+        match self {
+            Failed::Now(why) | Failed::ForGood(why) => why,
+        }
+    }
+}
+
+/// A backend's name and its probe.
+pub(crate) type Probe<'a> = (&'static str, &'a dyn Fn() -> Result<(), Failed>);
 
 /// One kind's latest choice: the first working backend, or why none worked.
 pub(crate) struct Choice(Mutex<Option<Chosen>>);
 
 struct Chosen {
     result: Result<&'static str, Unsupported>,
-    /// It is the first of the kind's backends, so it is kept.
+    /// No earlier backend can work later, so it is kept.
     keep: bool,
 }
 
@@ -35,10 +53,14 @@ impl Choice {
     }
 
     /// Runs `probes` in order and returns the name of the first that works, or `Unsupported` naming
-    /// each probe and why it failed. Once the first probe has worked, later calls return it without probing.
+    /// each probe and why it failed. A choice that is kept (see the module docs) is returned without probing.
     #[cfg_attr(
-        not(any(test, all(windows, any(feature = "session", feature = "windows-list")))),
-        expect(dead_code, reason = "only the Windows watches call it")
+        not(any(
+            test,
+            all(windows, any(feature = "session", feature = "windows-list")),
+            all(target_os = "linux", feature = "windows-list")
+        )),
+        expect(dead_code, reason = "only the watches call it")
     )]
     pub(crate) fn get_or_probe(&self, probes: &[Probe<'_>]) -> Result<&'static str, Unsupported> {
         let mut chosen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -46,13 +68,17 @@ impl Choice {
             return result.clone();
         }
         let mut tried = Vec::new();
+        let mut all_for_good = true;
         let working = probes.iter().find_map(|(name, probe)| {
             probe()
-                .map_err(|why| tried.push((*name, why)))
+                .map_err(|failed| {
+                    all_for_good &= matches!(failed, Failed::ForGood(_));
+                    tried.push((*name, failed.why()));
+                })
                 .ok()
                 .map(|()| *name)
         });
-        let keep = tried.is_empty();
+        let keep = working.is_some() && all_for_good;
         let result = working.ok_or(Unsupported { tried });
         *chosen = Some(Chosen {
             result: result.clone(),
@@ -65,6 +91,7 @@ impl Choice {
 /// The backend last chosen for each kind, or why none was; `None` until that kind is first used.
 /// A watch started before that may run on another: see `Watch::backend`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Backends {
     pub focus: Option<Result<&'static str, Unsupported>>,
     pub session: Option<Result<&'static str, Unsupported>>,
@@ -108,7 +135,7 @@ mod tests {
             Ok(())
         };
         let got = choice.get_or_probe(&[
-            ("a", &|| Err("no a".to_string())),
+            ("a", &|| Err(Failed::Now("no a".to_string()))),
             ("b", &|| Ok(())),
             ("c", &c),
         ]);
@@ -124,7 +151,7 @@ mod tests {
         let hook = || {
             runs.set(runs.get() + 1);
             if runs.get() == 1 {
-                Err("not yet".to_string())
+                Err(Failed::Now("not yet".to_string()))
             } else {
                 Ok(())
             }
@@ -136,12 +163,35 @@ mod tests {
         assert_eq!(runs.get(), 2);
     }
 
+    /// KDE lacks the wlroots protocol for as long as it runs, so its own backend is kept.
+    #[test]
+    fn a_fallback_is_kept_when_the_earlier_ones_can_never_work() {
+        let choice = Choice::new();
+        let runs = Cell::new(0);
+        let wlr = || {
+            runs.set(runs.get() + 1);
+            Err(Failed::ForGood("no such protocol".to_string()))
+        };
+        let pick = || choice.get_or_probe(&[("wlr", &wlr), ("kde", &|| Ok(()))]);
+        assert_eq!(pick(), Ok("kde"));
+        assert_eq!(pick(), Ok("kde"));
+        assert_eq!(runs.get(), 1);
+    }
+
+    #[test]
+    fn a_choice_of_none_is_never_kept() {
+        let choice = Choice::new();
+        let never = || Err(Failed::ForGood("no such protocol".to_string()));
+        assert!(choice.get_or_probe(&[("wlr", &never)]).is_err());
+        assert_eq!(choice.get_or_probe(&[("wlr", &|| Ok(()))]), Ok("wlr"));
+    }
+
     #[test]
     fn no_working_backend_names_each_one() {
         let choice = Choice::new();
         let got = choice.get_or_probe(&[
-            ("a", &|| Err("why a".to_string())),
-            ("b", &|| Err("why b".to_string())),
+            ("a", &|| Err(Failed::Now("why a".to_string()))),
+            ("b", &|| Err(Failed::Now("why b".to_string()))),
         ]);
         assert_eq!(
             got.unwrap_err().tried,

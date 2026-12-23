@@ -5,9 +5,10 @@ use std::time::SystemTime;
 
 use crate::{App, Unsupported, Watch, WindowId, platform};
 
-/// What happened to a window. Only top-level windows, never this process's own; read the window
-/// again for its details.
+/// What happened to a window. Only top-level windows, and on Windows never this process's own (Wayland
+/// doesn't tell whose a window is); read the window again for its details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WindowEvent {
     /// Came to the front.
     Focused(WindowId),
@@ -17,12 +18,14 @@ pub enum WindowEvent {
     /// have been a top-level window.
     Gone(WindowId),
     TitleChanged(WindowId),
-    /// Minimized, restored, moved or resized.
+    /// Minimized, restored, moved or resized. On Wayland only minimized, maximized or fullscreen, or the
+    /// other way: it doesn't tell where a window is.
     DetailsChanged(WindowId),
 }
 
 /// A window a task switcher would show.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Window {
     pub id: WindowId,
     pub app: App,
@@ -50,14 +53,18 @@ impl fmt::Debug for Window {
     }
 }
 
-/// The windows a task switcher would show, in z-order (front first). A window that closes while
-/// it is read is left out.
+/// The windows a task switcher would show, front first: in z-order on Windows; on Wayland, which has no
+/// z-order to read, the most recently focused first, since the process's first call here. A window that
+/// closes while it is read is left out.
+///
+/// On Wayland `App::pid`, `App::exe`, `on_current_desktop` and `started` are `None`. The first call
+/// connects to the compositor and waits for it, at most 1 s; the connection then stays open.
 ///
 /// On Windows, `App::id` and `on_current_desktop` are read only if the calling thread initialised
 /// COM itself (any apartment): sharing another thread's multithreaded apartment isn't enough.
 ///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Wayland, or without a backend for this compositor.
 pub fn app_windows() -> Result<Vec<Window>, Unsupported> {
     platform::app_windows()
 }
@@ -67,7 +74,8 @@ pub fn app_windows() -> Result<Vec<Window>, Unsupported> {
 /// delivered once. On Windows that thread has COM (single-threaded apartment).
 ///
 /// # Errors
-/// `Unsupported` off Windows, or when the event hook can't be installed.
+/// `Unsupported` off Windows and Wayland, without a backend for this compositor, or when the event hook
+/// can't be installed.
 pub fn watch_windows(on: impl FnMut(WindowEvent) + Send + 'static) -> Result<Watch, Unsupported> {
     platform::watch_windows(on)
 }

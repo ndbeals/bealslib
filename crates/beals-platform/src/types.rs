@@ -6,6 +6,7 @@ use std::path::PathBuf;
 /// An app, as far as the OS lets us see it. Wayland protocols give no pid; Windows can't read a
 /// protected process's path.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct App {
     pub pid: Option<u32>,
     pub exe: Option<PathBuf>,
@@ -46,6 +47,7 @@ impl std::error::Error for Unsupported {}
 
 /// What a watch can deliver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EventKind {
     Focus,
     Lock,

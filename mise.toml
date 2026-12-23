@@ -110,6 +110,11 @@ run = [
     "cargo test -q --workspace --all-features --doc --exclude beals-otlp-file",
 ]
 
+# The focus and window list tests that need a compositor. Never the one you are using.
+[tasks.test-sway]
+description = "Test beals-platform's Wayland backend on a headless sway in Docker"
+run = "sh crates/beals-platform/tests/sway/run.sh"
+
 # Git hooks that keep machine paths and personal emails out of commits (.githooks/).
 [tasks.hooks]
 description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
