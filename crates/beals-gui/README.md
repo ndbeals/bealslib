@@ -58,7 +58,9 @@ The descriptions are the doc comments. The hints (`advanced`, `hidden`, `keyword
 `item_title`) and labels (`title`, `group`, `icon`, `custom`) are in
 [beals-config's README](../beals-config/README.md). To see it all, run
 `cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures of the pages instead,
-in light and dark and without opening a window.
+in light and dark and without opening a window: with the kit's controls as `<name>-<mode>.png`, and with the
+`widgets` feature also in each look of the [beals-widgets](../beals-widgets/README.md) gallery as
+`<name>-<look>-<mode>.png`.
 
 ### Layouts and presets
 

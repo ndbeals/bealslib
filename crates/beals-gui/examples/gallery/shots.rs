@@ -1,5 +1,6 @@
 //! Pictures of the gallery's settings, drawn without a window or a desktop:
 //! `cargo run -p beals-gui --example gallery --all-features -- --shots <folder>`.
+//! With the `widgets` feature also with `beals-widgets`, in each look of its gallery.
 
 use std::error::Error;
 use std::fs;
@@ -8,14 +9,23 @@ use std::sync::Arc;
 
 use beals_config::{Seg, Value};
 use beals_gui::settings::{
-    self, Depth, FileStore, Form, Layout, Open, Options, Preset, SearchStyle, SettingsView,
-    key_path,
+    self, Controls, Depth, FileStore, Form, Layout, Open, Options, Preset, SearchStyle,
+    SettingsView, key_path,
 };
+use gpui_kit::assets::Assets;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{App, AppContext, Entity, HeadlessAppContext, Window, base, platform, px, size};
+use gpui_kit::{
+    App, AppContext, AssetSource, Entity, HeadlessAppContext, Window, base, platform, px, size,
+};
 
 use super::sample::{START, Sample, controls};
+
+// Not all of the looks is used here.
+#[cfg(feature = "widgets")]
+#[allow(dead_code)]
+#[path = "../../../beals-widgets/examples/looks/apps.rs"]
+mod looks;
 
 type Act = fn(&Entity<Form>, &Entity<SettingsView>, &mut Window, &mut App);
 
@@ -132,19 +142,64 @@ fn shots() -> Vec<Shot> {
     ]
 }
 
-/// A picture of each in light and in dark, as `<name>-<mode>.png`.
+/// A picture of each in light and in dark, as `<name>-<mode>.png`, and with the widgets as
+/// `<name>-<look>-<mode>.png`.
 pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
     fs::create_dir_all(folder)?;
     for (mode, suffix) in [(ThemeMode::Light, "light"), (ThemeMode::Dark, "dark")] {
         for shot in shots() {
             let file = folder.join(format!("{}-{suffix}.png", shot.name));
-            draw(shot, mode, &file)?;
+            let kit = |cx: &mut App| {
+                Theme::change(mode, None, cx);
+                controls()
+            };
+            draw(shot, Arc::new(Assets), kit, &file)?;
+        }
+    }
+    #[cfg(feature = "widgets")]
+    widgets(folder)?;
+    Ok(())
+}
+
+#[cfg(feature = "widgets")]
+fn widgets(folder: &Path) -> Result<(), Box<dyn Error>> {
+    use gpui_kit::component::ActiveTheme;
+
+    for (look, mode, suffix) in looks::PICTURES {
+        // Every control in a narrow window, without the list beside it: `narrow` has only the top of the page.
+        let narrow = Shot {
+            name: "narrow-everything",
+            size: (480., 3600.),
+            options: Options {
+                layout: Layout::Collapsible { open: Open::All },
+                ..Options::default()
+            },
+            act: None,
+        };
+        for shot in shots().into_iter().chain([narrow]) {
+            let file = folder.join(format!("{}-{suffix}.png", shot.name));
+            let dressed = |cx: &mut App| {
+                looks::init(cx);
+                // Without the apps' checkouts, the pictures have the system's fonts.
+                looks::load_fonts(cx);
+                let theme = cx.theme();
+                let fonts = [theme.font_family.clone(), theme.mono_font_family.clone()];
+                looks::apply(look, mode, &fonts, cx);
+                controls().with_widgets()
+            };
+            draw(shot, Arc::new(looks::Icons), dressed, &file)?;
         }
     }
     Ok(())
 }
 
-fn draw(shot: Shot, mode: ThemeMode, to: &Path) -> Result<(), Box<dyn Error>> {
+/// `dress` sets the theme before the window opens, and says how the controls are drawn.
+fn draw(
+    shot: Shot,
+    assets: Arc<dyn AssetSource>,
+    dress: impl FnOnce(&mut App) -> Controls,
+    to: &Path,
+) -> Result<(), Box<dyn Error>> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("settings.toml");
     fs::write(&path, START)?;
@@ -152,22 +207,22 @@ fn draw(shot: Shot, mode: ThemeMode, to: &Path) -> Result<(), Box<dyn Error>> {
 
     let mut cx = HeadlessAppContext::with_platform(
         platform::current_text_system(),
-        Arc::new(gpui_kit::assets::Assets),
+        assets,
         platform::current_headless_renderer,
     );
-    let form = cx.update(|cx| {
+    let (form, controls) = cx.update(|cx| {
         gpui_kit::init(cx);
         settings::init(cx);
         // Else a picture can catch a control halfway through its animation.
         cx.set_reduce_motion(true);
-        Theme::change(mode, None, cx);
-        cx.new(|_| Form::new(store))
+        let controls = dress(cx);
+        (cx.new(|_| Form::new(store)), controls)
     });
     let (width, height) = shot.size;
     let mut view = None;
     let window = cx.open_window(size(px(width), px(height)), |window, cx| {
         let settings =
-            cx.new(|cx| SettingsView::new(&form, controls(), shot.options.clone(), window, cx));
+            cx.new(|cx| SettingsView::new(&form, controls, shot.options.clone(), window, cx));
         view = Some(settings.clone());
         cx.new(|cx| base::Root::new(settings, window, cx))
     })?;

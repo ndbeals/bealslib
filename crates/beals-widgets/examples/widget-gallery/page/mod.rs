@@ -8,30 +8,21 @@ mod popups;
 mod settings;
 mod switches;
 
-#[path = "../../looks/pcpanel.rs"]
-pub mod pcpanel;
-#[path = "../../looks/tavo.rs"]
-pub mod tavo;
+// The test of the gallery doesn't use all of it.
+#[allow(dead_code)]
+#[path = "../../looks/apps.rs"]
+pub mod looks;
 
-use beals_widgets::{Segment, Segmented, Style, set_style};
+use beals_widgets::{Segment, Segmented};
 use fields::Fields;
-use gpui_kit::base::{Root, RootPlugin};
-use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme, ThemeMode};
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    px, relative, rgb,
+    App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
+pub use looks::Look;
+use looks::{pcpanel, tavo};
 use settings::Settings;
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Look {
-    Tavo,
-    PcPanel,
-    Plain,
-}
-
-impl Global for Look {}
 
 /// The look that is set, and its colours for what isn't a widget.
 #[derive(Clone, Copy)]
@@ -43,7 +34,11 @@ pub struct Paper {
 }
 
 pub struct Page {
-    look: Look,
+    pub look: Look,
+    /// Dark in the window: only the pictures set another.
+    pub mode: ThemeMode,
+    /// The only section to show, for its picture.
+    pub only: Option<&'static str>,
     note: Option<SharedString>,
     /// Of the kit's theme, before an app's was set.
     fonts: [SharedString; 2],
@@ -59,6 +54,8 @@ impl Page {
         let missing = missing.join(", ");
         let page = Page {
             look: Look::Tavo,
+            mode: ThemeMode::Dark,
+            only: None,
             note: (!missing.is_empty()).then(|| {
                 format!("No checkout beside this one: {missing}. Its fonts and icons are missing.")
                     .into()
@@ -71,44 +68,8 @@ impl Page {
         page
     }
 
-    /// What each app sets for its whole window, then the widgets' style.
-    fn apply(&self, cx: &mut App) {
-        // The font size, the fonts, and the colours of the page, its text, dimmed text and lines.
-        let app = match self.look {
-            Look::Tavo => {
-                let p = tavo::Palette::dark();
-                let colors = [p.background, p.text, p.muted_text, p.border];
-                Some((14., ["Inter", "JetBrains Mono"], colors))
-            }
-            Look::PcPanel => {
-                let p = pcpanel::Palette::dark();
-                // The first is its `canvas`, which no widget uses.
-                let colors = [rgb(0x0b0c0f).into(), p.text_1, p.text_2, p.line];
-                Some((16., ["IBM Plex Sans", "IBM Plex Mono"], colors))
-            }
-            Look::Plain => None,
-        };
-        Theme::change(ThemeMode::Dark, None, cx);
-        Theme::update(cx, |theme| {
-            theme.font_size = px(16.);
-            [theme.font_family, theme.mono_font_family] = self.fonts.clone();
-            if let Some((size, [ui, mono], [fill, text, muted, line])) = app {
-                theme.font_size = px(size);
-                theme.font_family = ui.into();
-                theme.mono_font_family = mono.into();
-                theme.colors.background = fill;
-                theme.colors.foreground = text;
-                theme.colors.muted_foreground = muted;
-                theme.colors.border = line;
-            }
-        });
-        let style = match self.look {
-            Look::Tavo => tavo::style(),
-            Look::PcPanel => pcpanel::style(),
-            Look::Plain => Style::plain(cx.theme()),
-        };
-        set_style(style, cx);
-        cx.set_global(self.look);
+    pub fn apply(&self, cx: &mut App) {
+        looks::apply(self.look, self.mode, &self.fonts, cx);
     }
 }
 
@@ -144,6 +105,41 @@ impl Render for Page {
             .border_color(paper.line)
             .child(looks)
             .children(self.note.clone());
+        let all = [
+            (
+                "buttons",
+                buttons::section(paper, window, cx).into_any_element(),
+            ),
+            (
+                "switches",
+                switches::section(paper, window, cx).into_any_element(),
+            ),
+            (
+                "popups",
+                popups::section(paper, window, cx).into_any_element(),
+            ),
+            (
+                "colours",
+                colours::section(paper, window, cx).into_any_element(),
+            ),
+            (
+                "fields",
+                self.fields.section(paper, window, cx).into_any_element(),
+            ),
+            ("messages", messages::section(paper).into_any_element()),
+            ("settings", self.settings.section(paper).into_any_element()),
+        ];
+        let only = self.only;
+        let shown = all
+            .into_iter()
+            .filter_map(move |(name, section)| match only {
+                None => Some(section),
+                // Wrapped, so that its picture can be measured.
+                Some(only) => (only == name).then(|| {
+                    let wrapped = div().id("only").test_support().child(section);
+                    wrapped.into_any_element()
+                }),
+            });
         let sections = div()
             .id("sections")
             .flex_1()
@@ -153,13 +149,7 @@ impl Render for Page {
             .flex_col()
             .gap(px(28.))
             .p(px(24.))
-            .child(buttons::section(paper, window, cx))
-            .child(switches::section(paper, window, cx))
-            .child(popups::section(paper, window, cx))
-            .child(colours::section(paper, window, cx))
-            .child(self.fields.section(paper, window, cx))
-            .child(messages::section(paper))
-            .child(self.settings.section(paper));
+            .children(shown);
         div()
             .size_full()
             .flex()
@@ -171,26 +161,9 @@ impl Render for Page {
     }
 }
 
-/// What PCPanel-rs sets for its whole window. Dialogs and notices aren't in the page.
-struct Lines;
-
-impl Render for Lines {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
-impl RootPlugin for Lines {
-    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, cx: &mut App) {
-        if cx.try_global::<Look>() == Some(&Look::PcPanel) {
-            surface.style().text.line_height = Some(relative(1.3));
-        }
-    }
-}
-
 /// Before the window opens.
 pub fn init(cx: &mut App) {
-    Root::register_plugin::<Lines>(cx, |_, _| Lines);
+    looks::init(cx);
 }
 
 /// Rows under a title.
