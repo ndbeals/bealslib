@@ -1,0 +1,248 @@
+//! A window with settings in it, for the tests of the controls and layouts.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use beals_config::{FileType, Shape, Value};
+use gpui_kit::component::v_flex;
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, IntoElement, MouseButton,
+    ParentElement, Render, Styled, Task, TestAppContext, Window, WindowBounds, WindowOptions,
+    point, px, size,
+};
+
+use super::row::row;
+use super::{
+    Controls, Descriptions, Failure, Form, SaveMode, SettingField, Store, Stored, key_path,
+};
+
+/// Keeps every value that was saved.
+pub struct Memory {
+    value: Value,
+    shape: Shape,
+    pub sent: Rc<RefCell<Vec<Value>>>,
+}
+
+impl Memory {
+    pub fn new<T: FileType>(value: &T) -> Memory {
+        Memory {
+            value: value.to_value(),
+            shape: T::shape(),
+            sent: Rc::default(),
+        }
+    }
+}
+
+impl Store for Memory {
+    fn value(&self) -> Value {
+        self.value.clone()
+    }
+
+    fn shape(&self) -> Shape {
+        self.shape.clone()
+    }
+
+    fn save(&mut self, _: &Value, draft: &Value, _: &mut App) -> Task<Result<Stored, Failure>> {
+        self.sent.borrow_mut().push(draft.clone());
+        Task::ready(Ok(Stored {
+            value: draft.clone(),
+            notes: Vec::new(),
+        }))
+    }
+}
+
+/// Every setting's row, one below the other.
+struct Rows {
+    form: Entity<Form>,
+    controls: Controls,
+    shown: bool,
+}
+
+impl Render for Rows {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tree = self.controls.tree(self.form.read(cx).shape());
+        let items = tree.items().filter(|_| self.shown);
+        let rows: Vec<_> = items
+            .map(|(_, item)| {
+                let field = SettingField::new(&self.form, item, &self.controls);
+                row(&field, Descriptions::Below, window, cx)
+            })
+            .collect();
+        v_flex().size_full().children(rows)
+    }
+}
+
+pub struct Page {
+    pub form: Entity<Form>,
+    pub window: AnyWindowHandle,
+    pub sent: Rc<RefCell<Vec<Value>>>,
+    rows: Option<Entity<Rows>>,
+}
+
+impl Page {
+    /// A window with the row of every setting of `value`, which is also what is saved.
+    pub fn open<T: FileType>(
+        value: &T,
+        mode: SaveMode,
+        controls: Controls,
+        cx: &mut TestAppContext,
+    ) -> Page {
+        let store = Memory::new(value);
+        let sent = store.sent.clone();
+        let form = cx.new(|_| Form::new(store).save_mode(mode));
+        Page {
+            sent,
+            ..Page::with_form(form, controls, cx)
+        }
+    }
+
+    pub fn with_form(form: Entity<Form>, controls: Controls, cx: &mut TestAppContext) -> Page {
+        let shared = form.clone();
+        let (page, rows) = Page::with_view(form, cx, move |_, cx| {
+            cx.new(|cx| {
+                cx.observe(&shared, |_, _, cx| cx.notify()).detach();
+                Rows {
+                    form: shared,
+                    controls,
+                    shown: true,
+                }
+            })
+        });
+        Page {
+            rows: Some(rows),
+            ..page
+        }
+    }
+
+    /// A window with another view of `form`.
+    pub fn with_view<V: Render>(
+        form: Entity<Form>,
+        cx: &mut TestAppContext,
+        view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    ) -> (Page, Entity<V>) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(2000.)));
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            ..WindowOptions::default()
+        };
+        let opened = Rc::new(RefCell::new(None));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let task = gpui_kit::open_window(options, cx, view);
+            let opened = opened.clone();
+            cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
+                .detach();
+        });
+        cx.run_until_parked();
+        let (window, view) = opened.take().expect("the window opened");
+        let page = Page {
+            form,
+            window,
+            sent: Rc::default(),
+            rows: None,
+        };
+        // GPUI only tells an active window's inputs that they lost the focus.
+        page.update(cx, |window, _| window.activate_window());
+        (page, view)
+    }
+
+    /// Something in the window, after a frame. Then lets everything that follows from it happen.
+    pub fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        act: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let result = cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        });
+        cx.run_until_parked();
+        result.expect("the window is open")
+    }
+
+    pub fn draw(&self, cx: &mut TestAppContext) {
+        self.update(cx, |_, _| ());
+    }
+
+    /// Takes the rows off the page, or puts them back.
+    pub fn show(&self, shown: bool, cx: &mut TestAppContext) {
+        let rows = self.rows.as_ref().expect("a page of rows");
+        rows.update(cx, |rows, cx| {
+            rows.shown = shown;
+            cx.notify();
+        });
+        self.draw(cx);
+        // What was drawn before is only dropped with the frame after it.
+        self.draw(cx);
+    }
+
+    pub fn has(&self, id: &str, cx: &mut TestAppContext) -> bool {
+        self.update(cx, |window, _| window.try_find(name(id)).is_some())
+    }
+
+    /// Whether this text is on the page.
+    pub fn shows(&self, text: &str, cx: &mut TestAppContext) -> bool {
+        self.update(cx, |window, _| {
+            let texts = gpui_kit::base::test_support::texts(window);
+            texts.iter().any(|shown| shown.text() == text)
+        })
+    }
+
+    pub fn click(&self, id: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| window.click(name(id), cx));
+    }
+
+    /// Clicks what has this accessible label.
+    pub fn click_label(&self, label: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| {
+            let at = window.find_by_label(label).bounds().center();
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+    }
+
+    /// Clicks the input with this label and types over what it has.
+    pub fn type_into(&self, label: &str, text: &str, cx: &mut TestAppContext) {
+        self.click_label(label, cx);
+        self.update(cx, |window, cx| {
+            window.press("ctrl-a", cx);
+            if text.is_empty() {
+                window.press("backspace", cx);
+            } else {
+                window.input(text, cx);
+            }
+        });
+    }
+
+    pub fn press(&self, key: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| window.press(key, cx));
+    }
+
+    /// Takes the focus from whatever has it.
+    pub fn blur(&self, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| window.blur(cx));
+        self.draw(cx);
+    }
+
+    /// The text that the input or the dropdown with this label shows.
+    pub fn text(&self, label: &str, cx: &mut TestAppContext) -> String {
+        self.update(cx, |window, _| {
+            let found = window.find_by_label(label);
+            found.value().unwrap_or_default().to_owned()
+        })
+    }
+
+    /// The form's value.
+    pub fn get(&self, path: &str, cx: &mut TestAppContext) -> Option<Value> {
+        self.form.read_with(cx, |form, _| form.get(&key_path(path)))
+    }
+
+    pub fn saves(&self) -> usize {
+        self.sent.borrow().len()
+    }
+}
+
+fn name(id: &str) -> ElementId {
+    ElementId::Name(id.to_owned().into())
+}

@@ -7,7 +7,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 |---|---|
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
-| `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore` |
+| `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row` |
 
 ## Embedded files and fonts
 
@@ -73,6 +73,51 @@ fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
     Ok(form)
 }
 ```
+
+### Controls
+
+Every setting has a control without a line of code, by its shape:
+
+| Shape | Control |
+|---|---|
+| `bool` | switch; if optional, a dropdown with "Not set" |
+| number | number input, with the hints' `unit` and `step` |
+| text | text input, with the hint's `placeholder` |
+| enum without data | dropdown, with each variant's doc comment |
+| list of such enums | a checkbox for each |
+| list of texts or numbers | tags, with an input to add one |
+| anything else | "Edited in the file", with a button if the app gives `on_open_file` |
+
+`custom = ".."` in the derive picks another by name: `slider` (a number with a range), `password`, `multiline`, `colour`
+(texts) or `segmented` (a choice). An app adds to a control or replaces it with `Controls`, by path, name or type. The row
+around it, with the problem, the reset and the saving, stays the same:
+
+```rust
+use beals_config::Value;
+use beals_gui::settings::Controls;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::h_flex;
+use gpui_kit::{ParentElement, Styled};
+
+let controls = Controls::new()
+    // Adds to the setting's own control: a button after it.
+    .at("overlay.monitor", |field, window, cx| {
+        let identify = Button::new("identify").label("Identify");
+        h_flex().gap_2().child(field.default_control(window, cx)).child(identify)
+    })
+    // Replaces the control of every setting with `custom = "volume"`.
+    .named("volume", |field, _, _| {
+        let field = field.clone();
+        Button::new(field.id("control")).label("Loud").on_click(move |_, _, cx| {
+            field.set(Value::Int(100), cx);
+        })
+    })
+    // Hints for a type that the derive isn't on. `*` is any one key or index.
+    .hint("profiles.*.id", |hints| hints.advanced = true);
+```
+
+Text and numbers are written while typing with `SaveMode::Draft`, and on Enter or on leaving the input with `SaveMode::Each`.
+An input that has the focus is never overwritten, but for a reset or a discard.
 
 ## Not on macOS
 

@@ -1,0 +1,618 @@
+//! Controls to choose with: switches, dropdowns, checkboxes, sliders and colours.
+
+use beals_config::{Presence, Shape, Value};
+use gpui_kit::base::TestTextExt;
+use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::searchable_list::SearchableListItem;
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme, Disableable, h_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb,
+};
+
+use super::SettingField;
+use crate::settings::Item;
+use crate::settings::tree::words;
+use crate::settings::values::resolved;
+
+pub fn switch(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
+    let writer = field.clone();
+    Switch::new(field.id("control"))
+        .checked(field.value(cx) == Some(Value::Bool(true)))
+        .disabled(field.read_only(cx))
+        .accessibility_label(field.item().title.clone())
+        .on_change(move |on, _, cx| writer.set(Value::Bool(*on), cx))
+        .into_any_element()
+}
+
+/// A dropdown, for a choice and for an optional `Bool`.
+pub fn select(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let item = field.item().clone();
+    let state = kept(
+        field,
+        "select",
+        window,
+        cx,
+        |window, cx| SelectState::new(Vec::<Pick>::new(), None, window, cx),
+        |field, SelectEvent::Confirm(picked): &SelectEvent<Vec<Pick>>, cx| match picked {
+            Some(Some(value)) => field.set(value.clone(), cx),
+            Some(None) => field.clear(cx),
+            None => {}
+        },
+        move |state, value, window, cx| {
+            state.set_items(picks(&item, value), window, cx);
+            state.set_selected_value(&value.cloned(), window, cx);
+        },
+    );
+    let select = Select::new(&state)
+        .id(field.id("control"))
+        .disabled(field.read_only(cx))
+        .accessibility_label(field.item().title.clone());
+    div().w_64().child(select).into_any_element()
+}
+
+pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
+    let choices = choices(&field.item().shape);
+    let value = field.value(cx);
+    let chosen = match &value {
+        Some(Value::Str(chosen)) => Some(chosen.as_str()),
+        _ => None,
+    };
+    let toggles = choices.iter().map(|(choice, doc)| {
+        Toggle::new(choice_id(field, choice))
+            .label(words(choice))
+            .checked(chosen == Some(*choice))
+            .when(!doc.is_empty(), |toggle| toggle.tooltip(one_line(doc)))
+    });
+    let names: Vec<&'static str> = choices.iter().map(|(choice, _)| *choice).collect();
+    let optional = field.item().presence == Presence::Optional;
+    let writer = field.clone();
+    ToggleGroup::new(field.id("control"))
+        .segmented()
+        .outline()
+        .single()
+        .disabled(field.read_only(cx))
+        .accessibility_label(field.item().title.clone())
+        .children(toggles)
+        // A click on the chosen one leaves none on.
+        .on_click(move |on, _, cx| match on.iter().position(|on| *on) {
+            Some(index) => writer.set(Value::Str(names[index].to_owned()), cx),
+            None if optional => writer.clear(cx),
+            None => {}
+        })
+        .into_any_element()
+}
+
+/// A checkbox for each choice of a list. A list that they can't show is edited as tags.
+pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let Shape::List { item, .. } = &field.item().shape else {
+        return super::tags::tags(field, window, cx);
+    };
+    let shape = resolved(item).0;
+    let choices = choices(&shape);
+    let list = list_of(field, cx);
+    let is_choice = |value: &Value| matches!(value, Value::Str(text) if choices.iter().any(|(choice, _)| *choice == text.as_str()));
+    let mut entries = list.iter().enumerate();
+    if entries.any(|(index, value)| !is_choice(value) || list[..index].contains(value)) {
+        return super::tags::tags(field, window, cx);
+    }
+    let read_only = field.read_only(cx);
+    let boxes = choices.iter().map(|(choice, _)| {
+        let value = Value::Str((*choice).to_owned());
+        let writer = field.clone();
+        Checkbox::new(choice_id(field, choice))
+            .label(words(choice))
+            .checked(list.contains(&value))
+            .disabled(read_only)
+            .on_click(move |checked, _, cx| {
+                // Only this one goes or comes, so an order set by hand stays.
+                let mut list = list_of(&writer, cx);
+                if *checked {
+                    list.push(value.clone());
+                } else {
+                    list.retain(|other| *other != value);
+                }
+                writer.set(Value::List(list), cx);
+            })
+    });
+    h_flex()
+        .id(field.id("control"))
+        .role(Role::Group)
+        .aria_label(field.item().title.clone())
+        .w_full()
+        .flex_wrap()
+        .gap_4()
+        .children(boxes)
+        .into_any_element()
+}
+
+/// For a number with both ends of a range.
+pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (min, max) = match &field.item().shape {
+        Shape::Int(range) => (*range.start() as f32, *range.end() as f32),
+        Shape::Float(range) => (*range.start() as f32, *range.end() as f32),
+        _ => (0., 0.),
+    };
+    let item: &Item = field.item();
+    let step = super::text::step(item);
+    let shape = item.shape.clone();
+    let state = kept(
+        field,
+        "slider",
+        window,
+        cx,
+        move |_, _| SliderState::new().min(min).max(max).step(step as f32),
+        move |field, event: &SliderEvent, cx| {
+            let value = match event {
+                SliderEvent::Change(value) if field.writes_at_once(cx) => value,
+                SliderEvent::Release(value) if !field.writes_at_once(cx) => value,
+                _ => return,
+            };
+            field.set(number(&shape, value.start(), step), cx);
+        },
+        move |state, value, window, cx| {
+            let value = match value {
+                Some(Value::Int(value)) => *value as f32,
+                Some(Value::Float(value)) => *value as f32,
+                _ => min,
+            };
+            state.set_value(value, window, cx);
+        },
+    );
+    // The slider's, not the form's, so that it follows a drag that writes on release.
+    let shown = match number(&item.shape, state.read(cx).value().start(), step) {
+        Value::Int(value) => value.to_string(),
+        Value::Float(value) => value.to_string(),
+        _ => String::new(),
+    };
+    let text = SharedString::from(match (field.value(cx), item.hints.unit) {
+        (None, _) => "Not set".to_owned(),
+        (Some(_), Some(unit)) => format!("{shown} {unit}"),
+        (Some(_), None) => shown,
+    });
+    let slider = Slider::new(&state)
+        .disabled(field.read_only(cx))
+        .accessibility_label(item.title.clone());
+    let value = div()
+        .flex_none()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.clone())
+        .test_text(text);
+    h_flex()
+        .w_64()
+        .gap_3()
+        .child(slider)
+        .child(value)
+        .into_any_element()
+}
+
+/// The text input of any text, with the kit's picker before it.
+pub fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let input = super::text::text(field, window, cx);
+    // The kit's picker can't be disabled, so a read-only one has none.
+    let picker = (!field.read_only(cx)).then(|| {
+        // shortcut: the picker's sliders write at each step, also with `SaveMode::Each`: the kit tells of no release.
+        let state = kept(
+            field,
+            "picker",
+            window,
+            cx,
+            ColorPickerState::new,
+            |field, ColorPickerEvent::Change(colour): &ColorPickerEvent, cx| {
+                if let Some(colour) = colour {
+                    field.set(Value::Str(hex(*colour)), cx);
+                }
+            },
+            |state, value, window, cx| {
+                let colour = match value {
+                    Some(Value::Str(text)) => parse_colour(text),
+                    _ => None,
+                };
+                // Left alone when it is the same: setting it again would lose the hue of a grey under a drag.
+                if state.value().map(hex) != colour.map(hex) {
+                    match colour {
+                        Some(colour) => state.set_value(colour, window, cx),
+                        None => state.clear_value(window, cx),
+                    }
+                }
+            },
+        );
+        ColorPicker::new(&state).accessibility_label(format!("{} colour", field.item().title))
+    });
+    h_flex()
+        .gap_2()
+        .children(picker)
+        .child(input)
+        .into_any_element()
+}
+
+/// The kit's state of a control, for as long as the control is drawn.
+struct Kept<T> {
+    widget: Entity<T>,
+    /// The form's value that the widget was last given.
+    shown: Option<Option<Value>>,
+    _events: Subscription,
+}
+
+/// The kit's state of `field`'s control. `write` is given its events. `show` puts the form's value in it, whenever
+/// that isn't the one it was last given; it must not write.
+fn kept<T: EventEmitter<E> + 'static, E: 'static>(
+    field: &SettingField,
+    part: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    make: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+    write: impl Fn(&SettingField, &E, &mut App) + 'static,
+    show: impl FnOnce(&mut T, Option<&Value>, &mut Window, &mut Context<T>),
+) -> Entity<T> {
+    let state = window.use_keyed_state(field.id(part), cx, |window, cx| {
+        let widget = cx.new(|cx| make(window, cx));
+        let field = field.clone();
+        let events = cx.subscribe(&widget, move |_, _, event: &E, cx| write(&field, event, cx));
+        Kept {
+            widget,
+            shown: None,
+            _events: events,
+        }
+    });
+    let widget = state.read(cx).widget.clone();
+    let value = field.value(cx);
+    if state.read(cx).shown.as_ref() != Some(&value) {
+        widget.update(cx, |widget, cx| show(widget, value.as_ref(), window, cx));
+        state.update(cx, |state, _| state.shown = Some(value));
+    }
+    widget
+}
+
+/// An entry of a dropdown.
+#[derive(Clone)]
+struct Pick {
+    /// `None` is "Not set".
+    value: Option<Value>,
+    title: SharedString,
+    doc: SharedString,
+}
+
+impl Pick {
+    fn new(value: Option<Value>, title: impl Into<SharedString>, doc: &str) -> Pick {
+        Pick {
+            value,
+            title: title.into(),
+            doc: one_line(doc),
+        }
+    }
+}
+
+impl SearchableListItem for Pick {
+    type Value = Option<Value>;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let doc = (!self.doc.is_empty()).then(|| {
+            let muted = cx.theme().muted_foreground;
+            div().text_xs().text_color(muted).child(self.doc.clone())
+        });
+        div().child(self.title.clone()).children(doc)
+    }
+
+    fn value(&self) -> &Option<Value> {
+        &self.value
+    }
+}
+
+/// The entries of the dropdown of `item`, which has `value`.
+fn picks(item: &Item, value: Option<&Value>) -> Vec<Pick> {
+    let mut picks = Vec::new();
+    if item.presence == Presence::Optional {
+        picks.push(Pick::new(None, "Not set", ""));
+    }
+    if matches!(item.shape, Shape::Bool) {
+        let both = [(true, "On"), (false, "Off")];
+        picks.extend(both.map(|(on, title)| Pick::new(Some(Value::Bool(on)), title, "")));
+    } else {
+        picks.extend(choices(&item.shape).iter().map(|(choice, doc)| {
+            let value = Value::Str((*choice).to_owned());
+            Pick::new(Some(value), words(choice), doc)
+        }));
+    }
+    // One that the shape doesn't list still shows.
+    if let Some(value) = value
+        && picks.iter().all(|pick| pick.value.as_ref() != Some(value))
+    {
+        let title = match value {
+            Value::Str(text) => text.clone(),
+            other => format!("{other:?}"),
+        };
+        picks.push(Pick::new(Some(value.clone()), title, ""));
+    }
+    // The list takes every row to be as high as the first.
+    if picks.iter().any(|pick| !pick.doc.is_empty()) {
+        for pick in picks.iter_mut().filter(|pick| pick.doc.is_empty()) {
+            pick.doc = "\u{a0}".into();
+        }
+    }
+    picks
+}
+
+fn choices(shape: &Shape) -> &[(&'static str, String)] {
+    match shape {
+        Shape::Choice { choices, .. } => choices,
+        _ => &[],
+    }
+}
+
+fn one_line(doc: &str) -> SharedString {
+    doc.split_whitespace().collect::<Vec<_>>().join(" ").into()
+}
+
+/// The id of one choice's own element.
+fn choice_id(field: &SettingField, choice: &str) -> ElementId {
+    ElementId::Name(format!("control:{}:{choice}", field.item().path).into())
+}
+
+fn list_of(field: &SettingField, cx: &App) -> Vec<Value> {
+    match field.value(cx) {
+        Some(Value::List(list)) => list,
+        _ => Vec::new(),
+    }
+}
+
+/// A slider's value as the value of an `Int` or a `Float`, inside its range.
+fn number(shape: &Shape, value: f32, step: f64) -> Value {
+    match shape {
+        Shape::Int(range) => Value::Int((value.round() as i64).clamp(*range.start(), *range.end())),
+        Shape::Float(range) => {
+            Value::Float(rounded(value, step).clamp(*range.start(), *range.end()))
+        }
+        _ => Value::Float(rounded(value, step)),
+    }
+}
+
+/// `value` to the decimals of `step`, through text: a file is to get `0.3`, not `0.30000001192092896`.
+fn rounded(value: f32, step: f64) -> f64 {
+    let step = step.to_string();
+    let decimals = step.split_once('.').map_or(0, |(_, after)| after.len());
+    let text = format!("{value:.decimals$}");
+    text.parse().unwrap_or_else(|_| f64::from(value))
+}
+
+/// `#rrggbb`, without the alpha.
+fn hex(colour: Hsla) -> String {
+    let Rgba { r, g, b, .. } = colour.into();
+    let [r, g, b] = [r, g, b].map(|part| (part * 255.).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+fn parse_colour(text: &str) -> Option<Hsla> {
+    let digits = text.strip_prefix('#')?;
+    let six = digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let number = u32::from_str_radix(digits, 16).ok().filter(|_| six)?;
+    Some(rgb(number).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use beals_config::{FileType, Value};
+    use gpui_kit::component::color_picker::ColorPickerState;
+    use gpui_kit::test::{TestEventExt, TestQueryExt};
+    use gpui_kit::{Entity, MouseButton, Pixels, Point, TestAppContext, point, px, rgb};
+
+    use super::{Kept, colour, hex, rounded};
+    use crate::settings::testing::Page;
+    use crate::settings::{Controls, SaveMode, key_path};
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    enum Mode {
+        #[default]
+        Fast,
+        Slow,
+        Other,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Choices {
+        on: bool,
+        maybe: Option<bool>,
+        mode: Mode,
+        maybe_mode: Option<Mode>,
+        #[file(custom = "segmented")]
+        segmented: Mode,
+        #[file(custom = "segmented")]
+        maybe_segmented: Option<Mode>,
+        modes: Vec<Mode>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Level {
+        #[file(custom = "slider", range = 0..=10)]
+        level: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Colours {
+        #[file(custom = "colour")]
+        accent: String,
+    }
+
+    fn open(value: &Choices, mode: SaveMode, cx: &mut TestAppContext) -> Page {
+        Page::open(value, mode, Controls::new(), cx)
+    }
+
+    fn text(value: &str) -> Option<Value> {
+        Some(Value::Str(value.to_owned()))
+    }
+
+    fn texts(values: &[&str]) -> Value {
+        Value::List(values.iter().map(|v| Value::Str((*v).to_owned())).collect())
+    }
+
+    #[gpui_kit::test]
+    fn a_click_flips_a_switch(cx: &mut TestAppContext) {
+        let page = open(&Choices::default(), SaveMode::Draft, cx);
+        page.click("control:on", cx);
+        assert_eq!(page.get("on", cx), Some(Value::Bool(true)));
+        page.click("control:on", cx);
+        assert_eq!(page.get("on", cx), Some(Value::Bool(false)));
+    }
+
+    #[gpui_kit::test]
+    fn a_dropdown_picks_and_clears(cx: &mut TestAppContext) {
+        let value = Choices {
+            maybe: Some(true),
+            maybe_mode: Some(Mode::Slow),
+            ..Choices::default()
+        };
+        let page = open(&value, SaveMode::Draft, cx);
+        let pick = |path: &str, keys: &[&str], cx: &mut TestAppContext| {
+            page.click(path, cx);
+            for key in keys {
+                page.press(key, cx);
+            }
+            page.press("enter", cx);
+        };
+        pick("control:mode", &["down"], cx);
+        assert_eq!(page.get("mode", cx), text("slow"));
+        assert_eq!(page.text("Mode", cx), "Slow");
+        pick("control:maybe_mode", &["up", "up"], cx);
+        assert_eq!(page.get("maybe_mode", cx), None);
+        assert_eq!(page.text("Maybe mode", cx), "Not set");
+        pick("control:maybe", &["down"], cx);
+        assert_eq!(page.get("maybe", cx), Some(Value::Bool(false)));
+        assert_eq!(page.text("Maybe", cx), "Off");
+    }
+
+    #[gpui_kit::test]
+    fn a_dropdown_follows_a_reset_without_a_write(cx: &mut TestAppContext) {
+        let value = Choices {
+            mode: Mode::Slow,
+            ..Choices::default()
+        };
+        let page = open(&value, SaveMode::Each, cx);
+        assert_eq!(page.text("Mode", cx), "Slow");
+        page.form
+            .update(cx, |form, cx| form.reset(&key_path("mode"), cx));
+        cx.run_until_parked();
+        assert_eq!(page.text("Mode", cx), "Fast");
+        assert_eq!(page.get("mode", cx), text("fast"));
+        // The reset's own.
+        assert_eq!(page.saves(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_chosen_segment_stays_unless_the_setting_is_optional(cx: &mut TestAppContext) {
+        let page = open(&Choices::default(), SaveMode::Draft, cx);
+        for _ in 0..2 {
+            page.click("control:segmented:slow", cx);
+            assert_eq!(page.get("segmented", cx), text("slow"));
+        }
+        page.click("control:maybe_segmented:slow", cx);
+        assert_eq!(page.get("maybe_segmented", cx), text("slow"));
+        page.click("control:maybe_segmented:slow", cx);
+        assert_eq!(page.get("maybe_segmented", cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_checkbox_keeps_the_order_of_the_others(cx: &mut TestAppContext) {
+        let value = Choices {
+            modes: vec![Mode::Other, Mode::Slow, Mode::Fast],
+            ..Choices::default()
+        };
+        let page = open(&value, SaveMode::Draft, cx);
+        page.click("control:modes:slow", cx);
+        assert_eq!(page.get("modes", cx), Some(texts(&["other", "fast"])));
+        page.click("control:modes:slow", cx);
+        assert_eq!(
+            page.get("modes", cx),
+            Some(texts(&["other", "fast", "slow"]))
+        );
+        let twice = texts(&["fast", "fast"]);
+        page.form
+            .update(cx, |form, cx| form.set(&key_path("modes"), twice, cx));
+        assert!(!page.has("control:modes:fast", cx), "tags instead");
+    }
+
+    /// Presses the mouse at the right end of the slider, and says where.
+    fn press_at_the_end(page: &Page, cx: &mut TestAppContext) -> Point<Pixels> {
+        page.update(cx, |window, cx| {
+            let bounds = window.find_by_label("Level").bounds();
+            let end = point(bounds.right() - px(1.), bounds.center().y);
+            window.pointer_down(end, MouseButton::Left, cx);
+            end
+        })
+    }
+
+    fn release(page: &Page, at: Point<Pixels>, cx: &mut TestAppContext) {
+        page.update(cx, |window, cx| {
+            window.pointer_up(at, MouseButton::Left, cx)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_slider_saves_once_on_release(cx: &mut TestAppContext) {
+        let page = Page::open(&Level::default(), SaveMode::Each, Controls::new(), cx);
+        let end = press_at_the_end(&page, cx);
+        assert_eq!(page.get("level", cx), Some(Value::Int(0)));
+        assert_eq!(page.saves(), 0);
+        release(&page, end, cx);
+        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+        assert_eq!(page.saves(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_slider_writes_to_a_draft_while_held(cx: &mut TestAppContext) {
+        let page = Page::open(&Level::default(), SaveMode::Draft, Controls::new(), cx);
+        let end = press_at_the_end(&page, cx);
+        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+        release(&page, end, cx);
+        assert_eq!(page.saves(), 0);
+    }
+
+    #[test]
+    fn a_float_has_the_decimals_of_its_step() {
+        assert_eq!(rounded(0.3, 0.1), 0.3);
+        assert_eq!(rounded(0.1 + 0.2, 0.01), 0.3);
+        assert_eq!(rounded(0.105, 0.007), 0.105);
+        assert_eq!(rounded(7.0, 1.0), 7.0);
+    }
+
+    #[gpui_kit::test]
+    fn a_colour_is_typed_or_picked(cx: &mut TestAppContext) {
+        let seen: Rc<RefCell<Option<Entity<Kept<ColorPickerState>>>>> = Rc::default();
+        let keep = seen.clone();
+        let controls = Controls::new().at("accent", move |field, window, cx| {
+            let drawn = colour(field, window, cx);
+            // The same state as the control's: it has the same id.
+            let kept = window.use_keyed_state(field.id("picker"), cx, |_, _| unreachable!());
+            *keep.borrow_mut() = Some(kept);
+            drawn
+        });
+        let page = Page::open(&Colours::default(), SaveMode::Draft, controls, cx);
+        page.type_into("Accent", "#AABBCC", cx);
+        assert_eq!(page.get("accent", cx), text("#AABBCC"));
+        page.draw(cx);
+        let kept = seen.borrow().clone().expect("the picker was drawn");
+        let picker = kept.read_with(cx, |kept, _| kept.widget.clone());
+        let shown = picker.read_with(cx, |picker, _| picker.value().map(hex));
+        assert_eq!(shown.as_deref(), Some("#aabbcc"));
+        page.update(cx, |window, cx| {
+            picker.update(cx, |picker, cx| {
+                picker.select_color(rgb(0x0011_2233).into(), window, cx);
+            });
+        });
+        assert_eq!(page.get("accent", cx), text("#112233"));
+    }
+}

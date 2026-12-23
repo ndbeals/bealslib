@@ -266,7 +266,7 @@ fn names(shape: &Shape) -> Vec<Named> {
 }
 
 /// `theme_mode` or `theme-mode` as "Theme mode", for a field without a title.
-fn words(name: &str) -> String {
+pub(super) fn words(name: &str) -> String {
     let mut words = name.replace(['_', '-'], " ");
     if let Some(first) = words.get_mut(..1) {
         first.make_ascii_uppercase();

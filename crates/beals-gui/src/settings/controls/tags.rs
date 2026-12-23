@@ -1,0 +1,302 @@
+//! Short lists, and what has no control.
+
+use beals_config::{Shape, Value};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, h_flex};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
+    Styled, Subscription, Window, div,
+};
+
+use super::SettingField;
+use crate::settings::FormEvent;
+use crate::settings::values::resolved;
+
+/// The input for a new entry.
+struct NewEntry {
+    input: Entity<InputState>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl NewEntry {
+    fn new(field: &SettingField, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = field.item().hints.placeholder.unwrap_or("Add");
+        // A refused text comes back when the row was off the page meanwhile.
+        let refused = field.problem(cx).and_then(|problem| problem.text);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(refused.unwrap_or_default())
+        });
+        let own = field.clone();
+        let typed = cx.subscribe_in(
+            &input,
+            window,
+            move |_, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => add(&own, input, window, cx),
+                // Another app coming to the front blurs too, but the input keeps the focus then.
+                InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
+                    add(&own, input, window, cx);
+                }
+                _ => {}
+            },
+        );
+        let own = field.clone();
+        let restored = cx.subscribe_in(
+            field.form(),
+            window,
+            move |entry: &mut Self, _, event: &FormEvent, window, cx| {
+                if let FormEvent::Restored(path) = event
+                    && own.item().path.0.starts_with(&path.0)
+                {
+                    let input = &entry.input;
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+            },
+        );
+        NewEntry {
+            input,
+            _subscriptions: [typed, restored],
+        }
+    }
+}
+
+fn entries(field: &SettingField, cx: &App) -> Vec<Value> {
+    match field.value(cx) {
+        Some(Value::List(entries)) => entries,
+        _ => Vec::new(),
+    }
+}
+
+/// Adds what is typed to the end of the list. A text that is no value stays, with the reason.
+fn add(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    if field.read_only(cx) {
+        return;
+    }
+    let text = input.read(cx).value().trim().to_owned();
+    if text.is_empty() {
+        // A refused text that was deleted takes its problem with it, or it would hold up saving.
+        if field.problem(cx).is_some_and(|p| p.text.is_some()) {
+            match field.value(cx) {
+                Some(value) => field.set(value, cx),
+                None => field.clear(cx),
+            }
+        }
+        return;
+    }
+    let Shape::List { item, .. } = &field.item().shape else {
+        return;
+    };
+    let value = match resolved(item).0 {
+        Shape::Choice { .. } => Ok(Value::Str(text.clone())),
+        shape => super::text::parse(&shape, &text),
+    };
+    match value {
+        Ok(value) => {
+            let mut list = entries(field, cx);
+            list.push(value);
+            field.set(Value::List(list), cx);
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        Err(message) => field.refuse(text, message, cx),
+    }
+}
+
+/// An entry's text. A wrong file can have entries that have none.
+fn shown(value: &Value) -> String {
+    match value {
+        Value::Str(text) => text.clone(),
+        Value::Int(number) => number.to_string(),
+        Value::Float(number) => super::text::float_text(*number),
+        _ => "?".to_owned(),
+    }
+}
+
+pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let entry = window.use_keyed_state(field.id("input"), cx, |window, cx| {
+        NewEntry::new(field, window, cx)
+    });
+    let input = entry.read(cx).input.clone();
+    let disabled = field.read_only(cx);
+    let item = field.item();
+    let tags = entries(field, cx).into_iter().enumerate();
+    let tags = tags.map(|(index, value)| {
+        let text = shown(&value);
+        let id = ElementId::Name(format!("remove:{}:{index}", item.path).into());
+        let field = field.clone();
+        let remove = Button::new(id)
+            .ghost()
+            .xsmall()
+            .icon(IconName::Close)
+            .accessibility_label(format!("Remove {text}"))
+            .disabled(disabled)
+            .on_click(move |_, _, cx| {
+                // Read now: leaving the input for this button may have added an entry.
+                let mut list = entries(&field, cx);
+                if index < list.len() {
+                    list.remove(index);
+                    field.set(Value::List(list), cx);
+                }
+            });
+        Tag::secondary().small().gap_1().child(text).child(remove)
+    });
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap_1()
+        .children(tags)
+        .child(
+            Input::new(&input)
+                .id(field.id("control"))
+                .aria_label(format!("Add to {}", item.title))
+                .disabled(disabled)
+                .w_64(),
+        )
+        .into_any_element()
+}
+
+pub fn in_file(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
+    let note = div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child("Edited in the file");
+    // Not disabled when read-only: the file is then the place to change it.
+    let button = field.open_file().cloned().map(|open| {
+        let item = field.item().clone();
+        Button::new(field.id("open"))
+            .outline()
+            .small()
+            .label("Open file")
+            .accessibility_label(item.title.clone())
+            .on_click(move |_, window, cx| open(&item.path, window, cx))
+    });
+    h_flex()
+        .gap_2()
+        .child(note)
+        .children(button)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use beals_config::{FileType, Value};
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+
+    use crate::settings::testing::Page;
+    use crate::settings::{Controls, SaveMode, key_path};
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Settings {
+        words: Vec<String>,
+        numbers: Vec<i64>,
+        #[file(fixed)]
+        pair: Vec<i64>,
+    }
+
+    const WORDS: &str = "Add to Words";
+    const NUMBERS: &str = "Add to Numbers";
+
+    fn open(words: &[&str], cx: &mut TestAppContext) -> Page {
+        let settings = Settings {
+            words: words.iter().map(|&word| word.to_owned()).collect(),
+            ..Settings::default()
+        };
+        Page::open(&settings, SaveMode::Draft, Controls::new(), cx)
+    }
+
+    fn list(words: &[&str]) -> Option<Value> {
+        let words = words.iter().map(|&word| Value::Str(word.to_owned()));
+        Some(Value::List(words.collect()))
+    }
+
+    #[gpui_kit::test]
+    fn enter_adds_an_entry_and_keeps_the_focus(cx: &mut TestAppContext) {
+        let page = open(&[], cx);
+        page.type_into(WORDS, " a ", cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("words", cx), list(&["a"]));
+        assert_eq!(page.text(WORDS, cx), "");
+        // Without a click: the input still has the focus. A repeated entry is added.
+        page.update(cx, |window, cx| window.input("a", cx));
+        page.press("enter", cx);
+        assert_eq!(page.get("words", cx), list(&["a", "a"]));
+    }
+
+    #[gpui_kit::test]
+    fn leaving_the_input_adds_the_entry(cx: &mut TestAppContext) {
+        let page = open(&["a"], cx);
+        page.type_into(WORDS, "b", cx);
+        page.blur(cx);
+        assert_eq!(page.get("words", cx), list(&["a", "b"]));
+        assert_eq!(page.text(WORDS, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn an_entry_is_removed(cx: &mut TestAppContext) {
+        let page = open(&["a", "b"], cx);
+        page.click("remove:words:0", cx);
+        assert_eq!(page.get("words", cx), list(&["b"]));
+        page.click_label("Remove b", cx);
+        assert_eq!(page.get("words", cx), list(&[]));
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_entry_adds_nothing(cx: &mut TestAppContext) {
+        let page = open(&["a"], cx);
+        page.type_into(WORDS, "  ", cx);
+        page.press("enter", cx);
+        page.blur(cx);
+        assert_eq!(page.get("words", cx), list(&["a"]));
+    }
+
+    #[gpui_kit::test]
+    fn a_number_list_refuses_what_is_no_number(cx: &mut TestAppContext) {
+        let page = open(&[], cx);
+        let refused = |cx: &mut TestAppContext| {
+            page.form.read_with(cx, |form, _| {
+                let problem = form.problem(&key_path("numbers"));
+                problem.and_then(|problem| problem.text.clone())
+            })
+        };
+        let seven = Some(Value::List(vec![Value::Int(7)]));
+        page.type_into(NUMBERS, "7", cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("numbers", cx), seven);
+        page.type_into(NUMBERS, "x", cx);
+        page.press("enter", cx);
+        assert_eq!(refused(cx).as_deref(), Some("x"));
+        assert_eq!(page.get("numbers", cx), seven);
+        assert_eq!(page.text(NUMBERS, cx), "x");
+        // Deleting it ends the problem.
+        page.type_into(NUMBERS, "", cx);
+        page.press("enter", cx);
+        assert_eq!(refused(cx), None);
+        // A discard empties the input, even a focused one.
+        page.type_into(NUMBERS, "8", cx);
+        page.form.update(cx, |form, cx| form.discard(cx));
+        assert_eq!(page.text(NUMBERS, cx), "");
+    }
+
+    #[gpui_kit::test]
+    fn the_button_of_what_has_no_control_gives_its_path(cx: &mut TestAppContext) {
+        let opened = Rc::new(RefCell::new(Vec::new()));
+        let seen = opened.clone();
+        let controls =
+            Controls::new().on_open_file(move |path, _, _| seen.borrow_mut().push(path.clone()));
+        let page = Page::open(&Settings::default(), SaveMode::Draft, controls, cx);
+        page.click("open:pair", cx);
+        assert_eq!(*opened.borrow(), [key_path("pair")]);
+    }
+
+    #[gpui_kit::test]
+    fn there_is_no_button_without_something_to_do(cx: &mut TestAppContext) {
+        let page = open(&[], cx);
+        assert!(!page.has("open:pair", cx));
+    }
+}

@@ -1,0 +1,651 @@
+//! Which control draws a setting, and what the control is given.
+
+mod choice;
+mod tags;
+mod text;
+
+use std::rc::Rc;
+
+use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
+use gpui_kit::{AnyElement, App, ElementId, Entity, IntoElement, SharedString, Window};
+
+use super::values::resolved;
+use super::{Form, Item, Problem, SaveMode, Tree, TreeOptions};
+
+type Draw = Rc<dyn Fn(&SettingField, &mut Window, &mut App) -> AnyElement>;
+type ChangeHints = Rc<dyn Fn(&mut Hints)>;
+type DrawRow = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type OpenFile = Rc<dyn Fn(&KeyPath, &mut Window, &mut App)>;
+
+/// An app's own controls, hints and rows. Cheap to clone. Without any, each setting has the control of its shape.
+///
+/// A control is looked for by path ([`Controls::at`]), then by name ([`Controls::named`], for `custom = ".."` in
+/// the derive), then by type ([`Controls::for_type`]), and then by the shape. In a path, `*` stands for one key or
+/// index: `profiles.*.name`. Of two for the same thing, the later one counts.
+///
+/// The crate has some by name: `slider` (a number with a range), `password`, `multiline` and `colour` (texts) and
+/// `segmented` (a choice). An app's own of the same name wins.
+#[derive(Clone, Default)]
+pub struct Controls(Rc<Inner>);
+
+#[derive(Clone, Default)]
+struct Inner {
+    at: Vec<(Pattern, Draw)>,
+    named: Vec<(&'static str, Draw)>,
+    types: Vec<(&'static str, Draw)>,
+    hints: Vec<(Pattern, ChangeHints)>,
+    wide: Vec<Pattern>,
+    rows: Vec<Row>,
+    open_file: Option<OpenFile>,
+}
+
+/// A row that isn't a setting.
+#[expect(dead_code, reason = "the settings view, which comes next, draws it")]
+#[derive(Clone)]
+pub(super) struct Row {
+    pub section: String,
+    pub id: &'static str,
+    pub title: SharedString,
+    pub draw: DrawRow,
+}
+
+impl Controls {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The control of the setting at `path`.
+    #[must_use]
+    pub fn at<E: IntoElement>(
+        mut self,
+        path: &str,
+        draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().at.push((Pattern::new(path), any(draw)));
+        self
+    }
+
+    /// The control of every setting with `custom = "<name>"`.
+    #[must_use]
+    pub fn named<E: IntoElement>(
+        mut self,
+        name: &'static str,
+        draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().named.push((name, any(draw)));
+        self
+    }
+
+    /// The control of every setting of a type, by the name of the type that derives `FileType`.
+    #[must_use]
+    pub fn for_type<E: IntoElement>(
+        mut self,
+        type_name: &'static str,
+        draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().types.push((type_name, any(draw)));
+        self
+    }
+
+    /// Changes the hints of a setting, such as one of a type that the derive isn't on.
+    #[must_use]
+    pub fn hint(mut self, path: &str, change: impl Fn(&mut Hints) + 'static) -> Self {
+        self.inner()
+            .hints
+            .push((Pattern::new(path), Rc::new(change)));
+        self
+    }
+
+    /// Puts the control at `path` below its title, over the whole width.
+    #[must_use]
+    pub fn wide(mut self, path: &str) -> Self {
+        self.inner().wide.push(Pattern::new(path));
+        self
+    }
+
+    /// Adds a row that isn't a setting, such as a secret or a preview, at the end of a section, by
+    /// [`Section::id`](super::Section::id).
+    #[must_use]
+    pub fn row<E: IntoElement>(
+        mut self,
+        section: &str,
+        id: &'static str,
+        title: impl Into<SharedString>,
+        draw: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().rows.push(Row {
+            section: section.to_owned(),
+            id,
+            title: title.into(),
+            draw: Rc::new(move |window, cx| draw(window, cx).into_any_element()),
+        });
+        self
+    }
+
+    /// What the button of a setting without a control does: it is edited in the file.
+    #[must_use]
+    pub fn on_open_file(
+        mut self,
+        open: impl Fn(&KeyPath, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.inner().open_file = Some(Rc::new(open));
+        self
+    }
+
+    /// The settings of a config type, with these hints. A table that has a control of its own is one item.
+    #[must_use]
+    pub fn tree(&self, shape: &Shape) -> Tree {
+        self.tree_at(shape, &KeyPath::default())
+    }
+
+    /// [`Controls::tree`] of what is at `prefix`, such as a list's item.
+    #[must_use]
+    pub fn tree_at(&self, shape: &Shape, prefix: &KeyPath) -> Tree {
+        let Inner {
+            at, types, hints, ..
+        } = &*self.0;
+        let whole = |path: &KeyPath, type_name: Option<&'static str>| {
+            at.iter().any(|(pattern, _)| pattern.fits(path))
+                || types.iter().any(|(name, _)| type_name == Some(name))
+        };
+        let change = |path: &KeyPath, changed: &mut Hints| {
+            for (_, change) in hints.iter().filter(|(pattern, _)| pattern.fits(path)) {
+                change(changed);
+            }
+        };
+        let options = TreeOptions {
+            whole: Some(&whole),
+            hints: Some(&change),
+        };
+        Tree::with(shape, prefix, &options)
+    }
+
+    /// The rows that the app added to a section.
+    #[expect(
+        dead_code,
+        reason = "the settings view, which comes next, asks for them"
+    )]
+    pub(super) fn rows<'a>(&'a self, section: &'a str) -> impl Iterator<Item = &'a Row> {
+        self.0.rows.iter().filter(move |row| row.section == section)
+    }
+
+    fn inner(&mut self) -> &mut Inner {
+        Rc::make_mut(&mut self.0)
+    }
+
+    /// The app's control for `item` at this level.
+    fn own(&self, item: &Item, level: Level) -> Option<&Draw> {
+        fn by_name<'a>(draws: &'a [(&str, Draw)], name: Option<&str>) -> Option<&'a Draw> {
+            let mut draws = draws.iter().rev();
+            draws
+                .find(|(other, _)| name == Some(other))
+                .map(|(_, draw)| draw)
+        }
+        match level {
+            Level::Path => {
+                let mut at = self.0.at.iter().rev();
+                at.find(|(pattern, _)| pattern.fits(&item.path))
+                    .map(|(_, draw)| draw)
+            }
+            Level::Name => by_name(&self.0.named, item.custom),
+            Level::Type => by_name(&self.0.types, item.type_name),
+            Level::Shape => None,
+        }
+    }
+}
+
+fn any<E: IntoElement>(draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static) -> Draw {
+    Rc::new(move |field, window, cx| draw(field, window, cx).into_any_element())
+}
+
+/// `profiles.*.name`: keys and indexes, and `*` for any one of them.
+#[derive(Clone)]
+struct Pattern(Vec<String>);
+
+impl Pattern {
+    fn new(text: &str) -> Pattern {
+        Pattern(text.split('.').map(str::to_owned).collect())
+    }
+
+    fn fits(&self, path: &KeyPath) -> bool {
+        let fits = |(part, seg): (&String, &Seg)| {
+            part == "*"
+                || match seg {
+                    Seg::Key(key) => part == key,
+                    Seg::Index(index) => *part == index.to_string(),
+                }
+        };
+        self.0.len() == path.0.len() && self.0.iter().zip(&path.0).all(fits)
+    }
+}
+
+/// Where the search for a control starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    Path,
+    Name,
+    Type,
+    Shape,
+}
+
+/// The controls that the crate has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Switch,
+    /// Not set, on or off.
+    OptionalSwitch,
+    Number,
+    Text,
+    Select,
+    Checks,
+    Tags,
+    Slider,
+    Password,
+    Multiline,
+    Segmented,
+    Colour,
+    /// There is no control for it.
+    InFile,
+}
+
+impl Kind {
+    fn of_shape(item: &Item) -> Kind {
+        match &item.shape {
+            Shape::Bool if item.presence == Presence::Optional => Kind::OptionalSwitch,
+            Shape::Bool => Kind::Switch,
+            Shape::Int(_) | Shape::Float(_) => Kind::Number,
+            Shape::Str(_) => Kind::Text,
+            Shape::Choice { .. } => Kind::Select,
+            // One of a fixed list's items can't be added or removed.
+            Shape::List {
+                item, fixed: false, ..
+            } => match resolved(item).0 {
+                Shape::Choice { .. } => Kind::Checks,
+                Shape::Str(_) | Shape::Int(_) | Shape::Float(_) => Kind::Tags,
+                _ => Kind::InFile,
+            },
+            _ => Kind::InFile,
+        }
+    }
+
+    /// The crate's control with this name, if it can draw `shape`.
+    fn named(name: &str, shape: &Shape) -> Option<Kind> {
+        /// A slider works with `f32`s, which have every whole number up to this one. A number without a range has
+        /// that of its type, which is mostly wider.
+        const WIDEST: f64 = 16_777_216.0;
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "only compared with a smaller number"
+        )]
+        let width = match shape {
+            Shape::Int(range) => *range.end() as f64 - *range.start() as f64,
+            Shape::Float(range) => range.end() - range.start(),
+            _ => f64::INFINITY,
+        };
+        match (name, shape) {
+            ("slider", _) if width <= WIDEST => Some(Kind::Slider),
+            ("password", Shape::Str(_)) => Some(Kind::Password),
+            ("multiline", Shape::Str(_)) => Some(Kind::Multiline),
+            ("colour", Shape::Str(_)) => Some(Kind::Colour),
+            ("segmented", Shape::Choice { .. }) => Some(Kind::Segmented),
+            _ => None,
+        }
+    }
+
+    fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+        match self {
+            Kind::Switch => choice::switch(field, window, cx),
+            Kind::OptionalSwitch | Kind::Select => choice::select(field, window, cx),
+            Kind::Segmented => choice::segmented(field, window, cx),
+            Kind::Checks => choice::checks(field, window, cx),
+            Kind::Slider => choice::slider(field, window, cx),
+            Kind::Colour => choice::colour(field, window, cx),
+            Kind::Number => text::number(field, window, cx),
+            Kind::Text => text::text(field, window, cx),
+            Kind::Password => text::password(field, window, cx),
+            Kind::Multiline => text::multiline(field, window, cx),
+            Kind::Tags => tags::tags(field, window, cx),
+            Kind::InFile => tags::in_file(field, window, cx),
+        }
+    }
+}
+
+/// One setting, for its control: its value, its default and what is wrong with it.
+#[derive(Clone)]
+pub struct SettingField {
+    form: Entity<Form>,
+    item: Rc<Item>,
+    controls: Controls,
+    level: Level,
+}
+
+impl SettingField {
+    #[must_use]
+    pub fn new(form: &Entity<Form>, item: &Rc<Item>, controls: &Controls) -> Self {
+        SettingField {
+            form: form.clone(),
+            item: item.clone(),
+            controls: controls.clone(),
+            level: Level::Path,
+        }
+    }
+
+    #[must_use]
+    pub fn item(&self) -> &Rc<Item> {
+        &self.item
+    }
+
+    #[must_use]
+    pub fn form(&self) -> &Entity<Form> {
+        &self.form
+    }
+
+    /// The draft's value, or the default. `None` for an optional setting that isn't set.
+    #[must_use]
+    pub fn value(&self, cx: &App) -> Option<Value> {
+        self.form.read(cx).get(&self.item.path)
+    }
+
+    pub fn set(&self, value: Value, cx: &mut App) {
+        let path = &self.item.path;
+        self.form.update(cx, |form, cx| form.set(path, value, cx));
+    }
+
+    /// Takes an optional setting out: "Not set".
+    pub fn clear(&self, cx: &mut App) {
+        let path = &self.item.path;
+        self.form.update(cx, |form, cx| form.clear(path, cx));
+    }
+
+    /// The value as a `V`. `None` if there is none, or it isn't one.
+    #[must_use]
+    pub fn read<V: FileType>(&self, cx: &App) -> Option<V> {
+        V::from_node(&Node::from_value(&self.value(cx)?), &mut ReadCx::new())
+    }
+
+    pub fn write<V: FileType>(&self, value: &V, cx: &mut App) {
+        self.set(value.to_value(), cx);
+    }
+
+    /// [`SettingField::write`], for a control to keep.
+    pub fn writer<V: FileType>(&self) -> impl Fn(&V, &mut App) + 'static {
+        let field = self.clone();
+        move |value, cx| field.write(value, cx)
+    }
+
+    /// Keeps a text that is no value for this setting, with the reason.
+    pub fn refuse(&self, text: String, message: String, cx: &mut App) {
+        let path = &self.item.path;
+        self.form
+            .update(cx, |form, cx| form.refuse(path, text, message, cx));
+    }
+
+    #[must_use]
+    pub fn problem(&self, cx: &App) -> Option<Problem> {
+        self.form.read(cx).problem(&self.item.path).cloned()
+    }
+
+    #[must_use]
+    pub fn can_reset(&self, cx: &App) -> bool {
+        self.form.read(cx).can_reset(&self.item.path)
+    }
+
+    pub fn reset(&self, cx: &mut App) {
+        let path = &self.item.path;
+        self.form.update(cx, |form, cx| form.reset(path, cx));
+    }
+
+    /// Whether it can't be changed. A control then only shows it.
+    #[must_use]
+    pub fn read_only(&self, cx: &App) -> bool {
+        self.form.read(cx).read_only().is_some()
+    }
+
+    /// Whether a control writes while the user types or drags, or only when they are done: each write is a save
+    /// with [`SaveMode::Each`].
+    #[must_use]
+    pub fn writes_at_once(&self, cx: &App) -> bool {
+        self.form.read(cx).mode() == SaveMode::Draft
+    }
+
+    /// An element id of this setting's own, `<part>:<path>`.
+    #[must_use]
+    pub fn id(&self, part: &'static str) -> ElementId {
+        ElementId::Name(format!("{part}:{}", self.item.path).into())
+    }
+
+    /// The control that applies.
+    pub fn control(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let first = SettingField {
+            level: Level::Path,
+            ..self.clone()
+        };
+        first.default_control(window, cx)
+    }
+
+    /// The control that this setting would have without the one that is being drawn: for one that adds to it.
+    pub fn default_control(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        for (level, next) in [
+            (Level::Path, Level::Name),
+            (Level::Name, Level::Type),
+            (Level::Type, Level::Shape),
+        ] {
+            if level < self.level {
+                continue;
+            }
+            if let Some(draw) = self.controls.own(&self.item, level).cloned() {
+                let inner = SettingField {
+                    level: next,
+                    ..self.clone()
+                };
+                return draw(&inner, window, cx);
+            }
+            let name = self.item.custom.filter(|_| level == Level::Name);
+            if let Some(kind) = name.and_then(|name| Kind::named(name, &self.item.shape)) {
+                return kind.draw(self, window, cx);
+            }
+        }
+        Kind::of_shape(&self.item).draw(self, window, cx)
+    }
+
+    /// One of the crate's named controls (see [`Controls`]), whatever the setting's own is. If it can't draw this
+    /// setting, that of the shape.
+    pub fn named_control(&self, name: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+        let kind = Kind::named(name, &self.item.shape);
+        let kind = kind.unwrap_or_else(|| Kind::of_shape(&self.item));
+        kind.draw(self, window, cx)
+    }
+
+    /// Whether the control goes below the title, over the whole width.
+    pub(super) fn is_wide(&self) -> bool {
+        let Item {
+            path,
+            shape,
+            custom,
+            ..
+        } = &*self.item;
+        self.controls
+            .0
+            .wide
+            .iter()
+            .any(|pattern| pattern.fits(path))
+            || custom.is_none() && matches!(shape, Shape::List { .. })
+            || custom.and_then(|name| Kind::named(name, shape)) == Some(Kind::Multiline)
+    }
+
+    /// What the button of a setting without a control does.
+    fn open_file(&self) -> Option<&OpenFile> {
+        self.controls.0.open_file.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use beals_config::{FileType, KeyPath, Presence, Seg, Shape};
+    use gpui_kit::{IntoElement, ParentElement, TestAppContext, div};
+
+    use super::{Controls, Kind, Pattern};
+    use crate::settings::testing::Page;
+    use crate::settings::{Item, SaveMode, Tree, key_path};
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    enum Mode {
+        #[default]
+        Fast,
+        Slow,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Point {
+        x: i64,
+        y: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Shapes {
+        on: bool,
+        maybe: Option<bool>,
+        count: i64,
+        ratio: f32,
+        name: String,
+        mode: Mode,
+        modes: Vec<Mode>,
+        words: Vec<String>,
+        numbers: Vec<i64>,
+        #[file(fixed)]
+        pair: Vec<i64>,
+        points: Vec<Point>,
+        #[file(custom = "slider", range = 0..=9)]
+        slider: i64,
+        #[file(custom = "slider")]
+        endless: i64,
+        #[file(custom = "password")]
+        password: String,
+        #[file(custom = "multiline")]
+        multiline: String,
+        #[file(custom = "colour")]
+        colour: String,
+        #[file(custom = "segmented")]
+        segmented: Mode,
+        #[file(custom = "colour")]
+        no_colour: i64,
+        #[file(custom = "theirs")]
+        theirs: Point,
+    }
+
+    fn kind(item: &Item) -> Kind {
+        let named = item.custom.and_then(|name| Kind::named(name, &item.shape));
+        named.unwrap_or_else(|| Kind::of_shape(item))
+    }
+
+    #[test]
+    fn each_shape_has_its_control() {
+        let tree = Tree::new(&Shapes::shape());
+        let kinds = tree
+            .items()
+            .map(|(_, item)| (item.path.to_string(), kind(item)));
+        let expected = [
+            ("on", Kind::Switch),
+            ("maybe", Kind::OptionalSwitch),
+            ("count", Kind::Number),
+            ("ratio", Kind::Number),
+            ("name", Kind::Text),
+            ("mode", Kind::Select),
+            ("modes", Kind::Checks),
+            ("words", Kind::Tags),
+            ("numbers", Kind::Tags),
+            ("pair", Kind::InFile),
+            ("points", Kind::InFile),
+            ("slider", Kind::Slider),
+            // Without a range, a slider has no ends.
+            ("endless", Kind::Number),
+            ("password", Kind::Password),
+            ("multiline", Kind::Multiline),
+            ("colour", Kind::Colour),
+            ("segmented", Kind::Segmented),
+            ("no_colour", Kind::Number),
+            ("theirs", Kind::InFile),
+        ];
+        let expected = expected.map(|(path, kind)| (path.to_owned(), kind));
+        assert_eq!(kinds.collect::<Vec<_>>(), expected);
+        let any = Item {
+            shape: Shape::Any,
+            presence: Presence::Optional,
+            ..(**tree.items().next().unwrap().1).clone()
+        };
+        assert_eq!(kind(&any), Kind::InFile);
+    }
+
+    #[test]
+    fn a_star_is_one_key_or_index() {
+        let pattern = Pattern::new("profiles.*.name");
+        let path = |middle: Vec<Seg>| {
+            let mut path = key_path("profiles");
+            path.0.extend(middle);
+            path.0.push(Seg::Key("name".into()));
+            path
+        };
+        assert!(pattern.fits(&path(vec![Seg::Index(3)])));
+        assert!(pattern.fits(&path(vec![Seg::Key("a.b".into())])));
+        assert!(!pattern.fits(&path(vec![])));
+        assert!(!pattern.fits(&path(vec![Seg::Index(0), Seg::Index(1)])));
+        assert!(Pattern::new("profiles.3.name").fits(&path(vec![Seg::Index(3)])));
+        assert!(!pattern.fits(&KeyPath::default()));
+    }
+
+    #[test]
+    fn a_table_with_a_control_is_one_item() {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Host {
+            a: Point,
+            b: Point,
+        }
+        let paths = |controls: Controls| -> Vec<String> {
+            let tree = controls.tree(&Host::shape());
+            tree.items()
+                .map(|(_, item)| item.path.to_string())
+                .collect()
+        };
+        assert_eq!(paths(Controls::new()), ["a.x", "a.y", "b.x", "b.y"]);
+        let one = Controls::new().at("a", |_, _, _| div());
+        assert_eq!(paths(one), ["a", "b.x", "b.y"]);
+        let typed = Controls::new().for_type("Point", |_, _, _| div());
+        assert_eq!(paths(typed), ["a", "b"]);
+        let hidden = Controls::new().hint("*.x", |hints| hints.hidden = true);
+        assert_eq!(paths(hidden), ["a.y", "b.y"]);
+    }
+
+    /// Path beats name beats type beats shape, and each can draw the next one inside it.
+    #[gpui_kit::test]
+    fn a_control_can_add_to_the_next_one_down(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Host {
+            #[file(custom = "mine")]
+            mode: Mode,
+        }
+        let drawn = Rc::new(RefCell::new(Vec::new()));
+        let draw = |level: &'static str| {
+            let drawn = drawn.clone();
+            move |field: &super::SettingField, window: &mut _, cx: &mut _| {
+                drawn.borrow_mut().push(level);
+                div()
+                    .child(field.default_control(window, cx))
+                    .into_any_element()
+            }
+        };
+        let controls = Controls::new()
+            .for_type("Mode", draw("type"))
+            .named("mine", draw("first of two"))
+            .named("mine", draw("name"))
+            .at("mode", draw("path"));
+        let page = Page::open(&Host::default(), SaveMode::Draft, controls, cx);
+        drawn.borrow_mut().clear();
+        page.draw(cx);
+        assert_eq!(drawn.borrow()[..3], ["path", "name", "type"]);
+        assert!(page.has("control:mode", cx), "the shape's own is inside");
+    }
+}
