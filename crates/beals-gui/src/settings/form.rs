@@ -4,7 +4,7 @@ use beals_config::{
     KeyPath, MergeNote, MergeRules, Merged, NoteKind, Presence, Seg, Shape, Value, changed_paths,
     check_field, merge,
 };
-use gpui_kit::{Context, EventEmitter, SharedString};
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::items::plain;
 use super::merge::by_field;
@@ -84,6 +84,23 @@ pub struct Form {
 }
 
 impl EventEmitter<FormEvent> for Form {}
+
+/// Asks every input for what is typed and not written yet.
+pub(super) struct WriteTyped;
+
+impl EventEmitter<WriteTyped> for Form {}
+
+/// Changes a list after its inputs wrote what is typed: a click on a button is no blur for them, and once the items
+/// have moved, a text would go to the item that is in its place then.
+pub(super) fn after_typed(
+    form: &Entity<Form>,
+    cx: &mut App,
+    change: impl FnOnce(&mut App) + 'static,
+) {
+    form.update(cx, |_, cx| cx.emit(WriteTyped));
+    // Behind the event, and what the inputs do on it.
+    cx.defer(change);
+}
 
 impl Form {
     pub fn new(store: impl Store) -> Self {

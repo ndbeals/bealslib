@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::SettingField;
+use crate::settings::form::WriteTyped;
 use crate::settings::{Form, FormEvent, Item};
 
 pub fn text(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -204,6 +205,11 @@ impl<M: InputModeKind> Editor<M> {
         let subscriptions = vec![
             cx.subscribe_in(&input, window, Self::on_input),
             cx.subscribe_in(&form, window, Self::follow),
+            cx.subscribe(&form, |this: &mut Self, _, _: &WriteTyped, cx| {
+                if this.typed {
+                    this.write(cx);
+                }
+            }),
             // A dropped input has no blur: the page changed, or the window closed.
             cx.on_release(|this: &mut Self, cx| {
                 if this.typed {

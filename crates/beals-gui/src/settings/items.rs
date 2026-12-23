@@ -331,6 +331,27 @@ pub(super) fn remove(value: &Value, at: &Seg, shipped: Option<&Value>) -> Value 
     value
 }
 
+/// `value` with the entry that `before` has at `at`, in its old place.
+pub(super) fn restore(value: &Value, before: &Value, at: &Seg) -> Value {
+    let mut value = value.clone();
+    match (&mut value, before, at) {
+        (Value::List(items), Value::List(before), Seg::Index(index)) => {
+            if let Some(item) = before.get(*index) {
+                items.insert((*index).min(items.len()), item.clone());
+            }
+        }
+        (Value::Table(entries), Value::Table(before), Seg::Key(key)) => {
+            if let Some(index) = before.iter().position(|(name, _)| name == key)
+                && !entries.iter().any(|(name, _)| name == key)
+            {
+                entries.insert(index.min(entries.len()), before[index].clone());
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
 /// The list with the item at `at` one place further up or down.
 pub(super) fn shift(value: &Value, at: usize, down: bool) -> Value {
     let mut value = value.clone();
