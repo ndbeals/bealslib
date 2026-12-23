@@ -1,7 +1,7 @@
 //! Text fields.
 
-use beals_widgets::{Input, Kind, NumberField, Style};
-use gpui_kit::component::input::InputState;
+use beals_widgets::{Input, Kind, NumberField, Style, TextArea};
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Entity, Focusable, InteractiveElement, ParentElement, Styled, TestAppContext,
@@ -92,4 +92,31 @@ fn labelled_and_number_fields(cx: &mut TestAppContext) {
     };
     let (bench, _) = fields(tavo::style(), build, cx);
     assert_eq!(bench.size("box", cx), (200., 28.));
+}
+
+/// The box of the app's text field, though neither app has several lines.
+#[gpui_kit::test]
+fn several_lines_have_the_same_box(cx: &mut TestAppContext) {
+    let looks = [
+        (tavo::style(), 0x1a1b26ff, 0x292e42ff, 0x7aa2f7ff),
+        (pcpanel::style(), 0x0e0f12ff, 0x2a2e37ff, 0xffb02066),
+    ];
+    for (style, fill, border, focused) in looks {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let made = state.clone();
+        let build = move || {
+            let area = made.borrow().as_ref().map(TextArea::new);
+            let around = div().id("lines").test_support().w(px(200.));
+            div().child(around.children(area))
+        };
+        let bench = open(style, build, cx);
+        bench.update(cx, |window, cx| {
+            let lines = cx.new(|cx| TextareaState::new(window, cx).rows(3));
+            *state.borrow_mut() = Some(lines);
+            window.refresh();
+        });
+        assert_eq!(bench.boxed("lines", cx), (fill, border));
+        bench.update(cx, |window, cx| window.click("lines", cx));
+        assert_eq!(bench.boxed("lines", cx), (fill, focused));
+    }
 }
