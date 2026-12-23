@@ -20,6 +20,14 @@ rust-embed.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [target.'cfg(not(target_os = "macos"))'.dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 # Without it, a debug build reads the files where they were when it was built: CI runs the Windows tests on

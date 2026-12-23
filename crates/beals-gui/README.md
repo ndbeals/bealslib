@@ -5,7 +5,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 
 | Feature | Adds |
 |---|---|
-| (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme` |
+| (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 
 ## Embedded files and fonts
@@ -78,6 +78,30 @@ assert_eq!(problems.len(), 1); // myapp.acent
 
 To follow changes, watch the folder with gpui-kit's `ThemeRegistry::watch_dir`, scan again on each, and pass the result
 through `theme::keep_broken`: a file that an editor is halfway through saving then keeps its themes.
+
+## Overlay windows
+
+A window that floats over the others and never takes the focus. `remove_frame` and `click_through` act on Windows only:
+elsewhere they do nothing, so the window takes the clicks.
+
+```rust,no_run
+use beals_gui::{click_through, overlay_options, remove_frame};
+use gpui_kit::{App, AppContext as _, Bounds, Empty, point, px, size};
+
+fn show(cx: &mut App) {
+    let bounds = Bounds::new(point(px(100.), px(100.)), size(px(300.), px(80.)));
+    // GPUI's own `open_window`: gpui-kit's paints the theme's background over the whole window.
+    cx.open_window(overlay_options(bounds, None), |window, cx| {
+        for result in [remove_frame(window), click_through(window)] {
+            if let Err(error) = result {
+                eprintln!("the overlay: {error}");
+            }
+        }
+        cx.new(|_| Empty)
+    })
+    .detach();
+}
+```
 
 ## Not on macOS
 

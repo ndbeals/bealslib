@@ -18,3 +18,6 @@
   maximized), and signing out with the window open. On Wayland, where the compositor places windows: size and
   maximized.
 - The new crates weren't built for Windows from slice 3 on, nor for macOS (where they are empty). CI does both.
+- The overlay's `remove_frame` and `click_through` were neither compiled nor run on Windows: the code comes from
+  PCPanel-rs, adapted by reading from `windows` 0.62 to 0.101. To see by eye: no border or shadow around the overlay,
+  clicks reach what is under it, and the window or game under it keeps the focus.
