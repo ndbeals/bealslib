@@ -1,9 +1,11 @@
 //! A row of a form: a label and a hint, and the controls beside them.
 
+use gpui_kit::base::TestTextExt;
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Edges, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div,
+    Window, div, px,
 };
 
 use crate::dimmed::is_dimmed;
@@ -36,6 +38,8 @@ pub struct RowLook {
 pub struct SettingRow {
     label: SharedString,
     hint: Option<SharedString>,
+    icon: Option<Icon>,
+    beside: Vec<AnyElement>,
     keywords: &'static str,
     disabled: bool,
     controls: Vec<AnyElement>,
@@ -46,6 +50,8 @@ impl SettingRow {
         SettingRow {
             label: label.into(),
             hint: None,
+            icon: None,
+            beside: Vec::new(),
             keywords: "",
             disabled: false,
             controls: Vec::new(),
@@ -56,6 +62,20 @@ impl SettingRow {
     #[must_use]
     pub fn hint(mut self, text: impl Into<SharedString>) -> Self {
         self.hint = Some(text.into());
+        self
+    }
+
+    /// Before the label.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    /// Adds something small after the label, such as a button that resets the setting.
+    #[must_use]
+    pub fn beside(mut self, element: impl IntoElement) -> Self {
+        self.beside.push(element.into_any_element());
         self
     }
 
@@ -91,10 +111,25 @@ impl SettingRow {
 impl RenderOnce for SettingRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let look = &style(cx).row;
+        let label = look.label.around().child(self.label.clone());
+        let label = label.test_text(self.label);
         let text = div()
             .when(self.disabled && !is_dimmed(), |text| text.opacity(0.5))
-            .child(look.label.around().child(self.label))
-            .children(self.hint.map(|hint| look.hint.around().child(hint)));
+            .child(match self.icon.is_none() && self.beside.is_empty() {
+                true => label.into_any_element(),
+                false => div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(self.icon.map(|icon| icon.size(px(14.)).flex_none()))
+                    .child(label)
+                    .children(self.beside)
+                    .into_any_element(),
+            })
+            .children(self.hint.map(|hint| {
+                let line = look.hint.around().child(hint.clone());
+                line.test_text(hint)
+            }));
         let controls = div()
             .flex()
             .items_center()

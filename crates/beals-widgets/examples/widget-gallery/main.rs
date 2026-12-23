@@ -1,5 +1,5 @@
 //! Every widget in tavo's look, PCPanel-rs's and the plain one, to compare by eye:
-//! `cargo run -p beals-widgets --example gallery`.
+//! `cargo run -p beals-widgets --example widget-gallery`.
 
 #[cfg(not(target_os = "macos"))]
 mod page;

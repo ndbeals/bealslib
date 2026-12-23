@@ -174,7 +174,7 @@ impl SettingsView {
                         // In a list still: to the row, not to where its section starts.
                         view.scroll_in_list(|_, row| row == Some(row_id), cx);
                     }));
-                children.push((place, extra_row(&row, window, cx)));
+                children.push((place, extra_row(&row, &page.controls, window, cx)));
             }
         }
         let (width, border) = (page.options.content_width, cx.theme().border);

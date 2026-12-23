@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::SettingField;
-use super::controls::Row;
+use super::controls::{Controls, Row};
 use super::parts::{Button, Kind};
 
 /// Where a page shows the descriptions of its settings.
@@ -119,13 +119,26 @@ pub(super) fn row_with(
         descriptions,
         advanced,
     };
-    frame(field.id("setting"), title, reset, control, is_wide, cx)
-        .children(problem)
-        .into_any_element()
+    frame(
+        field.id("setting"),
+        title,
+        reset,
+        control,
+        is_wide,
+        &field.controls,
+        cx,
+    )
+    .children(problem)
+    .into_any_element()
 }
 
 /// The row of something that isn't a setting.
-pub(super) fn extra_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElement {
+pub(super) fn extra_row(
+    row: &Row,
+    controls: &Controls,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let title = Title {
         text: row.title.clone(),
         icon: None,
@@ -135,7 +148,7 @@ pub(super) fn extra_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElem
     };
     let id = ElementId::Name(format!("row:{}", row.id).into());
     let control = (row.draw)(window, cx);
-    frame(id, title, None, control, false, cx).into_any_element()
+    frame(id, title, None, control, false, controls, cx).into_any_element()
 }
 
 /// The icon in the app's assets with this name: `icons/<name>.svg`.
@@ -157,6 +170,7 @@ fn frame(
     reset: Option<Button>,
     control: AnyElement,
     wide: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
     cx: &App,
 ) -> impl ParentElement + IntoElement {
     let Title {
@@ -174,8 +188,39 @@ fn frame(
             .id("description")
             .text_color(muted)
             .child(Icon::new(IconName::Info).small())
-            .tooltip(move |window, cx| Tooltip::new(doc.clone()).build(window, cx))
+            .map(|icon| {
+                #[cfg(feature = "widgets")]
+                if controls.draws_widgets() {
+                    return icon.tooltip(beals_widgets::tooltip(doc));
+                }
+                icon.tooltip(move |window, cx| Tooltip::new(doc.clone()).build(window, cx))
+            })
     });
+    let row = v_flex().id(id).test_support().w_full();
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        use beals_widgets::{Kind, SettingRow, Tag, style};
+        let words = SettingRow::new(text)
+            .when_some(icon, SettingRow::icon)
+            .when_some(tooltip, SettingRow::beside)
+            .when(advanced, |words| {
+                let mark = Tag::new(Kind::DEFAULT, "Advanced").test_text("Advanced");
+                words.beside(mark)
+            })
+            .when_some(reset, SettingRow::beside)
+            .when(shown(Descriptions::Below), |words| words.hint(doc));
+        let padding = style(cx).row.padding;
+        // Such a look leaves the space between rows to what they are in. PCPanel-rs's are 14 apart.
+        let row = row.when(padding.top + padding.bottom == gpui_kit::px(0.), |row| {
+            row.py(gpui_kit::px(7.))
+        });
+        if !wide {
+            return row.child(words.control(control));
+        }
+        let control = div().w_full().child(control);
+        let control = control.pl(padding.left).pr(padding.right);
+        return row.child(words).child(control.pb(padding.bottom));
+    }
     let words = v_flex()
         .flex_1()
         .min_w_0()
@@ -200,7 +245,7 @@ fn frame(
                 .test_text(doc);
             words.child(doc)
         });
-    let row = v_flex().id(id).test_support().w_full().py_2().gap_1();
+    let row = row.py_2().gap_1();
     if wide {
         row.child(words).child(div().w_full().child(control))
     } else {

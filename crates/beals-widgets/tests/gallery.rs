@@ -1,7 +1,7 @@
 //! Draws the gallery example in every look, headless, so that it can't rot.
 #![cfg(not(target_os = "macos"))]
 
-#[path = "../examples/gallery/page/mod.rs"]
+#[path = "../examples/widget-gallery/page/mod.rs"]
 mod page;
 
 use std::cell::RefCell;

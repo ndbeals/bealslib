@@ -697,6 +697,7 @@ impl Drawing {
             ..State::default()
         });
         let sign = self.look.hex_sign.as_ref().map(|sign| sign.draw("#"));
+        let typing = hex.clone();
         let input = Input::new(hex)
             .appearance(false)
             .p_0()
@@ -711,6 +712,13 @@ impl Drawing {
             .draw_shape(&look.shape)
             .draw_face(&face)
             .gap(look.shape.gap)
+            // The kit's input covers its own line only: a press on the padding or the sign types too.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                if !window.default_prevented() {
+                    typing.update(cx, |hex, cx| hex.focus(window, cx));
+                    window.prevent_default();
+                }
+            })
             .children(sign)
             .child(div().flex_1().min_w_0().child(input))
             .when(is_focused, |field| field.children(focus_ring(&look.shape)))

@@ -1,15 +1,15 @@
 //! The controls drawn with `beals-widgets`. They write when the others do.
 
 use beals_config::{Presence, Value};
-use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Switch};
+use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Slider, Switch};
 use gpui_kit::component::h_flex;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 
-use super::choice::{choices, one_line, picks};
+use super::choice::{choices, one_line, picks, sliding};
 use super::{Kind, SettingField};
 use crate::settings::tree::words;
 
-/// `None` for one that is still the kit's.
+/// `None` for one that isn't drawn here.
 pub fn draw(
     kind: Kind,
     field: &SettingField,
@@ -21,6 +21,8 @@ pub fn draw(
         Kind::OptionalSwitch | Kind::Select => select(field, cx),
         Kind::Segmented => segmented(field, cx),
         Kind::Colour => colour(field, window, cx),
+        Kind::Slider => slider(field, window, cx),
+        // The rest asks `Controls::draws_widgets` where it is drawn, or has nothing to draw.
         _ => return None,
     })
 }
@@ -74,6 +76,15 @@ fn segmented(field: &SettingField, cx: &App) -> AnyElement {
             false => writer.set(Value::Str(value), cx),
         })
         .into_any_element()
+}
+
+fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (state, text) = sliding(field, window, cx);
+    let slider = Slider::new(&state)
+        .name(field.item().title.clone())
+        .value_text(text)
+        .disabled(field.read_only(cx));
+    div().w_64().child(slider).into_any_element()
 }
 
 /// The text input of any text, with the picker before it.

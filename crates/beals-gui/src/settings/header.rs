@@ -1,22 +1,18 @@
 //! The search field and the switches above a page.
 
-use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use super::SettingsView;
-use super::parts::switch;
+use super::parts::{Field, switch};
 
 /// Nothing, if the options have none of it.
 pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Option<AnyElement> {
     let options = view.options();
     let search = options.search.is_some().then(|| {
-        Input::new(&view.search)
-            .id("settings:search")
-            .aria_label("Search settings")
-            .prefix(Icon::new(IconName::Search).small())
-            .cleanable(true)
+        let id = "settings:search";
+        Field::new(id, "Search settings", &view.search, view.controls()).search()
     });
     // Only if there is something behind it.
     let advanced = (options.advanced_switch && view.has_advanced()).then(|| {
