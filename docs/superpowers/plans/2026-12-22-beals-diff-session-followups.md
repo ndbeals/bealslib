@@ -26,6 +26,7 @@ behaviour is in [the CLI design](../specs/2026-12-12-beals-cli-template-design.m
   that is a nuisance. Done (2026-12-22): templates name them under `[once]`, see
   [its design](../specs/2026-12-22-beals-template-once-design.md).
 - **`--dry-run` diffs still say `a/` and `b/`**, not `project/` and `updated/`: `apply` and `semver` share the code.
+  Done (`d4f1b6b`), except for `semver release`, whose diff comes from git.
 
 ## Not verified
 
