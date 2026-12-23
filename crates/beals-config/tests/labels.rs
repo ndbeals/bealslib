@@ -149,6 +149,20 @@ fn labels_on_a_flattened_field_keep_its_first_fields_hints() {
 }
 
 #[test]
+fn a_shape_says_what_it_is_for_a_value() {
+    let table = Value::Table(vec![("b".into(), Value::Int(1))]);
+    let shape = Shape::OneOf(vec![Shape::Bool, Inner::shape()]);
+    assert!(matches!(shape.for_value(&Value::Bool(true)), Shape::Bool));
+    let found = shape.for_value(&table);
+    let names = found.fields_for(&table).expect("a table");
+    assert_eq!(names.iter().map(|f| f.name).collect::<Vec<_>>(), ["b", "c"]);
+    // Nothing fits text.
+    let text = Value::Str("x".into());
+    assert!(matches!(shape.for_value(&text), Shape::OneOf(_)));
+    assert!(Shape::Bool.fields_for(&text).is_none());
+}
+
+#[test]
 fn labels_group_is_inherited_from_the_field_before() {
     let table = table_of::<Timing>();
     let groups: Vec<_> = (0..table.fields.len()).map(|i| table.group(i)).collect();
