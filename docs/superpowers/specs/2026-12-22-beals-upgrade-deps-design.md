@@ -78,19 +78,20 @@ renders the templates. They see `tool`; all but `find` see `current`; `find` and
 1. Stop if the tree has uncommitted changes, or if this repo's copies already lag behind the templates
    on disk. The commit then holds upgrades only.
 2. Read the templates from `<dir>/templates`, not from the binary, which can be stale.
-3. For each tool, read the current version from all its places. Each `find` must match exactly once,
-   and all places must agree.
-4. List the versions, skip lines that are not `x.y.z`, and take the newest one `allow` permits. Never
-   go down. Report a newer one that the rule holds back.
+3. For each tool, read the current version from all its places, in every template that pins it. Each
+   `find` must match exactly once, and all places must agree. So must the templates' `versions`.
+4. List the versions, skip lines that are not `x.y.z`, and take the newest one `allow` permits, in
+   every template that pins the tool. Never go down. Report a newer one that the rule holds back.
 5. Replace the version in every place. Everything around it stays as it is, Jinja blocks included.
 6. If the block has tests, apply the template with its default variables in a temporary folder and run
-   them there. If one fails, undo that tool and go on with the rest.
+   them there. If one fails, undo that tool in every template and go on with the rest.
 7. Update this repo's copies and lock through the engine `beals update` uses, with the templates from
    step 2. A conflict stops the run.
 8. Commit, hooks included: `chore(templates): sccache 0.23.0, jq 1.9.0`. Nothing new means no commit.
 
 All of it happens in a throwaway worktree, as `beals semver release --review` does. The branch moves to
-the finished commit at the end, so a run that stops leaves the checkout as it was.
+the finished commit at the end, so a run that stops leaves the checkout as it was. It also stops if
+another branch was checked out meanwhile.
 
 `--dry-run` and `--review` work as for the other commands. Exit codes: 0 for done or nothing to do, 1 if a
 tool was left out because its lookup or test failed, 2 if the run stopped.

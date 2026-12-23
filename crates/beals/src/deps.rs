@@ -208,7 +208,8 @@ pub fn render(
 /// Fails unless `find` has `{{ version }}` once and matches exactly once.
 pub fn locate(text: &str, find: &str, tool: &str) -> Result<(Range<usize>, Version)> {
     const MARK: &str = "\u{1}";
-    let pattern = render(find, tool, None, Some(MARK))?;
+    // `text` is LF, but a manifest with CRLF gives a `find` with CRLF.
+    let pattern = render(find, tool, None, Some(MARK))?.replace("\r\n", "\n");
     let parts: Vec<&str> = pattern.split(MARK).collect();
     let &[before, after] = parts.as_slice() else {
         bail!("`find` {find:?} must have {{{{ version }}}} exactly once");
@@ -253,14 +254,20 @@ pub struct Pick {
 }
 
 /// Picks the newest version in `list` (one per line; other lines and pre-releases do not count)
-/// that is newer than `current` and that the rule `allow` permits.
+/// that is newer than `current` and that every rule in `allow` permits.
 ///
 /// # Errors
 ///
-/// Fails if `allow` is not a rule, or the list has no version at all.
-pub fn pick(list: &str, current: &Version, allow: &str) -> Result<Pick> {
-    let rule = VersionReq::parse(allow)
-        .with_context(|| format!("{allow:?} is not a rule such as ^1.2.3"))?;
+/// Fails if one of `allow` is not a rule, or the list has no version at all.
+pub fn pick(list: &str, current: &Version, allow: &[impl AsRef<str>]) -> Result<Pick> {
+    let rules = allow
+        .iter()
+        .map(|rule| {
+            let rule = rule.as_ref();
+            VersionReq::parse(rule)
+                .with_context(|| format!("{rule:?} is not a rule such as ^1.2.3"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let versions: Vec<Version> = list
         .lines()
         .filter_map(|line| crate::semver::parse(line.trim()).ok())
@@ -268,7 +275,10 @@ pub fn pick(list: &str, current: &Version, allow: &str) -> Result<Pick> {
         .collect();
     ensure!(!versions.is_empty(), "no versions listed");
     let newer = || versions.iter().filter(|v| *v > current);
-    let to = newer().filter(|v| rule.matches(v)).max().cloned();
+    let to = newer()
+        .filter(|v| rules.iter().all(|rule| rule.matches(v)))
+        .max()
+        .cloned();
     let held = newer()
         .max()
         .filter(|newest| to.as_ref().is_none_or(|to| *newest > to))

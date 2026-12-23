@@ -10,14 +10,15 @@ Built 2026-12-22. Plan: `2026-12-22-beals-upgrade-deps.md`; spec: `../specs/2026
 
 ## Bugs, each with its fix
 
-- [ ] A tool in two templates is looked up once for each (`uv`: ai-coding and rust-ci; `sccache`: rust and
+- [x] A tool in two templates is looked up once for each (`uv`: ai-coding and rust-ci; `sccache`: rust and
   rust-ci). If one lookup or test fails and the other passes, the two templates pin different versions, and
-  this repo's shared `mise.toml` can then conflict or follow just one. Found by reading, not reproduced.
-  Fix: decide once per tool and move it in every template, or in none. That also ends the double output lines.
-- [ ] A `template.toml` with CRLF and a `find` of two lines never matches, so the run stops. This repo's
-  `.gitattributes` prevents it. Fix: turn CRLF into LF in the pattern in `locate`.
-- [ ] Switching to another branch at the same commit while a run is busy lands the commit on that branch.
-  Fix: `prepare` records the branch and `land` compares it.
+  this repo's shared `mise.toml` can then conflict or follow just one. Reproduced with a failing test.
+  Fixed: one decision per tool, for every template or none. The rules of all its templates count, and
+  templates that pin different versions or have different `versions` commands for it stop the run.
+- [x] A `template.toml` with CRLF and a `find` of two lines never matches, so the run stops. This repo's
+  `.gitattributes` prevents it. Fixed: `locate` turns CRLF into LF in the pattern.
+- [x] Switching to another branch at the same commit while a run is busy lands the commit on that branch.
+  Fixed: `prepare` records the branch and `land` compares it.
 
 ## Unverified
 
@@ -46,5 +47,5 @@ Built 2026-12-22. Plan: `2026-12-22-beals-upgrade-deps.md`; spec: `../specs/2026
 
 ## Later
 
-- [ ] The bot: a daily run that opens a pull request (the owner's choice, but not set up yet). Fix the first bug
-  above before it, and add a time limit.
+- [ ] The bot: a daily run that opens a pull request (the owner's choice, but not set up yet). Add a time
+  limit before it.

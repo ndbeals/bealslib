@@ -261,6 +261,75 @@ test = ['git no-such-command']",
     );
 }
 
+const EXTRA_PATH: &str = "templates/extra/files/tool.toml.jinja";
+
+/// [`repo`] with a second template, `extra`, that pins only uv; `more` ends its manifest. uv has
+/// 1.1.0 and 1.3.0.
+fn two_templates(more: &str) -> Proj {
+    let p = repo("");
+    let manifest = MANIFEST.replace("\"jq\", ", "");
+    p.write(
+        "templates/extra/template.toml",
+        &format!("{manifest}{more}"),
+    );
+    p.write(EXTRA_PATH, "uv = \"1.0.0\"\n");
+    p.write("versions/uv", "1.3.0\n1.1.0\n1.0.0\n");
+    p
+}
+
+#[test]
+fn a_tool_in_two_templates_moves_in_both_and_is_reported_once() {
+    let p = two_templates("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.3.0\""));
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.3.0\"\n");
+    let tools: Vec<&str> = done.upgraded.iter().map(|up| up.tool.as_str()).collect();
+    assert_eq!(tools, ["jq", "uv"]);
+}
+
+#[test]
+fn a_test_that_fails_in_one_template_keeps_the_tool_in_all() {
+    let p = two_templates("test = ['git no-such-command']");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.0.0\"\n");
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.0.0\""));
+    assert_eq!(done.subject, "chore(templates): jq 1.1.0");
+    assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
+    assert_eq!(done.failed[0].0, "uv");
+    assert!(done.failed[0].1.contains("extra"), "{:?}", done.failed);
+}
+
+#[test]
+fn the_rules_of_all_templates_count() {
+    let p = two_templates("allow = '<1.2'");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert!(committed(&p, &done, PINS_PATH).contains("uv = \"1.1.0\""));
+    assert_eq!(committed(&p, &done, EXTRA_PATH), "uv = \"1.1.0\"\n");
+    let held: Vec<String> = done
+        .held
+        .iter()
+        .map(|h| format!("{} {}", h.tool, h.to))
+        .collect();
+    assert_eq!(held, ["jq 2.0.0", "uv 1.3.0"]);
+}
+
+#[test]
+fn templates_that_disagree_on_a_tool_stop_the_run() {
+    let p = two_templates("");
+    p.write(EXTRA_PATH, "uv = \"1.1.0\"\n");
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains(PINS_PATH) && e.contains(EXTRA_PATH), "{e}");
+
+    let p = two_templates("[upgrade.override.uv]\nversions = 'git show HEAD:versions/jq'");
+    p.commit();
+    let e = error(&p);
+    assert!(e.contains("uv") && e.contains("`versions`"), "{e}");
+}
+
 #[test]
 fn crlf_files_keep_their_line_endings() {
     let p = repo("");
@@ -271,6 +340,27 @@ fn crlf_files_keep_their_line_endings() {
     assert_eq!(
         committed(&p, &done, PINS_PATH),
         crlf.replace("jq = \"1.0.0\"", "jq = \"1.1.0\"")
+    );
+}
+
+#[test]
+fn a_crlf_manifest_with_a_find_of_two_lines_matches() {
+    let p = repo("");
+    let manifest = MANIFEST.replace(
+        "find = '{{ tool }} = \"{{ version }}\"'",
+        "find = '''\n[{{ tool }}]\nversion = \"{{ version }}\"'''",
+    );
+    p.write(
+        "templates/demo/template.toml",
+        &manifest.replace('\n', "\r\n"),
+    );
+    let pins = "[jq]\nversion = \"1.0.0\"\n[uv]\nversion = \"1.0.0\"\n";
+    p.write(PINS_PATH, pins);
+    p.commit();
+    let done = prepared(&p).unwrap();
+    assert_eq!(
+        committed(&p, &done, PINS_PATH),
+        pins.replacen("1.0.0", "1.1.0", 1)
     );
 }
 
@@ -353,6 +443,22 @@ fn land_refuses_a_moved_branch() {
     let e = format!("{:#}", land(p.path(), &done).unwrap_err());
     assert!(e.contains("moved"), "{e}");
     assert_eq!(git(&p, &["rev-parse", "HEAD"]), head);
+}
+
+/// The other branch is at the same commit, so only its name differs.
+#[test]
+fn land_refuses_another_branch() {
+    let p = repo("");
+    p.commit();
+    let done = prepared(&p).unwrap();
+    p.git(&["checkout", "-q", "-b", "other"]);
+    let e = format!("{:#}", land(p.path(), &done).unwrap_err());
+    assert!(e.contains("refs/heads/other"), "{e}");
+    assert_eq!(git(&p, &["rev-parse", "HEAD"]), done.start);
+
+    // No branch at all is not the same branch either.
+    p.git(&["checkout", "-q", "--detach"]);
+    assert!(land(p.path(), &done).is_err());
 }
 
 #[test]
