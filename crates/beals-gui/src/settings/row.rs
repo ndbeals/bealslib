@@ -146,7 +146,7 @@ pub(super) fn extra_row(
         descriptions: Descriptions::Hidden,
         advanced: false,
     };
-    let id = ElementId::Name(format!("row:{}", row.id).into());
+    let id = ElementId::Name(format!("row:{}:{}", row.section, row.id).into());
     let control = (row.draw)(window, cx);
     frame(id, title, None, control, false, controls, cx).into_any_element()
 }

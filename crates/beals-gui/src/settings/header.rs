@@ -167,9 +167,9 @@ mod tests {
     fn a_search_finds_an_apps_row_and_says_when_it_finds_nothing(cx: &mut TestAppContext) {
         let (page, _) = open(Preset::Desktop, cx);
         search(&page, "token", cx);
-        assert!(page.has("row:token", cx) && shown(&page, cx).is_empty());
+        assert!(page.has("row:sound:token", cx) && shown(&page, cx).is_empty());
         search(&page, "volume", cx);
-        assert!(!page.has("row:token", cx));
+        assert!(!page.has("row:sound:token", cx));
         search(&page, "nothing", cx);
         assert!(page.shows("No setting matches", cx));
         page.click("settings:clear-search", cx);
@@ -210,7 +210,7 @@ mod tests {
             shown(&page, cx),
             ["start", "look.size", "sound.volume", "sound.buffer"]
         );
-        assert!(page.has("place:start", cx) && page.has("place:row:token", cx));
+        assert!(page.has("place:start", cx) && page.has("place:row:sound:token", cx));
         assert!(!page.has("section:look", cx));
         search(&page, "look", cx);
         assert_eq!(shown(&page, cx), ["look.size", "look.depth"]);
@@ -284,7 +284,7 @@ mod tests {
         page.click("settings:only-changed", cx);
         page.settle(cx);
         assert_eq!(shown(&page, cx), ["start"]);
-        assert!(!page.has("row:token", cx));
+        assert!(!page.has("row:sound:token", cx));
         page.click("reset:start", cx);
         assert_eq!(shown(&page, cx), ["start"]);
         page.click("settings:only-changed", cx);

@@ -153,27 +153,29 @@ impl SettingsView {
         self.jumped = false;
         let page = self.page(sections.clone(), cx);
         let mut children = Vec::new();
-        for Found { titles, item } in self.results(cx) {
-            let path = self.target(&item, cx);
+        for Found { titles, item } in &*self.results {
+            let path = self.target(item, cx);
             let place = Button::new(ElementId::Name(format!("place:{}", item.path).into()))
                 .label(titles.join(" › "))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.set_query("", window, cx);
                     view.show(&path, window, cx);
                 }));
-            children.push((place, page.row(&item, window, cx)));
+            children.push((place, page.row(item, window, cx)));
         }
         for section in flat(&sections) {
             for row in page.rows(section) {
                 let (id, row_id) = (section.id.clone(), row.id);
-                let place = Button::new(ElementId::Name(format!("place:row:{}", row.id).into()))
-                    .label(section.title.clone())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.set_query("", window, cx);
-                        view.go_to(&id, window, cx);
-                        // In a list still: to the row, not to where its section starts.
-                        view.scroll_in_list(|_, row| row == Some(row_id), cx);
-                    }));
+                let place = Button::new(ElementId::Name(
+                    format!("place:row:{}:{}", section.id, row.id).into(),
+                ))
+                .label(section.title.clone())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.set_query("", window, cx);
+                    view.go_to(&id, window, cx);
+                    // In a list still: to the row, not to where its section starts.
+                    view.scroll_in_list(|at, row| at == id && row == Some(row_id));
+                }));
                 children.push((place, extra_row(&row, &page.controls, window, cx)));
             }
         }
