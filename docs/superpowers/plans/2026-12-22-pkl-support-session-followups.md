@@ -13,8 +13,9 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
 - [x] **A mistyped key in a `template.toml` is still ignored,** at the top level (`[[upgrad]]`) and in a variable
   (`minLenght`). `upgrade-deps --dry-run` then said "nothing to upgrade" and exited 0. A `template.pkl` refuses both.
   `Template::new` never looks at the keys left over, as `json_config` does, and `parse_var` hands unknown ones to
-  `jsonschema`, which skips them. Done (2026-12-22): both are errors that list the known keys, also in `items`, and a test
-  compares the lists for variables with `Template.pkl`. Not checked: keys inside a variable's `not` and `$defs`.
+  `jsonschema`, which skips them. Done (2026-12-22): both are errors that list the known keys, also in the schemas inside a
+  variable's (`items`, `not`, `$defs`, `anyOf` ...). A test checks that every key of `Var` and `Items` in `Template.pkl` is
+  known. TOML also takes other JSON Schema keywords (`multipleOf`, `const` ...), which those classes lack.
 
 ## Shortcuts
 

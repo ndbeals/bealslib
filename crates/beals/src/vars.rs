@@ -52,7 +52,7 @@ pub struct Var {
 ///
 /// Fails, naming the variable, if an entry has an unknown or missing `type`, both `default` and
 /// `default_expr`, a default that fails its own schema, or a schema that does not compile (a bad
-/// `pattern`, say), or it or its `items` has an unknown key.
+/// `pattern`, say), or it or a schema inside it has an unknown key.
 pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
     let names: Vec<String> = vars.keys().cloned().collect();
     vars.into_iter()
@@ -65,37 +65,48 @@ pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
 /// The functions expressions can call.
 const FUNCTIONS: [&str; 3] = ["current_year", "git_user_name", "exists"];
 
-/// The keys of a variable: those of `Var` in `Template.pkl`, then those only TOML can have.
-const VAR_KEYS: [&str; 19] = [
+/// The keys of a variable that are not JSON Schema.
+const BEALS_KEYS: [&str; 2] = ["default_expr", "when"];
+
+/// The JSON Schema keywords that can matter for a variable's value, which is never an object. With
+/// `BEALS_KEYS`, they include every key of `Var` and `Items` in `Template.pkl`.
+const SCHEMA_KEYS: [&str; 36] = [
     "type",
     "description",
     "default",
-    "default_expr",
-    "when",
     "enum",
+    "const",
     "pattern",
     "format",
     "minLength",
     "maxLength",
     "minimum",
     "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
     "minItems",
     "maxItems",
     "uniqueItems",
     "items",
+    "prefixItems",
+    "unevaluatedItems",
+    "contains",
+    "minContains",
+    "maxContains",
     "not",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "if",
+    "then",
+    "else",
     "$ref",
     "$defs",
-];
-
-/// The keys of a variable's `items`: `type`, then those of `Items` in `Template.pkl`.
-const ITEMS_KEYS: [&str; 6] = [
-    "type",
-    "enum",
-    "pattern",
-    "format",
-    "minLength",
-    "maxLength",
+    "$anchor",
+    "$comment",
+    "title",
+    "examples",
 ];
 
 /// Fails on a key of `table` that is not in `known`, naming it after `prefix`.
@@ -109,16 +120,42 @@ pub(crate) fn check_keys(table: &toml::Table, prefix: &str, known: &[&str]) -> R
     Ok(())
 }
 
+/// Fails on an unknown key in `schema`, which is at `path`, or in a schema inside it. `jsonschema` skips
+/// a keyword it doesn't know, so a mistyped check would do nothing.
+fn check_schema(schema: &toml::Table, path: &str, more: &[&str]) -> Result<()> {
+    check_keys(schema, path, &[&SCHEMA_KEYS, more].concat())?;
+    let inner = |path: &str, value: &Value| match value {
+        Value::Table(schema) => check_schema(schema, &format!("{path}."), &[]),
+        _ => Ok(()),
+    };
+    for (key, value) in schema {
+        let path = format!("{path}{key}");
+        match (key.as_str(), value) {
+            ("items" | "unevaluatedItems" | "contains" | "not" | "if" | "then" | "else", value) => {
+                inner(&path, value)?
+            }
+            ("$defs", Value::Table(schemas)) => {
+                for (name, value) in schemas {
+                    inner(&format!("{path}.{name}"), value)?;
+                }
+            }
+            ("prefixItems" | "allOf" | "anyOf" | "oneOf", Value::Array(schemas)) => {
+                for (i, value) in schemas.iter().enumerate() {
+                    inner(&format!("{path}.{i}"), value)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
     let mut table = match entry {
         Value::Table(table) => table,
         bare => toml::Table::from_iter([("default".to_owned(), bare)]),
     };
-    // `jsonschema` skips a keyword it doesn't know, so a mistyped check would do nothing.
-    check_keys(&table, "", &VAR_KEYS)?;
-    if let Some(Value::Table(items)) = table.get("items") {
-        check_keys(items, "items.", &ITEMS_KEYS)?;
-    }
+    check_schema(&table, "", &BEALS_KEYS)?;
     let default_expr = take_string(&mut table, "default_expr")?;
     let when = take_string(&mut table, "when")?;
     // A default is worked out before any value exists, so it may call functions but read no variable.

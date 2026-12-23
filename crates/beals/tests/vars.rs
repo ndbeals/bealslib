@@ -329,32 +329,75 @@ fn an_unknown_key_in_a_variable_is_an_error() {
             "[vars.x]\ntype = \"array\"\nitems.patern = \"^a$\"\n",
             "t: variable x: unknown key items.patern (known: type, ",
         ),
+        (
+            "[vars.x]\ntype = \"string\"\nnot.patern = \"^a$\"\n",
+            "t: variable x: unknown key not.patern (known: type, ",
+        ),
+        (
+            "[vars.x]\ntype = \"integer\"\n\"$ref\" = \"#/$defs/port\"\n\"$defs\".port.minimun = 1\n",
+            "t: variable x: unknown key $defs.port.minimun (known: type, ",
+        ),
+        (
+            "[vars.x]\ntype = \"array\"\nitems.anyOf = [{ const = \"a\" }, { not.patern = \"b\" }]\n",
+            "t: variable x: unknown key items.anyOf.1.not.patern (known: type, ",
+        ),
+        // Only a variable has these, not a schema inside it.
+        (
+            "[vars.x]\ntype = \"string\"\nnot.when = \"true\"\n",
+            "t: variable x: unknown key not.when (known: type, ",
+        ),
     ] {
         let e = error("t", manifest);
         assert!(e.starts_with(expected), "{manifest:?}: {e}");
     }
 }
 
-/// The keys the error for a mistyped one lists, sorted.
+#[test]
+fn json_schema_keywords_the_pkl_schema_lacks_work() {
+    for (schema, good, bad) in [
+        ("type = \"integer\"\nmultipleOf = 5", "10", "11"),
+        ("type = \"integer\"\nexclusiveMinimum = 5", "6", "5"),
+        ("type = \"integer\"\nexclusiveMaximum = 5", "4", "5"),
+        ("type = \"string\"\ntitle = \"T\"\nconst = \"a\"", "a", "b"),
+        (
+            "type = \"string\"\nanyOf = [{ const = \"a\" }, { minLength = 3 }]",
+            "abc",
+            "b",
+        ),
+        (
+            "type = \"string\"\nif.pattern = \"^a\"\nthen.minLength = 3\nelse.maxLength = 1",
+            "abc",
+            "bcd",
+        ),
+        ("type = \"array\"\ncontains.const = \"a\"", "b,a", "b"),
+    ] {
+        let t = tpl(&format!("[vars.x]\n{schema}\n"));
+        assert!(t.vars[0].parse(good).is_ok(), "{schema}: {good}");
+        assert!(t.vars[0].parse(bad).is_err(), "{schema}: {bad}");
+    }
+}
+
+/// The keys the error for a mistyped one lists.
 fn known_keys(manifest: &str) -> Vec<String> {
     let e = error("t", manifest);
     let (_, known) = e.split_once("(known: ").expect("a list of known keys");
-    let mut keys: Vec<String> = known
+    known
         .trim_end_matches(')')
         .split(", ")
         .map(str::to_owned)
-        .collect();
-    keys.sort();
-    keys
+        .collect()
 }
 
 #[test]
-fn the_known_keys_are_those_of_the_pkl_schema() {
+fn every_key_of_the_pkl_schema_is_known() {
     let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let schema = std::fs::read_to_string(format!("{root}/src/Template.pkl")).unwrap();
-    // The properties of a class, and the keys only a `template.toml` can have.
-    let keys = |class: &str, toml_only: &[&str]| {
-        let mut keys: Vec<String> = schema
+    for (class, manifest) in [
+        ("Var", "[vars.x]\ntype = \"string\"\nnope = 1\n"),
+        ("Items", "[vars.x]\ntype = \"array\"\nitems.nope = 1\n"),
+    ] {
+        let known = known_keys(manifest);
+        let keys: Vec<&str> = schema
             .lines()
             .skip_while(|line| *line != format!("class {class} {{"))
             .skip(1)
@@ -362,20 +405,13 @@ fn the_known_keys_are_those_of_the_pkl_schema() {
             .filter(|line| !line.trim_start().starts_with("///"))
             .filter_map(|line| line.split_once(':'))
             .map(|(key, _)| match key.trim().trim_matches('`') {
-                "initial" => "default".to_owned(),
-                key => key.to_owned(),
+                "initial" => "default",
+                key => key,
             })
-            .chain(toml_only.iter().map(|&key| key.to_owned()))
             .collect();
-        keys.sort();
-        keys
-    };
-    assert_eq!(
-        known_keys("[vars.x]\ntype = \"string\"\nnope = 1\n"),
-        keys("Var", &["not", "$ref", "$defs"])
-    );
-    assert_eq!(
-        known_keys("[vars.x]\ntype = \"array\"\nitems.nope = 1\n"),
-        keys("Items", &["type"])
-    );
+        assert!(keys.contains(&"pattern"), "{class}: {keys:?}");
+        for key in keys {
+            assert!(known.iter().any(|k| k == key), "{class}: {key}");
+        }
+    }
 }
