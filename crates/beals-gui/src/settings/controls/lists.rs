@@ -858,7 +858,7 @@ struct KeyInput {
     input: Entity<InputState>,
     is_typed: bool,
     refused: Option<String>,
-    _typed: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// `name`: the key as it is. `None`: for a new one, and the input is empty again after it. `commit` gets what is typed
@@ -875,6 +875,14 @@ fn key_input(
     let is_new = name.is_none();
     let placeholder = if is_new { "Add" } else { "" };
     let state = window.use_keyed_state(id.clone(), cx, |window, cx| {
+        let commit = Rc::new(commit);
+        let last = commit.clone();
+        // The page changed under it, so there is no blur.
+        let dropped = cx.on_release(move |this: &mut KeyInput, cx| {
+            if this.is_typed {
+                let _ = last(this.input.read(cx).value().trim(), cx);
+            }
+        });
         let text = name.unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -904,7 +912,7 @@ fn key_input(
             input,
             is_typed: false,
             refused: None,
-            _typed: typed,
+            _subscriptions: [typed, dropped],
         }
     });
     let (input, refused) = {
@@ -1291,6 +1299,13 @@ mod tests {
         page.type_into("Add to All", "four", cx);
         page.press("enter", cx);
         assert_eq!(keys(&page, cx), ["one", "three", "four"]);
+
+        // The new one is open. Its name is typed, not entered, when another one is opened.
+        page.click("name:all", cx);
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("five", cx));
+        click(&page, "entry:0:all", cx);
+        assert_eq!(keys(&page, cx), ["one", "three", "five"]);
     }
 
     #[gpui_kit::test]
