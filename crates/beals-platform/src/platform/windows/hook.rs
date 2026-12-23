@@ -9,9 +9,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{
-    COINIT, COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
-};
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
     CHILDID_SELF, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
@@ -22,8 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::Owned;
 
+use super::com::Com;
 use super::msgloop::{Stop, quit, spawn_loop_then};
-use super::{io_error, window_id};
+use super::window_id;
 use crate::backend::WINDOWS;
 use crate::watch::guarded;
 use crate::{Unsupported, Watch, WindowEvent, WindowId};
@@ -275,28 +274,6 @@ impl Drop for WindowEventHook {
         for delivery in removed.iter().flatten() {
             delivery.stop();
         }
-    }
-}
-
-/// Uninitializes COM on drop. The raw pointer marker makes it `!Send`: COM must be uninitialized on
-/// the thread that initialized it.
-pub(super) struct Com(PhantomData<*const ()>);
-
-impl Com {
-    pub(super) fn init(model: COINIT) -> io::Result<Com> {
-        // SAFETY: plain arguments; `Com`, which can't leave this thread, undoes it.
-        unsafe { CoInitializeEx(None, model) }
-            .ok()
-            .map_err(io_error)?;
-        Ok(Com(PhantomData))
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        // SAFETY: matches the successful `CoInitializeEx` in `Com::init`, on the same thread, since
-        // `Com` is `!Send`.
-        unsafe { CoUninitialize() };
     }
 }
 

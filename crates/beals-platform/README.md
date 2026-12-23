@@ -1,6 +1,6 @@
 # beals-platform
 
-OS-neutral focus, window lists, session events, processes, user and priority, for lghub-rs,
+OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations. On other OSes each neutral call returns
 `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
 `process_stats` on Linux too; `raise_process` and
@@ -17,6 +17,7 @@ alone:
 | `priority` | `raise_process`, `make_thread_urgent` |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
+| `icons` | `window_icon`, `app_icon` (packaged Store apps, by app id), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
 
 No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
@@ -149,6 +150,27 @@ let report = beals_platform::raise_process(64 << 20);
 eprintln!("{:?}", report.warnings);
 #[cfg(windows)]
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
+```
+
+Icons: the window's own, then its app's, then its exe's. The windows of packaged apps (Calculator, Clock,
+Settings) have none and belong to `ApplicationFrameHost.exe`, so only `app_icon` finds theirs. PCPanel-rs
+needs just the last two. They aren't cached here. Each call initialises COM for itself:
+
+```no_run
+use std::time::Duration;
+
+use beals_platform::{app_icon, default_icon, exe_icon, window_icon};
+
+let mut budget = Duration::from_millis(100); // for all windows together
+for window in beals_platform::app_windows().unwrap_or_default() {
+    let icon = window_icon(window.id, &mut budget)
+        .ok()
+        .flatten()
+        .or_else(|| app_icon(window.app.id.as_deref()?, 48).ok()?)
+        .or_else(|| exe_icon(window.app.exe.as_deref()?, 48).ok()?)
+        .or_else(|| default_icon().ok()?);
+    let _ = icon;
+}
 ```
 
 `process_stats()` has the numbers of alt-tab's `process_sample` and `thread_count`. A number that can't be

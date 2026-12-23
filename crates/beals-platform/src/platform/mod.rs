@@ -19,6 +19,8 @@ pub(crate) use unsupported::entries;
 pub(crate) use unsupported::process_stats;
 #[cfg(not(windows))]
 pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
+#[cfg(all(not(windows), feature = "icons"))]
+pub(crate) use unsupported::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(all(not(windows), feature = "windows-list"))]
 pub(crate) use unsupported::{app_windows, watch_windows};
 #[cfg(all(not(windows), feature = "focus"))]
@@ -27,6 +29,8 @@ pub(crate) use unsupported::{focused, watch_focus};
 pub(crate) use unsupported::{idle_time, watch_attention, watch_session};
 #[cfg(windows)]
 pub(crate) use windows::{Process, attach_parent_console, is_elevated, turn_on_colour, user_id};
+#[cfg(all(windows, feature = "icons"))]
+pub(crate) use windows::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(all(windows, feature = "windows-list"))]
 pub(crate) use windows::{app_windows, watch_windows};
 #[cfg(all(windows, feature = "processes"))]
