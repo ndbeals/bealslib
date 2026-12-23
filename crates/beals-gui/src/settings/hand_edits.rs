@@ -1231,3 +1231,45 @@ fn a_change_against_the_answer_of_a_save_has_a_note(cx: &mut TestAppContext) {
     assert_eq!(save(&form, cx, |_, _| ()), [""; 0]);
     assert_eq!(disk.text(), "n = 1\na = 7\n");
 }
+
+#[derive(Clone, Debug, PartialEq, FileType)]
+#[file(tag = "kind", rename_all = "kebab-case")]
+enum Action {
+    Wait { time: i64, count: i64 },
+    Press { time: String, count: i64 },
+    Stop,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Acting {
+    action: Option<Action>,
+}
+
+impl ConfigFile for Acting {}
+
+#[gpui_kit::test]
+fn a_refused_text_goes_with_its_kind(cx: &mut TestAppContext) {
+    let wait = "[action]\nkind = \"wait\"\n";
+    // Another kind can have a setting of the same name. It is only the same one if it takes the same.
+    for (path, to, stays) in [
+        ("action.time", "[action]\nkind = \"stop\"\n", false),
+        ("action.time", "[action]\nkind = \"press\"\n", false),
+        ("action.count", "[action]\nkind = \"press\"\n", true),
+        ("action.time", "", false),
+        (
+            "action.time",
+            "[action]\nkind = \"wait\"\ncount = 1\n",
+            true,
+        ),
+    ] {
+        let disk = Shared::default();
+        disk.write(wait);
+        let store = FileStore::<Acting, _>::with_fs(disk, PathBuf::from("a.toml"), false);
+        let form = cx.new(|_| Form::new(store.unwrap()));
+        form.update(cx, |form, cx| {
+            form.refuse(&key_path(path), "abc".into(), "not a number".into(), cx);
+            form.reload(Acting::read(to).unwrap().value.to_value(), cx);
+            assert_eq!(form.is_dirty(), stays, "{path} {to}");
+        });
+    }
+}

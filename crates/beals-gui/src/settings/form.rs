@@ -10,7 +10,7 @@ use beals_config::{
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::items::{id_of, plain};
-use super::values::{Child, at, child_at, put, resolved, tag_of};
+use super::values::{Child, at, child_at, is_same_setting, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
 
 /// How the draft and what something else changed meanwhile are merged, by the form and by a store: a setting that the
@@ -632,10 +632,10 @@ pub(super) fn note_text(note: &MergeNote) -> String {
     }
 }
 
-/// Where what was at `path` in `before` is in `now`: a list's item is found by its id, if it has one. `None` if the
-/// item or map entry that it was in is gone.
+/// Where what was at `path` in `before` is in `now`: a list's item is found by its id, if it has one. `None` if it is
+/// gone, or the item or map entry that it was in.
 fn moved(shape: &Shape, before: &Value, now: &Value, path: &KeyPath) -> Option<KeyPath> {
-    let mut path = path.clone();
+    let (old_path, mut path) = (path, path.clone());
     let mut old = Some(before);
     for index in 0..path.0.len() {
         let list = old;
@@ -660,7 +660,11 @@ fn moved(shape: &Shape, before: &Value, now: &Value, path: &KeyPath) -> Option<K
         }
         at(new, &inner[..1])?;
     }
-    Some(path)
+    // The table that it was in can be of another kind now.
+    let setting = child_at(shape, now, &path.0)?;
+    let was = child_at(shape, before, &old_path.0);
+    was.is_none_or(|was| is_same_setting(&was.shape, &setting.shape))
+        .then_some(path)
 }
 
 /// Whether `path` is `outer` or inside it.

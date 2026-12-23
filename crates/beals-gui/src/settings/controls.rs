@@ -8,7 +8,6 @@ mod text;
 mod widgets;
 
 use std::cell::RefCell;
-use std::mem;
 use std::rc::Rc;
 
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
@@ -16,7 +15,7 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedS
 
 use super::form::WriteTyped;
 use super::items::{Entry, entries, id_of};
-use super::values::{at, child_at, resolved};
+use super::values::{at, child_at, is_same_setting, resolved};
 use super::view::find;
 use super::{Descriptions, Form, Item, Problem, SaveMode, Section, Tree, TreeOptions};
 
@@ -676,15 +675,8 @@ impl SettingField {
         let form = self.form.read(cx);
         let draft = form.get(&KeyPath::default());
         let draft = draft.unwrap_or(Value::Table(Vec::new()));
-        child_at(form.shape(), &draft, &path.0).is_some_and(|child| {
-            let (now, own) = (resolved(&child.shape).0, resolved(&self.item.shape).0);
-            let is_plain = |shape: &Shape| {
-                use Shape::{Bool, Choice, Float, Int, Str};
-                matches!(shape, Bool | Int(_) | Float(_) | Str(_) | Choice { .. })
-            };
-            let both = is_plain(&now) && is_plain(&own);
-            !both || mem::discriminant(&now) == mem::discriminant(&own)
-        })
+        child_at(form.shape(), &draft, &path.0)
+            .is_some_and(|child| is_same_setting(&child.shape, &self.item.shape))
     }
 
     /// Changes the form at this setting, unless it is gone, or the item that it was in.
