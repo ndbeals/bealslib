@@ -14,8 +14,8 @@ tavo and PCPanel-rs (alt-tab has its own JSON Schema with `x-` keys, and must mo
 - **Goal:** a settings window in a few lines from a config struct, where any field's control can be extended or replaced,
   and the layout changed, without touching the rest.
 - **Goal:** one copy of what at least two apps have, or one has in a clearly generic form that another needs.
-- **Not a goal here:** a widget library. The owner has since asked for one: it is a crate of its own, `beals-widgets`, on a branch of its
-  own, and these pages are to be able to use it.
+- **Not a goal here:** a widget library. That is [beals-widgets](2026-12-23-beals-widgets-design.md), a crate of its own, which can draw
+  these pages.
 - **Failure would be:** a second description of the settings beside the config structs, or a page that must be
   rewritten by hand as soon as one field is special.
 

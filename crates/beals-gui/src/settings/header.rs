@@ -1,22 +1,20 @@
 //! The search field and the switches above a page.
 
-use gpui_kit::component::input::Input;
-use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div, rems};
 
 use super::SettingsView;
+use super::parts::{Field, switch};
 
 /// Nothing, if the options have none of it.
 pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Option<AnyElement> {
     let options = view.options();
     let search = options.search.is_some().then(|| {
-        Input::new(&view.search)
-            .id("settings:search")
-            .aria_label("Search settings")
-            .prefix(Icon::new(IconName::Search).small())
-            .cleanable(true)
+        let id = "settings:search";
+        let input = Field::new(id, "Search settings", &view.search, view.controls()).search();
+        let place = div().flex_grow_1().flex_shrink_1().flex_basis(rems(12.));
+        place.min_w_0().max_w(rems(28.)).child(input)
     });
     // Only if there is something behind it.
     let advanced = (options.advanced_switch && view.has_advanced()).then(|| {
@@ -25,18 +23,28 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
             count if count > 0 && !view.advanced() => format!("Advanced ({count} changed)"),
             _ => "Advanced".to_owned(),
         };
-        Switch::new("settings:advanced")
-            .label(label)
-            .checked(view.advanced())
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_advanced(*on, cx)))
+        let change = cx.listener(|view, on: &bool, _, cx| view.set_advanced(*on, cx));
+        switch(
+            "settings:advanced",
+            label,
+            view.advanced(),
+            view.controls(),
+            change,
+        )
     });
     let changed = options.changed_switch.then(|| {
-        Switch::new("settings:only-changed")
-            .label("Only changed")
-            .checked(view.only_changed())
-            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_only_changed(*on, cx)))
+        let change = cx.listener(|view, on: &bool, _, cx| view.set_only_changed(*on, cx));
+        let on = view.only_changed();
+        switch(
+            "settings:only-changed",
+            "Only changed",
+            on,
+            view.controls(),
+            change,
+        )
     });
-    if search.is_none() && advanced.is_none() && changed.is_none() {
+    let has_switches = advanced.is_some() || changed.is_some();
+    if search.is_none() && !has_switches {
         return None;
     }
     let bar = h_flex()
@@ -44,17 +52,20 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
         .w_full()
         .px_4()
         .py_2()
-        .gap_4()
+        .flex_wrap()
+        .map(|bar| match search {
+            Some(_) => bar.justify_between(),
+            None => bar.justify_end(),
+        })
+        .gap_x_4()
+        .gap_y_2()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .when_some(search, |place, search| place.child(search)),
-        )
-        .children(changed)
-        .children(advanced);
+        .children(search)
+        .when(has_switches, |bar| {
+            let switches = h_flex().flex_wrap().gap_x_4().gap_y_2();
+            bar.child(switches.children(changed).children(advanced))
+        });
     Some(bar.into_any_element())
 }
 
@@ -62,7 +73,7 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
 mod tests {
     use beals_config::{FileType, Value};
     use gpui_kit::component::button::Button;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{Entity, TestAppContext};
 
     use crate::settings::testing::{Page, open_view};
@@ -162,9 +173,9 @@ mod tests {
     fn a_search_finds_an_apps_row_and_says_when_it_finds_nothing(cx: &mut TestAppContext) {
         let (page, _) = open(Preset::Desktop, cx);
         search(&page, "token", cx);
-        assert!(page.has("row:token", cx) && shown(&page, cx).is_empty());
+        assert!(page.has("row:sound:token", cx) && shown(&page, cx).is_empty());
         search(&page, "volume", cx);
-        assert!(!page.has("row:token", cx));
+        assert!(!page.has("row:sound:token", cx));
         search(&page, "nothing", cx);
         assert!(page.shows("No setting matches", cx));
         page.click("settings:clear-search", cx);
@@ -205,7 +216,7 @@ mod tests {
             shown(&page, cx),
             ["start", "look.size", "sound.volume", "sound.buffer"]
         );
-        assert!(page.has("place:start", cx) && page.has("place:row:token", cx));
+        assert!(page.has("place:start", cx) && page.has("place:row:sound:token", cx));
         assert!(!page.has("section:look", cx));
         search(&page, "look", cx);
         assert_eq!(shown(&page, cx), ["look.size", "look.depth"]);
@@ -255,6 +266,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_narrow_window_leaves_room_to_search(cx: &mut TestAppContext) {
+        let look = Look::default();
+        let size = (480., 600.);
+        let (page, _) = open_view(&look, size, Controls::new(), Preset::Desktop, cx);
+        page.update(cx, |window, _| {
+            let input = window.find_by_label("Search settings").bounds();
+            assert!(input.size.width >= window.rem_size() * 12.);
+            let switches = ["settings:only-changed", "settings:advanced"];
+            let [changed, advanced] = switches.map(|id| window.find(id).bounds());
+            assert!(changed.top() >= input.bottom() && changed.top() == advanced.top());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_switches_are_at_the_right_without_a_search_too(cx: &mut TestAppContext) {
+        let right = |search, cx: &mut TestAppContext| {
+            let options = Options {
+                search,
+                ..Options::from(Preset::Desktop)
+            };
+            let (page, _) = open(options, cx);
+            page.update(cx, |window, _| {
+                window.find("settings:advanced").bounds().right()
+            })
+        };
+        assert_eq!(right(None, cx), right(Some(SearchStyle::Filter), cx));
+    }
+
+    #[gpui_kit::test]
     fn without_advanced_settings_there_is_no_switch(cx: &mut TestAppContext) {
         let options = Options::from(Preset::Desktop);
         let (page, _) = open_view(
@@ -279,7 +319,7 @@ mod tests {
         page.click("settings:only-changed", cx);
         page.settle(cx);
         assert_eq!(shown(&page, cx), ["start"]);
-        assert!(!page.has("row:token", cx));
+        assert!(!page.has("row:sound:token", cx));
         page.click("reset:start", cx);
         assert_eq!(shown(&page, cx), ["start"]);
         page.click("settings:only-changed", cx);

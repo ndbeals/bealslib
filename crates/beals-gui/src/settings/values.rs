@@ -15,6 +15,17 @@ pub fn at<'a>(value: &'a Value, path: &[Seg]) -> Option<&'a Value> {
         })
 }
 
+/// Whether a setting of shape `a` can be the same one as one of shape `b`: two kinds of a table can have different ones
+/// of the same name.
+pub fn is_same_setting(a: &Shape, b: &Shape) -> bool {
+    let (a, b) = (resolved(a).0, resolved(b).0);
+    let is_plain = |shape: &Shape| {
+        use Shape::{Bool, Choice, Float, Int, Str};
+        matches!(shape, Bool | Int(_) | Float(_) | Str(_) | Choice { .. })
+    };
+    !(is_plain(&a) && is_plain(&b)) || std::mem::discriminant(&a) == std::mem::discriminant(&b)
+}
+
 /// Sets what is at `path`, or removes it. Missing tables on the way are made from their defaults, and a new key
 /// goes in the shape's field order.
 pub fn put(value: &mut Value, shape: &Shape, path: &[Seg], new: Option<Value>) {

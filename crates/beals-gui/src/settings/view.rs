@@ -7,7 +7,7 @@ use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
@@ -20,18 +20,21 @@ use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
-use super::layouts::flat;
-use super::row::{Around, extra_row, named_icon, row_with};
+use super::layouts::{flat, problem_icon};
+use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
-use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
+use super::{
+    Controls, Form, FormEvent, Item, Layout, Open, Options, SearchStyle, Section, SettingField,
+};
 
 gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch, Back]);
 
 const CONTEXT: &str = "SettingsView";
 
 /// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. In
-/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it, only the keys are missing.
+/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it only the keys are missing, but
+/// `Controls::with_widgets` needs it, or a style of the app's own.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
@@ -39,6 +42,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", ClearSearch, Some(CONTEXT)),
         KeyBinding::new("alt-left", Back, Some(CONTEXT)),
     ]);
+    #[cfg(feature = "widgets")]
+    beals_widgets::init(cx);
 }
 
 /// A settings page for a [`Form`], in the layout that its [`Options`] say.
@@ -52,6 +57,8 @@ pub struct SettingsView {
     sections: Rc<Vec<Section>>,
     /// What the search and the switches leave of them.
     shown: Rc<Vec<Section>>,
+    /// The same in one list, the best first.
+    pub(super) results: Rc<Vec<Found>>,
     pub(super) search: Entity<InputState>,
     query: Query,
     advanced: bool,
@@ -78,8 +85,10 @@ pub struct SettingsView {
     places: Vec<(String, Point<Pixels>)>,
     pub(super) returned: Option<Returned>,
     focus: FocusHandle,
+    /// Whether the focus is in the view, in the frame that is being drawn.
+    has_focus: bool,
     reveal: Option<Reveal>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 /// The row of the section that was just left, to focus.
@@ -120,15 +129,28 @@ impl SettingsView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let subscriptions = [
             cx.observe(form, |view, _, cx| {
-                if view.only_changed {
+                // During a search the row would go while a name that it found is typed over.
+                if view.only_changed && view.query.is_empty() {
                     view.refilter(cx);
                 }
                 cx.notify();
+            }),
+            cx.subscribe(form, |view, _, event, cx| {
+                // A search finds a list by its items too.
+                if matches!(event, FormEvent::Reloaded(_)) && !view.query.is_empty() {
+                    view.refilter(cx);
+                }
             }),
             cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
                 InputEvent::Change => view.searched(cx),
                 InputEvent::PressEnter { .. } => view.first_match(window, cx),
                 _ => {}
+            }),
+            // What had the focus can go with its row, its item or its page, and then no key would do anything.
+            cx.on_focus_lost(window, |view, window, cx| {
+                if view.has_focus {
+                    window.focus(&view.focus, cx);
+                }
             }),
         ];
         let mut view = SettingsView {
@@ -141,6 +163,7 @@ impl SettingsView {
             sections: Rc::new(sections),
             has_advanced: false,
             shown: Rc::default(),
+            results: Rc::default(),
             search,
             query: Query::default(),
             advanced: options.advanced,
@@ -153,6 +176,7 @@ impl SettingsView {
             jumped: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            has_focus: false,
             reveal: None,
             _subscriptions: subscriptions,
         };
@@ -196,6 +220,10 @@ impl SettingsView {
         &self.options
     }
 
+    pub(super) fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
     /// The [`Section::id`] of the one that is open, or at the top. Empty on the first page of [`Layout::DrillDown`].
     #[must_use]
     pub fn current(&self) -> &str {
@@ -224,12 +252,12 @@ impl SettingsView {
             path_to(&self.sections, id, &mut way);
             way.iter().any(|step| step == section)
         };
-        self.scroll_in_list(is_within, cx);
+        self.scroll_in_list(is_within);
     }
 
     /// In [`Layout::DrillDown`], goes to the page that the current one was opened from, as it was left. `false` on the
     /// first page, during a search, and in other layouts.
-    pub fn back(&mut self, _: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.drills() || self.is_list() || self.at.is_empty() {
             return false;
         }
@@ -241,7 +269,9 @@ impl SettingsView {
         let place = self.places.iter().find(|(id, _)| *id == self.at);
         let place = place.map(|(_, place)| *place).unwrap_or_default();
         self.scroll.set_offset(place);
-        self.returned = Some(Returned {
+        // What has the focus goes with its page. If the row that led there is hidden, the view keeps it for its keys.
+        window.focus(&self.focus, cx);
+        self.returned = find(&self.shown, &section).map(|_| Returned {
             section,
             focus: cx.focus_handle(),
         });
@@ -328,8 +358,7 @@ impl SettingsView {
             return;
         }
         let path = if self.is_list() {
-            let results = self.results(cx);
-            let first = results.first();
+            let first = self.results.first();
             first.map(|found| self.target(&found.item, cx))
         } else {
             let first = flat(&self.shown)
@@ -351,10 +380,6 @@ impl SettingsView {
             Some(SearchStyle::Filter) => self.drills() && !self.query.is_empty(),
             None => false,
         }
-    }
-
-    pub(super) fn results(&self, cx: &App) -> Vec<Found> {
-        self.with_filter(cx, |filter| filter::results(&self.sections, filter))
     }
 
     pub(super) fn has_advanced(&self) -> bool {
@@ -424,10 +449,12 @@ impl SettingsView {
             let changed: Vec<_> = changed.cloned().collect();
             self.kept.extend(changed);
         }
-        let shown = self.with_filter(cx, |filter| {
-            filter::visible(&self.sections, filter, &|section| self.has_rows(section))
+        let (shown, results) = self.with_filter(cx, |filter| {
+            let shown = filter::visible(&self.sections, filter, &|section| self.has_rows(section));
+            (shown, filter::results(&self.sections, filter))
         });
         self.shown = Rc::new(shown);
+        self.results = Rc::new(results);
         // Back to where the user was, if that can be seen again. The current one may be gone too: then one around it,
         // or else the first.
         let home = self.home.take().unwrap_or_else(|| self.at.clone());
@@ -491,13 +518,13 @@ impl SettingsView {
 
     /// In a list, scrolls to the first child that `fits`, by the id of its section and, for a row of the app, that of
     /// the row.
-    pub(super) fn scroll_in_list(&self, fits: impl Fn(&str, Option<&str>) -> bool, cx: &App) {
+    pub(super) fn scroll_in_list(&self, fits: impl Fn(&str, Option<&str>) -> bool) {
         if !self.is_list() {
             return;
         }
         let fits = &fits;
         // In the order that `list` draws them: what was found, then the app's rows.
-        let settings = self.results(cx).into_iter().map(|found| {
+        let settings = self.results.iter().map(|found| {
             let section = find_item(&self.sections, &found.item.path);
             section.is_some_and(|(section, _)| fits(&section.id, None))
         });
@@ -569,6 +596,11 @@ impl SettingsView {
         find_item(&self.sections, path).is_some()
     }
 
+    /// Whether the search and the switches leave the setting at `path`.
+    pub(super) fn is_shown(&self, path: &KeyPath) -> bool {
+        find_item(&self.shown, path).is_some()
+    }
+
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.options.search.is_some() {
             self.search
@@ -588,7 +620,7 @@ impl SettingsView {
             Button::new("settings:clear-search")
                 .outline()
                 .small()
-                .label("Clear the search")
+                .label("Clear search")
                 .on_click(cx.listener(|view, _, window, cx| view.set_query("", window, cx)))
         });
         v_flex()
@@ -596,7 +628,7 @@ impl SettingsView {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().child(text).test_text(text))
+            .child(div().text_sm().child(text).test_text(text))
             .children(clear)
             .into_any_element()
     }
@@ -656,6 +688,11 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.has_focus = self.focus.contains_focused(window, cx);
+        if self.has_focus {
+            // Only for this frame: a view that isn't drawn any more must not take the focus from what is.
+            cx.defer_in(window, |view, _, _| view.has_focus = false);
+        }
         let sections = self.shown.clone();
         let body = if sections.is_empty() {
             self.nothing(cx)
@@ -716,12 +753,14 @@ impl Render for SettingsView {
 pub struct Page {
     /// Those with something to show.
     pub sections: Rc<Vec<Section>>,
+    /// The id of the first one that is drawn.
+    first: Option<String>,
     pub(super) at: String,
     pub(super) options: Options,
     /// Also what the search and the switches leave out.
     all: Rc<Vec<Section>>,
     form: Entity<Form>,
-    controls: Controls,
+    pub(super) controls: Controls,
     query: Query,
     only_changed: bool,
     /// Also inside a list's items.
@@ -733,8 +772,10 @@ pub struct Page {
 
 impl SettingsView {
     pub(super) fn page(&self, sections: Rc<Vec<Section>>, cx: &Context<Self>) -> Page {
+        let first = self.on_page(&sections).first().map(|top| top.id.clone());
         Page {
             sections,
+            first,
             at: self.at.clone(),
             options: self.options.clone(),
             all: self.sections.clone(),
@@ -805,24 +846,26 @@ impl Page {
         cx: &mut Context<SettingsView>,
     ) -> AnyElement {
         let is_top = self.sections.iter().any(|top| top.id == section.id);
+        let is_first = self.first.as_ref() == Some(&section.id);
         let title = SharedString::from(section.title.clone());
+        let badge = self.badge(section, window, cx);
         let heading = h_flex()
             .id(ElementId::Name(format!("section:{}", section.id).into()))
             .role(Role::Heading)
             .aria_label(title.clone())
             .test_support()
+            .w_full()
             .gap_2()
             .font_semibold()
             .map(|heading| {
-                if is_top {
+                if is_top || is_first {
                     heading.text_xl()
                 } else {
-                    heading.text_lg()
+                    heading.text_base()
                 }
             })
-            .children(section.icon.map(|name| named_icon(name).flex_none()))
-            .child(div().child(title.clone()).test_text(title))
-            .children(self.badge(section, window, cx));
+            .child(div().min_w_0().child(title.clone()).test_text(title))
+            .children(badge.map(|badge| div().flex_none().child(badge)));
         let body = self.body(section, nested, window, cx);
         v_flex()
             .w_full()
@@ -840,43 +883,28 @@ impl Page {
         cx: &mut Context<SettingsView>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let doc = (!section.doc.is_empty()).then(|| {
             let doc = SharedString::from(super::row::paragraphs(&section.doc));
             let line = div().text_sm().text_color(muted).child(doc.clone());
             line.test_text(doc)
         });
+        let untitled = self.names_its_setting(section);
         let mut parts = Vec::new();
+        let mut is_after_row = false;
         for group in &section.groups {
             if let Some(title) = group.title {
-                let title = div()
-                    .pt_4()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(muted)
-                    .child(title);
-                parts.push(title.into_any_element());
+                let heading = div().pt_4().text_sm().font_semibold().child(title);
+                parts.push(heading.test_text(title).into_any_element());
+                is_after_row = false;
             }
             for item in &group.items {
-                let row = self.row(item, window, cx);
-                parts.push(
-                    div()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(row)
-                        .into_any_element(),
-                );
+                let row = self.setting(item, untitled, window, cx);
+                parts.push(next_row(row, &mut is_after_row, cx));
             }
         }
         for row in &self.rows(section) {
-            let row = extra_row(row, window, cx);
-            parts.push(
-                div()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(row)
-                    .into_any_element(),
-            );
+            let row = extra_row(row, &self.controls, window, cx);
+            parts.push(next_row(row, &mut is_after_row, cx));
         }
         if nested {
             for section in &section.sections {
@@ -891,11 +919,16 @@ impl Page {
             .into_any_element()
     }
 
-    /// Whether a section is one list with a detail pane, which gets the whole width.
-    pub(super) fn is_list(&self, section: &Section) -> bool {
+    /// Whether a section is only one setting of the same name. Counted without the search and the switches, which would
+    /// else make its title come and go.
+    fn names_its_setting(&self, section: &Section) -> bool {
+        let section = find(&self.all, &section.id).unwrap_or(section);
         let mut items = section.groups.iter().flat_map(|group| &group.items);
-        let is_list = items.next().is_some_and(|item| self.controls.is_list(item));
-        is_list && items.next().is_none()
+        items.next().is_some_and(|item| item.title == section.title)
+            && items.next().is_none()
+            && section.doc.is_empty()
+            && section.sections.is_empty()
+            && self.controls.rows(&section.id).next().is_none()
     }
 
     /// The rows that the app added to a section, as far as they are shown. They have no default.
@@ -910,14 +943,17 @@ impl Page {
     }
 
     /// The list of sections. The current one is marked, and a click opens one.
-    pub fn nav(&self, _: &mut Window, _: &mut Context<SettingsView>) -> AnyElement {
-        let entries = self.sections.iter().map(|section| self.entry(section));
+    pub fn nav(&self, _: &mut Window, cx: &mut Context<SettingsView>) -> AnyElement {
+        self.sidebar(cx).into_any_element()
+    }
+
+    /// [`Page::nav`], to change its look.
+    pub(super) fn sidebar(&self, cx: &App) -> Sidebar<SidebarMenu> {
         Sidebar::new("settings:nav")
             .side(self.options.sidebar)
             .collapsible(SidebarCollapsible::None)
             .w_full()
-            .child(SidebarMenu::new().children(entries))
-            .into_any_element()
+            .child(SidebarMenu::new().children(self.entries(&self.sections, cx)))
     }
 
     /// What the app docks beside a section ([`Controls::beside`]), or beside the one that it is in.
@@ -944,6 +980,17 @@ impl Page {
     }
 
     pub(super) fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.setting(item, false, window, cx)
+    }
+
+    /// The row of a setting. `untitled`: without its title.
+    fn setting(
+        &self,
+        item: &Rc<Item>,
+        untitled: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let mut field = SettingField::new(&self.form, item, &self.controls);
         field.look.advanced = self.shows_advanced;
         let descriptions = self.options.descriptions;
@@ -956,6 +1003,7 @@ impl Page {
             descriptions,
             focus,
             advanced,
+            untitled,
             control: None,
         };
         let row = row_with(&field, around, window, cx);
@@ -975,22 +1023,31 @@ impl Page {
             .into_any_element()
     }
 
-    fn entry(&self, section: &Section) -> SidebarMenuItem {
+    fn entries(&self, sections: &[Section], cx: &App) -> Vec<SidebarMenuItem> {
+        let entries = sections.iter();
+        let entries = entries.map(|section| self.entry(section, icon_slot(section, sections), cx));
+        entries.collect()
+    }
+
+    fn entry(&self, section: &Section, icon: Option<Icon>, cx: &App) -> SidebarMenuItem {
         let id = section.id.clone();
         let view = self.view.clone();
         let badge = self.controls.badge_of(&section.id).cloned();
+        let problem = self.mark(section, cx).problem.then(|| section.id.clone());
         SidebarMenuItem::new(section.title.clone())
             .id(ElementId::Name(format!("nav:{id}").into()))
             .active(self.at == id)
             .default_open(true)
-            .when_some(section.icon, |entry, name| {
-                entry.icon(named_icon(name).small())
-            })
-            .when_some(badge, |entry, draw| {
+            .when_some(icon, SidebarMenuItem::icon)
+            .when(badge.is_some() || problem.is_some(), |entry| {
                 let form = self.form.clone();
-                entry.suffix(move |window, cx| draw(&form, window, cx))
+                entry.suffix(move |window, cx| {
+                    let badge = badge.as_ref().map(|draw| draw(&form, window, cx));
+                    let problem = problem.as_ref().map(|id| problem_icon(id, cx));
+                    h_flex().gap_2().children(badge).children(problem)
+                })
             })
-            .children(section.sections.iter().map(|section| self.entry(section)))
+            .children(self.entries(&section.sections, cx))
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
             })
@@ -1070,9 +1127,11 @@ fn find_item<'a>(sections: &'a [Section], path: &KeyPath) -> Option<(&'a Section
 
 #[cfg(test)]
 pub(super) mod tests {
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     use beals_config::{FileType, Seg, Value};
+    use gpui_kit::base::TestTextExt;
     use gpui_kit::component::Side;
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt;
@@ -1082,9 +1141,10 @@ pub(super) mod tests {
     };
 
     use super::SettingsView;
-    use crate::settings::testing::{Page as Bench, open_view};
+    use crate::settings::testing::{Page as Bench, both, open_view};
     use crate::settings::{
         Controls, Depth, Layout, Open, Options, Preset, SaveMode, SearchStyle, Status, key_path,
+        values,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1211,6 +1271,17 @@ pub(super) mod tests {
         bench.update(cx, |window, cx| window.click(colours, cx));
         bench.settle(cx);
         assert_eq!(current(&view, cx), "look.colours");
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_marks_its_section_in_the_list(cx: &mut TestAppContext) {
+        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
+        assert!(!bench.has("mark:group:", cx));
+        bench.form.update(cx, |form, cx| {
+            form.set(&key_path("delay"), Value::Int(99), cx)
+        });
+        bench.settle(cx);
+        assert!(bench.has("mark:group:", cx) && !bench.has("mark:look", cx));
     }
 
     #[gpui_kit::test]
@@ -1348,19 +1419,126 @@ pub(super) mod tests {
             look: Colours,
         }
         let row = |_: &mut _, _: &mut _| Button::new("control");
-        let controls = Controls::new()
-            .row("login", "token", "Token", row)
-            .row("group:", "folder", "Folder", row)
-            .row("nowhere", "lost", "Lost", row);
-        let shape = App::shape();
-        let sections = controls.tree(&shape).sections;
-        let lost: Vec<_> = controls.lost_rows(&sections).map(|row| row.id).collect();
-        assert_eq!(lost, ["lost"]);
-        let size = (1000., 600.);
-        let (bench, _) = open_view(&App::default(), size, controls, Preset::Desktop, cx);
-        assert!(bench.has("row:token", cx) && bench.has("row:folder", cx));
-        let plain = Controls::new().tree(&shape).sections;
+        for controls in both() {
+            let controls = controls
+                .row("login", "token", "Token", row)
+                .row("group:", "folder", "Folder", row)
+                .row("nowhere", "lost", "Lost", row);
+            let shape = App::shape();
+            let sections = controls.tree(&shape).sections;
+            let lost: Vec<_> = controls.lost_rows(&sections).map(|row| row.id).collect();
+            assert_eq!(lost, ["lost"]);
+            let size = (1000., 600.);
+            let (bench, _) = open_view(&App::default(), size, controls, Preset::Desktop, cx);
+            assert!(bench.has("row:login:token", cx) && bench.has("row:group::folder", cx));
+        }
+        let plain = Controls::new().tree(&App::shape()).sections;
         assert_eq!(plain.iter().map(|s| &*s.id).collect::<Vec<_>>(), ["look"]);
+    }
+
+    /// Two servers can each have a "token".
+    #[gpui_kit::test]
+    fn rows_with_the_same_id_in_two_sections_are_apart(cx: &mut TestAppContext) {
+        for controls in both() {
+            let clicks = Rc::new(RefCell::new(Vec::new()));
+            let row = |section: &'static str| {
+                let clicks = clicks.clone();
+                move |_: &mut _, _: &mut _| {
+                    let clicks = clicks.clone();
+                    let click =
+                        move |_: &_, _: &mut _, _: &mut _| clicks.borrow_mut().push(section);
+                    Button::new("control").label(section).on_click(click)
+                }
+            };
+            let controls = controls.row("look", "token", "Token", row("look")).row(
+                "shell",
+                "token",
+                "Token",
+                row("shell"),
+            );
+            let size = (1000., 1500.);
+            let settings = Settings::default();
+            let (bench, _) = open_view(&settings, size, controls, Preset::Desktop, cx);
+            for section in ["shell", "look"] {
+                bench.click_label(section, cx);
+            }
+            assert_eq!(*clicks.borrow(), ["shell", "look"]);
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Server {
+        name: String,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Servers {
+        servers: Vec<Server>,
+    }
+
+    #[gpui_kit::test]
+    fn a_search_finds_what_a_reload_brings(cx: &mut TestAppContext) {
+        let named = |names: &[&str]| {
+            let servers = names.iter().map(|name| Server {
+                name: (*name).to_owned(),
+            });
+            Servers {
+                servers: servers.collect(),
+            }
+        };
+        for controls in both() {
+            let size = (1000., 600.);
+            let (bench, _) = open_view(&named(&["Home"]), size, controls, Preset::Desktop, cx);
+            bench.type_into("Search settings", "office", cx);
+            bench.settle(cx);
+            assert!(bench.shows("No setting matches", cx));
+            for (names, is_found) in [(&["Home", "Office"][..], true), (&["Home"], false)] {
+                let new = named(names).to_value();
+                bench.form.update(cx, |form, cx| form.reload(new, cx));
+                bench.settle(cx);
+                assert_eq!(bench.has("setting:servers", cx), is_found);
+            }
+        }
+    }
+
+    /// The user changes what the search found, so that it doesn't match any more.
+    #[gpui_kit::test]
+    fn what_a_search_found_stays_while_it_is_renamed(cx: &mut TestAppContext) {
+        for controls in both() {
+            for style in [
+                SearchStyle::Filter,
+                SearchStyle::Results,
+                SearchStyle::First,
+            ] {
+                let settings = Servers {
+                    servers: vec![Server {
+                        name: "Home".to_owned(),
+                    }],
+                };
+                let options = Options {
+                    search: Some(style),
+                    ..Options::default()
+                };
+                let (bench, _) = open_view(&settings, (1400., 600.), controls.clone(), options, cx);
+                bench.type_into("Search settings", "home", cx);
+                bench.settle(cx);
+                bench.type_into("Name", "O", cx);
+                bench.settle(cx);
+                bench.update(cx, |window, cx| window.input("ffice", cx));
+                bench.settle(cx);
+                let new = Servers {
+                    servers: vec![Server {
+                        name: "Office".to_owned(),
+                    }],
+                };
+                assert_eq!(
+                    bench.get("servers", cx),
+                    values::at(&new.to_value(), &key_path("servers").0).cloned(),
+                    "{style:?}"
+                );
+                assert!(bench.has("setting:servers", cx), "{style:?}");
+            }
+        }
     }
 
     #[gpui_kit::test]
@@ -1374,6 +1552,161 @@ pub(super) mod tests {
         };
         assert_eq!(place(1400., cx), (true, false));
         assert_eq!(place(1000., cx), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn in_a_narrow_window_a_control_goes_under_its_title(cx: &mut TestAppContext) {
+        for controls in both() {
+            // One that is wider than the row, but can shrink.
+            let controls = controls.at("look.colours.front", |field, window, cx| {
+                let control = field.default_control(window, cx);
+                let more = Button::new("more").label("More");
+                div().flex().gap_2().child(control).child(more)
+            });
+            let size = (480., 2000.);
+            let options = Preset::Desktop;
+            let (bench, _) = open_view(&Settings::default(), size, controls, options, cx);
+            let bounds = |id: &str, cx: &mut TestAppContext| {
+                let id = ElementId::Name(id.to_owned().into());
+                bench.update(cx, |window, _| window.find(id).bounds())
+            };
+            let row = bounds("setting:look.colours.front", cx);
+            let control = bounds("control:look.colours.front", cx);
+            let more = bounds("more", cx);
+            assert!(control.left() >= row.left() && more.right() <= row.right());
+            assert!(control.right() <= more.left() && control.bottom() <= row.bottom());
+            let titles = bench.texts("Front", cx);
+            let mut titles = titles.iter().filter(|title| row.contains(&title.origin));
+            assert!(control.top() >= titles.next().expect("its title").bottom());
+            assert!(bounds("setting:look.colours.back", cx).top() >= row.bottom());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_heading_stays_in_a_narrow_column(cx: &mut TestAppContext) {
+        const TITLE: &str = "Everything about how the windows of this app look and move";
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            #[file(title = "Everything about how the windows of this app look and move")]
+            look: Colours,
+        }
+        let controls = Controls::new().badge("look", |_, _, _| div().child("3").test_text("3"));
+        let options = Preset::Desktop;
+        let (bench, view) = open_view(&App::default(), (480., 600.), controls, options, cx);
+        let page = view.read_with(cx, |view, _| view.scroll.bounds());
+        let is_in_page = |text: &gpui_kit::Bounds<_>| text.left() >= page.left();
+        let title = bench.texts(TITLE, cx).into_iter().find(is_in_page);
+        let badge = bench.texts("3", cx).into_iter().find(is_in_page);
+        let (title, badge) = (title.expect("the heading"), badge.expect("its badge"));
+        assert!(title.right() <= badge.left() && badge.right() <= page.right() - px(24.));
+    }
+
+    #[gpui_kit::test]
+    fn a_line_is_only_between_two_rows(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            one: bool,
+            two: bool,
+            #[file(group = "Sounds")]
+            three: bool,
+        }
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&App::default(), (1000., 600.), Controls::new(), options, cx);
+        let row = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                window.find(ElementId::Name(id.into())).bounds()
+            })
+        };
+        let group = *bench.texts("Sounds", cx).last().expect("the group's title");
+        let (one, two) = (row("setting:one", cx), row("setting:two", cx));
+        assert_eq!(two.top() - one.bottom(), px(1.));
+        assert_eq!(row("setting:three", cx).top(), group.bottom());
+    }
+
+    #[gpui_kit::test]
+    fn an_untitled_row_is_in_line_with_its_heading(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Sound {
+            /// Of the setting.
+            sound: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Names {
+            names: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            sound: Sound,
+            /// Of the section.
+            look: Colours,
+            names: Names,
+        }
+        let mut app = App::default();
+        app.names.names.push(Colours::default());
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&app, (1000., 2000.), Controls::new(), options, cx);
+        let bounds = |id: &'static str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                window.find(ElementId::Name(id.into())).bounds()
+            })
+        };
+        let under = |text, heading, cx: &mut TestAppContext| {
+            bench.texts(text, cx)[0].top() - bounds(heading, cx).bottom()
+        };
+        assert_eq!(
+            under("Of the setting.", "section:sound", cx),
+            under("Of the section.", "section:look", cx)
+        );
+        // Its icon is 4 px inside the button.
+        let reset = bounds("reset:names.names", cx);
+        assert_eq!(reset.left() + px(4.), bounds("section:names", cx).left());
+    }
+
+    #[gpui_kit::test]
+    fn a_heading_is_the_title_of_its_only_setting(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Profiles {
+            profiles: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Sound {
+            sound: String,
+            volume: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            profiles: Profiles,
+            sound: Sound,
+        }
+        let app = App {
+            profiles: Profiles {
+                profiles: vec![Colours::default()],
+            },
+            ..App::default()
+        };
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&app, (1000., 2000.), Controls::new(), options, cx);
+        let count = |title: &str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                let texts = gpui_kit::base::test_support::texts(window);
+                texts.iter().filter(|text| text.text() == title).count()
+            })
+        };
+        assert_eq!((count("Profiles", cx), count("Sound", cx)), (1, 2));
+        assert!(bench.has("reset:profiles.profiles", cx));
+        bench.type_into("Search settings", "profiles", cx);
+        bench.settle(cx);
+        assert_eq!(count("Profiles", cx), 1);
+        bench.press("escape", cx);
+        // This leaves only one setting of the other as well.
+        let sound = Value::Str("on".into());
+        bench.form.update(cx, |form, cx| {
+            form.set(&key_path("sound.sound"), sound, cx);
+        });
+        bench.click("settings:only-changed", cx);
+        bench.settle(cx);
+        assert!(bench.has("setting:sound.sound", cx) && !bench.has("setting:sound.volume", cx));
+        assert_eq!((count("Profiles", cx), count("Sound", cx)), (1, 2));
     }
 
     #[gpui_kit::test]
@@ -1568,9 +1901,9 @@ pub(super) mod tests {
         assert!(in_sight(&bench, &view, "setting:shell.inner.front", cx));
         bench.type_into("Search settings", "token", cx);
         bench.settle(cx);
-        bench.click("place:row:token", cx);
+        bench.click("place:row:look:token", cx);
         bench.settle(cx);
-        assert!(in_sight(&bench, &view, "row:token", cx));
+        assert!(in_sight(&bench, &view, "row:look:token", cx));
     }
 
     #[gpui_kit::test]
@@ -1596,8 +1929,37 @@ pub(super) mod tests {
             Preset::Compact,
             Preset::Live,
         ] {
-            let (bench, _) = open(Controls::new(), preset, cx);
-            assert!(bench.has("setting:start", cx), "{preset:?}");
+            for controls in both() {
+                let (bench, _) = open(controls, preset, cx);
+                bench.click("control:start", cx);
+                if preset != Preset::Live {
+                    bench.click("settings:save", cx);
+                }
+                bench.settle(cx);
+                assert_eq!(bench.saves(), 1, "{preset:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_other_layouts_draw_with_both_sets_of_controls(cx: &mut TestAppContext) {
+        for controls in both() {
+            let open_with = |layout, cx: &mut TestAppContext| {
+                let options = Options {
+                    layout,
+                    ..Preset::Desktop.into()
+                };
+                open(controls.clone(), options, cx).0
+            };
+            let folded = open_with(Layout::Collapsible { open: Open::All }, cx);
+            assert!(folded.has("control:start", cx));
+            let steps = open_with(Layout::DrillDown, cx);
+            steps.click("open:look", cx);
+            steps.settle(cx);
+            assert!(steps.has("setting:look.size", cx));
+            steps.click("settings:back", cx);
+            steps.settle(cx);
+            assert!(steps.has("open:look", cx));
         }
     }
 }

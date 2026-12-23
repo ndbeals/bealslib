@@ -2,7 +2,7 @@
 
 mod common;
 
-use beals_config::{ConfigFile, FileType, Mode, PatchError, Shape, Value, VariantMatch, patch};
+use beals_config::{ConfigFile, FileType, Mode, Shape, Value, VariantMatch, patch};
 use common::shortcuts::Rule;
 
 /// Items are told apart by their keys.
@@ -467,13 +467,11 @@ impl Default for One {
 impl ConfigFile for One {}
 
 #[test]
-fn a_tagged_value_outside_such_a_list_is_as_before() {
-    let text = "[one]\nkeys = \"K\"\naction = \"switch\"\n";
+fn a_tagged_value_outside_a_list_needs_no_option() {
+    let text = "[one]\nkeys = \"K\" # mine\naction = \"switch\"\n";
     let changed = One {
         one: toggle("K", "l"),
     };
-    assert!(matches!(
-        changed.patch(text),
-        Err(PatchError::Layout { .. })
-    ));
+    let expected = "[one]\nkeys = \"K\" # mine\naction = \"toggle-label\"\nlabel = \"l\"\n";
+    assert_eq!(changed.patch(text).unwrap(), expected);
 }

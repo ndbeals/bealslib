@@ -17,8 +17,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::fs::{Replaced, temp_name};
-use crate::platform::nofollow::{Create, open_dir, open_in, open_parent};
+use crate::fs::{EntryKind, Meta, Replaced, Times, missing, read_part, temp_name};
+use crate::platform::nofollow::{Create, open_dir, open_in, open_parent, refused};
 use crate::platform::{is_root, rename_no_replace_in};
 
 /// The user root acts for.
@@ -38,7 +38,79 @@ impl ForUser {
         read_in(&dir, name, path, self.owner.0)
     }
 
-    pub(crate) fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+    pub(crate) fn read_range(
+        &self,
+        path: &Path,
+        offset: u64,
+        len: usize,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let (dir, name) = match open_parent(path, self.trust) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        open_existing(&dir, name, path, self.owner.0)?
+            .map(|file| read_part(&file, offset, len))
+            .transpose()
+    }
+
+    pub(crate) fn metadata(&self, path: &Path) -> io::Result<Option<Meta>> {
+        let (dir, name) = match open_parent(path, self.trust) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let st = match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => return Ok(None),
+            other => other?,
+        };
+        match FileType::from_raw_mode(st.st_mode) {
+            FileType::Symlink => Err(refused(path, name)),
+            FileType::RegularFile | FileType::Directory => {
+                // NONBLOCK: it may have become a FIFO since.
+                let flags = OFlags::RDONLY | OFlags::NONBLOCK;
+                match open_in(&dir, name, flags, Mode::empty(), path) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    file => Ok(Some(Meta::of(&file?.metadata()?))),
+                }
+            }
+            // Never opened: that alone can act on a device.
+            _ => Ok(Some(Meta {
+                kind: EntryKind::Other,
+                len: 0,
+                modified: None,
+                accessed: None,
+                created: None,
+            })),
+        }
+    }
+
+    pub(crate) fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let (from_dir, from_name) = open_parent(from, self.trust)?;
+        // The same files as may be read: never a folder, or a file of someone else's that leaks.
+        open_existing(&from_dir, from_name, from, self.owner.0)?.ok_or_else(|| missing(from))?;
+        refuse_read_only(&from_dir, from_name, from)?;
+        let (to_dir, to_name) = open_parent(to, self.trust)?;
+        rename_no_replace_in(from_dir.as_fd(), from_name, to_dir.as_fd(), to_name)?;
+        let _ = fsync(&to_dir); // the file is in place; see `sync_folder`
+        let _ = fsync(&from_dir);
+        Ok(())
+    }
+
+    pub(crate) fn set_times(&self, path: &Path, times: Times) -> io::Result<()> {
+        let (dir, name) = open_parent(path, self.trust)?;
+        let file = open_existing(&dir, name, path, self.owner.0)?.ok_or_else(|| missing(path))?;
+        // Reading someone else's file can be fine; changing it for this user never is.
+        if file.metadata()?.uid() != self.owner.0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{} belongs to another user", path.display()),
+            ));
+        }
+        refuse_read_only(&dir, name, path)?;
+        times.set_on(&file)
+    }
+
+    /// The names of the folders in `dir`, or of everything else.
+    pub(crate) fn list(&self, dir: &Path, folders: bool) -> io::Result<Option<Vec<String>>> {
         let fd = match open_dir(dir, self.trust, None) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             other => other?,
@@ -53,9 +125,9 @@ impl ForUser {
                 }
                 kind => kind,
             };
-            // `.` and `..` are folders.
-            if kind != FileType::Directory
+            if (kind == FileType::Directory) == folders
                 && let Ok(name) = name.to_str()
+                && !matches!(name, "." | "..")
             {
                 names.push(name.to_owned());
             }
@@ -133,7 +205,7 @@ impl ForUser {
                 }
                 drop(file);
                 // Never replaces: a file that has just appeared stays.
-                match rename_no_replace_in(dir.as_fd(), temp.name.as_os_str(), name) {
+                match rename_no_replace_in(dir.as_fd(), temp.name.as_os_str(), dir.as_fd(), name) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                         return Ok(Replaced::Changed);

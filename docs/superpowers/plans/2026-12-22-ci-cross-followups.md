@@ -26,9 +26,9 @@ Linux; the Linux job took 358 s. All jobs passed.
   daemon test (`live_root`) included. To bring them back, give the target a `runner` in `test.yml` again, and a step
   for `live_root` in `cross-test.yml` (removed in "run no tests on macOS"). Code merged since then, from v0.3.9 on, has
   only been built and linted for macOS.
-- [ ] **The `rust-ci` template** still has the native workflow. When it follows, bring back the comparison of the two
-  workflows in `crates/beals/tests/rust_ci_template.rs`.
-- [ ] **`upgrade-deps` doesn't know** cargo-zigbuild, zig and cargo-xwin in `mise.toml`.
+- [x] **The `rust-ci` template** has the cross-compiled workflows (opt-in via `windows_cross`, default off) and
+  the comparison test in `crates/beals/tests/rust_ci_template.rs` is back.
+- [x] **`upgrade-deps` knows** cargo-zigbuild, zig and cargo-xwin in `mise.toml` (through `templates/rust-ci/template.pkl`).
 - [ ] **Cache storage is over GitHub's 10 GB** (10.6 GB in 6090 entries), so GitHub evicts some. The caches of the old
   Windows and macOS jobs and of pull request #9 are unused now and can be deleted.
 - [ ] **`beals-golden`'s doc examples still show `env!("CARGO_MANIFEST_DIR")`** (`crates/beals-golden/src/lib.rs`), which

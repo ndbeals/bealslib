@@ -1,14 +1,16 @@
 //! What is unsaved, and what is in its way.
 
+use beals_config::KeyPath;
 use gpui_kit::base::TestTextExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
+use super::parts::{Button, Kind};
+use super::row::{danger_text, sentence};
 use super::{SaveMode, SettingsView, Status};
 
 /// Nothing, while there is nothing to save and nothing went wrong. With [`SaveMode::Each`] only a failure shows it,
-/// and a problem that no row can show.
+/// and a problem whose row isn't there or is hidden.
 pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> Option<AnyElement> {
     let form = view.form.read(cx);
     let blocking: Vec<_> = form
@@ -26,21 +28,45 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         .px_4()
         .py_2()
         .gap_3()
+        .text_sm()
         .border_t_1()
         .border_color(cx.theme().border);
     let line = |text: SharedString| div().child(text.clone()).test_text(text);
     let failed = |message: SharedString| {
         let text = line(format!("Not saved: {message}").into());
-        div().text_color(cx.theme().danger).child(text)
+        div().text_color(danger_text(cx)).child(text)
     };
     let problem = |message: &str| {
-        let text = line(message.to_owned().into());
-        div().text_color(cx.theme().danger).child(text)
+        let text = line(sentence(message).into());
+        div().text_color(danger_text(cx)).child(text)
+    };
+    let needs_fixing = |count| match count {
+        1 => "1 setting needs fixing".to_owned(),
+        count => format!("{count} settings need fixing"),
+    };
+    let link = |path: &KeyPath, text: String| {
+        let path = path.clone();
+        let icon = Icon::new(IconName::TriangleAlert).text_color(danger_text(cx));
+        let button = Button::new("settings:first-problem", Kind::Ghost, view.controls())
+            .medium()
+            .icon(icon)
+            .label(text)
+            .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)));
+        // Its icon is in line with the other texts here.
+        div().ml_neg_2p5().child(button).into_any_element()
     };
     if form.mode() == SaveMode::Each {
         // What it holds up isn't saved, and nothing else would say so.
-        let unseen = blocking.iter().find(|found| !view.can_show(&found.path));
-        let unseen = unseen.map(|found| problem(&found.message));
+        let unseen: Vec<_> = blocking
+            .into_iter()
+            .filter(|found| !view.is_shown(&found.path))
+            .collect();
+        let unseen = unseen
+            .first()
+            .map(|first| match view.can_show(&first.path) {
+                true => link(&first.path, needs_fixing(unseen.len())),
+                false => problem(&first.message).into_any_element(),
+            });
         if unseen.is_none() && failure.is_none() {
             return None;
         }
@@ -60,19 +86,10 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     let mut failure = failure;
     let left = match blocking.first() {
         Some(first) if view.can_show(&first.path) => {
-            let path = first.path.clone();
-            let text = match blocking.len() {
-                1 => "1 setting needs fixing".to_owned(),
-                count => format!("{count} settings need fixing"),
-            };
+            let text = needs_fixing(blocking.len());
             // Ctrl+S fails with the same words.
             failure = failure.filter(|message| &**message != text.as_str());
-            let link = Button::new("settings:first-problem")
-                .link()
-                .small()
-                .label(text)
-                .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)));
-            Some(link.into_any_element())
+            Some(link(&first.path, text))
         }
         // No row to go to, so its message is all there is.
         Some(first) => Some(problem(&first.message).into_any_element()),
@@ -81,7 +98,8 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
                 1 => "1 unsaved change".to_owned(),
                 count => format!("{count} unsaved changes"),
             };
-            Some(line(text.into()).into_any_element())
+            let line = line(text.into()).text_color(cx.theme().muted_foreground);
+            Some(line.into_any_element())
         }
         None => None,
     };
@@ -92,13 +110,12 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         .gap_3()
         .children(left)
         .children(failure.map(failed));
-    let discard = Button::new("settings:discard")
-        .small()
+    let discard = Button::new("settings:discard", Kind::Outline, view.controls())
+        .medium()
         .label("Discard")
         .on_click(cx.listener(|view, _, _, cx| view.form.update(cx, |form, cx| form.discard(cx))));
-    let save = Button::new("settings:save")
-        .primary()
-        .small()
+    let save = Button::new("settings:save", Kind::Primary, view.controls())
+        .medium()
         .label("Save")
         .disabled(!blocking.is_empty() || unsaved == 0 || saving)
         .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));
@@ -115,8 +132,10 @@ mod tests {
     use beals_config::{FileType, KeyPath, Shape, Value};
     use gpui_kit::{App, Focusable, Task, TestAppContext};
 
-    use crate::settings::testing::{Memory, open_store};
-    use crate::settings::{Controls, Failure, Preset, Problem, Store, Stored};
+    use crate::settings::testing::{Memory, Page, both, open_store, open_view};
+    use crate::settings::{
+        Controls, Failure, Options, Preset, Problem, SearchStyle, Store, Stored,
+    };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     struct Settings {
@@ -161,7 +180,7 @@ mod tests {
             let (page, view) = open_store(store, (1000., 600.), Controls::new(), preset, cx);
             page.click("control:start", cx);
             page.settle(cx);
-            assert!(page.shows("these don't fit together", cx), "{preset:?}");
+            assert!(page.shows("These don't fit together", cx), "{preset:?}");
             assert!(!page.has("settings:first-problem", cx), "{preset:?}");
             if preset == Preset::Desktop {
                 // The keys go to what has the focus.
@@ -170,8 +189,56 @@ mod tests {
                 });
                 page.press("ctrl-s", cx);
                 page.settle(cx);
-                assert!(page.shows("these don't fit together", cx));
+                assert!(page.shows("These don't fit together", cx));
                 assert!(page.shows("Not saved: 1 setting needs fixing", cx));
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Expert {
+        #[file(advanced, range = 0..=10)]
+        depth: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Hiding {
+        start: bool,
+        expert: Expert,
+    }
+
+    /// A row has its problem beside it, but this one has no row, and its section no heading.
+    #[gpui_kit::test]
+    fn a_problem_that_is_hidden_is_said_with_each_change_saved(cx: &mut TestAppContext) {
+        type Hide = fn(&Page, &mut TestAppContext);
+        let ends_search: Hide = |page, cx| page.press("escape", cx);
+        let searches: Hide = |page, cx| page.type_into("Search settings", "start", cx);
+        for controls in both() {
+            for (style, hide) in [
+                (SearchStyle::Filter, ends_search),
+                (SearchStyle::Filter, searches),
+                (SearchStyle::Results, searches),
+            ] {
+                let options = Options {
+                    search: Some(style),
+                    ..Preset::Live.into()
+                };
+                let size = (1000., 600.);
+                let (page, _) = open_view(&Hiding::default(), size, controls.clone(), options, cx);
+                page.type_into("Search settings", "depth", cx);
+                page.settle(cx);
+                page.type_into("Depth", "99", cx);
+                page.press("enter", cx);
+                page.settle(cx);
+                assert!(!page.has("settings:first-problem", cx), "its row says it");
+                page.type_into("Search settings", "depth", cx);
+                hide(&page, cx);
+                page.settle(cx);
+                assert!(!page.has("setting:expert.depth", cx));
+                page.click("settings:first-problem", cx);
+                page.settle(cx);
+                assert!(page.has("setting:expert.depth", cx));
+                assert!(!page.has("settings:first-problem", cx));
             }
         }
     }

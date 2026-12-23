@@ -8,6 +8,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
+| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. The sidebar, the tabs, the headings of folding sections and the rows that open a page stay the kit's and follow its theme; `Layout::Custom` draws others |
 
 ## Settings from a config struct
 
@@ -56,7 +57,10 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 The descriptions are the doc comments. The hints (`advanced`, `hidden`, `keywords`, `unit`, `step`, `placeholder`,
 `item_title`) and labels (`title`, `group`, `icon`, `custom`) are in
 [beals-config's README](../beals-config/README.md). To see it all, run
-`cargo run -p beals-gui --example gallery --all-features`.
+`cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures of the pages instead,
+in light and dark and without opening a window: with the kit's controls as `<name>-<mode>.png`, and with the
+`widgets` feature also in each look of the [beals-widgets](../beals-widgets/README.md) gallery as
+`<name>-<look>-<mode>.png`.
 
 ### Layouts and presets
 
@@ -80,9 +84,10 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
 | `DrillDown` | one section, with the way back above it (`SettingsView::back`, Alt+Left, Escape, the mouse's back button) |
 | `Custom` | what the app draws from the parts of `Page` |
 
-- `Controls::beside` docks a pane, such as a preview, beside a section. `Controls::badge` puts something small after its name,
-  and `Controls::row` adds a row that isn't a setting. Sections are named by path (`"overlay"`), `"group:<name>"` for a group in
-  the root, or `"group:"` for "General". A row whose section isn't there is not shown, with a warning in the log.
+- `Controls::beside` docks a pane, such as a preview, beside a section, and the page pads it. `Controls::badge` puts
+  something small after its name, and `Controls::row` adds a row that isn't a setting. Sections are named by path
+  (`"overlay"`), `"group:<name>"` for a group in the root, or `"group:"` for "General". A row whose section isn't there is
+  not shown, with a warning in the log.
 - `SettingsView::show` opens the page of a setting and focuses it.
 - `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
 - Before a window closes, the app asks `Form::is_dirty` whether something is unsaved.
@@ -125,8 +130,9 @@ fn open(file: PathBuf, cx: &mut App) -> Result<Entity<Form>, OpenError> {
 ```
 
 A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
-itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
-`Store::edited`, which tells a table that was written as a whole from one with a changed field.
+itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself,
+as `FileStore` does, uses `beals_config::merge` with `MergeRules::by_field`: what the user didn't change is then always as
+the daemon has it.
 
 `Form::clear` takes an optional setting out, also a whole table, such as for a button of the app's in a `Controls::row`.
 

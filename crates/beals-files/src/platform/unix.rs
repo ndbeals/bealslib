@@ -30,25 +30,26 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
 
 /// Renames `from` to `to`, failing with `AlreadyExists` if `to` exists.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    rename_no_replace_in(CWD, from, to)
+    rename_no_replace_in(CWD, from, CWD, to)
 }
 
-/// [`rename_no_replace`], with both paths relative to the open folder `dir`.
+/// [`rename_no_replace`], with each path relative to the open folder before it.
 pub(crate) fn rename_no_replace_in(
-    dir: BorrowedFd<'_>,
+    from_dir: BorrowedFd<'_>,
     from: impl Arg + Copy,
+    to_dir: BorrowedFd<'_>,
     to: impl Arg + Copy,
 ) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    match renameat_with(dir, from, dir, to, RenameFlags::NOREPLACE) {
+    match renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE) {
         // This kernel or file system can't: the hard link below may work.
         // (NOTSUP and OPNOTSUPP are one number on Linux and two on macOS.)
         Err(e) if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {}
         done => return done.map_err(io::Error::from),
     }
-    linkat(dir, from, dir, to, AtFlags::empty())?;
+    linkat(from_dir, from, to_dir, to, AtFlags::empty())?;
     // If this fails the caller gets `Err` although `to` now exists (carried over from the apps).
-    unlinkat(dir, from, AtFlags::empty())?;
+    unlinkat(from_dir, from, AtFlags::empty())?;
     Ok(())
 }
 

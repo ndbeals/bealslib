@@ -25,11 +25,12 @@ pub(super) fn above(
             0,
             mark.problem,
         ));
+        // The kit pads only the title, at both sides.
         if let Some(icon) = section.icon {
-            tab = tab.prefix(named_icon(icon).small());
+            tab = tab.prefix(div().pl_3().mr_neg_2().child(named_icon(icon).small()));
         }
         if mark.problem {
-            tab = tab.suffix(problem_icon(section, cx));
+            tab = tab.suffix(div().pr_3().child(problem_icon(&section.id, cx)));
         }
         tab
     });

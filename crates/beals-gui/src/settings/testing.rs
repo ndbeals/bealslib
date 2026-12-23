@@ -8,8 +8,8 @@ use gpui_kit::component::v_flex;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, IntoElement, MouseButton,
-    ParentElement, Render, Styled, Task, TestAppContext, Window, WindowBounds, WindowOptions,
-    point, px, size,
+    ParentElement, Pixels, Render, Styled, Task, TestAppContext, Window, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
 use super::row::row;
@@ -17,6 +17,15 @@ use super::{
     Controls, Descriptions, Failure, Form, Options, SaveMode, SettingField, SettingsView, Store,
     Stored, key_path,
 };
+
+/// The crate's controls, and the same drawn with `beals-widgets` if they are there.
+pub fn both() -> Vec<Controls> {
+    vec![
+        Controls::new(),
+        #[cfg(feature = "widgets")]
+        Controls::new().with_widgets(),
+    ]
+}
 
 /// Keeps every value that was saved.
 pub struct Memory {
@@ -144,6 +153,8 @@ impl Page {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             gpui_kit::init(cx);
+            #[cfg(feature = "widgets")]
+            beals_widgets::init(cx);
             let task = gpui_kit::open_window(options, cx, view);
             let opened = opened.clone();
             cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
@@ -212,6 +223,15 @@ impl Page {
         })
     }
 
+    /// Where each text that says this is.
+    pub fn texts(&self, text: &str, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
+        self.update(cx, |window, _| {
+            let texts = gpui_kit::base::test_support::texts(window);
+            let found = texts.iter().filter(|shown| shown.text() == text);
+            found.map(|shown| shown.bounds()).collect()
+        })
+    }
+
     pub fn click(&self, id: &str, cx: &mut TestAppContext) {
         self.update(cx, |window, cx| window.click(name(id), cx));
     }
@@ -235,6 +255,21 @@ impl Page {
             } else {
                 window.input(text, cx);
             }
+        });
+    }
+
+    /// [`Page::type_into`] for the input in the row with this id: two rows can have the same label.
+    pub fn type_into_at(&self, row: &str, text: &str, cx: &mut TestAppContext) {
+        self.update(cx, |window, cx| {
+            let row = window.find(name(row)).bounds();
+            // The controls are at the right end.
+            let at = point(row.right() - px(80.), row.center().y);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        self.update(cx, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
         });
     }
 

@@ -77,7 +77,7 @@ Chosen after a comparison by a Sonnet subagent (2026-12-12; facts not verified b
 - `notify-debouncer-full`: the watcher's own quiet period and rescan already do the job, and it adds symlink and missing-folder handling we still write ourselves.
 - `undo`, `undoredo`, `backstep`: the history is 150 lines of snapshot steps; `undo` is command-based.
 - `windows-sys`: no gain over the `windows` crate the code already uses.
-- `vfs`: cannot inject faults or model atomic rename. Keep `TestFs`.
+- `vfs`: cannot inject faults or model atomic rename. Keep `TestFs`. (Since 2026-12-23 `Fs` has the parts of it that keep every write whole, and the crate its own `MemoryFs` and `OverlayFs`.)
 
 ## Constraints
 

@@ -1,0 +1,52 @@
+# beals-widgets
+
+Widgets for apps on [gpui-kit](https://gpui-kit.com) 1.1 (`gpui-fast`). They are built on the kit's unstyled layer, which has the
+focus, keyboard and accessibility, and draw nothing of their own accord: every size and colour comes from a `Style` that the app sets once.
+
+```rust
+use beals_widgets::{Button, Kind, Style, set_style};
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::{App, hsla, linear_color_stop, linear_gradient, px};
+
+/// After `gpui_kit::init`, and again when the app's theme changes.
+fn apply(cx: &mut App) {
+    let mut style = Style::plain(cx.theme());
+    let mut primary = style.button.get(Kind::PRIMARY).clone();
+    primary.shape.radius = px(9.);
+    primary.rest.fill = Some(linear_gradient(
+        145.,
+        linear_color_stop(hsla(0.11, 1., 0.56, 1.), 0.),
+        linear_color_stop(hsla(0.09, 0.9, 0.48, 1.), 1.),
+    ));
+    style.button = style.button.with(Kind::PRIMARY, primary);
+    set_style(style, cx);
+}
+
+fn save() -> Button {
+    Button::new("save").label("Save").kind(Kind::PRIMARY).on_click(|_, _, _| {})
+}
+
+/// Only this one differs.
+fn small() -> Button {
+    Button::new("small").label("Small").look(|look| look.shape.radius = px(2.))
+}
+```
+
+| Widget | |
+|---|---|
+| `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
+| `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
+| `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
+| `ColourPicker` | with opacity and presets if wanted |
+| `open_dialog`, `notice` | over the whole window. A dialog answers once |
+| `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |
+| `Dimmed` | a part that is faded as a whole: what is disabled in it isn't faded twice |
+
+- An app that sets no style calls `init`, and the widgets follow the kit's theme.
+- A `Kind` is a name, so an app adds its own: `const QUIET: Kind = Kind("quiet")`.
+- Two whole styles are in `examples/looks/`. To see them and the plain one: `cargo run -p beals-widgets --example widget-gallery`
+  (it takes the two apps' fonts from their checkouts beside this repo). With `-- --shots <folder>` it draws pictures
+  instead, without opening a window: `<section>[-<state>]-<look>-<mode>.png`, where a section without a state is drawn
+  desktop and `-narrow`, and the two apps' looks are dark only.
+- Empty on macOS, like `beals-gui`. On Linux it needs `libfontconfig-dev` and
+  `libxkbcommon-dev` to build (Debian's names).

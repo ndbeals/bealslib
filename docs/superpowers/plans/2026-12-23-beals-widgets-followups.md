@@ -1,0 +1,67 @@
+# beals-widgets: known issues
+
+- **Nobody has compared the looks by eye.** The tests hold sizes and colours to the apps' numbers. `cargo run -p beals-widgets --example widget-gallery` shows both looks and the plain one,
+  and marks what the owner has to judge: PCPanel-rs's checkbox and the shadow of its notices.
+- Not compiled or run on Windows or macOS (there the crate is empty).
+- PCPanel-rs's look has parts that the app doesn't: a checkbox (made up from its switch), keyboard focus on its buttons, lists and sliders, and an icon in a text field.
+- A part that a look gives no size is drawn with none, and only the log says so ("can't render at a zero size"). An app that starts to use a new part looks at that part's fields in its style.
+- PCPanel-rs's notice can't have its stronger shadow: gpui-kit 1.1 sets its own on every frame.
+- Stays in the apps: what the migration notes list, and all that knows a device.
+
+What the review of the button, switch, popover, select, menu and colour picker found and left as it is. No page of either app
+needs it today, unless it says so.
+
+## In both apps
+
+- A list that grows past the search limit while it is open gets its search field at the next opening. Rows that change
+  places while it is open leave the light on the place, not on the row.
+- A grey or black from a preset or typed text keeps the hue that was there; the apps went back to red.
+- A menu opened by the keyboard starts with its first row lit, so Enter twice chooses it. The kit lights none.
+
+- A picked colour that the app turns down, by passing the one before again, stays in the open panel: that one can as well be a late
+  one.
+- Shift+Tab onto a disabled field goes forward if a key arrives in another window at that very moment: the direction is one for the
+  whole app.
+- Enter held on after it chose a row or an item opens the list or menu again, once. It chooses nothing more.
+- A kit call that closes a dialog (`window.close_dialog`) leaves a list in it open until the dialog is gone. The dialog's own ways of
+  closing don't.
+- A dialog's `handle` is for one opening: a clone of it given to a second dialog while the first is open closes the wrong one.
+- The scrim is one for the window. A dialog over another with a scrim of its own leaves it behind when it closes.
+- A tag that opens a popover and can be removed opens it at Enter on its x. Nothing has both.
+
+## tavo
+
+- The kit's lists fade in for 150 ms. Here they are there at once.
+- The kit's context menu also opens at a long press, and holds back the wheel behind it.
+- A refused segment in a muted control isn't faded.
+- A switch with a label doesn't get narrower than its label.
+- A row's submenu stays 8 from the window's edge, not 4.
+- Its `Empty` asks a button whether it is primary: its callers give the size instead.
+
+## PCPanel-rs
+
+- The app sets a line height of 1.3 for its whole window, and has to go on doing so: the look has none of its own. The gallery and
+  the tests set it as the app does.
+- The app's `confirm` and `prompt_text` are 80 narrower inside than their dialog. That isn't in the look, as its other
+  dialogs aren't: `narrow_dialog` in the example's look does it for the text. In the app the buttons are narrower too, and end
+  42 short of the right edge: a flaw to mend there.
+- A popover opens when the button goes down, not when it comes up.
+- A press on a disabled button isn't passed on: the disabled "Reset" of a built-in curve no longer folds the curve.
+- A disabled icon button shows its tooltip. The app can leave it out, but then has to give a `name`.
+- After a click the button has the focus, not the page, so Space and Enter press it again.
+
+## Style::plain
+
+`tests/looks/plain.rs` paints it beside gpui-kit's own widgets: buttons, switches, checkboxes, text fields, tags, segments
+and open selects, menus and popovers, in light and dark, two font sizes and square corners. It sees boxes, not
+the colours of texts and icons, nor shadows: those were only read in the kit's code. Known to differ:
+
+- A button that is on and disabled looks on. The kit's looks disabled.
+- The value's segment doesn't slide to its new place, and a wholly disabled control fades as one: the kit has only
+  disabled tabs.
+- Its number field has no buttons to step, and a `SettingRow`'s label can take more than three fifths of the row.
+  alt-tab uses both through the kit's settings page (`../alt-tab/crates/alt-tab-ui/src/settings/options.rs:99,255`).
+- The colour picker is another widget than the kit's; only its parts have the kit's sizes.
+- Banners don't have a bolder title or their icon at the first line, a notice's action is a link and not a button, and a
+  dialog opens in the middle, not near the top. alt-tab has none of these.
+- alt-tab is on gpui-kit 0.12. This is the look of 1.1.

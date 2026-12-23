@@ -33,8 +33,9 @@
 //! item that isn't in the draft (added by hand) goes after the item before it in `current`. An item
 //! with nothing before it goes before the item after it, or last if there's nothing at all.
 //!
-//! [`MergeRules`] change two of these for [`merge`]: who wins when both changed a value, and
-//! whether the draft's deletions happen. Every value where that mattered gets a [`MergeNote`].
+//! [`MergeRules`] change some of these for [`merge`]: who wins when both changed a value, whether the
+//! draft's deletions happen, and whether every table is merged [by its fields](MergeRules::by_field).
+//! Every value where that mattered gets a [`MergeNote`].
 //! [`Shape::Any`] tables are merged key by key, and a table that both sides added is merged as if
 //! `base` had an empty one.
 
@@ -48,6 +49,33 @@ use crate::{Field, FileType, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value}
 pub struct MergeRules {
     pub conflicts: Conflicts,
     pub deletions: Deletions,
+    /// For a program that changes single settings, such as a settings page: what the draft didn't change is always as
+    /// `current` has it, and nothing of `current` is lost without a note. So every table is merged field by field, at
+    /// any depth:
+    ///
+    /// - One whose fields are all optional is no choice of one of them.
+    /// - An optional table (or map, or list with ids) that a side lacks is as one with nothing set in it. So
+    ///   deleting it deletes what was in `base`, not what is new in `current`: with that it stays
+    ///   ([`NoteKind::Removed`]). It is one value only if it can't be without a required field.
+    /// - What both sides added is merged against its defaults, so a field that has its default in the draft is as in
+    ///   `current`.
+    /// - If both sides made a tagged table the same other variant, the fields that it shares with the old one are
+    ///   merged too.
+    ///
+    /// - A [fixed](Shape::List::fixed) list is merged by place, each item by its fields.
+    /// - Any other list without ids is merged by place too, if no place was changed by both sides.
+    /// - A map with [exactly one](crate::MapOptions::exactly_one) entry is merged in that entry, if all three have the
+    ///   same key.
+    ///
+    /// These stay one value, with a note if both sides changed it:
+    ///
+    /// - an entry of a map or an item of a list with ids that one side deleted;
+    /// - a tagged table that is another variant in the draft than in `current`;
+    /// - a list without ids if the three don't have the same length, or if it isn't fixed and both sides changed the same
+    ///   place: the items may have moved, and two of them must not be mixed;
+    /// - a map with exactly one entry if the three don't have the same key;
+    /// - a list without ids or such a map that is optional and that one of the three lacks.
+    pub by_field: bool,
 }
 
 /// Which side wins a value that both changed, differently.
@@ -119,7 +147,7 @@ pub fn merge(
         path: KeyPath::default(),
         notes: Vec::new(),
     };
-    let result = merger.slot(shape, Some(base), Some(draft), Some(current));
+    let result = merger.slot(shape, false, (Some(base), Some(draft), Some(current)));
     Merged {
         // Each side has the whole value, so the result does too.
         value: result.unwrap_or_else(|| current.clone()),
@@ -167,17 +195,23 @@ impl Merger {
         &mut self,
         seg: Seg,
         shape: &Shape,
-        (base, draft, current): (Slot, Slot, Slot),
+        is_optional: bool,
+        versions: (Slot, Slot, Slot),
     ) -> Option<Value> {
         self.path.0.push(seg);
-        let merged = self.slot(shape, base, draft, current);
+        let merged = self.slot(shape, is_optional, versions);
         self.path.0.pop();
         merged
     }
 
     /// Merges one value that each of the three may or may not have. `None` is missing, which is
     /// a value like any other: for an optional field, it means none.
-    fn slot(&mut self, shape: &Shape, base: Slot, draft: Slot, current: Slot) -> Option<Value> {
+    fn slot(
+        &mut self,
+        shape: &Shape,
+        is_optional: bool,
+        (base, draft, current): (Slot, Slot, Slot),
+    ) -> Option<Value> {
         if draft == base {
             return current.cloned();
         }
@@ -186,7 +220,7 @@ impl Merger {
             // No list at all is one with every item as shipped.
             let none = Value::List(Vec::new());
             let [base, draft, current] = versions.map(|version| version.or(Some(&none)));
-            let merged = self.slot(shape, base, draft, current);
+            let merged = self.slot(shape, is_optional, (base, draft, current));
             return merged.filter(|merged| *merged != none);
         }
         let is_removed = draft.is_none() && self.rules.deletions == Deletions::Report;
@@ -216,9 +250,58 @@ impl Merger {
             {
                 Some(self.values(shape, &Value::Table(Vec::new()), draft, current))
             }
+            (None, Some(draft), Some(current))
+                if self.rules.by_field
+                    && let Some(start) = start(shape, draft, true) =>
+            {
+                Some(self.values(shape, &start, draft, current))
+            }
+            (Some(base), _, _)
+                if self.rules.by_field
+                    && is_optional
+                    && let Some(merged) = self.without(shape, base, draft, current) =>
+            {
+                merged
+            }
             // One deleted it, or both added it, or the draft changed what the hand edit deleted.
             _ => self.conflict(draft, current),
         }
+    }
+
+    /// Merges an optional table that either `draft` or `current` lacks, as one with nothing set in it. `None` if it
+    /// has to be one value.
+    fn without(
+        &mut self,
+        shape: &Shape,
+        base: &Value,
+        draft: Slot,
+        current: Slot,
+    ) -> Option<Option<Value>> {
+        let there = draft.or(current)?;
+        let start = start(shape, there, false)?;
+        let notes = self.notes.len();
+        let merged = self.values(
+            shape,
+            base,
+            draft.unwrap_or(&start),
+            current.unwrap_or(&start),
+        );
+        let shape = resolve(shape, there);
+        let is_missing = |field: &Field| {
+            field.presence == Presence::Required && get(&merged, field.name).is_none()
+        };
+        if fields(&shape, there).is_some_and(|fields| fields.iter().any(is_missing)) {
+            self.notes.truncate(notes);
+            return None;
+        }
+        if merged == start {
+            return Some(None);
+        }
+        self.note(match draft {
+            None => NoteKind::Removed,
+            Some(_) => NoteKind::Conflict,
+        });
+        Some(Some(merged))
     }
 
     /// Picks a side of a value that both changed, by the rules.
@@ -243,9 +326,10 @@ impl Merger {
     fn values(&mut self, shape: &Shape, base: &Value, draft: &Value, current: &Value) -> Value {
         let shape = resolve(shape, draft);
         let merged = match (&shape, base, draft, current) {
-            // A map that must have exactly one entry is one value, so it keeps one.
+            // A map that must have exactly one entry is one value, so it keeps one. If it is the same one everywhere, there
+            // is no other to lose.
             (Shape::Map { options, .. }, Value::Table(b), Value::Table(d), Value::Table(c))
-                if !options.exactly_one =>
+                if !options.exactly_one || (self.rules.by_field && is_same_key([b, d, c])) =>
             {
                 Some(self.map(&shape, options.missing_is_default, b, d, c))
             }
@@ -258,6 +342,17 @@ impl Merger {
                 Value::Table(d),
                 Value::Table(c),
             ) => self.record(&shape, draft, b, d, c),
+            (Shape::List { item, fixed, .. }, Value::List(b), Value::List(d), Value::List(c))
+                if self.rules.by_field
+                    && (b.len() == d.len() && b.len() == c.len())
+                    && (*fixed || is_told_apart(&shape, [b, d, c])) =>
+            {
+                let places = b.iter().zip(d).zip(c).enumerate();
+                let merged = places.filter_map(|(at, ((b, d), c))| {
+                    self.slot_at(Seg::Index(at), item, false, (Some(b), Some(d), Some(c)))
+                });
+                Some(Value::List(merged.collect()))
+            }
             (
                 Shape::List {
                     item,
@@ -295,32 +390,50 @@ impl Merger {
         current: &Entries,
     ) -> Option<Value> {
         // Two variants of a tagged table are one value.
+        let mut old = Cow::Borrowed(base);
         if let Shape::Tagged { tag, .. } = shape
-            && [base, current]
-                .iter()
-                .any(|other| entry(other, tag) != entry(draft, tag))
+            && entry(base, tag) != entry(draft, tag)
+        {
+            if !self.rules.by_field {
+                return None;
+            }
+            old.to_mut().retain(|(key, _)| key != tag);
+            old.to_mut()
+                .extend(entry(draft, tag).map(|value| ((*tag).to_owned(), value.clone())));
+        }
+        let base = &*old;
+        if let Shape::Tagged { tag, .. } = shape
+            && entry(current, tag) != entry(draft, tag)
         {
             return None;
         }
         let fields = fields(shape, draft_value)?;
-        if is_choice(fields) {
+        if is_choice(fields) && !self.rules.by_field {
             return None;
         }
         // Keys that no field describes can't come from a type, but they must never be lost.
         let leaf = Shape::Bool;
-        let mut keys: Vec<(&str, &Shape)> = fields
+        let mut keys: Vec<(&str, &Shape, Option<&Presence>)> = fields
             .iter()
-            .map(|field| (field.name, &field.shape))
+            .map(|field| (field.name, &field.shape, Some(&field.presence)))
             .collect();
         for (key, _) in draft.iter().chain(current).chain(base) {
-            if !keys.iter().any(|(known, _)| *known == key.as_str()) {
-                keys.push((key.as_str(), &leaf));
+            if !keys.iter().any(|(known, ..)| *known == key.as_str()) {
+                keys.push((key.as_str(), &leaf, None));
             }
         }
         let mut merged = Vec::new();
-        for (key, shape) in keys {
-            let versions = (entry(base, key), entry(draft, key), entry(current, key));
-            if let Some(value) = self.slot_at(Seg::Key(key.to_owned()), shape, versions) {
+        for (key, shape, presence) in keys {
+            let default = match presence {
+                Some(Presence::Default(value)) if self.rules.by_field => Some(value),
+                _ => None,
+            };
+            let get = |entries| entry(entries, key).or(default);
+            let versions = (get(base), get(draft), get(current));
+            let is_optional = presence == Some(&Presence::Optional);
+            if let Some(value) =
+                self.slot_at(Seg::Key(key.to_owned()), shape, is_optional, versions)
+            {
                 merged.push((key.to_owned(), value));
             }
         }
@@ -354,7 +467,7 @@ impl Merger {
             let or_default = |entries| entry(entries, key).or(default.as_ref());
             let versions = (or_default(base), or_default(draft), or_default(current));
             let shape = entry_shape.as_ref().unwrap_or(&leaf);
-            let Some(value) = self.slot_at(Seg::Key(key.to_owned()), shape, versions) else {
+            let Some(value) = self.slot_at(Seg::Key(key.to_owned()), shape, false, versions) else {
                 continue;
             };
             // A default one is the same as a missing one.
@@ -400,7 +513,7 @@ impl Merger {
             let index = |ids: &[&str]| ids.iter().position(|other| other == id);
             let at = index(&c_places).or_else(|| index(&d_places));
             let at = at.unwrap_or_default();
-            merged.push((*id, self.slot_at(Seg::Index(at), item, versions)));
+            merged.push((*id, self.slot_at(Seg::Index(at), item, false, versions)));
         }
         let kept = |id: &str| {
             merged
@@ -414,6 +527,13 @@ impl Merger {
             shared.map(|id| (*id).to_owned()).collect()
         };
         let reordered = common(&b_ids, &d_ids) != common(&d_ids, &b_ids);
+        if self.rules.by_field
+            && reordered
+            && common(&b_ids, &c_ids) != common(&c_ids, &b_ids)
+            && common(&d_ids, &c_ids) != common(&c_ids, &d_ids)
+        {
+            self.note(NoteKind::Conflict);
+        }
         let (first, guide) = if reordered {
             (&d_ids, &c_ids)
         } else {
@@ -446,6 +566,55 @@ impl Merger {
 fn is_choice(fields: &[Field]) -> bool {
     let is_optional = |field: &Field| field.presence == Presence::Optional;
     !fields.is_empty() && fields.iter().all(is_optional)
+}
+
+/// Whether each has one entry, under the same key.
+fn is_same_key([base, draft, current]: [&Entries; 3]) -> bool {
+    let key = |entries: &Entries| match entries {
+        [(key, _)] => Some(key.clone()),
+        _ => None,
+    };
+    let base = key(base);
+    base.is_some() && base == key(draft) && base == key(current)
+}
+
+/// Whether the items of a list without ids can be merged by their places, for lists of the same length: no place was
+/// changed by both. Else an item may have moved, and two of them would be mixed.
+fn is_told_apart(shape: &Shape, [base, draft, current]: [&[Value]; 3]) -> bool {
+    let mut places = base.iter().zip(draft).zip(current);
+    matches!(shape, Shape::List { id_key: None, .. })
+        && places.all(|((base, draft), current)| base == draft || base == current)
+}
+
+/// What a table, map or list with ids like `value` is with nothing set in it. `None` for what is one value. A tagged
+/// table has only its variant then, which it can't lose, so there is none without `has_tag`.
+fn start(shape: &Shape, value: &Value, has_tag: bool) -> Option<Value> {
+    let shape = resolve(shape, value);
+    match (&shape, value) {
+        (Shape::List { id_key, .. }, Value::List(_)) => id_key.map(|_| Value::List(Vec::new())),
+        (Shape::Map { options, .. }, Value::Table(_)) => {
+            (!options.exactly_one).then(|| Value::Table(Vec::new()))
+        }
+        (Shape::Any, Value::Table(_)) => Some(Value::Table(Vec::new())),
+        (Shape::Table(_) | Shape::Tagged { .. }, Value::Table(_)) => {
+            let tag = match &shape {
+                Shape::Tagged { .. } if !has_tag => return None,
+                Shape::Tagged { tag, .. } => Some(*tag),
+                _ => None,
+            };
+            let entry = |field: &Field| {
+                let start = match &field.presence {
+                    _ if Some(field.name) == tag => get(value, field.name)?.clone(),
+                    Presence::Default(default) => default.clone(),
+                    Presence::Optional | Presence::Required => return None,
+                };
+                Some((field.name.to_owned(), start))
+            };
+            let entries = fields(&shape, value)?.iter().filter_map(entry);
+            Some(Value::Table(entries.collect()))
+        }
+        _ => None,
+    }
 }
 
 // ---- Lists with ids ----

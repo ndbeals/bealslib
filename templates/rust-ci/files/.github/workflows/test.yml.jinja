@@ -18,20 +18,15 @@ permissions:
   contents: read
 
 jobs:
+{% endraw %}
+{% if linux or (windows and not windows_cross) %}
+{% raw %}
   test:
     strategy:
       fail-fast: false
       matrix:
 {% endraw %}
-        os: [{{ [windows and "windows-latest", linux and "ubuntu-latest", macos and "macos-latest"] | select | join(", ") }}]
-{% if macos and (windows or linux) %}
-{% raw %}
-        # GitHub is often short of macOS runners, and a job that gets none fails: only main's pushes
-        # use one.
-        exclude:
-          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
-{% endraw %}
-{% endif %}
+        os: [{{ [windows and not windows_cross and "windows-latest", linux and "ubuntu-latest"] | select | join(", ") }}]
 {% raw %}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -84,7 +79,7 @@ jobs:
           cache-on-failure: true
       - run: mise run test
       # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
-      # own cfg code, so a warning only Linux or macOS has fails here. bash, so that PowerShell on
+      # own cfg code, so a warning only Linux has fails here. bash, so that PowerShell on
       # Windows can't change how the `--` arguments reach mise.
       - shell: bash
         run: mise run lint -- -- -D warnings
@@ -92,4 +87,37 @@ jobs:
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py target/debug
 {% endraw %}
+{% endif %}
+{% if macos or (windows and windows_cross) %}
+{% if linux or (windows and not windows_cross) %}
+
+{% endif %}
+{% raw %}
+  # Linux builds the tests for the other OSes too, and their runners only run them. Each OS is a call of
+  # its own, so its tests don't wait for another OS's build.
+  cross:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+{% endraw %}
+{% if windows and windows_cross %}
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+{% endif %}
+{% if macos %}
+          # No runner: GitHub is often short of macOS ones, and a job that gets none fails. So the macOS
+          # code is built and linted, but its tests don't run.
+          - target: aarch64-apple-darwin
+{% endif %}
+{% raw %}
+    name: ${{ matrix.target }}
+    uses: ./.github/workflows/cross-test.yml
+    with:
+      target: ${{ matrix.target }}
+{% endraw %}
+{% if windows and windows_cross %}
+      runner: {{ "${{ matrix.runner }}" }}
+{% endif %}
+{% endif %}
 {% endif %}

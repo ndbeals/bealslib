@@ -6,25 +6,22 @@ use std::rc::Rc;
 
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, IconName, Selectable, Sizable, StyledExt, h_flex, v_flex,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, SharedString, Styled, Subscription, Window, div, px,
 };
 
-use super::{Anchor, SettingField};
+use super::{Anchor, Kind, SettingField};
 use crate::settings::form::{WriteTyped, after_typed};
 use crate::settings::items::{
     self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
 };
-use crate::settings::layouts::flat;
-use crate::settings::row::{Around, paragraphs, row_with};
+use crate::settings::layouts::{flat, spoken};
+use crate::settings::parts::{Button, Field, Kind as Part};
+use crate::settings::row::{Around, bin, danger_text, next_row, paragraphs, row_with, sentence};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
 use crate::settings::{FormEvent, Item};
@@ -45,16 +42,19 @@ struct List {
     /// The list inside the item that is open in place of its settings: its path in the item.
     inner: Vec<Seg>,
     removed: Option<Removed>,
+    /// The list as it was after the form's last event: what a reset of the whole list is undone to.
+    last: Option<Value>,
     is_wide: bool,
     _form: Option<Subscription>,
 }
 
 struct Removed {
-    title: String,
+    /// What is said of it.
+    text: String,
     before: Value,
     after: Value,
-    /// Where it was in `before`.
-    at: Seg,
+    /// Where it was in `before`. `None`: the whole list was reset.
+    at: Option<Seg>,
 }
 
 impl List {
@@ -140,12 +140,43 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     let asked = field.form().read(cx).asked.clone();
     let asked = asked.filter(|asked| asked.0.len() > depth && asked.0.starts_with(&item.path.0));
     let state = window.use_keyed_state(field.state_id("items"), cx, |_, cx| List {
-        // Another id in the same place is then another item, and not a new id of the chosen one.
-        _form: Some(cx.subscribe(field.form(), |list: &mut List, _, event, _| {
-            if matches!(event, FormEvent::Reloaded(_)) {
-                list.names.clear();
-            }
-        })),
+        _form: Some({
+            let (own, id_key) = (field.clone(), rules.id_key);
+            cx.subscribe(field.form(), move |list: &mut List, _, event, cx| {
+                let path = own.path(cx);
+                let now = path.as_ref().map(|_| {
+                    let value = own.value(cx);
+                    value.unwrap_or_else(|| empty(&own.item().shape))
+                });
+                let before = std::mem::replace(&mut list.last, now.clone());
+                match (event, now) {
+                    // Another id in the same place is then another item, and not a new id of the chosen one.
+                    (FormEvent::Reloaded(_), _) => list.names.clear(),
+                    // Before the item's inputs ask for its values, under an id that it no longer has.
+                    (FormEvent::Restored(at) | FormEvent::Edited(at), Some(now))
+                        if own.is_in(at, cx) =>
+                    {
+                        // The row's button takes every item away at one click: that can be undone as a removal can.
+                        let is_reset =
+                            matches!(event, FormEvent::Restored(_)) && path.as_ref() == Some(at);
+                        if is_reset
+                            && let Some(before) = before
+                            && before != now
+                        {
+                            list.removed = Some(Removed {
+                                text: "Reset to the default".to_owned(),
+                                before,
+                                after: now.clone(),
+                                at: None,
+                            });
+                            cx.notify();
+                        }
+                        list.settle(&now, depth, id_key);
+                    }
+                    _ => {}
+                }
+            })
+        }),
         ..List::default()
     });
     let is_asked = |entry: &Entry| {
@@ -167,6 +198,7 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
             list.is_open = true;
         }
         list.settle(&value, depth, rules.id_key);
+        list.last.get_or_insert_with(|| value.clone());
     });
     let shown = Shown {
         read_only: field.read_only(cx),
@@ -188,7 +220,8 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         .then(|| shown.entries.get(index))
         .flatten()
         .map(|entry| shown.detail(entry, asked.as_ref(), !is_wide, window, cx));
-    let list = (is_wide || detail.is_none()).then(|| shown.list(index, window, cx));
+    let list =
+        (is_wide || detail.is_none()).then(|| shown.list(is_wide.then_some(index), window, cx));
     let reorder = shown.rules.reorder && !shown.read_only;
     let moved = shown.mover();
     let measured = state.clone();
@@ -231,20 +264,19 @@ impl Shown<'_> {
     }
 
     /// The items' names, Add, and Undo after one was removed.
-    fn list(&self, chosen: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// `chosen`: the one that is open beside them.
+    fn list(&self, chosen: Option<usize>, window: &mut Window, cx: &mut App) -> AnyElement {
         let form = self.field.form().read(cx);
         let muted = cx.theme().muted_foreground;
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
             let has_problem = form.problem(&self.path_of(entry)).is_some();
             let state = self.state.clone();
-            Button::new(self.id(&format!("entry:{index}")))
-                .ghost()
-                .small()
-                .w_full()
-                .justify_start()
+            let id = self.id(&format!("entry:{index}"));
+            Button::new(id, Part::Ghost, &self.field.controls)
                 .label(entry.title.clone())
-                .selected(index == chosen)
-                .when(!entry.is_titled, |button| button.text_color(muted))
+                .name(spoken(&entry.title, 0, has_problem))
+                .row(Some(index) == chosen)
+                .when(!entry.is_titled, |button| button.color(muted))
                 .when(has_problem, |button| button.icon(IconName::TriangleAlert))
                 .on_click(move |_, _, cx| {
                     state.update(cx, |list, cx| {
@@ -262,22 +294,32 @@ impl Shown<'_> {
         let undo = removed.map(|removed| {
             let (field, before) = (self.field.clone(), removed.before.clone());
             let at = removed.at.clone();
-            let text = SharedString::from(format!("Removed {}.", removed.title));
+            let text = SharedString::from(removed.text.clone());
             h_flex()
                 .gap_2()
                 .text_sm()
                 .text_color(muted)
-                .child(div().child(text.clone()).test_text(text))
                 .child(
-                    Button::new(self.id("undo"))
-                        .link()
-                        .small()
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(text.clone())
+                        .test_text(text),
+                )
+                .child(
+                    Button::new(self.id("undo"), Part::Ghost, &self.field.controls)
                         .label("Undo")
                         .on_click(move |_, _, cx| {
                             let (field, before, at) = (field.clone(), before.clone(), at.clone());
                             after_typed(&field.form().clone(), cx, move |cx| {
-                                if let Some(list) = field.value(cx) {
-                                    field.set(items::restore(&list, &before, &at), cx);
+                                let list = match &at {
+                                    Some(at) => field
+                                        .value(cx)
+                                        .map(|list| items::restore(&list, &before, at)),
+                                    None => Some(before),
+                                };
+                                if let Some(list) = list {
+                                    field.set(list, cx);
                                 }
                             });
                         }),
@@ -306,9 +348,7 @@ impl Shown<'_> {
         if matches!(self.field.item().shape, Shape::Map { .. }) {
             return add_key(self.field, &self.rules, added, window, cx);
         }
-        let button = Button::new(self.id("add"))
-            .outline()
-            .small()
+        let button = Button::new(self.id("add"), Part::Outline, &self.field.controls)
             .icon(IconName::Plus)
             .label("Add");
         let field = self.field.clone();
@@ -322,9 +362,8 @@ impl Shown<'_> {
             added(&list, cx);
         };
         if self.rules.kinds.is_empty() {
-            return button
-                .on_click(move |_, _, cx| add(None, cx))
-                .into_any_element();
+            let button = button.on_click(move |_, _, cx| add(None, cx));
+            return h_flex().child(button).into_any_element();
         }
         let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
         menu(button, names.collect(), move |kind, cx| add(Some(kind), cx))
@@ -400,11 +439,9 @@ impl Shown<'_> {
                 _ => None,
             };
             let kind = kind.map(|kind| {
-                let button = Button::new(self.id("kind"))
-                    .outline()
-                    .small()
+                let button = Button::new(self.id("kind"), Part::Outline, &self.field.controls)
                     .label(words(&kind))
-                    .accessibility_label(format!("Kind: {}", words(&kind)))
+                    .name(format!("Kind: {}", words(&kind)))
                     .disabled(self.read_only);
                 let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
                 menu(button, names.collect(), self.change_kind(entry))
@@ -437,7 +474,7 @@ impl Shown<'_> {
                 .w_full()
                 .child(bar)
                 .children(name)
-                .children(kind.map(|kind| h_flex().py_2().child(kind)))
+                .children(kind.map(|kind| div().py_2().child(kind)))
                 .children(rows)
                 .into_any_element()
         })
@@ -445,12 +482,10 @@ impl Shown<'_> {
 
     fn back(&self, label: String, change: impl Fn(&mut List) + 'static) -> Button {
         let state = self.state.clone();
-        Button::new(self.id("back"))
-            .ghost()
-            .small()
+        Button::new(self.id("back"), Part::Ghost, &self.field.controls)
             .icon(IconName::ChevronLeft)
             .label(label.clone())
-            .accessibility_label(format!("Back to {label}"))
+            .name(format!("Back to {label}"))
             .on_click(move |_, _, cx| {
                 state.update(cx, |list, cx| {
                     change(list);
@@ -466,18 +501,16 @@ impl Shown<'_> {
             Seg::Index(index) => index,
             Seg::Key(_) => 0,
         };
-        let button = |part: &str, icon: IconName, label: &str| {
-            Button::new(self.id(part))
-                .ghost()
-                .small()
+        let button = |part: &str, icon: Icon, label: &str| {
+            Button::new(self.id(part), Part::Ghost, &self.field.controls)
                 .icon(icon)
                 .tooltip(label.to_owned())
-                .accessibility_label(format!("{label} {}", entry.title))
+                .name(format!("{label} {}", entry.title))
         };
         let step = |part, icon, label, down| {
             let mover = self.mover();
             let is_end = place == if down { last } else { 0 };
-            button(part, icon, label)
+            button(part, Icon::new(icon), label)
                 .disabled(is_end)
                 .on_click(move |_, _, cx| mover(down, cx))
         };
@@ -489,7 +522,7 @@ impl Shown<'_> {
         });
         let duplicate = (self.rules.add && self.rules.remove).then(|| {
             let rules = self.rules.clone();
-            button("duplicate", IconName::Copy, "Duplicate").on_click(self.edit(
+            button("duplicate", Icon::new(IconName::Copy), "Duplicate").on_click(self.edit(
                 move |list, at| items::duplicate(list, at, &rules),
                 |list, after, _, _| {
                     // A map's copy is after it as well.
@@ -504,8 +537,8 @@ impl Shown<'_> {
         let title = entry.title.clone();
         let remove = (self.rules.remove && !is_as_shipped).then(|| {
             let (icon, label) = match shipped {
-                Some(_) => (IconName::Undo2, "Reset"),
-                None => (IconName::Delete, "Remove"),
+                Some(_) => (Icon::new(IconName::Undo2), "Reset"),
+                None => (bin(), "Remove"),
             };
             let is_gone = shipped.is_none();
             button("remove", icon, label).on_click(self.edit(
@@ -513,10 +546,10 @@ impl Shown<'_> {
                 move |list, after, before, at| {
                     if is_gone {
                         list.removed = Some(Removed {
-                            title: title.clone(),
+                            text: format!("Removed {title}"),
                             before,
                             after: after.clone(),
-                            at: at.clone(),
+                            at: Some(at.clone()),
                         });
                         list.is_open = false;
                         list.choose(list.index.min(length(after).saturating_sub(1)));
@@ -626,7 +659,7 @@ impl Shown<'_> {
         v_flex()
             .py_2()
             .gap_1()
-            .child("Name")
+            .child(div().text_sm().font_medium().child("Name"))
             .child(input)
             .into_any_element()
     }
@@ -649,8 +682,9 @@ fn rows(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+    let muted = cx.theme().muted_foreground;
     let mut rows = Vec::new();
+    let mut is_after_row = false;
     for section in flat(sections) {
         if section.advanced && !field.look.advanced {
             continue;
@@ -660,6 +694,7 @@ fn rows(
             let title = SharedString::from(section.title.clone());
             let heading = div().pt_4().font_semibold().child(title.clone());
             rows.push(heading.test_text(title).into_any_element());
+            is_after_row = false;
             if !section.doc.is_empty() {
                 let doc = div()
                     .text_sm()
@@ -674,8 +709,9 @@ fn rows(
             if let Some(title) = group.title
                 && items.clone().any(|item| is_shown(&item))
             {
-                let title = div().pt_4().text_sm().text_color(muted).child(title);
+                let title = div().pt_4().text_sm().font_semibold().child(title);
                 rows.push(title.into_any_element());
+                is_after_row = false;
             }
             for item in items.by_ref().filter(is_shown) {
                 let child = field.child(item.clone(), anchor);
@@ -688,11 +724,10 @@ fn rows(
                     };
                     let inner = item.path.0[path.0.len()..].to_vec();
                     let state = state.clone();
-                    Button::new(child.id("inside"))
-                        .outline()
-                        .small()
+                    Button::new(child.id("inside"), Part::Outline, &field.controls)
+                        .medium()
                         .label(label.clone())
-                        .accessibility_label(format!("{}: {label}", item.title))
+                        .name(format!("{}: {label}", item.title))
                         .on_click(move |_, _, cx| {
                             state.update(cx, |list, cx| {
                                 list.inner.clone_from(&inner);
@@ -707,8 +742,7 @@ fn rows(
                     ..Around::default()
                 };
                 let row = row_with(&child, around, window, cx);
-                let row = div().border_b_1().border_color(border).child(row);
-                rows.push(row.into_any_element());
+                rows.push(next_row(row, &mut is_after_row, cx));
             }
         }
     }
@@ -753,11 +787,9 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         let row = row_with(&child, Around::default(), window, cx);
         let remove = (rules.remove && !read_only).then(|| {
             let field = field.clone();
-            Button::new(child.id("remove"))
-                .ghost()
-                .small()
-                .icon(IconName::Delete)
-                .accessibility_label(format!("Remove {key}"))
+            Button::new(child.id("remove"), Part::Ghost, &field.controls)
+                .icon(bin())
+                .name(format!("Remove {key}"))
                 .on_click(move |_, _, cx| {
                     if let Some(map) = field.value(cx) {
                         field.set(items::remove(&map, &Seg::Key(key.clone()), None), cx);
@@ -793,11 +825,10 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .as_deref()
         .map(words)
         .unwrap_or_else(|| "Not set".to_owned());
-    let button = Button::new(field.id("control"))
-        .outline()
-        .small()
+    let button = Button::new(field.id("control"), Part::Outline, &field.controls)
+        .medium()
         .label(label.clone())
-        .accessibility_label(format!("{}: {label}", item.title))
+        .name(format!("{}: {label}", item.title))
         .disabled(field.read_only(cx));
     let mut names: Vec<String> = Vec::new();
     names.extend(
@@ -827,7 +858,7 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     });
     v_flex()
         .w_full()
-        .child(h_flex().child(menu))
+        .child(menu)
         .children(rows)
         .into_any_element()
 }
@@ -856,12 +887,11 @@ fn add_key(
     };
     let title = &field.item().title;
     if let Some(keys) = &rules.keys {
-        let button = Button::new(field.id("add"))
-            .outline()
-            .small()
+        let button = Button::new(field.id("add"), Part::Outline, &field.controls)
+            .when(!adds_small(field), Button::medium)
             .icon(IconName::Plus)
             .label("Add")
-            .accessibility_label(format!("Add to {title}"));
+            .name(format!("Add to {title}"));
         return menu(button, keys.clone(), move |key, cx| {
             let _ = add(key, true, cx);
         });
@@ -874,20 +904,19 @@ fn add_key(
     key_input(field, "add", &label, None, add, window, cx)
 }
 
-/// A button that asks for one of `names`. An empty one is "Not set".
+/// Small in the column of a list's items, but not as the control of a map of values.
+fn adds_small(field: &SettingField) -> bool {
+    matches!(Kind::of_shape(field.item()), Kind::Items)
+}
+
+/// A button, as wide as its text, that asks for one of `names`. An empty one is "Not set".
 fn menu(button: Button, names: Vec<String>, pick: impl Fn(&str, &mut App) + 'static) -> AnyElement {
-    let pick = Rc::new(pick);
-    let menu = button.dropdown_menu(move |menu, _, _| {
-        names.iter().fold(menu, |menu, name| {
-            let (pick, picked) = (pick.clone(), name.clone());
-            let label = match name.as_str() {
-                "" => "Not set".to_owned(),
-                name => words(name),
-            };
-            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| pick(&picked, cx)))
-        })
-    });
-    menu.into_any_element()
+    let label = |name: &String| match name.as_str() {
+        "" => "Not set".to_owned(),
+        name => words(name),
+    };
+    let labels = names.iter().map(label).collect();
+    button.menu(labels, move |ix, cx| pick(&names[ix], cx))
 }
 
 /// The input of a map's key, and why the last one was refused.
@@ -915,7 +944,7 @@ fn key_input(
     let is_new = name.is_none();
     let placeholder = if is_new { "Add" } else { "" };
     let state = window.use_keyed_state(field.state_id(part), cx, |window, cx| {
-        let path = field.item().path.clone();
+        let own = field.clone();
         let commit = Rc::new(commit);
         let last = commit.clone();
         // The page changed under it, so there is no blur.
@@ -929,7 +958,7 @@ fn key_input(
             window,
             move |this: &mut KeyInput, _, event: &FormEvent, window, cx| {
                 if let FormEvent::Restored(at) = event
-                    && path.0.starts_with(&at.0)
+                    && own.is_in(at, cx)
                 {
                     this.is_typed = false;
                     this.refused = None;
@@ -1010,21 +1039,18 @@ fn key_input(
         input.update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
     }
     let refused = refused.map(|refused| {
-        let refused = SharedString::from(refused);
-        let line = div().text_sm().text_color(cx.theme().danger);
+        let refused = SharedString::from(sentence(&refused));
+        let line = div().text_sm().text_color(danger_text(cx));
         line.child(refused.clone()).test_text(refused)
     });
-    let input = Input::new(&input)
-        .id(id)
-        .aria_label(label.to_owned())
-        .disabled(read_only)
-        .small()
-        .w_full()
-        .max_w_64();
+    let is_small = is_new && adds_small(field);
+    let input = Field::new(id, label.to_owned(), &input, &field.controls);
+    let input = input.disabled(read_only).when(is_small, Field::small);
+    let input = div().w_full().max_w_64().child(input);
     v_flex()
         .w_full()
         .gap_1()
-        .child(input)
+        .child(div().w_full().max_w_64().child(input))
         .children(refused)
         .into_any_element()
 }
@@ -1062,12 +1088,13 @@ mod tests {
         Presence, Seg, Shape, TableShape, Value,
     };
     use gpui_kit::component::button::Button;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui_kit::{App, ElementId, Entity, Task, TestAppContext, VisualTestContext};
 
-    use crate::settings::testing::{Memory, Page, open_store, open_view};
+    use crate::settings::testing::{Memory, Page, both, open_store, open_view};
     use crate::settings::{
-        Controls, FileStore, ListOptions, Options, Preset, SettingsView, key_path,
+        Controls, Failure, FileStore, ListOptions, Options, Preset, SettingsView, Store, Stored,
+        key_path,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1082,6 +1109,7 @@ mod tests {
         #[file(required)]
         id: String,
         name: String,
+        #[file(range = 0..=9)]
         level: i64,
         rules: Vec<Rule>,
     }
@@ -1177,10 +1205,78 @@ mod tests {
         );
         click(&page, "remove:profiles", cx);
         assert_eq!(all(&page, "id", cx), ["a", "profile", "b"]);
-        assert!(page.shows("Removed Fourth.", cx));
+        assert!(page.shows("Removed Fourth", cx));
         click(&page, "undo:profiles", cx);
         assert_eq!(all(&page, "id", cx), ["a", "profile", "b", "profile-2"]);
         assert!(!page.has("undo:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_names_of_items_are_in_line(cx: &mut TestAppContext) {
+        for controls in both() {
+            let mut settings = settings();
+            settings.profiles[0].name = "A name that is longer than its place ".repeat(4);
+            let (page, _) = open_view(&settings, WIDE, controls, Preset::Desktop, cx);
+            let mut level = key_path("profiles");
+            level
+                .0
+                .extend([Seg::Index(1), Seg::Key("level".to_owned())]);
+            page.form
+                .update(cx, |form, cx| form.set(&level, Value::Int(99), cx));
+            page.update(cx, |window, _| {
+                window.find_by_label("Second, needs attention");
+                let texts = gpui_kit::base::test_support::texts(window);
+                let [first, second] = [0, 1].map(|index| {
+                    let id = ElementId::Name(format!("entry:{index}:profiles").into());
+                    let name = texts.iter().find(|text| text.path().contains(&id));
+                    let name = name.expect("the name of an item").bounds();
+                    // A long one is cut off.
+                    assert!(name.right() < window.find(id).bounds().right());
+                    name.left()
+                });
+                assert_eq!(first, second);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_in_an_item_is_said_once(cx: &mut TestAppContext) {
+        let mut settings = settings();
+        settings.profiles[0].rules.push(Rule::default());
+        let mut level = key_path("profiles");
+        level.0.push(Seg::Index(0));
+        let mut name = level.clone();
+        level.0.push(Seg::Key("level".to_owned()));
+        let rule = [Seg::Key("rules".to_owned()), Seg::Index(0)];
+        name.0.extend(rule);
+        name.0.push(Seg::Key("name".to_owned()));
+        let outer = "problem:profiles";
+        let open = |size, path: &KeyPath, cx: &mut TestAppContext| {
+            let (page, _) = open_view(&settings, size, Controls::new(), Preset::Desktop, cx);
+            page.form
+                .update(cx, |form, cx| form.set(path, Value::Int(99), cx));
+            page.settle(cx);
+            page
+        };
+
+        let page = open(WIDE, &level, cx);
+        assert!(page.has("problem:profiles[0].level", cx) && !page.has(outer, cx));
+        click(&page, "entry:1:profiles", cx);
+        assert!(page.has(outer, cx));
+
+        // The item isn't open.
+        let page = open(NARROW, &level, cx);
+        assert!(page.has(outer, cx));
+        click(&page, "entry:0:profiles", cx);
+        assert!(!page.has(outer, cx));
+
+        // In a list inside the item: its row says it, and its page only once the rule is open.
+        let page = open(WIDE, &name, cx);
+        assert!(page.has("problem:profiles[0].rules", cx) && !page.has(outer, cx));
+        click(&page, "inside:profiles[0].rules", cx);
+        assert!(page.has(outer, cx));
+        click(&page, "entry:0:profiles[0].rules", cx);
+        assert!(page.has("problem:profiles[0].rules[0].name", cx) && !page.has(outer, cx));
     }
 
     #[gpui_kit::test]
@@ -1194,6 +1290,7 @@ mod tests {
         page.form
             .update(cx, |form, cx| form.reload(without.to_value(), cx));
         page.settle(cx);
+        page.press("enter", cx);
         assert_eq!(all(&page, "id", cx), ["b"]);
         assert_eq!(all(&page, "name", cx), ["Typed"]);
     }
@@ -1222,44 +1319,46 @@ mod tests {
     /// Its items are known only by their places, and a click on a button is no blur.
     #[gpui_kit::test]
     fn what_is_typed_is_written_before_the_items_move(cx: &mut TestAppContext) {
-        for (button, names) in [
-            ("remove:rules", vec!["b", "c"]),
-            ("down:rules", vec!["b", "Typed", "c"]),
-            ("duplicate:rules", vec!["Typed", "Typed", "b", "c"]),
-        ] {
-            let rule = |name: &str| Rule {
-                name: name.to_owned(),
-                limit: 0,
-            };
-            let rules = Rules {
-                rules: vec![rule("a"), rule("b"), rule("c")],
-            };
-            let (page, _) = open_view(&rules, WIDE, Controls::new(), Preset::Live, cx);
-            let shown = |page: &Page, cx: &mut TestAppContext| -> Vec<String> {
-                let Some(Value::List(items)) = page.get("rules", cx) else {
-                    panic!("a list");
+        for controls in both() {
+            for (button, names) in [
+                ("remove:rules", vec!["b", "c"]),
+                ("down:rules", vec!["b", "Typed", "c"]),
+                ("duplicate:rules", vec!["Typed", "Typed", "b", "c"]),
+            ] {
+                let rule = |name: &str| Rule {
+                    name: name.to_owned(),
+                    limit: 0,
                 };
-                let name = [Seg::Key("name".to_owned())];
-                let names = items
-                    .iter()
-                    .map(|item| crate::settings::values::at(item, &name));
-                names
-                    .map(|name| match name {
-                        Some(Value::Str(name)) => name.clone(),
-                        other => format!("{other:?}"),
-                    })
-                    .collect()
-            };
-            page.type_into("Name", "Typed", cx);
-            click(&page, button, cx);
-            page.blur(cx);
-            page.settle(cx);
-            assert_eq!(shown(&page, cx), names, "{button}");
-            if button == "remove:rules" {
-                page.type_into("Name", "Later", cx);
-                click(&page, "undo:rules", cx);
+                let rules = Rules {
+                    rules: vec![rule("a"), rule("b"), rule("c")],
+                };
+                let (page, _) = open_view(&rules, WIDE, controls.clone(), Preset::Live, cx);
+                let shown = |page: &Page, cx: &mut TestAppContext| -> Vec<String> {
+                    let Some(Value::List(items)) = page.get("rules", cx) else {
+                        panic!("a list");
+                    };
+                    let name = [Seg::Key("name".to_owned())];
+                    let names = items
+                        .iter()
+                        .map(|item| crate::settings::values::at(item, &name));
+                    names
+                        .map(|name| match name {
+                            Some(Value::Str(name)) => name.clone(),
+                            other => format!("{other:?}"),
+                        })
+                        .collect()
+                };
+                page.type_into("Name", "Typed", cx);
+                click(&page, button, cx);
+                page.blur(cx);
                 page.settle(cx);
-                assert_eq!(shown(&page, cx), ["Typed", "Later", "c"]);
+                assert_eq!(shown(&page, cx), names, "{button}");
+                if button == "remove:rules" {
+                    page.type_into("Name", "Later", cx);
+                    click(&page, "undo:rules", cx);
+                    page.settle(cx);
+                    assert_eq!(shown(&page, cx), ["Typed", "Later", "c"]);
+                }
             }
         }
     }
@@ -1293,6 +1392,96 @@ mod tests {
         page.settle(cx);
         page.type_into("Name", "Still", cx);
         assert_eq!(all(&page, "name", cx), ["", "First", "Still"]);
+    }
+
+    /// The settings with the first profile after the second one.
+    fn swapped() -> Value {
+        let mut settings = settings();
+        settings.profiles.swap(0, 1);
+        settings.to_value()
+    }
+
+    fn in_profile(index: usize, key: &str) -> KeyPath {
+        let mut path = key_path("profiles");
+        path.0.extend([Seg::Index(index), Seg::Key(key.to_owned())]);
+        path
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_that_moves_an_item_leaves_the_user_typing(cx: &mut TestAppContext) {
+        for controls in both() {
+            for preset in [Preset::Desktop, Preset::Live] {
+                let (page, _) = open_view(&settings(), WIDE, controls.clone(), preset, cx);
+                page.type_into("Name", "wi", cx);
+                page.form.update(cx, |form, cx| form.reload(swapped(), cx));
+                page.settle(cx);
+                page.draw(cx);
+                assert_eq!(page.saves(), 0, "it isn't done yet");
+                assert_eq!(page.text("Name", cx), "wi");
+                page.update(cx, |window, cx| window.input("p", cx));
+                page.press("enter", cx);
+                assert_eq!(all(&page, "name", cx), ["Second", "wip"], "{preset:?}");
+            }
+        }
+    }
+
+    /// Before the page is drawn again.
+    #[gpui_kit::test]
+    fn a_reset_after_a_reload_reaches_the_item_that_moved(cx: &mut TestAppContext) {
+        for controls in both() {
+            for (reset, left) in [(1, ""), (0, "wip")] {
+                let (page, _) = open_view(&settings(), WIDE, controls.clone(), Preset::Live, cx);
+                page.type_into("Name", "wip", cx);
+                page.form.update(cx, |form, cx| {
+                    form.reload(swapped(), cx);
+                    form.reset(&in_profile(reset, "name"), cx);
+                });
+                page.settle(cx);
+                assert_eq!(page.text("Name", cx), left);
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_text_stays_with_its_item(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Level", "abc", cx);
+            page.blur(cx);
+            page.form.update(cx, |form, cx| form.reload(swapped(), cx));
+            page.settle(cx);
+            let refused = |cx: &mut TestAppContext| {
+                page.form.read_with(cx, |form, _| {
+                    let paths = form.problems().iter().map(|problem| problem.path.clone());
+                    paths.collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(refused(cx), [in_profile(1, "level")]);
+            assert!(page.shows("Not a whole number", cx));
+            // And goes with it.
+            let mut left = settings();
+            left.profiles.remove(0);
+            page.form
+                .update(cx, |form, cx| form.reload(left.to_value(), cx));
+            page.settle(cx);
+            assert_eq!(refused(cx), []);
+            assert!(!page.shows("Not a whole number", cx));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_discard_shows_an_item_with_its_old_id(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Id", "other", cx);
+            page.press("enter", cx);
+            page.type_into("Name", "New", cx);
+            page.blur(cx);
+            page.form.update(cx, |form, cx| form.discard(cx));
+            page.settle(cx);
+            assert_eq!(page.text("Id", cx), "a");
+            assert_eq!(page.text("Name", cx), "First");
+        }
     }
 
     #[gpui_kit::test]
@@ -1358,17 +1547,19 @@ mod tests {
 
     #[gpui_kit::test]
     fn an_advanced_setting_in_an_item_can_be_reached(cx: &mut TestAppContext) {
-        let controls = || Controls::new().hint("profiles.*.level", |hints| hints.advanced = true);
-        let (page, view) = open_view(&settings(), WIDE, controls(), Preset::Desktop, cx);
-        let level = "setting:profiles[0].level";
-        assert!(page.has("settings:advanced", cx) && !page.has(level, cx));
-        let mut path = key_path("profiles");
-        path.0.extend([Seg::Index(0), Seg::Key("level".to_owned())]);
-        page.update(cx, |window, cx| {
-            view.update(cx, |view, cx| view.show(&path, window, cx));
-        });
-        page.settle(cx);
-        assert!(page.has(level, cx));
+        for controls in both() {
+            let controls = controls.hint("profiles.*.level", |hints| hints.advanced = true);
+            let (page, view) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            let level = "setting:profiles[0].level";
+            assert!(page.has("settings:advanced", cx) && !page.has(level, cx));
+            let mut path = key_path("profiles");
+            path.0.extend([Seg::Index(0), Seg::Key("level".to_owned())]);
+            page.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.show(&path, window, cx));
+            });
+            page.settle(cx);
+            assert!(page.has(level, cx));
+        }
         // Without one, there is nothing to switch.
         let (page, _) = open(cx);
         assert!(!page.has("settings:advanced", cx));
@@ -1474,7 +1665,7 @@ mod tests {
         page.press("ctrl-a", cx);
         page.update(cx, |window, cx| window.input("one", cx));
         page.press("enter", cx);
-        assert!(page.shows("there is one with this name already", cx));
+        assert!(page.shows("There is one with this name already", cx));
         assert_eq!(keys(&page, cx), ["one", "two"]);
         page.press("ctrl-a", cx);
         page.update(cx, |window, cx| window.input("three", cx));
@@ -1645,6 +1836,279 @@ mod tests {
         page.click("control:one", cx);
         pick(&page, "Not set", cx);
         assert_eq!(page.get("one", cx), None);
+    }
+
+    /// How the user picks an entry of a menu: the button's id, the entry and the keys that go to it. Whether the first
+    /// one is chosen when the menu opens isn't the same everywhere, so they go up from it, around to the last one.
+    #[derive(Clone, Copy, Debug)]
+    enum By {
+        Mouse,
+        /// Shift+Tab goes back to the button first.
+        Keys,
+    }
+
+    impl By {
+        fn pick(
+            self,
+            page: &Page,
+            (id, label, keys): (&str, &str, &[&str]),
+            cx: &mut TestAppContext,
+        ) {
+            match self {
+                By::Mouse => page.click(id, cx),
+                By::Keys => {
+                    let is_there = |cx: &mut TestAppContext| {
+                        page.update(cx, |window, _| {
+                            let button = window.find(ElementId::Name(id.to_owned().into()));
+                            button.focused() == Some(true)
+                        })
+                    };
+                    for _ in 0..9 {
+                        if !is_there(cx) {
+                            page.press("shift-tab", cx);
+                        }
+                    }
+                    assert!(is_there(cx));
+                    page.press("enter", cx);
+                }
+            }
+            match self {
+                By::Mouse => pick(page, label, cx),
+                By::Keys => {
+                    page.settle(cx);
+                    for key in keys {
+                        page.press(key, cx);
+                    }
+                    page.press("enter", cx);
+                    page.settle(cx);
+                }
+            }
+            // An input that is gone by now writes when it is dropped.
+            page.draw(cx);
+        }
+    }
+
+    /// Opening the menu leaves the input, so it writes before the kind changes.
+    #[gpui_kit::test]
+    fn what_is_typed_does_not_go_into_another_kind(cx: &mut TestAppContext) {
+        let volume = || Action::Volume {
+            step: 1,
+            device: "speaker".to_owned(),
+            amount: 2,
+        };
+        let app = Action::OpenApp {
+            device: "speaker".to_owned(),
+            amount: String::new(),
+        };
+        let value = Actions {
+            all: vec![volume()],
+            one: Some(volume()),
+            ..Actions::default()
+        };
+        for controls in both() {
+            for by in [By::Mouse, By::Keys] {
+                // A step that is none is refused, and that goes with its field too.
+                for typed in ["99", "x"] {
+                    let open = |cx: &mut TestAppContext| {
+                        open_view(&value, WIDE, controls.clone(), Preset::Live, cx).0
+                    };
+                    let case = format!("{by:?} {typed}");
+                    let page = open(cx);
+                    page.type_into_at("setting:all[0].step", typed, cx);
+                    by.pick(&page, ("kind:all", "Open app", &["up"]), cx);
+                    let wanted = Some(Value::List(vec![app.to_value()]));
+                    assert_eq!(page.get("all", cx), wanted, "{case}");
+                    let problems = page.form.read_with(cx, |form, _| form.problems().to_vec());
+                    assert_eq!(problems, [], "{case}");
+
+                    let page = open(cx);
+                    page.type_into_at("setting:one.step", typed, cx);
+                    by.pick(&page, ("control:one", "Open app", &["up"]), cx);
+                    assert_eq!(page.get("one", cx), Some(app.to_value()), "{case}");
+
+                    let page = open(cx);
+                    page.type_into_at("setting:one.step", typed, cx);
+                    by.pick(&page, ("control:one", "Not set", &["up", "down"]), cx);
+                    assert_eq!(page.get("one", cx), None, "{case}");
+                    let problems = page.form.read_with(cx, |form, _| form.problems().to_vec());
+                    assert_eq!(problems, [], "{case}");
+                }
+            }
+        }
+    }
+
+    /// The file or an app's own button does it, so the input still has the focus and its text.
+    #[gpui_kit::test]
+    fn what_is_typed_does_not_go_into_a_kind_that_the_app_set(cx: &mut TestAppContext) {
+        let volume = Action::Volume {
+            step: 1,
+            device: "speaker".to_owned(),
+            amount: 2,
+        };
+        let app = Action::OpenApp {
+            device: "speaker".to_owned(),
+            amount: "much".to_owned(),
+        };
+        let value = Actions {
+            all: vec![volume.clone()],
+            one: Some(volume),
+            ..Actions::default()
+        };
+        for controls in both() {
+            for (row, path) in [("all[0]", "all"), ("one", "one")] {
+                // The other kind has an `amount` too, which is a text.
+                for setting in ["step", "amount"] {
+                    for to in [Some(app.to_value()), None] {
+                        for reloads in [false, true] {
+                            let case = format!("{row} {setting} {to:?} {reloads}");
+                            let (page, _) =
+                                open_view(&value, WIDE, controls.clone(), Preset::Live, cx);
+                            page.type_into_at(&format!("setting:{row}.{setting}"), "99", cx);
+                            let to = match path {
+                                "all" => Some(Value::List(to.clone().into_iter().collect())),
+                                _ => to.clone(),
+                            };
+                            page.form.update(cx, |form, cx| {
+                                let path = key_path(path);
+                                if reloads {
+                                    let mut all = value.to_value();
+                                    let Value::Table(fields) = &mut all else {
+                                        unreachable!()
+                                    };
+                                    fields.retain(|(key, _)| *key != path.to_string());
+                                    fields.extend(to.clone().map(|to| (path.to_string(), to)));
+                                    form.reload(all, cx);
+                                } else {
+                                    match to.clone() {
+                                        Some(to) => form.set(&path, to, cx),
+                                        None => form.clear(&path, cx),
+                                    }
+                                }
+                            });
+                            cx.run_until_parked();
+                            page.draw(cx);
+                            page.blur(cx);
+                            page.draw(cx);
+                            assert_eq!(page.get(path, cx), to, "{case}");
+                            let problems =
+                                page.form.read_with(cx, |form, _| form.problems().to_vec());
+                            assert_eq!(problems, [], "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_stays_when_an_item_is_added(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Live, cx);
+            page.type_into("Name", "Typed", cx);
+            click(&page, "add:profiles", cx);
+            page.draw(cx);
+            assert_eq!(all(&page, "name", cx)[..2], ["Typed", "Second"]);
+            // One for the text and one for the item, or both at once.
+            assert!(page.saves() <= 2, "{}", page.saves());
+            let last = page.sent.borrow().last().cloned();
+            assert_eq!(
+                last,
+                page.form
+                    .read_with(cx, |form, _| form.get(&KeyPath::default()))
+            );
+        }
+    }
+
+    /// An item's inputs go with it, and the focus was in one of them.
+    #[gpui_kit::test]
+    fn the_keys_work_after_the_item_with_the_focus_is_gone(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Name", "Typed", cx);
+            click(&page, "entry:1:profiles", cx);
+            page.press("ctrl-s", cx);
+            page.settle(cx);
+            assert_eq!(page.saves(), 1, "after another item was chosen");
+
+            page.type_into("Name", "Other", cx);
+            click(&page, "remove:profiles", cx);
+            page.press("ctrl-s", cx);
+            page.settle(cx);
+            assert_eq!(page.saves(), 2, "after the item was removed");
+        }
+    }
+
+    /// One click on the row's button takes every item away, and with `Preset::Live` that is saved at once.
+    #[gpui_kit::test]
+    fn a_reset_of_the_whole_list_can_be_undone(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Live, cx);
+            click(&page, "reset:profiles", cx);
+            assert!(all(&page, "id", cx).is_empty());
+            assert!(page.shows("Reset to the default", cx));
+            click(&page, "undo:profiles", cx);
+            assert_eq!(all(&page, "id", cx), ["a", "b"]);
+            assert!(!page.has("undo:profiles", cx));
+        }
+    }
+
+    struct Locked(Memory);
+
+    impl Store for Locked {
+        fn value(&self) -> Value {
+            self.0.value()
+        }
+
+        fn shape(&self) -> Shape {
+            self.0.shape()
+        }
+
+        fn read_only(&self) -> Option<String> {
+            Some("locked".to_owned())
+        }
+
+        fn save(
+            &mut self,
+            saved: &Value,
+            draft: &Value,
+            cx: &mut App,
+        ) -> Task<Result<Stored, Failure>> {
+            self.0.save(saved, draft, cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_kind_that_cannot_change_opens_no_menu(cx: &mut TestAppContext) {
+        let action = || Action::OpenApp {
+            device: String::new(),
+            amount: String::new(),
+        };
+        let value = Actions {
+            all: vec![action()],
+            one: Some(action()),
+            ..Actions::default()
+        };
+        // Not only drawn as disabled.
+        for controls in both() {
+            for (button, locked) in [
+                ("kind:all", false),
+                ("kind:all", true),
+                ("control:one", false),
+                ("control:one", true),
+            ] {
+                let memory = Memory::new(&value);
+                let controls = controls.clone();
+                let (page, _) = match locked {
+                    true => open_store(Locked(memory), WIDE, controls, Preset::Desktop, cx),
+                    false => open_store(memory, WIDE, controls, Preset::Desktop, cx),
+                };
+                page.click(button, cx);
+                page.settle(cx);
+                let is_open =
+                    page.update(cx, |window, _| window.try_find_by_label("Volume").is_some());
+                assert_eq!(is_open, !locked, "{button}");
+            }
+        }
     }
 
     #[gpui_kit::test]

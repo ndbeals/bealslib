@@ -2,15 +2,29 @@ amends "beals:/Template.pkl"
 
 description = "GitHub CI for a project on the rust template: tests and clippy, with caches"
 
+local inlineTable = "{{ tool }} = { version = \"{{ version }}\""
+
 vars {
   ["linux"] { type = "boolean"; description = "Run on Linux"; initial = true }
   ["windows"] { type = "boolean"; description = "Run on Windows"; initial = true }
+  ["windows_cross"] {
+    type = "boolean"
+    description = "Build the Windows tests on Linux, which is faster. This accepts Microsoft's licence for its SDK (cargo-xwin), and tests must read CARGO_BIN_EXE_* and CARGO_MANIFEST_DIR with std::env::var, not env!"
+    // Off, because an update gives a new variable its default without asking.
+    initial = false
+    `when` = "windows"
+  }
   ["macos"] {
     type = "boolean"
-    description = "Run on macOS (pull requests skip it, unless it is the only OS)"
+    description = "Build and lint for macOS, on Linux. The tests don't run there"
     initial = true
   }
 }
 
 // What `beals template upgrade-deps` moves.
-tools { ["uv"] {} }
+tools {
+  ["uv"] {}
+  ["zig"] { find = inlineTable }
+  ["cargo-zigbuild"] { find = inlineTable }
+  ["github:rust-cross/cargo-xwin"] { find = "\"{{ tool }}\" = { version = \"{{ version }}\"" }
+}

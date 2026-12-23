@@ -134,8 +134,9 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
     - The derive doesn't check that an item has the `match_by` key: a misspelled one finds nothing, and items are
       matched by place. Looking at the items' shape while making the list's would never end for a type that holds
       itself.
-    - A tagged value that isn't in such a list (`action = { type = ".." }`) still can't change its variant in a file:
-      `PatchError::Layout`, as before.
+    - Done (2026-12-23): a tagged value that isn't in such a list (`action = { type = ".." }`) couldn't change its
+      variant in a file. What still can't: one in a `{ }` of several lines with dotted keys, as its comments could be
+      about any of them. That is `PatchError::Layout` for any edit of such a table.
     - Two variants with a table of the same name and value, but with other defaults inside: the kept text could
       read as something else, and the save is then `PatchError::Mismatch`. No such type is known.
 - `blocks` (2026-12-22):

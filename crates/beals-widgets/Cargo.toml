@@ -1,0 +1,23 @@
+[package]
+name = "beals-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Widgets for apps on gpui-kit, whose whole look is data"
+
+# Not on macOS, where the crate is empty (see lib.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui-kit = { workspace = true, features = ["component"] }
+tracing.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+# For the gallery's settings page. It depends on this crate, which Cargo allows for tests and examples.
+beals-config = { path = "../beals-config" }
+beals-gui = { path = "../beals-gui", features = ["widgets"] }
+gpui-kit = { workspace = true, features = ["assets", "test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

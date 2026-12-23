@@ -301,6 +301,9 @@ assert_eq!(settings.patch(text).unwrap(), edited);
   option. One such block does that to every item that changes its variant in the same save.
 - A hand-written `Shape::List` says it with `variants: Some(VariantMatch { by: Some("keys") })`.
 
+A tagged table that isn't in a list, or is in a `fixed` one, is always edited like this, without an option: there is no doubt
+that it is the same one.
+
 ## A new list as `[[blocks]]`
 
 A list that the file doesn't have yet is written in one line if its items have a tag:
@@ -456,7 +459,11 @@ let base = "run = [\n  \"a\", # one\n  \"b\",\n]\n";
 let file = "run = [\n  \"a\", # one\n  \"b\", # mine\n]\n";
 let template = "run = [\n  \"a x\", # first\n  \"b\",\n]\n";
 
-let rules = MergeRules { conflicts: Conflicts::KeepCurrent, deletions: Deletions::Report };
+let rules = MergeRules {
+    conflicts: Conflicts::KeepCurrent,
+    deletions: Deletions::Report,
+    ..MergeRules::default()
+};
 let old = value(file);
 let new = merge(&value(base), &value(template), &old, &Shape::Any, &rules).value;
 

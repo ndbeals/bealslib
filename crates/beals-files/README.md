@@ -9,9 +9,10 @@ used to copy:
 - **Rolling backups** and kept copies (feature `backup`).
 - **An undo history** (feature `history`).
 - **A file only the app writes** (feature `serde-file`): a TOML value loaded and saved, a bad file moved aside.
+- **File systems in memory** (feature `memory`): an empty one, and changes laid over a real one for a dry run.
 - **A fault-injecting file system** for your own tests (feature `testing`).
 
-The core (`Fs`, `RealFs`, `Replaced`, `is_temp_name`) is always on. The features are off by
+The core (`Fs`, `RealFs`, `Replaced`, `Meta`, `Times`, `is_temp_name`) is always on. The features are off by
 default, and each builds alone, so an app only pays for what it uses. The crate holds no app names:
 the app passes its own in, as below.
 
@@ -58,6 +59,57 @@ manager): it is refused (`PermissionDenied`). Only root's own symlinks in root's
 Root reads a file of someone else's only if it has one name and everybody may read it (a private
 file of root's, linked or moved into the user's folder, is refused); writes only ever go to a new
 temporary file that root makes and gives to the user.
+
+## The rest of `Fs`
+
+| | |
+|---|---|
+| `metadata`, `exists` | what is there: file or folder, size, times |
+| `read_range` | a part of a big file, without reading the rest |
+| `list`, `list_folders`, `walk` | the files in a folder, its folders, every file below it |
+| `copy_new`, `rename_new` | copy or move a file, never over another one |
+| `set_times` | a file's modified and accessed time |
+
+```rust
+use beals_files::{Fs, RealFs};
+
+# fn main() -> std::io::Result<()> {
+# let tmp = tempfile::tempdir()?;
+# let dir = tmp.path();
+let fs = RealFs::new("myapp");
+fs.write_new(&dir.join("a.log"), b"0123456789", false)?;
+assert_eq!(fs.metadata(&dir.join("a.log"))?.unwrap().len, 10);
+assert_eq!(fs.read_range(&dir.join("a.log"), 8, 100)?.unwrap(), b"89");
+fs.create_dir(&dir.join("old"), false)?;
+fs.rename_new(&dir.join("a.log"), &dir.join("old/a.log"))?;
+assert_eq!(fs.walk(dir)?.unwrap(), [dir.join("old/a.log")]);
+# Ok(())
+# }
+```
+
+Left out on purpose: appending, writing in place and open files to write to (a crash would leave half a
+file), and removing or moving folders. A type of your own that implements `Fs` needs `metadata`;
+`list_folders` (so `walk` too), `rename_new` and `set_times` answer `Unsupported` until you write them.
+
+## In memory: `MemoryFs` and `OverlayFs`
+
+`MemoryFs` starts empty. `OverlayFs` shows another file system with your changes over it, and never writes
+to that one. It doesn't check whether the real write would be allowed.
+
+```rust
+# #[cfg(feature = "memory")] {
+use beals_files::{Fs, OverlayFs, RealFs};
+
+# let tmp = tempfile::tempdir().unwrap();
+# let path = tmp.path().join("settings.toml");
+# std::fs::write(&path, b"a = 1").unwrap();
+let fs = OverlayFs::new(RealFs::new("myapp"));
+fs.replace(&path, Some(b"a = 1"), Some(b"a = 2"), false).unwrap();
+assert_eq!(fs.read(&path).unwrap().unwrap(), b"a = 2");
+assert_eq!(std::fs::read(&path).unwrap(), b"a = 1"); // the disk is as it was
+assert_eq!(fs.changes().unwrap()[0].after.as_deref(), Some(&b"a = 2"[..]));
+# }
+```
 
 ## Backups: `BackupRules`
 

@@ -4,6 +4,8 @@ mod choice;
 mod lists;
 mod tags;
 mod text;
+#[cfg(feature = "widgets")]
+mod widgets;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -11,8 +13,9 @@ use std::rc::Rc;
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
+use super::form::WriteTyped;
 use super::items::{Entry, entries, id_of};
-use super::values::{at, resolved};
+use super::values::{at, child_at, is_same_setting, resolved};
 use super::view::find;
 use super::{Descriptions, Form, Item, Problem, SaveMode, Section, Tree, TreeOptions};
 
@@ -47,6 +50,8 @@ struct Inner {
     panes: Vec<(String, DrawPane)>,
     badges: Vec<(String, DrawPane)>,
     open_file: Option<OpenFile>,
+    #[cfg(feature = "widgets")]
+    widgets: bool,
 }
 
 /// What the user can do with a list or map of tables, as far as its shape allows it.
@@ -86,6 +91,15 @@ impl Controls {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Draws the crate's own controls with `beals-widgets`, in the style that the app gave those. An app's own
+    /// controls still win.
+    #[cfg(feature = "widgets")]
+    #[must_use]
+    pub fn with_widgets(mut self) -> Self {
+        self.inner().widgets = true;
+        self
     }
 
     /// The control of the setting at `path`.
@@ -177,7 +191,7 @@ impl Controls {
     }
 
     /// Docks a pane, such as a preview, beside a section and those inside it. It stays in view while the settings
-    /// scroll. In a narrow window it is above them.
+    /// scroll. In a narrow window it is above them. The page pads it.
     #[must_use]
     pub fn beside<E: IntoElement>(
         mut self,
@@ -325,6 +339,12 @@ impl Controls {
         let levels = [Level::Path, Level::Name, Level::Type, Level::Kind];
         let own = levels.iter().any(|level| self.own(item, *level).is_some());
         !own && Kind::of_shape(item) == Kind::Items
+    }
+
+    /// Whether `beals-widgets` draws the page.
+    #[cfg(feature = "widgets")]
+    pub(super) fn draws_widgets(&self) -> bool {
+        self.0.widgets
     }
 
     fn inner(&mut self) -> &mut Inner {
@@ -498,19 +518,21 @@ impl Kind {
     /// The crate's control with this name, if it can draw `shape`.
     fn named(name: &str, shape: &Shape) -> Option<Kind> {
         /// A slider works with `f32`s, which have every whole number up to this one. A number without a range has
-        /// that of its type, which is mostly wider.
-        const WIDEST: f64 = 16_777_216.0;
+        /// that of its type, which mostly goes further.
+        const FURTHEST: f64 = 16_777_216.0;
         #[allow(
             clippy::cast_precision_loss,
             reason = "only compared with a smaller number"
         )]
-        let width = match shape {
-            Shape::Int(range) => *range.end() as f64 - *range.start() as f64,
-            Shape::Float(range) => range.end() - range.start(),
+        let furthest = match shape {
+            Shape::Int(range) => (*range.start() as f64)
+                .abs()
+                .max((*range.end() as f64).abs()),
+            Shape::Float(range) => range.start().abs().max(range.end().abs()),
             _ => f64::INFINITY,
         };
         match (name, shape) {
-            ("slider", _) if width <= WIDEST => Some(Kind::Slider),
+            ("slider", _) if furthest <= FURTHEST => Some(Kind::Slider),
             ("password", Shape::Str(_)) => Some(Kind::Password),
             ("multiline", Shape::Str(_)) => Some(Kind::Multiline),
             ("colour", Shape::Str(_)) => Some(Kind::Colour),
@@ -520,6 +542,12 @@ impl Kind {
     }
 
     fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+        #[cfg(feature = "widgets")]
+        if field.controls.draws_widgets()
+            && let Some(control) = widgets::draw(self, field, window, cx)
+        {
+            return control;
+        }
         match self {
             Kind::Switch => choice::switch(field, window, cx),
             Kind::OptionalSwitch | Kind::Select => choice::select(field, window, cx),
@@ -588,11 +616,13 @@ impl Anchor {
 pub struct SettingField {
     form: Entity<Form>,
     item: Rc<Item>,
-    controls: Controls,
+    pub(super) controls: Controls,
     level: Level,
     /// The items it is in, the outermost first. Not those of lists without ids: there an item is its place.
     inside: Vec<Rc<Anchor>>,
     pub(super) look: Look,
+    /// Where the problems are that the rows inside this one show, in the frame that is drawn now.
+    pub(super) said: Rc<RefCell<Vec<KeyPath>>>,
 }
 
 impl SettingField {
@@ -608,6 +638,7 @@ impl SettingField {
                 descriptions: Descriptions::default(),
                 advanced: true,
             },
+            said: Rc::default(),
         }
     }
 
@@ -634,11 +665,36 @@ impl SettingField {
         Some(path)
     }
 
-    /// Changes the form at this setting, unless the item that it was in is gone.
+    /// Whether a change at `at` is one of this setting.
+    fn is_in(&self, at: &KeyPath, cx: &App) -> bool {
+        let path = self.path(cx);
+        let path = path.as_ref().unwrap_or(&self.item.path);
+        path.0.starts_with(&at.0)
+    }
+
+    /// Whether the form has this setting at `path` now. Something else can have changed the kind of the table that it was
+    /// in, and the new one can have another setting of the same name.
+    fn is_at(&self, path: &KeyPath, cx: &App) -> bool {
+        let form = self.form.read(cx);
+        let draft = form.get(&KeyPath::default());
+        let draft = draft.unwrap_or(Value::Table(Vec::new()));
+        child_at(form.shape(), &draft, &path.0)
+            .is_some_and(|child| is_same_setting(&child.shape, &self.item.shape))
+    }
+
+    /// Changes the form at this setting, unless it is gone, or the item that it was in.
     fn change(&self, cx: &mut App, change: impl FnOnce(&mut Form, &KeyPath, &mut Context<Form>)) {
-        if let Some(path) = self.path(cx) {
+        if let Some(path) = self.path(cx).filter(|path| self.is_at(path, cx)) {
             self.form.update(cx, |form, cx| change(form, &path, cx));
             self.follow_id(&path, cx);
+        }
+    }
+
+    /// A press on a control need not take the focus, so another input can still have a text that it writes when it is
+    /// left. The user has gone on, so it is saved with this change.
+    fn write_typed(&self, cx: &mut App) {
+        if !self.writes_at_once(cx) {
+            self.form.update(cx, |_, cx| cx.emit(WriteTyped));
         }
     }
 
@@ -674,11 +730,13 @@ impl SettingField {
 
     pub fn set(&self, value: Value, cx: &mut App) {
         self.change(cx, |form, path, cx| form.set(path, value, cx));
+        self.write_typed(cx);
     }
 
     /// Takes an optional setting out: "Not set".
     pub fn clear(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.clear(path, cx));
+        self.write_typed(cx);
     }
 
     /// The value as a `V`. `None` if there is none, or it isn't one.
@@ -715,6 +773,7 @@ impl SettingField {
 
     pub fn reset(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.reset(path, cx));
+        self.write_typed(cx);
     }
 
     /// Whether it can't be changed. A control then only shows it.
@@ -738,7 +797,12 @@ impl SettingField {
 
     /// Where a control's own state is kept. Per form too: an app can draw the same setting of another one in its place.
     pub(super) fn state_id(&self, part: &str) -> ElementId {
-        let name = format!("{part}:{}", self.item.path);
+        let mut path = self.item.path.clone();
+        for anchor in self.inside.iter().filter(|anchor| anchor.id_key.is_some()) {
+            // The item can move while the user types in it. Its detail pane keeps it apart from the others.
+            path.0[anchor.depth] = Seg::Key("*".to_owned());
+        }
+        let name = format!("{part}:{path}");
         ElementId::NamedInteger(name.into(), self.form.entity_id().as_u64())
     }
 
@@ -777,14 +841,6 @@ impl SettingField {
         Kind::of_shape(&self.item).draw(self, window, cx)
     }
 
-    /// One of the crate's named controls (see [`Controls`]), whatever the setting's own is. If it can't draw this
-    /// setting, that of the shape.
-    pub fn named_control(&self, name: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-        let kind = Kind::named(name, &self.item.shape);
-        let kind = kind.unwrap_or_else(|| Kind::of_shape(&self.item));
-        kind.draw(self, window, cx)
-    }
-
     /// Whether the control goes below the title, over the whole width.
     pub(super) fn is_wide(&self) -> bool {
         let Item {
@@ -799,11 +855,18 @@ impl SettingField {
             .iter()
             .any(|pattern| pattern.fits(path))
             || match custom {
-                None => matches!(
-                    Kind::of_shape(&self.item),
-                    Kind::Checks | Kind::Tags | Kind::Items | Kind::Pairs | Kind::Tagged
+                Some(_) if self.controls.own(&self.item, Level::Name).is_some() => false,
+                custom => matches!(
+                    custom
+                        .and_then(|name| Kind::named(name, shape))
+                        .unwrap_or_else(|| Kind::of_shape(&self.item)),
+                    Kind::Multiline
+                        | Kind::Checks
+                        | Kind::Tags
+                        | Kind::Items
+                        | Kind::Pairs
+                        | Kind::Tagged
                 ),
-                Some(name) => Kind::named(name, shape) == Some(Kind::Multiline),
             }
     }
 
@@ -824,8 +887,8 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::{IntoElement, ParentElement, TestAppContext, div};
 
-    use super::{Controls, Kind, Pattern, ShapeKind};
-    use crate::settings::testing::Page;
+    use super::{Controls, Kind, Pattern, SettingField, ShapeKind};
+    use crate::settings::testing::{Page, both};
     use crate::settings::values::resolved;
     use crate::settings::{Item, SaveMode, Tree, key_path};
 
@@ -1009,6 +1072,42 @@ mod tests {
         assert!(!pattern.fits(&path(vec![Seg::Index(0), Seg::Index(1)])));
         assert!(Pattern::new("profiles.3.name").fits(&path(vec![Seg::Index(3)])));
         assert!(!pattern.fits(&KeyPath::default()));
+    }
+
+    /// It works with `f32`s, which leave out whole numbers from 2^24 on.
+    #[test]
+    fn a_slider_can_have_every_number_of_its_range() {
+        let slider = |shape| Kind::named("slider", &shape) == Some(Kind::Slider);
+        assert!(slider(Shape::Int(-16_777_216..=0)));
+        assert!(slider(Shape::Float(0.0..=1.0)));
+        assert!(!slider(Shape::Int(100_000_000..=100_000_010)));
+        assert!(!slider(Shape::Int(-100_000_010..=-100_000_000)));
+        assert!(!slider(Shape::Float(1e8..=1e8 + 10.0)));
+    }
+
+    /// A name that nothing has, or that can't draw the setting, leaves it the control of its shape.
+    #[gpui_kit::test]
+    fn a_name_without_a_control_leaves_the_room_of_the_shapes(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Host {
+            #[file(custom = "slider")]
+            words: Vec<String>,
+            #[file(custom = "nobodys")]
+            points: Vec<Point>,
+            #[file(custom = "nobodys")]
+            count: i64,
+            #[file(custom = "mine")]
+            own: Vec<String>,
+        }
+        for controls in both() {
+            let controls = controls.named("mine", |_, _, _| div());
+            let page = Page::open(&Host::default(), SaveMode::Draft, controls.clone(), cx);
+            let tree = controls.tree(&Host::shape());
+            let wide = tree
+                .items()
+                .map(|(_, item)| SettingField::new(&page.form, item, &controls).is_wide());
+            assert_eq!(wide.collect::<Vec<_>>(), [true, true, false, false]);
+        }
     }
 
     #[test]

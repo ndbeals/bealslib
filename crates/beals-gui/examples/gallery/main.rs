@@ -1,8 +1,10 @@
 //! A window with every layout and control, to look at what no test can:
-//! `cargo run -p beals-gui --example gallery --all-features`.
+//! `cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures instead.
 
 #[cfg(not(target_os = "macos"))]
 mod sample;
+#[cfg(not(target_os = "macos"))]
+mod shots;
 
 /// The crate is empty on macOS.
 #[cfg(target_os = "macos")]
@@ -10,7 +12,12 @@ fn main() {}
 
 #[cfg(not(target_os = "macos"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    window::run()
+    let mut args = std::env::args_os().skip(1);
+    match (args.next(), args.next()) {
+        (Some(flag), Some(folder)) if flag == "--shots" => shots::run(folder.as_ref()),
+        (Some(flag), None) if flag == "--shots" => Err("usage: gallery --shots <folder>".into()),
+        _ => window::run(),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

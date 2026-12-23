@@ -3,7 +3,6 @@
 use beals_config::{Presence, Shape, Value};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -14,11 +13,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Hsla,
     InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, rems, rgb,
 };
 
 use super::SettingField;
 use crate::settings::Item;
+use crate::settings::parts::checkbox;
 use crate::settings::tree::words;
 use crate::settings::values::resolved;
 
@@ -55,7 +55,7 @@ pub fn select(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .id(field.id("control"))
         .disabled(field.read_only(cx))
         .accessibility_label(field.item().title.clone());
-    div().w_64().child(select).into_any_element()
+    div().w_64().max_w_full().child(select).into_any_element()
 }
 
 pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
@@ -107,11 +107,15 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
     let boxes = choices.iter().map(|(choice, _)| {
         let value = Value::Str((*choice).to_owned());
         let writer = field.clone();
-        Checkbox::new(choice_id(field, choice))
-            .label(words(choice))
-            .checked(list.contains(&value))
-            .disabled(read_only)
-            .on_click(move |checked, _, cx| {
+        let on = list.contains(&value);
+        let id = choice_id(field, choice);
+        checkbox(
+            id,
+            words(choice),
+            on,
+            read_only,
+            &field.controls,
+            move |checked, _, cx| {
                 // Only this one goes or comes, so an order set by hand stays.
                 let mut list = list_of(&writer, cx);
                 if *checked {
@@ -120,7 +124,8 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
                     list.retain(|other| *other != value);
                 }
                 writer.set(Value::List(list), cx);
-            })
+            },
+        )
     });
     // No box is on for an empty list either.
     let optional = field.item().presence == Presence::Optional;
@@ -141,8 +146,12 @@ pub fn checks(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .into_any_element()
 }
 
-/// For a number with both ends of a range.
-pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+/// The slider's state, and the text of its value.
+pub(super) fn sliding(
+    field: &SettingField,
+    window: &mut Window,
+    cx: &mut App,
+) -> (Entity<SliderState>, SharedString) {
     let (min, max) = match &field.item().shape {
         Shape::Int(range) => (*range.start() as f32, *range.end() as f32),
         Shape::Float(range) => (*range.start() as f32, *range.end() as f32),
@@ -184,17 +193,32 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         (Some(_), Some(unit)) => format!("{shown} {unit}"),
         (Some(_), None) => shown,
     });
+    (state, text)
+}
+
+/// For a number with both ends of a range.
+pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (state, text) = sliding(field, window, cx);
     let slider = Slider::new(&state)
         .disabled(field.read_only(cx))
-        .accessibility_label(item.title.clone());
+        .accessibility_label(field.item().title.clone());
     let value = div()
         .flex_none()
+        // Fits "0.95" or "100 ms", so that the slider keeps its length.
+        .min_w(rems(if field.item().hints.unit.is_some() {
+            3.5
+        } else {
+            2.
+        }))
+        .text_right()
+        .whitespace_nowrap()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text.clone())
         .test_text(text);
     h_flex()
         .w_64()
+        .max_w_full()
         .gap_3()
         .child(slider)
         .child(value)
@@ -281,11 +305,11 @@ fn kept<T: EventEmitter<E> + 'static, E: 'static>(
 
 /// An entry of a dropdown.
 #[derive(Clone)]
-struct Pick {
+pub(super) struct Pick {
     /// `None` is "Not set".
-    value: Option<Value>,
-    title: SharedString,
-    doc: SharedString,
+    pub value: Option<Value>,
+    pub title: SharedString,
+    pub doc: SharedString,
 }
 
 impl Pick {
@@ -319,7 +343,7 @@ impl SearchableListItem for Pick {
 }
 
 /// The entries of the dropdown of `item`, which has `value`.
-fn picks(item: &Item, value: Option<&Value>) -> Vec<Pick> {
+pub(super) fn picks(item: &Item, value: Option<&Value>) -> Vec<Pick> {
     let mut picks = Vec::new();
     if item.presence == Presence::Optional {
         picks.push(Pick::new(None, "Not set", ""));
@@ -352,14 +376,14 @@ fn picks(item: &Item, value: Option<&Value>) -> Vec<Pick> {
     picks
 }
 
-fn choices(shape: &Shape) -> &[(&'static str, String)] {
+pub(super) fn choices(shape: &Shape) -> &[(&'static str, String)] {
     match shape {
         Shape::Choice { choices, .. } => choices,
         _ => &[],
     }
 }
 
-fn one_line(doc: &str) -> SharedString {
+pub(super) fn one_line(doc: &str) -> SharedString {
     doc.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
@@ -428,12 +452,14 @@ mod tests {
 
     use beals_config::{FileType, Shape, Value};
     use gpui_kit::component::color_picker::ColorPickerState;
-    use gpui_kit::test::{TestEventExt, TestQueryExt};
-    use gpui_kit::{Entity, MouseButton, Pixels, Point, TestAppContext, point, px, rgb};
+    use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+    use gpui_kit::{ElementId, Entity, MouseButton, Pixels, Point, TestAppContext, point, px, rgb};
 
     use super::{Kept, colour, hex, number, rounded};
-    use crate::settings::testing::Page;
+    use crate::settings::testing::{Page, both};
     use crate::settings::{Controls, SaveMode, key_path};
+    #[cfg(feature = "widgets")]
+    use crate::settings::{Form, SettingField, testing::Memory};
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     enum Mode {
@@ -468,8 +494,23 @@ mod tests {
         accent: String,
     }
 
-    fn open(value: &Choices, mode: SaveMode, cx: &mut TestAppContext) -> Page {
-        Page::open(value, mode, Controls::new(), cx)
+    fn open(value: &Choices, mode: SaveMode, cx: &mut TestAppContext) -> Vec<Page> {
+        let pages = both().into_iter();
+        pages
+            .map(|controls| Page::open(value, mode, controls, cx))
+            .collect()
+    }
+
+    /// Clicks "Slow".
+    fn segment(page: &Page, path: &str, cx: &mut TestAppContext) {
+        let id = format!("control:{path}");
+        let own = format!("{id}:slow");
+        if page.has(&own, cx) {
+            return page.click(&own, cx);
+        }
+        // A segment of `beals-widgets`.
+        let id = ElementId::NamedChild(ElementId::Name(id.into()).into(), "Slow".into());
+        page.update(cx, |window, cx| window.click(id, cx));
     }
 
     fn text(value: &str) -> Option<Value> {
@@ -482,11 +523,12 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_click_flips_a_switch(cx: &mut TestAppContext) {
-        let page = open(&Choices::default(), SaveMode::Draft, cx);
-        page.click("control:on", cx);
-        assert_eq!(page.get("on", cx), Some(Value::Bool(true)));
-        page.click("control:on", cx);
-        assert_eq!(page.get("on", cx), Some(Value::Bool(false)));
+        for page in open(&Choices::default(), SaveMode::Draft, cx) {
+            page.click("control:on", cx);
+            assert_eq!(page.get("on", cx), Some(Value::Bool(true)));
+            page.click("control:on", cx);
+            assert_eq!(page.get("on", cx), Some(Value::Bool(false)));
+        }
     }
 
     #[gpui_kit::test]
@@ -496,23 +538,24 @@ mod tests {
             maybe_mode: Some(Mode::Slow),
             ..Choices::default()
         };
-        let page = open(&value, SaveMode::Draft, cx);
-        let pick = |path: &str, keys: &[&str], cx: &mut TestAppContext| {
-            page.click(path, cx);
-            for key in keys {
-                page.press(key, cx);
-            }
-            page.press("enter", cx);
-        };
-        pick("control:mode", &["down"], cx);
-        assert_eq!(page.get("mode", cx), text("slow"));
-        assert_eq!(page.text("Mode", cx), "Slow");
-        pick("control:maybe_mode", &["up", "up"], cx);
-        assert_eq!(page.get("maybe_mode", cx), None);
-        assert_eq!(page.text("Maybe mode", cx), "Not set");
-        pick("control:maybe", &["down"], cx);
-        assert_eq!(page.get("maybe", cx), Some(Value::Bool(false)));
-        assert_eq!(page.text("Maybe", cx), "Off");
+        for page in open(&value, SaveMode::Draft, cx) {
+            let pick = |path: &str, keys: &[&str], cx: &mut TestAppContext| {
+                page.click(path, cx);
+                for key in keys {
+                    page.press(key, cx);
+                }
+                page.press("enter", cx);
+            };
+            pick("control:mode", &["down"], cx);
+            assert_eq!(page.get("mode", cx), text("slow"));
+            assert_eq!(page.text("Mode", cx), "Slow");
+            pick("control:maybe_mode", &["up", "up"], cx);
+            assert_eq!(page.get("maybe_mode", cx), None);
+            assert_eq!(page.text("Maybe mode", cx), "Not set");
+            pick("control:maybe", &["down"], cx);
+            assert_eq!(page.get("maybe", cx), Some(Value::Bool(false)));
+            assert_eq!(page.text("Maybe", cx), "Off");
+        }
     }
 
     #[gpui_kit::test]
@@ -521,28 +564,30 @@ mod tests {
             mode: Mode::Slow,
             ..Choices::default()
         };
-        let page = open(&value, SaveMode::Each, cx);
-        assert_eq!(page.text("Mode", cx), "Slow");
-        page.form
-            .update(cx, |form, cx| form.reset(&key_path("mode"), cx));
-        cx.run_until_parked();
-        assert_eq!(page.text("Mode", cx), "Fast");
-        assert_eq!(page.get("mode", cx), text("fast"));
-        // The reset's own.
-        assert_eq!(page.saves(), 1);
+        for page in open(&value, SaveMode::Each, cx) {
+            assert_eq!(page.text("Mode", cx), "Slow");
+            page.form
+                .update(cx, |form, cx| form.reset(&key_path("mode"), cx));
+            cx.run_until_parked();
+            assert_eq!(page.text("Mode", cx), "Fast");
+            assert_eq!(page.get("mode", cx), text("fast"));
+            // The reset's own.
+            assert_eq!(page.saves(), 1);
+        }
     }
 
     #[gpui_kit::test]
     fn the_chosen_segment_stays_unless_the_setting_is_optional(cx: &mut TestAppContext) {
-        let page = open(&Choices::default(), SaveMode::Draft, cx);
-        for _ in 0..2 {
-            page.click("control:segmented:slow", cx);
-            assert_eq!(page.get("segmented", cx), text("slow"));
+        for page in open(&Choices::default(), SaveMode::Draft, cx) {
+            for _ in 0..2 {
+                segment(&page, "segmented", cx);
+                assert_eq!(page.get("segmented", cx), text("slow"));
+            }
+            segment(&page, "maybe_segmented", cx);
+            assert_eq!(page.get("maybe_segmented", cx), text("slow"));
+            segment(&page, "maybe_segmented", cx);
+            assert_eq!(page.get("maybe_segmented", cx), None);
         }
-        page.click("control:maybe_segmented:slow", cx);
-        assert_eq!(page.get("maybe_segmented", cx), text("slow"));
-        page.click("control:maybe_segmented:slow", cx);
-        assert_eq!(page.get("maybe_segmented", cx), None);
     }
 
     #[gpui_kit::test]
@@ -551,30 +596,33 @@ mod tests {
             modes: vec![Mode::Other, Mode::Slow, Mode::Fast],
             ..Choices::default()
         };
-        let page = open(&value, SaveMode::Draft, cx);
-        page.click("control:modes:slow", cx);
-        assert_eq!(page.get("modes", cx), Some(texts(&["other", "fast"])));
-        page.click("control:modes:slow", cx);
-        assert_eq!(
-            page.get("modes", cx),
-            Some(texts(&["other", "fast", "slow"]))
-        );
-        let twice = texts(&["fast", "fast"]);
-        page.form
-            .update(cx, |form, cx| form.set(&key_path("modes"), twice, cx));
-        assert!(!page.has("control:modes:fast", cx), "tags instead");
+        for page in open(&value, SaveMode::Draft, cx) {
+            page.click("control:modes:slow", cx);
+            assert_eq!(page.get("modes", cx), Some(texts(&["other", "fast"])));
+            page.click("control:modes:slow", cx);
+            assert_eq!(
+                page.get("modes", cx),
+                Some(texts(&["other", "fast", "slow"]))
+            );
+            let twice = texts(&["fast", "fast"]);
+            page.form
+                .update(cx, |form, cx| form.set(&key_path("modes"), twice, cx));
+            assert!(!page.has("control:modes:fast", cx), "tags instead");
+        }
     }
 
     #[gpui_kit::test]
     fn optional_checkboxes_say_that_they_are_not_set(cx: &mut TestAppContext) {
-        #[derive(Clone, Debug, Default, PartialEq, FileType)]
-        struct Maybe {
-            modes: Option<Vec<Mode>>,
+        for controls in both() {
+            #[derive(Clone, Debug, Default, PartialEq, FileType)]
+            struct Maybe {
+                modes: Option<Vec<Mode>>,
+            }
+            let page = Page::open(&Maybe::default(), SaveMode::Draft, controls.clone(), cx);
+            assert!(page.shows("Not set", cx));
+            page.click("control:modes:slow", cx);
+            assert!(!page.shows("Not set", cx));
         }
-        let page = Page::open(&Maybe::default(), SaveMode::Draft, Controls::new(), cx);
-        assert!(page.shows("Not set", cx));
-        page.click("control:modes:slow", cx);
-        assert!(!page.shows("Not set", cx));
     }
 
     /// Presses the mouse at the right end of the slider, and says where.
@@ -595,23 +643,27 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_slider_saves_once_on_release(cx: &mut TestAppContext) {
-        let page = Page::open(&Level::default(), SaveMode::Each, Controls::new(), cx);
-        let end = press_at_the_end(&page, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(0)));
-        assert_eq!(page.saves(), 0);
-        assert!(page.shows("10", cx), "follows the drag");
-        release(&page, end, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
-        assert_eq!(page.saves(), 1);
+        for controls in both() {
+            let page = Page::open(&Level::default(), SaveMode::Each, controls.clone(), cx);
+            let end = press_at_the_end(&page, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(0)));
+            assert_eq!(page.saves(), 0);
+            assert!(page.shows("10", cx), "follows the drag");
+            release(&page, end, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+            assert_eq!(page.saves(), 1);
+        }
     }
 
     #[gpui_kit::test]
     fn a_slider_writes_to_a_draft_while_held(cx: &mut TestAppContext) {
-        let page = Page::open(&Level::default(), SaveMode::Draft, Controls::new(), cx);
-        let end = press_at_the_end(&page, cx);
-        assert_eq!(page.get("level", cx), Some(Value::Int(10)));
-        release(&page, end, cx);
-        assert_eq!(page.saves(), 0);
+        for controls in both() {
+            let page = Page::open(&Level::default(), SaveMode::Draft, controls.clone(), cx);
+            let end = press_at_the_end(&page, cx);
+            assert_eq!(page.get("level", cx), Some(Value::Int(10)));
+            release(&page, end, cx);
+            assert_eq!(page.saves(), 0);
+        }
     }
 
     #[test]
@@ -634,9 +686,11 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_slider_says_the_value_that_the_file_has(cx: &mut TestAppContext) {
-        let value = Level { level: 50 };
-        let page = Page::open(&value, SaveMode::Draft, Controls::new(), cx);
-        assert!(page.shows("50", cx));
+        for controls in both() {
+            let value = Level { level: 50 };
+            let page = Page::open(&value, SaveMode::Draft, controls.clone(), cx);
+            assert!(page.shows("50", cx));
+        }
     }
 
     #[gpui_kit::test]
@@ -664,5 +718,342 @@ mod tests {
             });
         });
         assert_eq!(page.get("accent", cx), text("#112233"));
+    }
+
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_picked_colour_is_saved_once(cx: &mut TestAppContext) {
+        let controls = Controls::new().with_widgets();
+        let page = Page::open(&Colours::default(), SaveMode::Each, controls, cx);
+        page.type_into("Accent", "#ff0000", cx);
+        page.press("enter", cx);
+        let before = page.saves();
+        page.click("picker:accent", cx);
+        let id = |name: &str| {
+            let picker = ElementId::Name("picker:accent".into());
+            ElementId::NamedChild(picker.into(), name.to_owned().into())
+        };
+        let drag = |x: f32, down: bool, cx: &mut TestAppContext| {
+            page.update(cx, |window, cx| {
+                let hue = window.find(id("hue")).bounds();
+                let at = point(hue.left() + hue.size.width * x, hue.center().y);
+                match down {
+                    true => window.pointer_down(at, MouseButton::Left, cx),
+                    false => window.pointer_up(at, MouseButton::Left, cx),
+                };
+            });
+        };
+        drag(0.5, true, cx);
+        assert_eq!(page.get("accent", cx), text("#ff0000"));
+        assert_eq!(page.saves(), before);
+        drag(0.5, false, cx);
+        assert_ne!(page.get("accent", cx), text("#ff0000"));
+        assert_eq!(page.saves(), before + 1);
+    }
+
+    /// Black is a colour like any other, and not the look of none.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_that_is_not_set_is_not_black(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Maybe {
+            #[file(custom = "colour")]
+            accent: Option<String>,
+        }
+        for start in [None, Some("no colour".to_owned())] {
+            for mode in [SaveMode::Draft, SaveMode::Each] {
+                let controls = Controls::new().with_widgets();
+                let value = Maybe {
+                    accent: start.clone(),
+                };
+                let page = Page::open(&value, mode, controls, cx);
+                page.update(cx, |window, _| window.find_by_label("Colour not set"));
+                page.click("picker:accent", cx);
+                let hex = ElementId::NamedChild(
+                    ElementId::Name("picker:accent".into()).into(),
+                    "hex".into(),
+                );
+                page.update(cx, |window, cx| window.click(hex, cx));
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input("#000000", cx));
+                page.press("enter", cx);
+                assert_eq!(page.get("accent", cx), text("#000000"), "{mode:?}");
+                page.update(cx, |window, _| window.find_by_label("Colour #000000"));
+            }
+        }
+    }
+
+    /// There is no release then, and no window for a handler.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_is_kept_when_the_window_closes(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for typed in [false, true] {
+                let controls = Controls::new().with_widgets();
+                let value = Colours {
+                    accent: "#ff0000".to_owned(),
+                };
+                let page = Page::open(&value, mode, controls, cx);
+                page.click("picker:accent", cx);
+                let id = |name: &str| {
+                    let picker = ElementId::Name("picker:accent".into());
+                    ElementId::NamedChild(picker.into(), name.to_owned().into())
+                };
+                page.update(cx, |window, cx| {
+                    let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
+                    window.pointer_down(part.center(), MouseButton::Left, cx);
+                });
+                if typed {
+                    page.press("ctrl-a", cx);
+                    page.update(cx, |window, cx| window.input("#00ff00", cx));
+                }
+                page.update(cx, |window, _| window.remove_window());
+                cx.run_until_parked();
+                let wanted = if typed { "#00ff00" } else { "#00ffff" };
+                let case = format!("{mode:?} typed: {typed}");
+                assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                assert_eq!(page.saves(), usize::from(mode == SaveMode::Each), "{case}");
+            }
+        }
+    }
+
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_that_was_given_up_does_not_come_back(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, Debug)]
+        enum By {
+            Discard,
+            Set,
+            Reset,
+        }
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for by in [By::Discard, By::Set, By::Reset] {
+                for (typed, at_once) in [(false, false), (true, false), (false, true), (true, true)]
+                {
+                    let value = Colours {
+                        accent: "#ff0000".to_owned(),
+                    };
+                    let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+                    page.click("picker:accent", cx);
+                    let id = |name: &str| {
+                        let picker = ElementId::Name("picker:accent".into());
+                        ElementId::NamedChild(picker.into(), name.to_owned().into())
+                    };
+                    page.update(cx, |window, cx| {
+                        let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
+                        window.pointer_down(part.center(), MouseButton::Left, cx);
+                    });
+                    if typed {
+                        page.press("ctrl-a", cx);
+                        page.update(cx, |window, cx| window.input("#00ff00", cx));
+                    }
+                    let form = page.form.clone();
+                    let give_up = move |cx: &mut gpui_kit::App| {
+                        form.update(cx, |form, cx| match by {
+                            By::Discard => form.discard(cx),
+                            By::Set => {
+                                form.set(&key_path("accent"), Value::Str("#0000ff".into()), cx)
+                            }
+                            By::Reset => form.reset(&key_path("accent"), cx),
+                        });
+                    };
+                    // No frame comes between.
+                    if at_once {
+                        page.update(cx, |window, cx| {
+                            give_up(cx);
+                            window.remove_window();
+                        });
+                    } else {
+                        cx.update(give_up);
+                        gpui_kit::AppContext::update_window(cx, page.window, |_, window, _| {
+                            window.remove_window()
+                        })
+                        .unwrap();
+                    }
+                    cx.run_until_parked();
+                    let wanted = match by {
+                        By::Discard => "#ff0000",
+                        By::Set => "#0000ff",
+                        By::Reset => "",
+                    };
+                    let case = format!("{mode:?} {by:?} typed: {typed} at once: {at_once}");
+                    assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                }
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    struct Writing {
+        name: String,
+        on: bool,
+        maybe: Option<bool>,
+        #[file(custom = "segmented")]
+        segmented: Mode,
+        modes: Vec<Mode>,
+        #[file(custom = "slider", range = 0..=10)]
+        level: i64,
+        #[file(custom = "colour")]
+        accent: String,
+        words: Vec<String>,
+        count: i64,
+    }
+
+    impl Default for Writing {
+        fn default() -> Self {
+            Writing {
+                name: String::new(),
+                on: false,
+                maybe: None,
+                segmented: Mode::Fast,
+                modes: Vec::new(),
+                level: 0,
+                accent: "#ff0000".to_owned(),
+                words: Vec::new(),
+                count: 0,
+            }
+        }
+    }
+
+    /// A press on a control need not take the focus from an input, so the input would keep its text to itself.
+    #[gpui_kit::test]
+    fn what_is_typed_is_saved_with_the_next_change(cx: &mut TestAppContext) {
+        type Act = fn(&Page, &mut TestAppContext);
+        let acts: [(&str, Act); 7] = [
+            ("on", |page, cx| page.click("control:on", cx)),
+            ("maybe", |page, cx| {
+                page.click("control:maybe", cx);
+                page.press("down", cx);
+                page.press("enter", cx);
+            }),
+            ("segmented", |page, cx| segment(page, "segmented", cx)),
+            ("modes", |page, cx| page.click("control:modes:slow", cx)),
+            ("level", |page, cx| {
+                let end = press_at_the_end(page, cx);
+                release(page, end, cx);
+            }),
+            ("words", |page, cx| page.click("remove:words:0", cx)),
+            ("count", |page, cx| page.click("reset:count", cx)),
+        ];
+        let value = Writing {
+            words: vec!["a".to_owned()],
+            count: 5,
+            ..Writing::default()
+        };
+        for (index, controls) in both().into_iter().enumerate() {
+            for (path, act) in acts {
+                let page = Page::open(&value, SaveMode::Each, controls.clone(), cx);
+                let before = page.get(path, cx);
+                page.type_into("Name", "typed", cx);
+                assert_eq!(page.get("name", cx), text(""));
+                act(&page, cx);
+                let case = format!("{path}, set {index}");
+                assert_ne!(page.get(path, cx), before, "{case}");
+                assert_eq!(page.get("name", cx), text("typed"), "{case}");
+                let sent = page.sent.borrow().last().cloned();
+                let draft = page
+                    .form
+                    .read_with(cx, |form, _| form.get(&beals_config::KeyPath::default()));
+                assert_eq!(sent, draft, "{case}");
+            }
+        }
+    }
+
+    /// The reset is about what is typed too.
+    #[gpui_kit::test]
+    fn a_reset_does_not_bring_back_what_is_typed(cx: &mut TestAppContext) {
+        for controls in both() {
+            let value = Writing {
+                count: 5,
+                ..Writing::default()
+            };
+            let page = Page::open(&value, SaveMode::Each, controls, cx);
+            page.type_into("Count", "7", cx);
+            page.click("reset:count", cx);
+            assert_eq!(page.get("count", cx), Some(Value::Int(0)));
+        }
+    }
+
+    /// An app with a form per profile draws each at the same place.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn another_form_at_the_same_place_has_its_own_controls(cx: &mut TestAppContext) {
+        use gpui_kit::{
+            AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div,
+        };
+        struct Shown(Rc<RefCell<Entity<Form>>>);
+        impl Render for Shown {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let form = self.0.borrow().clone();
+                let controls = Controls::new().with_widgets();
+                let tree = controls.tree(form.read(cx).shape());
+                let rows = tree.items().map(|(_, item)| {
+                    let field = SettingField::new(&form, item, &controls);
+                    crate::settings::row(&field, Default::default(), window, cx)
+                });
+                let rows: Vec<_> = rows.collect();
+                div().size_full().children(rows)
+            }
+        }
+        let mut make = |accent: &str| {
+            let store = Memory::new(&Writing {
+                accent: accent.to_owned(),
+                ..Writing::default()
+            });
+            cx.new(|_| Form::new(store).save_mode(SaveMode::Each))
+        };
+        let (one, two) = (make("#ff0000"), make("#0000ff"));
+        let shown = Rc::new(RefCell::new(one.clone()));
+        let drawn = shown.clone();
+        let (page, _) = Page::with_view(one.clone(), cx, move |_, cx| cx.new(|_| Shown(drawn)));
+        page.click("picker:accent", cx);
+        let hue = |cx: &mut TestAppContext| {
+            page.update(cx, |window, _| {
+                let picker = ElementId::Name("picker:accent".into());
+                let id = ElementId::NamedChild(picker.into(), "hue".into());
+                window.try_find(id).map(|hue| hue.bounds().center())
+            })
+        };
+        let at = hue(cx).expect("the picker is open");
+        page.update(cx, |window, cx| {
+            window.pointer_down(at, MouseButton::Left, cx)
+        });
+        *shown.borrow_mut() = two.clone();
+        page.draw(cx);
+        assert_eq!(hue(cx), None, "the other form's is closed");
+        page.update(cx, |window, cx| {
+            window.pointer_up(at, MouseButton::Left, cx)
+        });
+        let accent = |form: &Entity<Form>, cx: &mut TestAppContext| {
+            form.read_with(cx, |form, _| form.get(&key_path("accent")))
+        };
+        assert_eq!(accent(&two, cx), text("#0000ff"));
+        // The dropdown too.
+        page.click("control:maybe", cx);
+        *shown.borrow_mut() = one.clone();
+        page.draw(cx);
+        page.press("down", cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("maybe", cx), None);
+    }
+
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn an_apps_control_wins_over_the_widgets(cx: &mut TestAppContext) {
+        use gpui_kit::{InteractiveElement, ParentElement, TestSupportExt};
+        let own =
+            |_: &crate::settings::SettingField, _: &mut gpui_kit::Window, _: &mut gpui_kit::App| {
+                gpui_kit::div().id("own").test_support().child("own")
+            };
+        let kind = crate::settings::ShapeKind::Bool;
+        // In either order.
+        for controls in [
+            Controls::new().with_widgets().for_kind(kind, own),
+            Controls::new().for_kind(kind, own).with_widgets(),
+        ] {
+            let page = Page::open(&Choices::default(), SaveMode::Draft, controls, cx);
+            assert!(!page.has("control:on", cx));
+            assert!(page.has("control:mode", cx));
+        }
     }
 }

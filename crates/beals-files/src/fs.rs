@@ -6,10 +6,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::platform;
 
@@ -21,7 +21,70 @@ pub enum Replaced {
     Changed,
 }
 
+/// What a path is. See [`Meta`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Folder,
+    /// A pipe, a socket or a device.
+    Other,
+}
+
+/// What [`Fs::metadata`] says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    pub kind: EntryKind,
+    /// A file's size in bytes; 0 for anything else.
+    pub len: u64,
+    /// `None` where the system doesn't say, as for the other times.
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+}
+
+impl Meta {
+    pub(crate) fn of(meta: &fs::Metadata) -> Meta {
+        let kind = if meta.is_file() {
+            EntryKind::File
+        } else if meta.is_dir() {
+            EntryKind::Folder
+        } else {
+            EntryKind::Other
+        };
+        Meta {
+            kind,
+            len: if meta.is_file() { meta.len() } else { 0 },
+            modified: meta.modified().ok(),
+            accessed: meta.accessed().ok(),
+            created: meta.created().ok(),
+        }
+    }
+}
+
+/// The times [`Fs::set_times`] sets; `None` leaves one as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Times {
+    pub modified: Option<SystemTime>,
+    pub accessed: Option<SystemTime>,
+}
+
+impl Times {
+    pub(crate) fn set_on(self, file: &File) -> io::Result<()> {
+        let mut times = fs::FileTimes::new();
+        if let Some(t) = self.modified {
+            times = times.set_modified(t);
+        }
+        if let Some(t) = self.accessed {
+            times = times.set_accessed(t);
+        }
+        file.set_times(times)
+    }
+}
+
 /// The file system, as the config store sees it.
+///
+/// Every write is whole or absent, so there is no append, no writing in place and no open file to
+/// write to. Folders are never removed or moved.
 pub trait Fs: Send + 'static {
     /// The file's bytes, or `None` if it doesn't exist (or its folder doesn't). Follows symlinks.
     ///
@@ -37,6 +100,73 @@ pub trait Fs: Send + 'static {
     ///
     /// Returns any I/O error other than `dir` not existing.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
+
+    /// What is at `path`, or `None` if nothing is (or its folder doesn't exist). Follows symlinks.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error other than nothing being there.
+    fn metadata(&self, path: &Path) -> io::Result<Option<Meta>>;
+
+    /// Whether there's anything at `path`: a file, a folder or something else. Follows symlinks.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Fs::metadata`]: a path that can't be looked at is an error, not `false`.
+    fn exists(&self, path: &Path) -> io::Result<bool> {
+        Ok(self.metadata(path)?.is_some())
+    }
+
+    /// At most `len` of the file's bytes, from `offset`: fewer where the file ends first, none
+    /// past its end. `None` if it doesn't exist. Follows symlinks. The default reads the whole
+    /// file; [`RealFs`] reads only the part.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Fs::read`].
+    fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.read(path)?.map(|bytes| {
+            let start = usize::try_from(offset).map_or(bytes.len(), |n| n.min(bytes.len()));
+            let end = start.saturating_add(len).min(bytes.len());
+            bytes[start..end].to_vec()
+        }))
+    }
+
+    /// The names of the folders in `dir`, sorted, or `None` if `dir` doesn't exist. A symlink to a
+    /// folder is not one: [`Fs::list`] has it. Names that aren't valid Unicode are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error other than `dir` not existing. The default is `Unsupported`.
+    fn list_folders(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        let _ = dir;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// The paths (starting with `dir`) of what [`Fs::list`] finds in `dir` and every folder below
+    /// it, sorted, or `None` if `dir` doesn't exist. Doesn't go through symlinks, so it always
+    /// ends. A folder that goes away meanwhile is skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from listing a folder.
+    fn walk(&self, dir: &Path) -> io::Result<Option<Vec<PathBuf>>> {
+        let Some(names) = self.list(dir)? else {
+            return Ok(None);
+        };
+        let mut files: Vec<PathBuf> = names.iter().map(|name| dir.join(name)).collect();
+        let mut folders = vec![dir.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for name in self.list_folders(&folder)?.unwrap_or_default() {
+                let sub = folder.join(name);
+                let names = self.list(&sub)?.unwrap_or_default();
+                files.extend(names.iter().map(|name| sub.join(name)));
+                folders.push(sub);
+            }
+        }
+        files.sort();
+        Ok(Some(files))
+    }
 
     /// Creates `dir` and any missing parents (they go to the owner too, see
     /// [`RealFs::with_owner`]). Does nothing if `dir` exists, whatever its
@@ -89,7 +219,54 @@ pub trait Fs: Send + 'static {
     /// # Errors
     ///
     /// `AlreadyExists` if `path` exists; otherwise the I/O error from writing or moving the file.
-    fn write_new(&self, path: &Path, bytes: &[u8], private: bool) -> io::Result<()>;
+    fn write_new(&self, path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+        match self.replace(path, None, Some(bytes), private)? {
+            Replaced::Done => Ok(()),
+            Replaced::Changed => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} already exists", path.display()),
+            )),
+        }
+    }
+
+    /// Copies the content of the file `from` to `to`, which must not exist yet, as
+    /// [`Fs::write_new`] does. Not its times or permissions: ask for a `private` copy of a private
+    /// file. The whole file is held in memory meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if `from` doesn't exist, `AlreadyExists` if `to` does; otherwise the I/O error.
+    fn copy_new(&self, from: &Path, to: &Path, private: bool) -> io::Result<()> {
+        let bytes = self.read(from)?.ok_or_else(|| missing(from))?;
+        self.write_new(to, &bytes, private)
+    }
+
+    /// Moves the file `from` to `to`, which must not exist yet, in one step. It keeps its times and
+    /// permissions. Both must be on the same drive. A symlink is moved itself, not the file it
+    /// points to; acting for another user ([`RealFs::with_owner`]), it is refused instead.
+    ///
+    /// Unlike [`Fs::replace`] it doesn't check what the file holds.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if `from` doesn't exist, `AlreadyExists` if `to` does, `PermissionDenied` if
+    /// `from` is read-only; a folder is refused. Otherwise the I/O error, such as `CrossesDevices`.
+    /// The default is `Unsupported`.
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let _ = (from, to);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Sets the times of the file at `path`. Follows symlinks.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if it doesn't exist, `PermissionDenied` if it is read-only; anything but a file is
+    /// refused. Otherwise the I/O error. The default is `Unsupported`.
+    fn set_times(&self, path: &Path, times: Times) -> io::Result<()> {
+        let _ = (path, times);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 
     /// Deletes a file the daemon made itself, like a leftover temporary file (see
     /// [`is_temp_name`]). A file that's already gone is fine. Never use it on the user's files:
@@ -173,25 +350,41 @@ impl Fs for RealFs {
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
-            return user.list(dir);
+            return user.list(dir, false);
         }
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let mut names = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                continue;
-            }
-            if let Ok(name) = entry.file_name().into_string() {
-                names.push(name);
-            }
+        names_in(dir, false)
+    }
+
+    fn list_folders(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.list(dir, true);
         }
-        names.sort();
-        Ok(Some(names))
+        names_in(dir, true)
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Option<Meta>> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.metadata(path);
+        }
+        match fs::metadata(path) {
+            Ok(meta) => Ok(Some(Meta::of(&meta))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.read_range(path, offset, len);
+        }
+        match File::open(path) {
+            Ok(file) => read_part(&file, offset, len).map(Some),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
@@ -257,14 +450,37 @@ impl Fs for RealFs {
         }
     }
 
-    fn write_new(&self, path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-        match self.replace(path, None, Some(bytes), private)? {
-            Replaced::Done => Ok(()),
-            Replaced::Changed => Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} already exists", path.display()),
-            )),
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.rename_new(from, to);
         }
+        if fs::symlink_metadata(from)?.is_dir() {
+            return Err(is_folder(from));
+        }
+        refuse_read_only(from)?;
+        platform::rename_no_replace(from, to)?;
+        sync_folder(to);
+        sync_folder(from);
+        Ok(())
+    }
+
+    fn set_times(&self, path: &Path, times: Times) -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(user) = self.for_user() {
+            return user.set_times(path, times);
+        }
+        // Before it is opened: opening a pipe waits.
+        if !fs::metadata(path)?.is_file() {
+            return Err(not_a_file(path));
+        }
+        refuse_read_only(path)?;
+        // Windows wants a handle that may write; on Unix being the owner is enough.
+        let file = OpenOptions::new()
+            .read(true)
+            .write(cfg!(windows))
+            .open(path)?;
+        times.set_on(&file)
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
@@ -281,6 +497,55 @@ impl Fs for RealFs {
     fn pause(&self, d: Duration) {
         std::thread::sleep(d);
     }
+}
+
+/// The names of the folders in `dir`, or of everything else, sorted.
+fn names_in(dir: &Path, folders: bool) -> io::Result<Option<Vec<String>>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() == folders
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(Some(names))
+}
+
+/// At most `len` bytes of `file`, from `offset`.
+pub(crate) fn read_part(mut file: &File, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(len as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+pub(crate) fn missing(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{} doesn't exist", path.display()),
+    )
+}
+
+pub(crate) fn is_folder(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::IsADirectory,
+        format!("{} is a folder", path.display()),
+    )
+}
+
+pub(crate) fn not_a_file(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{} is not a file", path.display()),
+    )
 }
 
 fn read_if_exists(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -513,8 +778,158 @@ pub fn is_temp_name(name: &str, app: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What every [`Fs`] does alike, in the empty folder `root`.
+    pub(crate) fn behaves(fs: &impl Fs, root: &Path) {
+        let kind = |e: io::Result<()>| e.unwrap_err().kind();
+        let (a, sub) = (root.join("a.toml"), root.join("sub"));
+        let deep = sub.join("deep").join("c.toml");
+        fs.create_dir(&sub.join("deep"), false).unwrap();
+        fs.write_new(&a, b"0123456789", false).unwrap();
+        fs.write_new(&deep, b"c", false).unwrap();
+        assert_eq!(
+            kind(fs.write_new(&a, b"x", false)),
+            io::ErrorKind::AlreadyExists
+        );
+        let orphan = root.join("none").join("a.toml");
+        assert_eq!(
+            kind(fs.write_new(&orphan, b"x", false)),
+            io::ErrorKind::NotFound
+        );
+
+        let meta = fs.metadata(&a).unwrap().unwrap();
+        assert_eq!((meta.kind, meta.len), (EntryKind::File, 10));
+        assert!(meta.modified.is_some());
+        let meta = fs.metadata(&sub).unwrap().unwrap();
+        assert_eq!((meta.kind, meta.len), (EntryKind::Folder, 0));
+        assert_eq!(fs.metadata(&orphan).unwrap(), None);
+        assert!(fs.exists(&a).unwrap() && fs.exists(&sub).unwrap());
+        assert!(!fs.exists(&orphan).unwrap());
+
+        let part = |offset, len| fs.read_range(&a, offset, len).unwrap().unwrap();
+        assert_eq!(part(2, 3), b"234");
+        assert_eq!(part(8, usize::MAX), b"89");
+        assert_eq!(part(10, 1), b"");
+        assert_eq!(part(99, 1), b"");
+        assert_eq!(fs.read_range(&orphan, 0, 1).unwrap(), None);
+
+        assert_eq!(fs.list(root).unwrap().unwrap(), ["a.toml"]);
+        assert_eq!(fs.list_folders(root).unwrap().unwrap(), ["sub"]);
+        assert_eq!(fs.list_folders(&root.join("none")).unwrap(), None);
+        assert_eq!(fs.walk(root).unwrap().unwrap(), [a.clone(), deep.clone()]);
+        assert_eq!(fs.walk(&root.join("none")).unwrap(), None);
+
+        let at = |secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        let modified = |path: &Path| fs.metadata(path).unwrap().unwrap().modified;
+        let times = Times {
+            modified: Some(at(1_000_000)),
+            accessed: Some(at(2_000_000)),
+        };
+        fs.set_times(&a, times).unwrap();
+        fs.set_times(
+            &a,
+            Times {
+                accessed: Some(at(3_000_000)),
+                ..Times::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(modified(&a), Some(at(1_000_000)));
+        assert_eq!(
+            fs.metadata(&a).unwrap().unwrap().accessed,
+            Some(at(3_000_000))
+        );
+        assert_eq!(kind(fs.set_times(&orphan, times)), io::ErrorKind::NotFound);
+        assert!(fs.set_times(&sub, times).is_err());
+
+        let b = sub.join("b.toml");
+        fs.copy_new(&a, &b, false).unwrap();
+        assert_eq!(fs.read(&b).unwrap().unwrap(), b"0123456789");
+        assert_eq!(
+            kind(fs.copy_new(&a, &deep, false)),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(
+            kind(fs.copy_new(&orphan, &a, false)),
+            io::ErrorKind::NotFound
+        );
+
+        // A move keeps the time, never overwrites, and takes no folder.
+        let moved = sub.join("moved.toml");
+        assert_eq!(kind(fs.rename_new(&a, &deep)), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs.read(&deep).unwrap().unwrap(), b"c");
+        assert_eq!(
+            kind(fs.rename_new(&orphan, &moved)),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(kind(fs.rename_new(&a, &orphan)), io::ErrorKind::NotFound);
+        assert!(fs.rename_new(&sub, &root.join("other")).is_err());
+        fs.rename_new(&a, &moved).unwrap();
+        assert_eq!(fs.read(&a).unwrap(), None);
+        assert_eq!(fs.read(&moved).unwrap().unwrap(), b"0123456789");
+        assert_eq!(modified(&moved), Some(at(1_000_000)));
+
+        let swap =
+            |old: Option<&[u8]>, new: Option<&[u8]>| fs.replace(&b, old, new, false).unwrap();
+        assert_eq!(swap(Some(b"stale"), Some(b"x")), Replaced::Changed);
+        assert_eq!(swap(None, Some(b"x")), Replaced::Changed);
+        assert_eq!(swap(Some(b"0123456789"), Some(b"new")), Replaced::Done);
+        assert_eq!(swap(Some(b"stale"), None), Replaced::Changed);
+        assert_eq!(swap(Some(b"new"), None), Replaced::Done);
+        assert_eq!(swap(None, None), Replaced::Done);
+        assert_eq!(fs.list(&sub).unwrap().unwrap(), ["moved.toml"]);
+        fs.remove(&moved).unwrap();
+        fs.remove(&moved).unwrap();
+        assert!(fs.list(&sub).unwrap().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_real_file_system_behaves() {
+        let tmp = tempfile::tempdir().unwrap();
+        behaves(&FS, tmp.path());
+    }
+
+    /// Acting for a user goes through its own code (see for_user.rs).
+    #[cfg(unix)]
+    #[test]
+    fn acting_for_a_user_behaves() {
+        use std::os::unix::fs::MetadataExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // Canonical: macOS's temporary folder is behind a symlink.
+        let root = tmp.path().canonicalize().unwrap();
+        let me = fs::metadata(&root).unwrap();
+        behaves(&FS.with_owner(Some((me.uid(), me.gid()))), &root);
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_moved_or_given_times() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("a.toml");
+        fs::write(&path, b"a").unwrap();
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let moved = FS.rename_new(&path, &tmp.path().join("b.toml"));
+        assert_eq!(moved.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let timed = FS.set_times(&path, Times::default());
+        assert_eq!(timed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(names(tmp.path()), ["a.toml"]);
+        fs::set_permissions(&path, original).unwrap();
+    }
+
+    /// A folder that links to its own parent would never end.
+    #[cfg(unix)]
+    #[test]
+    fn walk_does_not_go_through_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("loop");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        assert_eq!(FS.walk(tmp.path()).unwrap().unwrap(), [link]);
+    }
 
     const FS: RealFs = RealFs::new("test");
 
@@ -910,6 +1325,13 @@ mod tests {
         refused(for_me.replace(&via, Some(b"old"), None, false));
         refused(for_me.write_new(&link.join("new.toml"), b"x", false));
         refused(for_me.remove(&via));
+        refused(for_me.metadata(&via));
+        refused(for_me.read_range(&via, 0, 1));
+        refused(for_me.list_folders(&link));
+        refused(for_me.set_times(&via, Times::default()));
+        refused(for_me.rename_new(&via, &root.join("taken.toml")));
+        fs::write(root.join("mine.toml"), b"m").unwrap();
+        refused(for_me.rename_new(&root.join("mine.toml"), &link.join("mine.toml")));
 
         // The file itself.
         let file_link = root.join("settings.toml");
@@ -917,6 +1339,10 @@ mod tests {
         refused(for_me.read(&file_link));
         refused(for_me.replace(&file_link, Some(b"old"), Some(b"new"), false));
         refused(for_me.replace(&file_link, Some(b"old"), None, false));
+        refused(for_me.metadata(&file_link));
+        refused(for_me.read_range(&file_link, 0, 1));
+        refused(for_me.set_times(&file_link, Times::default()));
+        refused(for_me.rename_new(&file_link, &root.join("taken.toml")));
 
         // Where the temporary file goes (the next names this process would use).
         let plain = root.join("plain.toml");
@@ -1013,6 +1439,10 @@ mod tests {
         if me.uid() != 0 {
             let other = FS.with_owner(Some((me.uid() + 1, me.gid())));
             let e = other.read(&file).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+            // Not theirs, so root must not change it for them, readable or not.
+            fs::remove_file(tmp.path().join("b.toml")).unwrap();
+            let e = other.set_times(&file, Times::default()).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
         }
     }

@@ -8,11 +8,13 @@
 mod controls;
 mod filter;
 mod form;
+#[cfg(test)]
+mod hand_edits;
 mod header;
 mod items;
 mod layouts;
-mod merge;
 mod options;
+mod parts;
 mod row;
 mod save_bar;
 mod search;

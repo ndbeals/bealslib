@@ -15,7 +15,7 @@ have a README):
 - `beals`: CLI that applies and updates project templates (`templates/`), upgrades the versions they pin
   (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
-- `beals-files`: safe config saves, watching, backups, undo history
+- `beals-files`: safe config saves, watching, backups, undo history, file systems in memory
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
   and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
@@ -29,6 +29,8 @@ have a README):
 - `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, overlay
   windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct; empty on macOS.
   Building it on Linux needs `libfontconfig-dev` and `libxkbcommon-dev` (Debian's names)
+- `beals-widgets`: widgets for apps on gpui-kit (buttons, fields, selects, menus, dialogs, notices, a colour picker and more), whose
+  whole look is data that an app sets once; empty on macOS, and needs the same packages on Linux
 - `beals-window-state`: reopens a GPUI window where it was: size, position, maximized, monitor; empty on macOS, and
   needs the same packages on Linux
 

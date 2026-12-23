@@ -4,8 +4,8 @@ use beals_config::{Presence, Shape, Value};
 use gpui_kit::base::input::InputBaseState;
 use gpui_kit::base::step_value;
 use gpui_kit::component::input::{
-    Input, InputContentType, InputEvent, InputMode, InputModeKind, InputState, MaskPattern,
-    NumberInput, NumberInputEvent, NumberStep, Textarea, TextareaState,
+    InputEvent, InputMode, InputModeKind, InputState, MaskPattern, NumberInput, NumberInputEvent,
+    NumberStep, Textarea, TextareaState,
 };
 use gpui_kit::component::{ActiveTheme, Disableable};
 use gpui_kit::prelude::FluentBuilder;
@@ -16,6 +16,7 @@ use gpui_kit::{
 
 use super::SettingField;
 use crate::settings::form::WriteTyped;
+use crate::settings::parts::Field;
 use crate::settings::{Form, FormEvent, Item};
 
 pub fn text(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -31,6 +32,13 @@ pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> Any
         let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
         Editor::new(field.clone(), input, window, cx)
     });
+    #[cfg(feature = "widgets")]
+    if field.controls.draws_widgets() {
+        return beals_widgets::TextArea::new(&state.read(cx).input)
+            .name(field.item().title.clone())
+            .disabled(field.read_only(cx))
+            .into_any_element();
+    }
     Textarea::new(&state.read(cx).input)
         .aria_label(field.item().title.clone())
         .disabled(field.read_only(cx))
@@ -73,6 +81,22 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         editor.subscriptions.push(steps);
         editor
     });
+    #[cfg(feature = "widgets")]
+    if field.controls.draws_widgets() {
+        // For the arrow keys and what a screen reader is told. Neither app has buttons for the steps.
+        let input = &state.read(cx).input;
+        let shown = beals_widgets::NumberField::new(input)
+            .disabled(field.read_only(cx))
+            .when_some(item.hints.unit, beals_widgets::NumberField::unit);
+        return gpui_kit::base::NumberInput::new(input)
+            .accessibility_label(item.title.clone())
+            .disabled(field.read_only(cx))
+            .stepper(false)
+            .input(shown)
+            .w_40()
+            .max_w_full()
+            .into_any_element();
+    }
     let muted = cx.theme().muted_foreground;
     NumberInput::new(&state.read(cx).input)
         .accessibility_label(item.title.clone())
@@ -81,6 +105,7 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
             input.suffix(div().text_sm().text_color(muted).child(unit))
         })
         .w_40()
+        .max_w_full()
         .into_any_element()
 }
 
@@ -107,16 +132,16 @@ fn line(field: &SettingField, password: bool, window: &mut Window, cx: &mut App)
         let input = cx.new(|cx| InputState::new(window, cx).masked(password));
         Editor::new(field.clone(), input, window, cx)
     });
-    Input::new(&state.read(cx).input)
-        .id(field.id("control"))
-        .aria_label(field.item().title.clone())
-        .disabled(field.read_only(cx))
-        .when(password, |input| {
-            // The content type keeps a revealed password from accessibility clients.
-            input.mask_toggle().content_type(InputContentType::Password)
-        })
-        .w_64()
-        .into_any_element()
+    let title = field.item().title.clone();
+    let input = Field::new(
+        field.id("control"),
+        title,
+        &state.read(cx).input,
+        &field.controls,
+    )
+    .disabled(field.read_only(cx))
+    .password(password);
+    div().w_64().max_w_full().child(input).into_any_element()
 }
 
 /// What one step adds or takes away.
@@ -263,11 +288,13 @@ impl<M: InputModeKind> Editor<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = &self.field.item().path;
         // Whether even a focused input is overwritten.
         let forced = match event {
-            FormEvent::Restored(at) if path.0.starts_with(&at.0) => true,
-            FormEvent::Edited(at) if path.0.starts_with(&at.0) => false,
+            FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
+            // With a text that isn't written yet, it is another control's: the newer one counts.
+            FormEvent::Edited(at) if self.field.is_in(at, cx) => {
+                self.typed && self.field.path(cx).as_ref() == Some(at)
+            }
             FormEvent::Reloaded(_) => false,
             _ => return,
         };
@@ -336,7 +363,7 @@ mod tests {
     };
 
     use super::{float_text, limits, parse, step};
-    use crate::settings::testing::{Memory, Page};
+    use crate::settings::testing::{Memory, Page, both};
     use crate::settings::{
         Controls, Descriptions, Form, SaveMode, SettingField, Tree, key_path, row,
     };
@@ -372,8 +399,8 @@ mod tests {
         }
     }
 
-    fn open(mode: SaveMode, cx: &mut TestAppContext) -> Page {
-        Page::open(&Settings::default(), mode, Controls::new(), cx)
+    fn open(controls: Controls, mode: SaveMode, cx: &mut TestAppContext) -> Page {
+        Page::open(&Settings::default(), mode, controls, cx)
     }
 
     fn name(text: &str) -> Option<Value> {
@@ -444,36 +471,40 @@ mod tests {
 
     #[gpui_kit::test]
     fn typing_changes_a_draft_at_once(cx: &mut TestAppContext) {
-        let page = open(SaveMode::Draft, cx);
-        page.type_into("Name", "you", cx);
-        assert_eq!(page.get("name", cx), name("you"));
-        page.type_into("Delay", "99", cx);
-        assert_eq!(page.get("delay", cx), Some(Value::Int(99)));
-        page.blur(cx);
-        // Out of the range stays as typed, with the message.
-        assert_eq!(page.get("delay", cx), Some(Value::Int(99)));
-        assert!(page.shows("must be 1 to 50", cx));
+        for controls in both() {
+            let page = open(controls, SaveMode::Draft, cx);
+            page.type_into("Name", "you", cx);
+            assert_eq!(page.get("name", cx), name("you"));
+            page.type_into("Delay", "99", cx);
+            assert_eq!(page.get("delay", cx), Some(Value::Int(99)));
+            page.blur(cx);
+            // Out of the range stays as typed, with the message.
+            assert_eq!(page.get("delay", cx), Some(Value::Int(99)));
+            assert!(page.shows("Must be 1 to 50", cx));
+        }
     }
 
     #[gpui_kit::test]
     fn with_each_it_writes_on_enter_on_leaving_and_when_taken_off(cx: &mut TestAppContext) {
-        let page = open(SaveMode::Each, cx);
-        page.type_into("Name", "you", cx);
-        assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
-        page.press("enter", cx);
-        assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
-        page.blur(cx);
-        assert_eq!(page.saves(), 1);
-        page.type_into("Delay", "7", cx);
-        assert_eq!(page.saves(), 1);
-        page.blur(cx);
-        assert_eq!(
-            (page.get("delay", cx), page.saves()),
-            (Some(Value::Int(7)), 2)
-        );
-        page.type_into("Name", "they", cx);
-        page.show(false, cx);
-        assert_eq!((page.get("name", cx), page.saves()), (name("they"), 3));
+        for controls in both() {
+            let page = open(controls, SaveMode::Each, cx);
+            page.type_into("Name", "you", cx);
+            assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
+            page.press("enter", cx);
+            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+            page.blur(cx);
+            assert_eq!(page.saves(), 1);
+            page.type_into("Delay", "7", cx);
+            assert_eq!(page.saves(), 1);
+            page.blur(cx);
+            assert_eq!(
+                (page.get("delay", cx), page.saves()),
+                (Some(Value::Int(7)), 2)
+            );
+            page.type_into("Name", "they", cx);
+            page.show(false, cx);
+            assert_eq!((page.get("name", cx), page.saves()), (name("they"), 3));
+        }
     }
 
     /// Brings another window to the front, and then this one again.
@@ -486,27 +517,31 @@ mod tests {
 
     #[gpui_kit::test]
     fn another_window_in_front_does_not_rewrite_a_typed_number(cx: &mut TestAppContext) {
-        #[derive(Clone, Debug, Default, PartialEq, FileType)]
-        struct Ratio {
-            ratio: f32,
+        for controls in both() {
+            #[derive(Clone, Debug, Default, PartialEq, FileType)]
+            struct Ratio {
+                ratio: f32,
+            }
+            let page = Page::open(&Ratio::default(), SaveMode::Draft, controls.clone(), cx);
+            page.type_into("Ratio", "1.", cx);
+            switch_away(&page, cx);
+            assert_eq!(only_input(&page, cx), "1.");
+            page.update(cx, |window, cx| window.input("5", cx));
+            assert_eq!(page.get("ratio", cx), Some(Value::Float(1.5)));
         }
-        let page = Page::open(&Ratio::default(), SaveMode::Draft, Controls::new(), cx);
-        page.type_into("Ratio", "1.", cx);
-        switch_away(&page, cx);
-        assert_eq!(only_input(&page, cx), "1.");
-        page.update(cx, |window, cx| window.input("5", cx));
-        assert_eq!(page.get("ratio", cx), Some(Value::Float(1.5)));
     }
 
     #[gpui_kit::test]
     fn with_each_another_window_in_front_saves_nothing(cx: &mut TestAppContext) {
-        let page = open(SaveMode::Each, cx);
-        page.type_into("Name", "yo", cx);
-        switch_away(&page, cx);
-        assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
-        page.update(cx, |window, cx| window.input("u", cx));
-        page.press("enter", cx);
-        assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+        for controls in both() {
+            let page = open(controls, SaveMode::Each, cx);
+            page.type_into("Name", "yo", cx);
+            switch_away(&page, cx);
+            assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
+            page.update(cx, |window, cx| window.input("u", cx));
+            page.press("enter", cx);
+            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+        }
     }
 
     /// The name's row, of the form that is in there.
@@ -519,6 +554,29 @@ mod tests {
             let (_, item) = tree.items().next().unwrap();
             let field = SettingField::new(&form, item, &Controls::new());
             row(&field, Descriptions::Below, window, cx)
+        }
+    }
+
+    /// An app's control can add a button that writes to the same setting.
+    #[gpui_kit::test]
+    fn a_button_beside_an_input_wins_over_what_was_typed_before(cx: &mut TestAppContext) {
+        use gpui_kit::ParentElement;
+        use gpui_kit::component::button::Button;
+        for controls in crate::settings::testing::both() {
+            let controls = controls.at("name", |field, window, cx| {
+                let control = field.default_control(window, cx);
+                let field = field.clone();
+                let button = Button::new("suggest");
+                let button = button.on_click(move |_, _, cx| field.write(&"Desk".to_owned(), cx));
+                gpui_kit::div().child(button).child(control)
+            });
+            let page = Page::open(&Settings::default(), SaveMode::Each, controls, cx);
+            page.type_into("Name", "typed", cx);
+            page.click("suggest", cx);
+            assert_eq!(page.get("name", cx), name("Desk"));
+            assert_eq!(page.text("Name", cx), "Desk");
+            page.blur(cx);
+            assert_eq!(page.get("name", cx), name("Desk"));
         }
     }
 
@@ -550,70 +608,106 @@ mod tests {
 
     #[gpui_kit::test]
     fn with_each_a_text_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
-        let page = open(SaveMode::Each, cx);
-        page.type_into("Name", "you", cx);
-        page.update(cx, |window, _| window.remove_window());
-        assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+        for controls in both() {
+            let page = open(controls, SaveMode::Each, cx);
+            page.type_into("Name", "you", cx);
+            page.update(cx, |window, _| window.remove_window());
+            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
+        }
     }
 
     #[gpui_kit::test]
     fn a_reload_leaves_a_focused_input_alone_and_a_reset_does_not(cx: &mut TestAppContext) {
-        let page = open(SaveMode::Draft, cx);
-        page.click_label("Name", cx);
-        let new = Settings {
-            name: "they".into(),
-            ..Settings::default()
-        };
-        page.form
-            .update(cx, |form, cx| form.reload(new.to_value(), cx));
-        page.draw(cx);
-        assert_eq!(page.text("Name", cx), "me");
-        page.blur(cx);
-        assert_eq!(page.text("Name", cx), "they");
-        assert_eq!((page.get("name", cx), page.saves()), (name("they"), 0));
-        page.type_into("Name", "you", cx);
-        page.form
-            .update(cx, |form, cx| form.reset(&key_path("name"), cx));
-        page.draw(cx);
-        assert_eq!(page.text("Name", cx), "me");
+        for controls in both() {
+            let page = open(controls, SaveMode::Draft, cx);
+            page.click_label("Name", cx);
+            let new = Settings {
+                name: "they".into(),
+                ..Settings::default()
+            };
+            page.form
+                .update(cx, |form, cx| form.reload(new.to_value(), cx));
+            page.draw(cx);
+            assert_eq!(page.text("Name", cx), "me");
+            page.blur(cx);
+            assert_eq!(page.text("Name", cx), "they");
+            assert_eq!((page.get("name", cx), page.saves()), (name("they"), 0));
+            page.type_into("Name", "you", cx);
+            page.form
+                .update(cx, |form, cx| form.reset(&key_path("name"), cx));
+            page.draw(cx);
+            assert_eq!(page.text("Name", cx), "me");
+        }
     }
 
     #[gpui_kit::test]
     fn a_refused_text_comes_back(cx: &mut TestAppContext) {
-        let page = Page::open(&One::default(), SaveMode::Draft, Controls::new(), cx);
-        page.type_into("Delay", "abc", cx);
-        assert_eq!(page.get("delay", cx), Some(Value::Int(5)));
-        page.show(false, cx);
-        page.show(true, cx);
-        assert_eq!(only_input(&page, cx), "abc");
-        assert!(page.shows("not a whole number", cx));
+        for controls in both() {
+            let page = Page::open(&One::default(), SaveMode::Draft, controls.clone(), cx);
+            page.type_into("Delay", "abc", cx);
+            assert_eq!(page.get("delay", cx), Some(Value::Int(5)));
+            page.show(false, cx);
+            page.show(true, cx);
+            assert_eq!(only_input(&page, cx), "abc");
+            assert!(page.shows("Not a whole number", cx));
+        }
     }
 
     #[gpui_kit::test]
     fn emptying_an_optional_number_clears_it(cx: &mut TestAppContext) {
-        let value = Settings {
-            size: Some(3),
-            ..Settings::default()
-        };
-        let page = Page::open(&value, SaveMode::Draft, Controls::new(), cx);
-        page.type_into("Size", "", cx);
-        assert_eq!(page.get("size", cx), None);
-        assert!(!page.has("problem:size", cx));
+        for controls in both() {
+            let value = Settings {
+                size: Some(3),
+                ..Settings::default()
+            };
+            let page = Page::open(&value, SaveMode::Draft, controls.clone(), cx);
+            page.type_into("Size", "", cx);
+            assert_eq!(page.get("size", cx), None);
+            assert!(!page.has("problem:size", cx));
+        }
     }
 
     #[gpui_kit::test]
     fn a_step_is_written_at_once(cx: &mut TestAppContext) {
-        let page = Page::open(&One::default(), SaveMode::Each, Controls::new(), cx);
-        page.click("increment", cx);
-        assert_eq!(
-            (page.get("delay", cx), page.saves()),
-            (Some(Value::Int(6)), 1)
-        );
-        page.press("up", cx);
-        assert_eq!(
-            (page.get("delay", cx), page.saves()),
-            (Some(Value::Int(7)), 2)
-        );
-        assert_eq!(only_input(&page, cx), "7");
+        for controls in both() {
+            let page = Page::open(&One::default(), SaveMode::Each, controls.clone(), cx);
+            // `beals-widgets` has the keys only.
+            if page.has("increment", cx) {
+                page.click("increment", cx);
+            } else {
+                page.click_label("Delay", cx);
+                page.press("up", cx);
+            }
+            assert_eq!(
+                (page.get("delay", cx), page.saves()),
+                (Some(Value::Int(6)), 1)
+            );
+            page.press("up", cx);
+            assert_eq!(
+                (page.get("delay", cx), page.saves()),
+                (Some(Value::Int(7)), 2)
+            );
+            assert_eq!(only_input(&page, cx), "7");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_password_and_several_lines_are_typed(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Texts {
+            #[file(custom = "password")]
+            secret: String,
+            #[file(custom = "multiline")]
+            notes: String,
+        }
+        for controls in both() {
+            let page = Page::open(&Texts::default(), SaveMode::Draft, controls, cx);
+            page.type_into("Secret", "abc", cx);
+            assert_eq!(page.get("secret", cx), name("abc"));
+            page.type_into("Notes", "one", cx);
+            page.press("enter", cx);
+            page.update(cx, |window, cx| window.input("two", cx));
+            assert_eq!(page.get("notes", cx), name("one\ntwo"));
+        }
     }
 }

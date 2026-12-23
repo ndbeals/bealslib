@@ -17,7 +17,7 @@ task.run_auto_install = false
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.10", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.3.13", minimum_release_age = "0s" }
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.14.0"
@@ -67,12 +67,13 @@ description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
 [tasks.features]
-description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file, beals-telemetry, beals-timer, beals-gui and beals-window-state build without dev-dependencies, that beals-telemetry builds with delivery and with testing alone, and that each feature of beals-gui builds alone"
+description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file, beals-telemetry, beals-timer, beals-gui, beals-widgets and beals-window-state build without dev-dependencies, that beals-telemetry builds with delivery and with testing alone, and that each feature of beals-gui builds alone"
 run = [
     "cargo check -q -p beals-files --no-default-features --all-targets",
     "cargo check -q -p beals-files --no-default-features --features watch --all-targets",
     "cargo check -q -p beals-files --no-default-features --features backup --all-targets",
     "cargo check -q -p beals-files --no-default-features --features history --all-targets",
+    "cargo check -q -p beals-files --no-default-features --features memory --all-targets",
     "cargo check -q -p beals-files --no-default-features --features testing --all-targets",
     "cargo check -q -p beals-files --no-default-features --features serde-file --all-targets",
     "cargo check -q -p beals-config --no-default-features --all-targets",
@@ -109,7 +110,9 @@ run = [
     "cargo check -q -p beals-gui --no-default-features --all-targets",
     "cargo check -q -p beals-gui --no-default-features --features icons --all-targets",
     "cargo check -q -p beals-gui --no-default-features --features settings --all-targets",
+    "cargo check -q -p beals-gui --no-default-features --features widgets --all-targets",
     "cargo check -q -p beals-window-state --lib",
+    "cargo check -q -p beals-widgets --lib",
 ]
 
 # Quiet: cargo prints only warnings and errors, and .config/nextest.toml only failures and the summary.
