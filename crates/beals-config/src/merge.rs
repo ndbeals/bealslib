@@ -62,7 +62,19 @@ pub struct MergeRules {
     /// - If both sides made a tagged table the same other variant, the fields that it shares with the old one are
     ///   merged too.
     ///
-    /// An entry of a map or an item of a list that one side deleted is still one value.
+    /// - A [fixed](Shape::List::fixed) list is merged by place, each item by its fields.
+    /// - Any other list without ids is merged by place too, if no place was changed by both sides.
+    /// - A map with [exactly one](crate::MapOptions::exactly_one) entry is merged in that entry, if all three have the
+    ///   same key.
+    ///
+    /// These stay one value, with a note if both sides changed it:
+    ///
+    /// - an entry of a map or an item of a list with ids that one side deleted;
+    /// - a tagged table that is another variant in the draft than in `current`;
+    /// - a list without ids if the three don't have the same length, or if it isn't fixed and both sides changed the same
+    ///   place: the items may have moved, and two of them must not be mixed;
+    /// - a map with exactly one entry if the three don't have the same key;
+    /// - a list without ids or such a map that is optional and that one of the three lacks.
     pub by_field: bool,
 }
 
@@ -314,9 +326,10 @@ impl Merger {
     fn values(&mut self, shape: &Shape, base: &Value, draft: &Value, current: &Value) -> Value {
         let shape = resolve(shape, draft);
         let merged = match (&shape, base, draft, current) {
-            // A map that must have exactly one entry is one value, so it keeps one.
+            // A map that must have exactly one entry is one value, so it keeps one. If it is the same one everywhere, there
+            // is no other to lose.
             (Shape::Map { options, .. }, Value::Table(b), Value::Table(d), Value::Table(c))
-                if !options.exactly_one =>
+                if !options.exactly_one || (self.rules.by_field && is_same_key([b, d, c])) =>
             {
                 Some(self.map(&shape, options.missing_is_default, b, d, c))
             }
@@ -329,6 +342,17 @@ impl Merger {
                 Value::Table(d),
                 Value::Table(c),
             ) => self.record(&shape, draft, b, d, c),
+            (Shape::List { item, fixed, .. }, Value::List(b), Value::List(d), Value::List(c))
+                if self.rules.by_field
+                    && (b.len() == d.len() && b.len() == c.len())
+                    && (*fixed || is_told_apart(&shape, [b, d, c])) =>
+            {
+                let places = b.iter().zip(d).zip(c).enumerate();
+                let merged = places.filter_map(|(at, ((b, d), c))| {
+                    self.slot_at(Seg::Index(at), item, false, (Some(b), Some(d), Some(c)))
+                });
+                Some(Value::List(merged.collect()))
+            }
             (
                 Shape::List {
                     item,
@@ -542,6 +566,24 @@ impl Merger {
 fn is_choice(fields: &[Field]) -> bool {
     let is_optional = |field: &Field| field.presence == Presence::Optional;
     !fields.is_empty() && fields.iter().all(is_optional)
+}
+
+/// Whether each has one entry, under the same key.
+fn is_same_key([base, draft, current]: [&Entries; 3]) -> bool {
+    let key = |entries: &Entries| match entries {
+        [(key, _)] => Some(key.clone()),
+        _ => None,
+    };
+    let base = key(base);
+    base.is_some() && base == key(draft) && base == key(current)
+}
+
+/// Whether the items of a list without ids can be merged by their places, for lists of the same length: no place was
+/// changed by both. Else an item may have moved, and two of them would be mixed.
+fn is_told_apart(shape: &Shape, [base, draft, current]: [&[Value]; 3]) -> bool {
+    let mut places = base.iter().zip(draft).zip(current);
+    matches!(shape, Shape::List { id_key: None, .. })
+        && places.all(|((base, draft), current)| base == draft || base == current)
 }
 
 /// What a table, map or list with ids like `value` is with nothing set in it. `None` for what is one value. A tagged
