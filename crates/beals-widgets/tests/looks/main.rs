@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 mod button;
+mod menu;
 mod popover;
 mod select;
 mod switch_segmented;

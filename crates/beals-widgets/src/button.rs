@@ -27,6 +27,7 @@ pub struct Button {
     kind: Kind,
     size: Kind,
     icon: Option<Icon>,
+    end_icon: Option<Icon>,
     icon_color: Option<Hsla>,
     icon_size: Option<Pixels>,
     dot: Option<Hsla>,
@@ -49,6 +50,7 @@ impl Button {
             kind: Kind::DEFAULT,
             size: Kind::DEFAULT,
             icon: None,
+            end_icon: None,
             icon_color: None,
             icon_size: None,
             dot: None,
@@ -97,6 +99,13 @@ impl Button {
     #[must_use]
     pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
         self.icon = Some(icon.into());
+        self
+    }
+
+    /// After a label: the arrow of a menu.
+    #[must_use]
+    pub fn end_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.end_icon = Some(icon.into());
         self
     }
 
@@ -241,11 +250,13 @@ impl RenderOnce for Button {
             Some(gap) => (spinner.map(|spinner| (spinner, gap)), None),
             None => (None, spinner),
         };
-        let icon = self.icon.filter(|_| !self.loading).map(|icon| {
+        let draw = |icon: Icon| {
             let side = self.icon_size.unwrap_or(shape.icon);
             let icon = icon.size(side).flex_none();
             icon.when_some(self.icon_color.or(face.icon), Styled::text_color)
-        });
+        };
+        let icon = self.icon.filter(|_| !self.loading).map(draw);
+        let end_icon = self.end_icon.map(draw);
         let dot = self.dot.map(|color| {
             let dot = div().flex_none().size(px(8.)).mr(px(4.));
             dot.rounded_full().bg(color)
@@ -268,6 +279,7 @@ impl RenderOnce for Button {
                     .children(inside)
                     .children(icon)
                     .children(label)
+                    .children(end_icon)
             });
 
         let blocked = self.loading && look.loading_blocks;

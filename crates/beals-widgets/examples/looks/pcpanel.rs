@@ -1,7 +1,7 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, PopoverLook, SearchLook,
+    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
     SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
     SwitchLook, TextLook,
 };
@@ -16,6 +16,9 @@ pub const SMALL: Kind = Kind("small");
 /// A size: any kind with only an icon, 34 square.
 pub const SQUARE: Kind = Kind("square");
 
+/// The button of a menu: three dots.
+pub const MORE: Kind = Kind("more");
+
 /// The largest switch.
 pub const LARGE: Kind = Kind("large");
 
@@ -26,6 +29,7 @@ pub struct Palette {
     pub input: Hsla,
     pub accent_glow: Hsla,
     pub panel: Hsla,
+    pub raised: Hsla,
     pub line: Hsla,
     pub line_2: Hsla,
     pub text_1: Hsla,
@@ -52,6 +56,7 @@ impl Palette {
             input: color(0x0e0f12),
             accent_glow: accent.opacity(0.35),
             panel: color(0x14161b),
+            raised: color(0x1b1e24),
             line: color(0x23262e),
             line_2: color(0x3a3f4b),
             text_1: color(0xe9ebf0),
@@ -97,7 +102,64 @@ pub fn style() -> Style {
         gap: px(6.),
     };
     style.select = Looks::new(select(p));
+    style.menu = menu(p);
+    style.context_menu = menu(p);
     style
+}
+
+fn menu(p: &Palette) -> MenuLook {
+    let mut row = Look::default();
+    row.shape.padding = Edges {
+        top: px(7.),
+        right: px(10.),
+        bottom: px(7.),
+        left: px(10.),
+    };
+    row.shape.radius = px(6.);
+    row.shape.gap = px(9.);
+    row.shape.font.size = Some(px(12.5));
+    row.shape.icon = px(14.);
+    row.rest.text = Some(p.text_soft);
+    row.rest.icon = Some(p.text_2);
+    row.rest.cursor = Some(CursorStyle::PointingHand);
+    row.hover.fill = Some(p.line.into());
+    row.hover.text = Some(p.text_1);
+    // The app has no menu with an item that is off: as in its selects.
+    row.disabled.opacity = Some(0.4);
+    row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
+    let mut danger = row.clone();
+    danger.rest.text = Some(p.err_text);
+    danger.hover.text = None;
+    MenuLook {
+        list: Surface {
+            radius: px(9.),
+            shadow: vec![shadow(gpui_kit::black().opacity(0.6), 16., 40., 0.)],
+            padding: Edges::all(px(5.)),
+            font: Font {
+                family: Some(UI_FONT.into()),
+                ..Font::default()
+            },
+            ..panel(p)
+        },
+        gap: px(6.),
+        min_width: px(188.),
+        max_width: Some(px(188.)),
+        row: Looks::new(row).with(Kind::DANGER, danger),
+        row_gap: px(0.),
+        line: LineLook {
+            color: p.line,
+            margin: Edges {
+                top: px(4.),
+                right: px(6.),
+                bottom: px(4.),
+                left: px(6.),
+            },
+        },
+        icon_column: false,
+        // The app has no menus in menus.
+        chevron: ("icons/chevron-right.svg".into(), px(13.), Some(p.text_2)),
+        sub_gap: px(6.),
+    }
 }
 
 fn select(p: &Palette) -> SelectLook {
@@ -470,6 +532,16 @@ fn buttons(p: &Palette) -> Looks<Look> {
     icon.disabled.text = Some(p.text_3);
     icon.disabled.opacity = Some(0.35);
 
+    let mut more = base.clone();
+    more.shape.width = Some(px(26.));
+    more.shape.height = Some(px(26.));
+    more.shape.padding = Edges::default();
+    more.shape.radius = px(6.);
+    more.shape.icon = px(16.);
+    more.rest.text = Some(p.text_3);
+    more.hover.fill = Some(p.raised.into());
+    more.hover.text = Some(p.text_1);
+
     Looks::new(lined(p.panel, p.text_soft, p.text_1))
         .with(Kind::PRIMARY, primary)
         .with(Kind::GHOST, lined(none, p.text_soft, p.text_1))
@@ -479,4 +551,5 @@ fn buttons(p: &Palette) -> Looks<Look> {
         )
         .with(Kind::DANGER_GHOST, lined(none, p.err_text, p.err_text))
         .with(Kind::ICON, icon)
+        .with(MORE, more)
 }

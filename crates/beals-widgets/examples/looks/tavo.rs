@@ -1,7 +1,7 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, PopoverLook, SearchLook,
+    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
     SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
     SwitchLook, TextLook,
 };
@@ -118,6 +118,8 @@ pub fn style() -> Style {
         gap: px(3.5),
     };
     style.select = selects(p);
+    style.menu = menu(p, 13.);
+    style.context_menu = menu(p, 12.25);
     style
 }
 
@@ -160,6 +162,63 @@ fn kit_surface(p: &Palette) -> Surface {
             shadow(black, 2., 2., -2.),
         ],
         ..Surface::default()
+    }
+}
+
+fn menu(p: &Palette, text_size: f32) -> MenuLook {
+    let row = Look {
+        shape: Shape {
+            height: Some(px(22.75)),
+            padding: across(7.),
+            radius: px(2.5),
+            gap: px(3.5),
+            font: Font {
+                size: Some(px(text_size)),
+                ..Font::default()
+            },
+            icon: px(10.5),
+            ..Shape::default()
+        },
+        rest: text(p.text),
+        hover: Face {
+            // The kit's text on its `accent`, which the app leaves as it is.
+            text: Some(rgba(0xfafafaff).into()),
+            ..fill(p.selected)
+        },
+        disabled: text(p.muted_text),
+        ..Look::default()
+    };
+    let mut danger = row.clone();
+    danger.rest = text(p.red);
+    danger.hover = Face {
+        text: Some(p.red),
+        ..fill(p.red.opacity(0.12))
+    };
+    MenuLook {
+        list: Surface {
+            padding: Edges::all(px(3.5)),
+            ..kit_surface(p)
+        },
+        gap: px(3.5),
+        min_width: px(112.),
+        max_width: Some(px(437.5)),
+        row: Looks::new(row).with(Kind::DANGER, danger),
+        row_gap: px(1.75),
+        line: LineLook {
+            color: p.border,
+            margin: Edges {
+                top: px(2.75),
+                bottom: px(1.75),
+                ..across(-3.5)
+            },
+        },
+        icon_column: true,
+        chevron: (
+            "icons/chevron-right.svg".into(),
+            px(10.5),
+            Some(p.muted_text),
+        ),
+        sub_gap: px(3.5),
     }
 }
 

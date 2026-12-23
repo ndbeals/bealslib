@@ -4,6 +4,7 @@
 
 mod button;
 mod dimmed;
+mod menu;
 mod popover;
 mod rows;
 mod segmented;
@@ -15,6 +16,7 @@ mod tooltip;
 
 pub use button::Button;
 pub use dimmed::Dimmed;
+pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use popover::{Popover, PopoverLook, Side};
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
