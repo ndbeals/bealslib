@@ -82,6 +82,7 @@ pub struct Telemetry {
     files: Files,
     keep_days: Option<u32>,
     target_prefix: &'static str,
+    extra_targets: Vec<&'static str>,
     private_targets: Vec<&'static str>,
 }
 
@@ -99,6 +100,7 @@ impl Telemetry {
             files: Files::Daily,
             keep_days: Some(KEEP_DAYS.unsigned_abs()),
             target_prefix,
+            extra_targets: Vec::new(),
             private_targets,
         }
     }
@@ -111,6 +113,7 @@ impl Telemetry {
             files: options.files,
             keep_days: options.keep_days,
             target_prefix: options.target_prefix,
+            extra_targets: options.extra_targets.clone(),
             private_targets: options.private_targets.clone(),
         }
     }
@@ -160,7 +163,7 @@ impl Telemetry {
     }
 
     /// The layer that records spans, logs and metrics. It takes only targets that start with the
-    /// app's target prefix, minus its private targets, at `info` and above: other crates' messages
+    /// app's target prefix or one of its extra ones, minus its private targets, at `info` and above: other crates' messages
     /// can include paths, and the SDK's own events would loop back into it.
     ///
     /// For that to hold whatever the readable log's filter says, the binary's `EnvFilter` must
@@ -172,8 +175,9 @@ impl Telemetry {
         S: Subscriber + for<'a> LookupSpan<'a>,
     {
         let filter = |telemetry: &Telemetry| {
-            let (prefix, private) = (telemetry.target_prefix, telemetry.private_targets.clone());
-            filter_fn(move |meta: &Metadata<'_>| ours(meta, prefix, &private))
+            let (prefix, extra) = (telemetry.target_prefix, telemetry.extra_targets.clone());
+            let private = telemetry.private_targets.clone();
+            filter_fn(move |meta: &Metadata<'_>| ours(meta, prefix, &extra, &private))
         };
         self.providers.as_ref().map(|p| {
             OpenTelemetryLayer::new(p.tracer.tracer(SCOPE))
@@ -203,12 +207,15 @@ pub(crate) fn is_private(target: &str, private: &[&str]) -> bool {
     })
 }
 
-/// What telemetry takes: the app's targets, except its private ones, at `info` and above, and the
-/// panic hook's errors.
-fn ours(meta: &Metadata, prefix: &str, private: &[&str]) -> bool {
+/// What telemetry takes: the app's targets and the `extra` ones, except its private ones, at `info` and
+/// above, and the panic hook's errors.
+fn ours(meta: &Metadata, prefix: &str, extra: &[&str], private: &[&str]) -> bool {
+    // Not this crate's own warnings: one about a batch that can't be sent would make the next batch.
+    let extra = !meta.target().starts_with("beals_telemetry")
+        && extra.iter().any(|p| meta.target().starts_with(p));
     let panic = meta.target() == PANIC_TARGET && *meta.level() == Level::ERROR;
     panic
-        || (meta.target().starts_with(prefix)
+        || ((extra || meta.target().starts_with(prefix))
             && !is_private(meta.target(), private)
             && *meta.level() <= Level::INFO)
 }
@@ -796,6 +803,27 @@ mod tests {
             logs.iter().map(|l| l.record.body()).collect::<Vec<_>>()
         );
         assert!(format!("{:?}", logs[0].record.body()).contains("from-x"));
+    }
+
+    #[test]
+    fn extra_targets_reach_telemetry_but_not_this_crates_own() {
+        let (telemetry, recorded) = in_memory("appd", "app", vec!["shared::console"]);
+        let telemetry = Telemetry {
+            extra_targets: vec!["beals_", "shared"],
+            ..telemetry
+        };
+        tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+            tracing::info!(target: "app::x", "from-app");
+            tracing::warn!(target: "beals_files::watch", "from-files");
+            tracing::debug!(target: "beals_files::watch", "too fine");
+            tracing::warn!(target: "beals_telemetry", "from-own");
+            tracing::info!(target: "shared::console", "from-private");
+            tracing::info!(target: "other", "from-other");
+        });
+        let logs = recorded.logs();
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        assert!(format!("{:?}", logs[0].record.body()).contains("from-app"));
+        assert!(format!("{:?}", logs[1].record.body()).contains("from-files"));
     }
 
     #[test]

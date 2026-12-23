@@ -26,6 +26,10 @@ pub struct Options {
     /// `app` also matches `apple::x`; `app::` matches only app's modules, not events logged under
     /// the crate-root target `app`.
     pub target_prefix: &'static str,
+    /// More prefixes of `tracing` targets that telemetry takes, as `target_prefix` does: `beals_` for what
+    /// the shared crates log about their files and IPC, say. Their messages can hold paths, which are then
+    /// written and sent too. This crate's own lines are never taken. [`Readable::file_own_only`](crate::Readable::file_own_only) doesn't look at these.
+    pub extra_targets: Vec<&'static str>,
     /// The prefix of this app's environment variables (`MY_APP`, ...).
     pub env_prefix: &'static str,
     /// `service.version`.
@@ -70,7 +74,8 @@ pub struct Options {
 
 impl Options {
     /// Options with metrics and local files on, one set of files a day kept for
-    /// [`KEEP_DAYS`](crate::KEEP_DAYS), and no extra attributes or process gauges.
+    /// [`KEEP_DAYS`](crate::KEEP_DAYS), and no extra targets, attributes or process
+    /// gauges.
     pub fn new(
         service: &'static str,
         target_prefix: &'static str,
@@ -82,6 +87,7 @@ impl Options {
         Options {
             service,
             target_prefix,
+            extra_targets: Vec::new(),
             env_prefix,
             version,
             log_dir: log_dir.into(),

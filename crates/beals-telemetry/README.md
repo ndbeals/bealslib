@@ -212,6 +212,9 @@ files, the readable log and stderr show it.
 - A root process on Linux or macOS writes nothing in a folder that someone else can change, such as the
   user's own under `sudo`: it would follow symlinks they planted. The log folder then counts as one that
   can't be written to, and nothing is sent from such a data folder. `Options::log_dir` has the rules.
+- Telemetry takes only targets that start with `Options::target_prefix`. Add `"beals_"` to
+  `Options::extra_targets` for the warnings of the other shared crates (a backup that failed, a shutdown stage
+  that timed out); they can hold paths.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
 - A run that doesn't send deletes what is waiting in the spool:
 
