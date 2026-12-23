@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable};
+use gpui_kit::component::{Disableable, Icon, IconName, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
@@ -29,7 +29,7 @@ pub enum Kind {
     Link,
 }
 
-/// A small button.
+/// A button, small unless it is given another size. `beals-widgets` has one size.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -41,7 +41,8 @@ pub struct Button {
     name: Option<SharedString>,
     tooltip: Option<SharedString>,
     disabled: bool,
-    smaller: bool,
+    size: Size,
+    color: Option<Hsla>,
     row: Option<(bool, Option<Hsla>)>,
     on_click: Option<OnClick>,
 }
@@ -62,7 +63,8 @@ impl Button {
             name: None,
             tooltip: None,
             disabled: false,
-            smaller: false,
+            size: Size::Small,
+            color: None,
             row: None,
             on_click: None,
         }
@@ -96,7 +98,13 @@ impl Button {
 
     /// Fits in a line of text.
     pub fn smaller(mut self) -> Self {
-        self.smaller = true;
+        self.size = Size::XSmall;
+        self
+    }
+
+    /// Of the kit's label and icon. `beals-widgets` keeps the app's look.
+    pub fn kit_color(mut self, color: Hsla) -> Self {
+        self.color = Some(color);
         self
     }
 
@@ -148,11 +156,9 @@ impl Button {
             Kind::Ghost => button.ghost(),
             Kind::Link => button.link(),
         };
-        let button = match self.smaller {
-            true => button.xsmall(),
-            false => button.small(),
-        };
         button
+            .with_size(self.size)
+            .when_some(self.color, Styled::text_color)
             .when_some(self.icon, KitButton::icon)
             .when_some(self.label, KitButton::label)
             .when_some(self.tooltip, KitButton::tooltip)
@@ -187,6 +193,13 @@ impl Button {
                 button.when_some(color, Styled::text_color)
             })
             .when_some(self.on_click, Button::on_click)
+    }
+}
+
+impl Sizable for Button {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = size.into();
+        self
     }
 }
 

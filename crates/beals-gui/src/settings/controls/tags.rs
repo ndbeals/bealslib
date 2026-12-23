@@ -2,7 +2,7 @@
 
 use beals_config::{Presence, Shape, Value};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, Size, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
     Styled, Subscription, Window, div,
@@ -181,10 +181,10 @@ pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEleme
     h_flex()
         .w_full()
         .flex_wrap()
-        .gap_1()
+        .gap_2()
         .children(tags)
         .child(
-            div().w_64().child(
+            div().w_64().max_w_full().child(
                 Field::new(
                     field.id("control"),
                     format!("Add to {}", item.title),
@@ -206,11 +206,13 @@ pub fn in_file(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement
     let button = field.open_file().cloned().map(|open| {
         let item = field.item().clone();
         Button::new(field.id("open"), Kind::Outline, &field.controls)
+            .with_size(Size::Medium)
             .label("Open file")
             .name(item.title.clone())
             .on_click(move |_, window, cx| open(&item.path, window, cx))
     });
     h_flex()
+        .flex_wrap()
         .gap_2()
         .child(note)
         .children(button)
@@ -326,7 +328,7 @@ mod tests {
             page.click("remove:numbers:0", cx);
             assert_eq!(page.get("numbers", cx), Some(Value::List(Vec::new())));
             assert_eq!(page.text(NUMBERS, cx), "x");
-            assert!(page.shows("not a whole number", cx));
+            assert!(page.shows("Not a whole number", cx));
         }
     }
 

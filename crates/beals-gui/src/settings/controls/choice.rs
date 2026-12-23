@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Hsla,
     InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, rgb,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, rems, rgb,
 };
 
 use super::SettingField;
@@ -55,7 +55,7 @@ pub fn select(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .id(field.id("control"))
         .disabled(field.read_only(cx))
         .accessibility_label(field.item().title.clone());
-    div().w_64().child(select).into_any_element()
+    div().w_64().max_w_full().child(select).into_any_element()
 }
 
 pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
@@ -204,12 +204,17 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .accessibility_label(field.item().title.clone());
     let value = div()
         .flex_none()
+        // Fits "100 ms", so that the slider keeps its length.
+        .min_w(rems(3.5))
+        .text_right()
+        .whitespace_nowrap()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(text.clone())
         .test_text(text);
     h_flex()
         .w_64()
+        .max_w_full()
         .gap_3()
         .child(slider)
         .child(value)

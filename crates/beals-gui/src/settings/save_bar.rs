@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::parts::{Button, Kind};
+use super::row::sentence;
 use super::{SaveMode, SettingsView, Status};
 
 /// Nothing, while there is nothing to save and nothing went wrong. With [`SaveMode::Each`] only a failure shows it,
@@ -35,7 +36,7 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         div().text_color(cx.theme().danger).child(text)
     };
     let problem = |message: &str| {
-        let text = line(message.to_owned().into());
+        let text = line(sentence(message).into());
         div().text_color(cx.theme().danger).child(text)
     };
     let needs_fixing = |count| match count {
@@ -171,7 +172,7 @@ mod tests {
             let (page, view) = open_store(store, (1000., 600.), Controls::new(), preset, cx);
             page.click("control:start", cx);
             page.settle(cx);
-            assert!(page.shows("these don't fit together", cx), "{preset:?}");
+            assert!(page.shows("These don't fit together", cx), "{preset:?}");
             assert!(!page.has("settings:first-problem", cx), "{preset:?}");
             if preset == Preset::Desktop {
                 // The keys go to what has the focus.
@@ -180,7 +181,7 @@ mod tests {
                 });
                 page.press("ctrl-s", cx);
                 page.settle(cx);
-                assert!(page.shows("these don't fit together", cx));
+                assert!(page.shows("These don't fit together", cx));
                 assert!(page.shows("Not saved: 1 setting needs fixing", cx));
             }
         }

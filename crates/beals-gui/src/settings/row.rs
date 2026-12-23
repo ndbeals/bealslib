@@ -4,11 +4,11 @@ use beals_config::KeyPath;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, rems,
 };
 
 use super::SettingField;
@@ -42,6 +42,32 @@ pub fn row(
     row_with(field, around, window, cx)
 }
 
+/// A problem's text as a sentence. It starts in lower case, as it can go after a path.
+pub(super) fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).collect()
+}
+
+/// The next row of a column, with a line above it if what is above it is a row too.
+pub(super) fn next_row(row: AnyElement, is_after_row: &mut bool, cx: &App) -> AnyElement {
+    let has_line = std::mem::replace(is_after_row, true);
+    div()
+        .w_full()
+        .when(has_line, |row| {
+            row.border_t_1().border_color(cx.theme().border)
+        })
+        .child(row)
+        .into_any_element()
+}
+
+/// Lucide's `trash`, which isn't among gpui-kit's default icons.
+const BIN: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>"#;
+
+pub(super) fn bin() -> Icon {
+    Icon::empty().data(BIN.as_bytes())
+}
+
 /// What a row has besides its field.
 #[derive(Default)]
 pub(super) struct Around<'a> {
@@ -50,6 +76,8 @@ pub(super) struct Around<'a> {
     pub focus: Option<&'a FocusHandle>,
     /// Whether to say that the setting is an advanced one.
     pub advanced: bool,
+    /// Whether the heading above says the title already.
+    pub untitled: bool,
     /// In place of the setting's control.
     pub control: Option<AnyElement>,
 }
@@ -64,6 +92,7 @@ pub(super) fn row_with(
         descriptions,
         focus,
         advanced,
+        untitled,
         control,
     } = around;
     let mut field = field.clone();
@@ -91,7 +120,7 @@ pub(super) fn row_with(
                 .to_vec(),
         );
         let message = match inside.0.is_empty() {
-            true => problem.message,
+            true => sentence(&problem.message),
             false => format!("{inside}: {}", problem.message),
         };
         let message = SharedString::from(message);
@@ -106,15 +135,16 @@ pub(super) fn row_with(
         let field = field.clone();
         Button::new(field.id("reset"), Kind::Ghost, &field.controls)
             .smaller()
+            .kit_color(cx.theme().muted_foreground)
             .icon(IconName::Undo2)
             .tooltip("Reset to the default")
             .name(format!("Reset {}", item.title))
             .on_click(move |_, _, cx| field.reset(cx))
     });
-    let icon = item.icon.map(named_icon);
     let title = Title {
         text: item.title.clone().into(),
-        icon,
+        untitled,
+        icon: item.icon.map(named_icon),
         doc: paragraphs(&item.doc).into(),
         descriptions,
         advanced,
@@ -141,6 +171,7 @@ pub(super) fn extra_row(
 ) -> AnyElement {
     let title = Title {
         text: row.title.clone(),
+        untitled: false,
         icon: None,
         doc: SharedString::default(),
         descriptions: Descriptions::Hidden,
@@ -158,6 +189,8 @@ pub(super) fn named_icon(name: &str) -> Icon {
 
 struct Title {
     text: SharedString,
+    /// Without it, the description is in its place.
+    untitled: bool,
     icon: Option<Icon>,
     doc: SharedString,
     descriptions: Descriptions,
@@ -175,6 +208,7 @@ fn frame(
 ) -> impl ParentElement + IntoElement {
     let Title {
         text,
+        untitled,
         icon,
         doc,
         descriptions,
@@ -221,40 +255,53 @@ fn frame(
         let control = control.pl(padding.left).pr(padding.right);
         return row.child(words).child(control.pb(padding.bottom));
     }
+    // Only the kit's row can leave its title out: `SettingRow` needs one.
+    let text = (!untitled).then_some(text);
+    let icon = icon.filter(|_| !untitled);
+    let below = shown(Descriptions::Below).then(|| {
+        let line = div().min_w_0().text_color(muted).child(doc.clone());
+        line.test_text(doc).into_any_element()
+    });
+    let (first, second) = match text {
+        Some(text) => {
+            let line = div().min_w_0().font_medium().child(text.clone());
+            (Some(line.test_text(text).into_any_element()), below)
+        }
+        None => (below, None),
+    };
+    let is_empty = first.is_none() && tooltip.is_none() && !advanced && reset.is_none();
+    let line = h_flex()
+        .gap_2()
+        .children(icon.map(|icon| icon.small().flex_none()))
+        .children(first)
+        .children(tooltip)
+        .when(advanced, |line| {
+            let mark = Tag::secondary().small().child("Advanced");
+            line.child(mark.test_text("Advanced"))
+        })
+        .children(reset);
     let words = v_flex()
-        .flex_1()
         .min_w_0()
         .gap_1()
-        .child(
-            h_flex()
-                .gap_2()
-                .children(icon.map(|icon| icon.small().flex_none()))
-                .child(div().min_w_0().child(text.clone()).test_text(text))
-                .children(tooltip)
-                .when(advanced, |line| {
-                    let mark = Tag::secondary().small().child("Advanced");
-                    line.child(mark.test_text("Advanced"))
-                })
-                .children(reset),
-        )
-        .when(shown(Descriptions::Below), |words| {
-            let doc = div()
-                .text_sm()
-                .text_color(muted)
-                .child(doc.clone())
-                .test_text(doc);
-            words.child(doc)
-        });
+        .text_sm()
+        .child(line)
+        .children(second);
     let row = row.py_2().gap_1();
     if wide {
-        row.child(words).child(div().w_full().child(control))
+        let column = v_flex().w_full().gap_3();
+        let column = column.when(!is_empty, |column| column.child(words));
+        row.child(column.child(div().w_full().child(control)))
     } else {
+        // A basis and not a minimum width, as the place for the row can be narrower.
+        let words = words.flex_grow_1().flex_shrink_1().flex_basis(rems(12.));
         row.child(
             h_flex()
                 .w_full()
-                .gap_4()
+                .flex_wrap()
+                .gap_x_4()
+                .gap_y_2()
                 .child(words)
-                .child(div().flex_none().child(control)),
+                .child(div().min_w_0().max_w_full().child(control)),
         )
     }
 }
@@ -313,7 +360,7 @@ mod tests {
         page.click("control:delay", cx);
         assert!(page.has("reset:delay", cx) && !page.has("problem:delay", cx));
         page.click("control:delay", cx);
-        assert!(page.shows("must be 1 to 50", cx));
+        assert!(page.shows("Must be 1 to 50", cx));
         page.click("reset:delay", cx);
         assert_eq!(page.get("delay", cx), Some(Value::Int(5)));
         assert!(!page.has("reset:delay", cx) && !page.has("problem:delay", cx));
@@ -344,6 +391,7 @@ mod tests {
         let numbers = Value::List(vec![Value::Str("a".into()), Value::Int(1)]);
         page.form
             .update(cx, |form, cx| form.set(&key_path("names"), numbers, cx));
+        // Not with a capital: a path comes first.
         assert!(page.shows("[1]: expected a string, found a whole number", cx));
     }
 

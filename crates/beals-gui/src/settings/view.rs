@@ -21,7 +21,7 @@ use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
 use super::layouts::flat;
-use super::row::{Around, extra_row, named_icon, row_with};
+use super::row::{Around, extra_row, named_icon, next_row, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
 use super::{
@@ -620,7 +620,7 @@ impl SettingsView {
             Button::new("settings:clear-search")
                 .outline()
                 .small()
-                .label("Clear the search")
+                .label("Clear search")
                 .on_click(cx.listener(|view, _, window, cx| view.set_query("", window, cx)))
         });
         v_flex()
@@ -628,7 +628,7 @@ impl SettingsView {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(div().child(text).test_text(text))
+            .child(div().text_sm().child(text).test_text(text))
             .children(clear)
             .into_any_element()
     }
@@ -753,6 +753,8 @@ impl Render for SettingsView {
 pub struct Page {
     /// Those with something to show.
     pub sections: Rc<Vec<Section>>,
+    /// The id of the first one that is drawn.
+    first: Option<String>,
     pub(super) at: String,
     pub(super) options: Options,
     /// Also what the search and the switches leave out.
@@ -770,8 +772,10 @@ pub struct Page {
 
 impl SettingsView {
     pub(super) fn page(&self, sections: Rc<Vec<Section>>, cx: &Context<Self>) -> Page {
+        let first = self.on_page(&sections).first().map(|top| top.id.clone());
         Page {
             sections,
+            first,
             at: self.at.clone(),
             options: self.options.clone(),
             all: self.sections.clone(),
@@ -842,6 +846,7 @@ impl Page {
         cx: &mut Context<SettingsView>,
     ) -> AnyElement {
         let is_top = self.sections.iter().any(|top| top.id == section.id);
+        let is_first = self.first.as_ref() == Some(&section.id);
         let title = SharedString::from(section.title.clone());
         let heading = h_flex()
             .id(ElementId::Name(format!("section:{}", section.id).into()))
@@ -851,13 +856,12 @@ impl Page {
             .gap_2()
             .font_semibold()
             .map(|heading| {
-                if is_top {
+                if is_top || is_first {
                     heading.text_xl()
                 } else {
-                    heading.text_lg()
+                    heading.text_base()
                 }
             })
-            .children(section.icon.map(|name| named_icon(name).flex_none()))
             .child(div().child(title.clone()).test_text(title))
             .children(self.badge(section, window, cx));
         let body = self.body(section, nested, window, cx);
@@ -877,43 +881,28 @@ impl Page {
         cx: &mut Context<SettingsView>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let doc = (!section.doc.is_empty()).then(|| {
             let doc = SharedString::from(super::row::paragraphs(&section.doc));
             let line = div().text_sm().text_color(muted).child(doc.clone());
             line.test_text(doc)
         });
+        let untitled = self.names_its_setting(section);
         let mut parts = Vec::new();
+        let mut is_after_row = false;
         for group in &section.groups {
             if let Some(title) = group.title {
-                let title = div()
-                    .pt_4()
-                    .text_sm()
-                    .font_medium()
-                    .text_color(muted)
-                    .child(title);
+                let title = div().pt_4().text_sm().font_semibold().child(title);
                 parts.push(title.into_any_element());
+                is_after_row = false;
             }
             for item in &group.items {
-                let row = self.row(item, window, cx);
-                parts.push(
-                    div()
-                        .border_b_1()
-                        .border_color(border)
-                        .child(row)
-                        .into_any_element(),
-                );
+                let row = self.setting(item, untitled, window, cx);
+                parts.push(next_row(row, &mut is_after_row, cx));
             }
         }
         for row in &self.rows(section) {
             let row = extra_row(row, &self.controls, window, cx);
-            parts.push(
-                div()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(row)
-                    .into_any_element(),
-            );
+            parts.push(next_row(row, &mut is_after_row, cx));
         }
         if nested {
             for section in &section.sections {
@@ -926,6 +915,18 @@ impl Page {
             .children(doc)
             .children(parts)
             .into_any_element()
+    }
+
+    /// Whether a section is only one setting of the same name. Counted without the search and the switches, which would
+    /// else make its title come and go.
+    fn names_its_setting(&self, section: &Section) -> bool {
+        let section = find(&self.all, &section.id).unwrap_or(section);
+        let mut items = section.groups.iter().flat_map(|group| &group.items);
+        items.next().is_some_and(|item| item.title == section.title)
+            && items.next().is_none()
+            && section.doc.is_empty()
+            && section.sections.is_empty()
+            && self.controls.rows(&section.id).next().is_none()
     }
 
     /// Whether a section is one list with a detail pane, which gets the whole width.
@@ -981,6 +982,17 @@ impl Page {
     }
 
     pub(super) fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.setting(item, false, window, cx)
+    }
+
+    /// The row of a setting. `untitled`: without its title.
+    fn setting(
+        &self,
+        item: &Rc<Item>,
+        untitled: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let mut field = SettingField::new(&self.form, item, &self.controls);
         field.look.advanced = self.shows_advanced;
         let descriptions = self.options.descriptions;
@@ -993,6 +1005,7 @@ impl Page {
             descriptions,
             focus,
             advanced,
+            untitled,
             control: None,
         };
         let row = row_with(&field, around, window, cx);
@@ -1520,6 +1533,69 @@ pub(super) mod tests {
         };
         assert_eq!(place(1400., cx), (true, false));
         assert_eq!(place(1000., cx), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn in_a_narrow_window_a_control_goes_under_its_title(cx: &mut TestAppContext) {
+        let size = (480., 2000.);
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&Settings::default(), size, Controls::new(), options, cx);
+        let bounds = |id: &str, cx: &mut TestAppContext| {
+            let id = ElementId::Name(id.to_owned().into());
+            bench.update(cx, |window, _| window.find(id).bounds())
+        };
+        let row = bounds("setting:look.colours.front", cx);
+        let control = bounds("control:look.colours.front", cx);
+        assert!(control.left() >= row.left() && control.right() <= row.right());
+        assert!(control.bottom() <= row.bottom());
+        assert!(bounds("setting:look.colours.back", cx).top() >= row.bottom());
+    }
+
+    #[gpui_kit::test]
+    fn a_heading_is_the_title_of_its_only_setting(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Profiles {
+            profiles: Vec<Colours>,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Sound {
+            sound: String,
+            volume: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            profiles: Profiles,
+            sound: Sound,
+        }
+        let app = App {
+            profiles: Profiles {
+                profiles: vec![Colours::default()],
+            },
+            ..App::default()
+        };
+        let options = Preset::Desktop;
+        let (bench, _) = open_view(&app, (1000., 2000.), Controls::new(), options, cx);
+        let count = |title: &str, cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                let texts = gpui_kit::base::test_support::texts(window);
+                texts.iter().filter(|text| text.text() == title).count()
+            })
+        };
+        assert_eq!((count("Profiles", cx), count("Sound", cx)), (1, 2));
+        assert!(bench.has("reset:profiles.profiles", cx));
+        bench.type_into("Search settings", "profiles", cx);
+        bench.settle(cx);
+        assert_eq!(count("Profiles", cx), 1);
+        bench.press("escape", cx);
+        // This leaves only one setting of the other as well.
+        let sound = Value::Str("on".into());
+        bench.form.update(cx, |form, cx| {
+            form.set(&key_path("sound.sound"), sound, cx);
+        });
+        bench.click("settings:only-changed", cx);
+        bench.settle(cx);
+        assert!(bench.has("setting:sound.sound", cx) && !bench.has("setting:sound.volume", cx));
+        assert_eq!((count("Profiles", cx), count("Sound", cx)), (1, 2));
     }
 
     #[gpui_kit::test]

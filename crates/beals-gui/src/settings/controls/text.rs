@@ -94,6 +94,7 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
             .stepper(false)
             .input(shown)
             .w_40()
+            .max_w_full()
             .into_any_element();
     }
     let muted = cx.theme().muted_foreground;
@@ -104,6 +105,7 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
             input.suffix(div().text_sm().text_color(muted).child(unit))
         })
         .w_40()
+        .max_w_full()
         .into_any_element()
 }
 
@@ -139,7 +141,7 @@ fn line(field: &SettingField, password: bool, window: &mut Window, cx: &mut App)
     )
     .disabled(field.read_only(cx))
     .password(password);
-    div().w_64().child(input).into_any_element()
+    div().w_64().max_w_full().child(input).into_any_element()
 }
 
 /// What one step adds or takes away.
@@ -478,7 +480,7 @@ mod tests {
             page.blur(cx);
             // Out of the range stays as typed, with the message.
             assert_eq!(page.get("delay", cx), Some(Value::Int(99)));
-            assert!(page.shows("must be 1 to 50", cx));
+            assert!(page.shows("Must be 1 to 50", cx));
         }
     }
 
@@ -647,7 +649,7 @@ mod tests {
             page.show(false, cx);
             page.show(true, cx);
             assert_eq!(only_input(&page, cx), "abc");
-            assert!(page.shows("not a whole number", cx));
+            assert!(page.shows("Not a whole number", cx));
         }
     }
 

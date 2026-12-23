@@ -7,7 +7,7 @@ use std::rc::Rc;
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, IconName, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
@@ -21,7 +21,7 @@ use crate::settings::items::{
 };
 use crate::settings::layouts::flat;
 use crate::settings::parts::{Button, Field, Kind as Part};
-use crate::settings::row::{Around, paragraphs, row_with};
+use crate::settings::row::{Around, bin, paragraphs, row_with, sentence};
 use crate::settings::tree::words;
 use crate::settings::values::{at, put};
 use crate::settings::{FormEvent, Item};
@@ -492,7 +492,7 @@ impl Shown<'_> {
             Seg::Index(index) => index,
             Seg::Key(_) => 0,
         };
-        let button = |part: &str, icon: IconName, label: &str| {
+        let button = |part: &str, icon: Icon, label: &str| {
             Button::new(self.id(part), Part::Ghost, &self.field.controls)
                 .icon(icon)
                 .tooltip(label.to_owned())
@@ -501,7 +501,7 @@ impl Shown<'_> {
         let step = |part, icon, label, down| {
             let mover = self.mover();
             let is_end = place == if down { last } else { 0 };
-            button(part, icon, label)
+            button(part, Icon::new(icon), label)
                 .disabled(is_end)
                 .on_click(move |_, _, cx| mover(down, cx))
         };
@@ -513,7 +513,7 @@ impl Shown<'_> {
         });
         let duplicate = (self.rules.add && self.rules.remove).then(|| {
             let rules = self.rules.clone();
-            button("duplicate", IconName::Copy, "Duplicate").on_click(self.edit(
+            button("duplicate", Icon::new(IconName::Copy), "Duplicate").on_click(self.edit(
                 move |list, at| items::duplicate(list, at, &rules),
                 |list, after, _, _| {
                     // A map's copy is after it as well.
@@ -528,8 +528,8 @@ impl Shown<'_> {
         let title = entry.title.clone();
         let remove = (self.rules.remove && !is_as_shipped).then(|| {
             let (icon, label) = match shipped {
-                Some(_) => (IconName::Undo2, "Reset"),
-                None => (IconName::Delete, "Remove"),
+                Some(_) => (Icon::new(IconName::Undo2), "Reset"),
+                None => (bin(), "Remove"),
             };
             let is_gone = shipped.is_none();
             button("remove", icon, label).on_click(self.edit(
@@ -776,7 +776,7 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         let remove = (rules.remove && !read_only).then(|| {
             let field = field.clone();
             Button::new(child.id("remove"), Part::Ghost, &field.controls)
-                .icon(IconName::Delete)
+                .icon(bin())
                 .name(format!("Remove {key}"))
                 .on_click(move |_, _, cx| {
                     if let Some(map) = field.value(cx) {
@@ -1020,7 +1020,7 @@ fn key_input(
         input.update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
     }
     let refused = refused.map(|refused| {
-        let refused = SharedString::from(refused);
+        let refused = SharedString::from(sentence(&refused));
         let line = div().text_sm().text_color(cx.theme().danger);
         line.child(refused.clone()).test_text(refused)
     });
@@ -1367,7 +1367,7 @@ mod tests {
                 })
             };
             assert_eq!(refused(cx), [in_profile(1, "level")]);
-            assert!(page.shows("not a whole number", cx));
+            assert!(page.shows("Not a whole number", cx));
             // And goes with it.
             let mut left = settings();
             left.profiles.remove(0);
@@ -1375,7 +1375,7 @@ mod tests {
                 .update(cx, |form, cx| form.reload(left.to_value(), cx));
             page.settle(cx);
             assert_eq!(refused(cx), []);
-            assert!(!page.shows("not a whole number", cx));
+            assert!(!page.shows("Not a whole number", cx));
         }
     }
 
@@ -1575,7 +1575,7 @@ mod tests {
         page.press("ctrl-a", cx);
         page.update(cx, |window, cx| window.input("one", cx));
         page.press("enter", cx);
-        assert!(page.shows("there is one with this name already", cx));
+        assert!(page.shows("There is one with this name already", cx));
         assert_eq!(keys(&page, cx), ["one", "two"]);
         page.press("ctrl-a", cx);
         page.update(cx, |window, cx| window.input("three", cx));

@@ -63,6 +63,7 @@ fn select(field: &SettingField, cx: &App) -> AnyElement {
     div()
         .id(per_form(field))
         .w_64()
+        .max_w_full()
         .child(select)
         .into_any_element()
 }
@@ -101,7 +102,7 @@ fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         .name(field.item().title.clone())
         .value_text(text)
         .disabled(field.read_only(cx));
-    div().w_64().child(slider).into_any_element()
+    div().w_64().max_w_full().child(slider).into_any_element()
 }
 
 /// A colour that is being picked.
