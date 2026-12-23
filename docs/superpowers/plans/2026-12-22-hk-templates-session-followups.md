@@ -40,7 +40,3 @@ file of their own there. `mise run hooks` turns the hooks on, once per clone.
   hook's name to the list in all three templates (`upgrades_the_tools_it_shares` checks that they match).
 - **`.githooks/` holds scripts, not git hooks,** since CI and each project's `allow-paths` use that path.
 - **The `rust` hook only checks formatting.** clippy and tests are left to CI, because they are slow.
-
-## Tidy up
-
-- The worktree `.claude/worktrees/hk-hooks` and its branch `worktree-hk-hooks` are merged and can go.
