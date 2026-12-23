@@ -1,10 +1,14 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, Shape, SpinnerDraw, SpinnerLook, Style,
+    Face, FocusRing, Font, Kind, Look, Looks, SegmentedLook, Shape, SpinnerDraw, SpinnerLook,
+    Style, Surface, SwitchFace, SwitchLook,
 };
 use gpui_kit::component::Theme;
-use gpui_kit::{Edges, FontWeight, Hsla, Pixels, px, rgba, transparent_black};
+use gpui_kit::{
+    BoxShadow, CursorStyle, Edges, FontWeight, Hsla, Pixels, point, px, rgba, size,
+    transparent_black,
+};
 
 pub const QUIET: Kind = Kind("quiet");
 pub const ACCENT_GHOST: Kind = Kind("accent-ghost");
@@ -24,7 +28,17 @@ pub const MONO: Kind = Kind("mono");
 
 const MONO_FONT: &str = "JetBrains Mono";
 
+/// A segmented control for values: "1000 Hz".
+pub const VALUES: Kind = Kind("values");
+/// A segmented control with small labels.
+pub const SMALL: Kind = Kind("small");
+
 pub struct Palette {
+    pub background: Hsla,
+    pub frame: Hsla,
+    pub border: Hsla,
+    pub strong_border: Hsla,
+    pub shadow: Hsla,
     pub panel: Hsla,
     pub panel_hover: Hsla,
     pub selected: Hsla,
@@ -43,6 +57,11 @@ impl Palette {
     pub fn dark() -> Palette {
         let color = |hex| rgba(hex).into();
         Palette {
+            background: color(0x1a1b26ff),
+            frame: color(0x161720ff),
+            border: color(0x292e42ff),
+            strong_border: color(0x3d4462ff),
+            shadow: color(0x00000073),
             panel: color(0x292e42ff),
             panel_hover: color(0x2d3349ff),
             selected: color(0x2c3045ff),
@@ -75,7 +94,157 @@ pub fn style() -> Style {
             };
         });
     style.spinner = spinner(Some(p.accent));
+    style.switch = Looks::new(switch(p));
+    style.segmented = segmented(p);
+    style.tooltip = Surface {
+        padding: Edges {
+            top: px(6.),
+            bottom: px(6.),
+            ..across(10.)
+        },
+        font: mono(),
+        ..surface(p)
+    };
     style
+}
+
+/// Of tooltips, popovers and dialogs.
+fn surface(p: &Palette) -> Surface {
+    Surface {
+        fill: Some(p.background.into()),
+        text: Some(p.text),
+        border: Some(p.strong_border),
+        border_width: px(1.),
+        radius: px(8.),
+        shadow: vec![BoxShadow {
+            color: p.shadow,
+            offset: point(px(0.), px(8.)),
+            blur_radius: px(24.),
+            spread_radius: px(0.),
+            inset: false,
+        }],
+        ..Surface::default()
+    }
+}
+
+fn switch(p: &Palette) -> SwitchLook {
+    let face = |track: Hsla, knob| SwitchFace {
+        track: track.into(),
+        knob,
+        shadow: Vec::new(),
+    };
+    SwitchLook {
+        track: size(px(28.), px(16.)),
+        knob: px(12.),
+        inset: px(2.),
+        on: face(p.accent, p.background),
+        off: face(p.border, p.text),
+        // Only the track fades: it would show through the knob. A light knob at full strength would look as if it
+        // worked.
+        disabled_on: face(p.accent.opacity(0.5), p.background),
+        disabled_off: face(p.border.opacity(0.5), p.text.opacity(0.5)),
+        disabled_opacity: 1.,
+        cursor: CursorStyle::Arrow,
+        disabled_cursor: CursorStyle::Arrow,
+        label: Font {
+            size: Some(px(13.)),
+            line: Some(px(18.)),
+            ..Font::default()
+        },
+        label_disabled_opacity: 0.5,
+        gap: px(10.),
+        focus: Some(FocusRing {
+            color: p.accent.opacity(0.5),
+            width: px(3.),
+            always: true,
+            edge: Some(p.accent),
+        }),
+        slides: true,
+    }
+}
+
+fn segmented(p: &Palette) -> Looks<SegmentedLook> {
+    let none = transparent_black();
+    let track = |rest: Hsla, padding| Look {
+        shape: Shape {
+            height: Some(px(28.)),
+            padding,
+            border: Edges::all(px(1.)),
+            radius: px(6.),
+            ..Shape::default()
+        },
+        rest: Face {
+            border: Some(p.panel),
+            ..fill(rest)
+        },
+        disabled: Face {
+            opacity: Some(0.5),
+            ..Face::default()
+        },
+        ..Look::default()
+    };
+    let around = |side| Edges {
+        top: px(1.),
+        bottom: px(1.),
+        ..across(side)
+    };
+    let segment = Look {
+        shape: Shape {
+            height: Some(px(24.)),
+            padding: across(8.),
+            radius: px(4.),
+            gap: px(4.),
+            font: Font {
+                family: None,
+                size: Some(px(13.)),
+                line: Some(px(18.)),
+                weight: Some(FontWeight::MEDIUM),
+            },
+            icon: px(15.),
+            focus: Some(FocusRing {
+                color: p.accent.opacity(0.5),
+                width: px(3.),
+                always: false,
+                edge: None,
+            }),
+            ..Shape::default()
+        },
+        rest: Face {
+            text: Some(p.muted_text),
+            ..fill(none)
+        },
+        hover: fill(p.panel_hover),
+        pressed: fill(p.selected),
+        selected: Face {
+            text: Some(p.accent),
+            ..fill(p.selected)
+        },
+        disabled: Face {
+            opacity: Some(0.5),
+            ..Face::default()
+        },
+        ..Look::default()
+    };
+    let normal = SegmentedLook {
+        track: track(p.frame, around(1.)),
+        segment,
+        muted: text(p.text),
+        gap: px(2.),
+        filled: Some((around(2.), px(0.))),
+    };
+    let mut values = normal.clone();
+    values.track = track(p.panel.opacity(0.6), around(2.));
+    values.gap = px(0.);
+    values.segment.shape.padding = across(12.);
+    values.segment.shape.font = Font {
+        line: Some(px(18.)),
+        weight: None,
+        ..mono()
+    };
+    let mut small = normal.clone();
+    small.segment.shape.font.size = Some(px(11.));
+    small.segment.shape.font.weight = Some(FontWeight::SEMIBOLD);
+    Looks::new(normal).with(VALUES, values).with(SMALL, small)
 }
 
 fn no_change(_: &mut Shape) {}
@@ -141,6 +310,8 @@ fn buttons(p: &Palette) -> Looks<Look> {
             focus: Some(FocusRing {
                 color: p.accent.opacity(0.5),
                 width: px(3.),
+                always: false,
+                edge: None,
             }),
             ..Shape::default()
         },

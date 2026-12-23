@@ -5,11 +5,11 @@ use std::collections::HashSet;
 
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::{
-    App, Background, BorderStyle, BoxShadow, CursorStyle, Edges, FontWeight, Global, Hsla,
-    IntoElement, Pixels, SharedString, Styled, UnderlineStyle, div, px,
+    App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle, FontWeight,
+    Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
 };
 
-use crate::{SpinnerDraw, SpinnerLook};
+use crate::{SegmentedLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook};
 
 /// The name of a look or of a size. Apps add their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -91,6 +91,29 @@ pub struct Shape {
 pub struct FocusRing {
     pub color: Hsla,
     pub width: Pixels,
+    /// Also after a click. Else a click doesn't take the focus.
+    pub always: bool,
+    /// Of a line inside the edge, besides the ring.
+    pub edge: Option<Hsla>,
+}
+
+impl FocusRing {
+    pub(crate) fn shows(&self, focus: &FocusHandle, window: &Window) -> bool {
+        focus.is_focused(window) && (self.always || window.last_input_was_keyboard())
+    }
+}
+
+/// The box of what floats over a window: tooltips, popovers, dialogs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Surface {
+    pub fill: Option<Background>,
+    pub text: Option<Hsla>,
+    pub border: Option<Hsla>,
+    pub border_width: Pixels,
+    pub radius: Pixels,
+    pub shadow: Vec<BoxShadow>,
+    pub padding: Edges<Pixels>,
+    pub font: Font,
 }
 
 /// The states that a widget is in.
@@ -205,6 +228,9 @@ pub struct Style {
     /// Changes to a button's shape that go with any kind: `Button::size`.
     pub sizes: Looks<fn(&mut Shape)>,
     pub spinner: SpinnerLook,
+    pub switch: Looks<SwitchLook>,
+    pub segmented: Looks<SegmentedLook>,
+    pub tooltip: Surface,
 }
 
 impl Style {
@@ -227,6 +253,8 @@ impl Style {
                 focus: Some(FocusRing {
                     color: c.ring.opacity(0.5),
                     width: px(3.),
+                    always: false,
+                    edge: None,
                 }),
                 ..Shape::default()
             },
@@ -295,7 +323,112 @@ impl Style {
                     color: None,
                 },
             },
+            switch: Looks::new(plain_switch(theme)),
+            segmented: Looks::new(plain_segmented(theme)),
+            tooltip: Surface {
+                padding: sides(px(2.), px(8.)),
+                font: Font {
+                    family: Some(theme.font_family.clone()),
+                    size: Some(px(14.)),
+                    ..Font::default()
+                },
+                ..plain_surface(theme)
+            },
         }
+    }
+}
+
+fn plain_switch(theme: &Theme) -> SwitchLook {
+    let c = &theme.colors;
+    let face = |track: Hsla| SwitchFace {
+        track: track.into(),
+        knob: c.switch_thumb,
+        shadow: Vec::new(),
+    };
+    SwitchLook {
+        track: size(px(36.), px(20.)),
+        knob: px(16.),
+        inset: px(2.),
+        on: face(c.primary),
+        off: face(c.switch),
+        disabled_on: face(c.primary),
+        disabled_off: face(c.switch),
+        disabled_opacity: 0.5,
+        cursor: CursorStyle::Arrow,
+        disabled_cursor: CursorStyle::Arrow,
+        label: Font {
+            size: Some(px(14.)),
+            ..Font::default()
+        },
+        label_disabled_opacity: 0.5,
+        gap: px(8.),
+        focus: Some(FocusRing {
+            color: c.ring.opacity(0.5),
+            width: px(3.),
+            always: false,
+            edge: None,
+        }),
+        slides: true,
+    }
+}
+
+fn plain_segmented(theme: &Theme) -> SegmentedLook {
+    let c = &theme.colors;
+    let mut track = Look::default();
+    track.shape.height = Some(px(32.));
+    track.shape.padding = sides(px(2.), px(2.));
+    track.shape.radius = theme.radius;
+    track.rest = fill_of(c.tab_bar_segmented);
+    track.disabled.opacity = Some(0.5);
+    let mut segment = Look {
+        shape: Shape {
+            height: Some(px(28.)),
+            padding: sides(px(0.), px(12.)),
+            radius: theme.radius,
+            gap: px(6.),
+            font: Font {
+                size: Some(px(14.)),
+                ..Font::default()
+            },
+            icon: px(16.),
+            focus: Some(FocusRing {
+                color: c.ring.opacity(0.5),
+                width: px(3.),
+                always: false,
+                edge: None,
+            }),
+            ..Shape::default()
+        },
+        ..Look::default()
+    };
+    segment.rest.text = Some(c.tab_foreground);
+    segment.hover.text = Some(c.tab_active_foreground);
+    segment.selected = face(c.background, c.tab_active_foreground);
+    segment.disabled.opacity = Some(0.5);
+    SegmentedLook {
+        track,
+        segment,
+        ..SegmentedLook::default()
+    }
+}
+
+fn plain_surface(theme: &Theme) -> Surface {
+    let c = &theme.colors;
+    let shadow = |y, blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    Surface {
+        fill: Some(c.popover.into()),
+        text: Some(c.popover_foreground),
+        border: Some(c.border),
+        border_width: px(1.),
+        radius: theme.radius,
+        shadow: vec![shadow(4., 6., -1.), shadow(2., 4., -2.)],
+        ..Surface::default()
     }
 }
 
@@ -422,6 +555,28 @@ pub(crate) trait Drawn: Styled {
         self
     }
 
+    fn draw_surface(mut self, surface: &Surface) -> Self {
+        self = self
+            .draw_shape(&Shape {
+                padding: surface.padding,
+                border: Edges::all(surface.border_width),
+                radius: surface.radius,
+                font: surface.font.clone(),
+                ..Shape::default()
+            })
+            .shadow(surface.shadow.clone());
+        if let Some(fill) = surface.fill {
+            self = self.bg(fill);
+        }
+        if let Some(text) = surface.text {
+            self = self.text_color(text);
+        }
+        if let Some(border) = surface.border {
+            self = self.border_color(border);
+        }
+        self
+    }
+
     fn draw_font(mut self, font: &Font) -> Self {
         if let Some(family) = &font.family {
             self = self.font_family(family.clone());
@@ -441,22 +596,27 @@ pub(crate) trait Drawn: Styled {
 
 impl<T: Styled> Drawn for T {}
 
-/// The ring around an element of this shape, as its child. A child, as a shadow would replace the look's own and
-/// show through an element without a fill.
-pub(crate) fn focus_ring(shape: &Shape) -> Option<impl IntoElement + use<>> {
-    let ring = shape.focus.as_ref()?;
-    let out = |border: Pixels| -(ring.width + border);
-    Some(
+/// The ring around an element of this shape, as children of it. Children, as a shadow would replace the look's own
+/// and show through an element without a fill.
+pub(crate) fn focus_ring(shape: &Shape) -> Vec<Div> {
+    let Some(ring) = &shape.focus else {
+        return Vec::new();
+    };
+    let line = |out: Pixels, width: Pixels, color: Hsla| {
+        let at = |border: Pixels| -(out + border);
         div()
             .absolute()
-            .top(out(shape.border.top))
-            .right(out(shape.border.right))
-            .bottom(out(shape.border.bottom))
-            .left(out(shape.border.left))
-            .rounded(shape.radius + ring.width)
-            .border(ring.width)
-            .border_color(ring.color),
-    )
+            .top(at(shape.border.top))
+            .right(at(shape.border.right))
+            .bottom(at(shape.border.bottom))
+            .left(at(shape.border.left))
+            .rounded(shape.radius + out)
+            .border(width)
+            .border_color(color)
+    };
+    let edge = ring.edge.map(|color| line(px(0.), px(1.), color));
+    let ring = line(ring.width, ring.width, ring.color);
+    edge.into_iter().chain([ring]).collect()
 }
 
 #[cfg(test)]

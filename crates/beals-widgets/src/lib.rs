@@ -4,12 +4,18 @@
 
 mod button;
 mod dimmed;
+mod segmented;
 mod spinner;
 mod style;
+mod switch;
+mod tooltip;
 
 pub use button::Button;
 pub use dimmed::Dimmed;
+pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
 pub use style::{
-    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, init, set_style, style,
+    Face, FocusRing, Font, Kind, Look, Looks, Shape, State, Style, Surface, init, set_style, style,
 };
+pub use switch::{Switch, SwitchFace, SwitchLook};
+pub use tooltip::tooltip;

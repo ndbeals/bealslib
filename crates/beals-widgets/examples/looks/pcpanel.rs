@@ -1,22 +1,28 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    Face, FocusRing, Font, Kind, Look, Looks, Shape, SpinnerDraw, SpinnerLook, Style,
+    Face, FocusRing, Font, Kind, Look, Looks, SegmentedLook, Shape, SpinnerDraw, SpinnerLook,
+    Style, Surface, SwitchFace, SwitchLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    Background, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop, linear_gradient, px, rgb,
-    transparent_black,
+    Background, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop,
+    linear_gradient, point, px, rgb, size, transparent_black,
 };
 
-/// A size: an icon button of 30 instead of 34.
+/// A size: an icon button of 30 instead of 34. Also the smallest switch.
 pub const SMALL: Kind = Kind("small");
 /// A size: any kind with only an icon, 34 square.
 pub const SQUARE: Kind = Kind("square");
 
+/// The largest switch.
+pub const LARGE: Kind = Kind("large");
+
 const UI_FONT: &str = "IBM Plex Sans";
 
 pub struct Palette {
+    pub input: Hsla,
+    pub accent_glow: Hsla,
     pub panel: Hsla,
     pub line: Hsla,
     pub line_2: Hsla,
@@ -36,8 +42,11 @@ pub struct Palette {
 
 impl Palette {
     pub fn dark() -> Palette {
-        let color = |hex| rgb(hex).into();
+        let color = |hex| -> Hsla { rgb(hex).into() };
+        let accent: Hsla = color(0xffb020);
         Palette {
+            input: color(0x0e0f12),
+            accent_glow: accent.opacity(0.35),
             panel: color(0x14161b),
             line: color(0x23262e),
             line_2: color(0x3a3f4b),
@@ -47,7 +56,7 @@ impl Palette {
             text_soft: color(0xc7ccd4),
             popover: color(0x16181d),
             raised_line: color(0x2a2e37),
-            accent: color(0xffb020),
+            accent,
             accent_deep: color(0xe8870e),
             accent_ink: color(0x1a1206),
             err: color(0xf25268),
@@ -72,7 +81,135 @@ pub fn style() -> Style {
             shape.padding = Edges::default();
         });
     style.spinner = ring(p, 22., 2.5);
+    style.switch = Looks::new(switch(p, 34., 19., 15.))
+        .with(SMALL, switch(p, 30., 17., 13.))
+        .with(LARGE, switch(p, 38., 22., 18.));
+    style.segmented = Looks::new(segmented(p));
+    style.tooltip = tooltip(p);
     style
+}
+
+/// The keyboard's, which the app has no sign of.
+fn focus(p: &Palette) -> Option<FocusRing> {
+    Some(FocusRing {
+        color: p.accent.opacity(0.4),
+        width: px(2.),
+        always: false,
+        edge: None,
+    })
+}
+
+fn switch(p: &Palette, width: f32, height: f32, knob: f32) -> SwitchLook {
+    let on = SwitchFace {
+        track: p.accent.into(),
+        knob: p.accent_ink,
+        shadow: vec![shadow(p.accent_glow, 0., 12., 0.)],
+    };
+    let off = SwitchFace {
+        track: p.raised_line.into(),
+        knob: p.text_3,
+        shadow: Vec::new(),
+    };
+    SwitchLook {
+        track: size(px(width), px(height)),
+        knob: px(knob),
+        inset: px(2.),
+        disabled_on: on.clone(),
+        disabled_off: off.clone(),
+        on,
+        off,
+        disabled_opacity: 0.5,
+        cursor: CursorStyle::PointingHand,
+        disabled_cursor: CursorStyle::OperationNotAllowed,
+        // The app has no switch with a label.
+        label: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(13.)),
+            ..Font::default()
+        },
+        label_disabled_opacity: 0.5,
+        gap: px(10.),
+        focus: focus(p),
+        slides: false,
+    }
+}
+
+fn segmented(p: &Palette) -> SegmentedLook {
+    let mut track = Look::default();
+    track.shape.padding = Edges::all(px(3.));
+    track.shape.border = Edges::all(px(1.));
+    track.shape.radius = px(9.);
+    track.rest.fill = Some(p.input.into());
+    track.rest.border = Some(p.line);
+    track.disabled.opacity = Some(0.5);
+    let mut segment = Look {
+        shape: Shape {
+            padding: Edges {
+                top: px(5.),
+                right: px(11.),
+                bottom: px(5.),
+                left: px(11.),
+            },
+            radius: px(6.),
+            gap: px(8.),
+            font: Font {
+                family: Some(UI_FONT.into()),
+                size: Some(px(11.5)),
+                ..Font::default()
+            },
+            icon: px(15.),
+            focus: focus(p),
+            ..Shape::default()
+        },
+        ..Look::default()
+    };
+    segment.rest.text = Some(p.text_2);
+    segment.rest.cursor = Some(CursorStyle::PointingHand);
+    segment.hover.text = Some(p.text_1);
+    segment.selected.fill = Some(p.line.into());
+    segment.selected.text = Some(p.text_1);
+    segment.disabled.opacity = Some(0.5);
+    segment.disabled.cursor = Some(CursorStyle::Arrow);
+    SegmentedLook {
+        track,
+        segment,
+        gap: px(2.),
+        ..SegmentedLook::default()
+    }
+}
+
+/// The kit's, with the app's colours.
+fn tooltip(p: &Palette) -> Surface {
+    let black = gpui_kit::black().opacity(0.1);
+    Surface {
+        fill: Some(p.popover.into()),
+        text: Some(p.text_1),
+        border: Some(p.line),
+        border_width: px(1.),
+        radius: px(9.),
+        shadow: vec![shadow(black, 4., 6., -1.), shadow(black, 2., 4., -2.)],
+        padding: Edges {
+            top: px(2.),
+            right: px(8.),
+            bottom: px(2.),
+            left: px(8.),
+        },
+        font: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(14.)),
+            ..Font::default()
+        },
+    }
+}
+
+fn shadow(color: Hsla, y: f32, blur: f32, spread: f32) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    }
 }
 
 fn no_change(_: &mut Shape) {}
@@ -118,10 +255,7 @@ fn buttons(p: &Palette) -> Looks<Look> {
                 weight: Some(FontWeight::MEDIUM),
             },
             icon: px(15.),
-            focus: Some(FocusRing {
-                color: p.accent.opacity(0.4),
-                width: px(2.),
-            }),
+            focus: focus(p),
             ..Shape::default()
         },
         rest: Face {

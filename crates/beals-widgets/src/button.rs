@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{Button as Base, GlobalState, Selectable};
-use gpui_kit::component::{Icon, tooltip::Tooltip};
+use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring, warn_once};
-use crate::{Kind, Look, Spinner, State, style};
+use crate::{Kind, Look, Spinner, State, style, tooltip};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut Look)>;
@@ -219,7 +219,7 @@ impl RenderOnce for Button {
 
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
         let focus = focus.read(cx).clone();
-        let is_focused = focus.is_focused(window) && window.last_input_was_keyboard();
+        let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
 
         let name = self.name.or_else(|| self.label.clone());
         let name = name.or_else(|| self.tooltip.clone());
@@ -310,9 +310,7 @@ impl RenderOnce for Button {
                     false => on_click(event, window, cx),
                 })
             })
-            .when_some(self.tooltip, |button, text| {
-                button.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
-            })
+            .when_some(self.tooltip, |button, text| button.tooltip(tooltip(text)))
             .map(|button| match before {
                 Some((spinner, gap)) => {
                     button.child(row().gap(gap).child(spinner).children(content))
