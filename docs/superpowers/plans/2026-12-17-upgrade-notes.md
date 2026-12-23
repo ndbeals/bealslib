@@ -267,8 +267,20 @@ before.
 app can't build the structs itself. Of the apps only PCPanel-rs has such a `match`, two of them:
 `crates/pcpanel-daemon/src/system_win.rs` (`SessionEvent`) and `crates/alt-tab-windows/src/list/thread.rs` (`WindowEvent`).
 
-**New:** `beals_platform`'s `focused`, `watch_focus`, `app_windows` and `watch_windows` work on Wayland compositors of the
-wlroots kind (its README says what differs).
+**New:** `beals_platform`'s `focused`, `watch_focus`, `app_windows` and `watch_windows` work on Wayland: on
+compositors of the wlroots kind and on KDE Plasma 6 (its README says what differs).
+
+**New:** `beals_platform::watch_session` works on Linux, from logind: lock (KDE), sleep, wake and shutdown, with holds.
+Never `DisplayOn`. The `session` feature builds `zbus` there, and turns on `windows-list` on every OS.
+
+**New:** `beals_platform::idle_time` works on Wayland, to the second. It counts from the first call, so call it once at the
+start.
+
+**New:** `beals_platform`'s `app_icon`, `exe_icon` and `default_icon` work on Linux, from `.desktop` files and the icon
+theme. `window_icon` gives `None` there instead of an error. The `icons` feature builds `resvg` on Linux.
+
+**New:** on KDE Plasma, `Window::on_current_desktop` is known, a switch of the virtual desktop comes as `Appeared`, and
+`beals_platform::watch_attention` works. Other Wayland compositors tell of neither.
 
 **New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
 the shared crates' warnings.

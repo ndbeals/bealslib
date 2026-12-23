@@ -4,18 +4,45 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 
 ## Not in this build
 
-- **macOS and Linux backends**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then every neutral call off Windows returns `Unsupported` (`user_id` and `is_elevated` work on Unix).
+- **macOS backends, and other processes and priority on Linux**, in the order the apps need them. The spec's "Other OSes" table is the starting point. Until then those calls return `Unsupported` (`user_id` and `is_elevated` work on Unix).
 - **Linux scope (owner, 2026-12-22):** Wayland only: wlroots compositors first, tested on headless `sway`, then KDE. No X11.
   The owner won't build GNOME, but others may add it or another compositor, so the interface must leave room for that.
   - A compositor is one more backend inside this crate: a module, a probe and its place in the order. No public backend
     trait or plugins: a trait would freeze the internals before a second backend has shown what they need.
-  - Done (2026-12-23): focus and window lists for wlroots compositors (`src/platform/wayland/`), tested by
-    `mise run test-sway`: one connection per process, most recently focused first, and `#[non_exhaustive]` types. `Choice`
-    keeps a fallback when the earlier backends can never work, so KDE can go after wlroots.
-  - Next: KDE (`org_kde_plasma_window_management`, which gives a pid). Check first whether KWin lets an ordinary app use
-    it. `with` and `Session` know only wlroots so far: the choice between the two belongs where `run` connects.
-  - Not done: session events (logind), idle time, icons from `.desktop` files, attention.
-  - Not tried: a compositor other than sway 1.10, several seats, or a real desktop. `test-sway` isn't in CI.
+  - Done (2026-12-23): focus and window lists for wlroots compositors and KDE (`src/platform/wayland/`), tested by
+    `mise run test-wayland`: one connection per process, and `#[non_exhaustive]` types. `Choice` keeps a fallback when the
+    earlier backends can never work, as for KDE after wlroots.
+  - Open: KWin tells the stacking order a moment after the focus. An app that calls `app_windows` as soon as it hears
+    of a focus change can get the old order, and no event says when the new one is there. Seen in the live test with
+    little CPU (2 of 60 runs).
+  - The live tests also pass on KWin 6.8.4 and Sway 1.12 (2026-12-23, an Arch image that isn't in the repo).
+  - KWin's rule for who sees its windows changed in 6.8 (read in its source, `src/wayland_server.cpp`): before, a
+    `.desktop` file with `X-KDE-Wayland-Interfaces`; since, everyone but Flatpaks and snaps.
+  - Done (2026-12-23): on KDE, `on_current_desktop` (`org_kde_plasma_virtual_desktop_management`) and `watch_attention`
+    (the state `demands_attention`). A switch of the desktop is an `Appeared` for each window that comes or goes. Not
+    tried: a desktop for each screen.
+  - Done (2026-12-23): session events from logind (`src/platform/logind.rs`), tested by `mise run test-wayland`
+    against python-dbusmock's logind. `Locked` follows `LockedHint` only: `Lock` and `Unlock` are requests, and with
+    swaylock an unlock would never have followed. The callback runs outside `zbus::block_on`, which one runtime
+    serves for the whole process if any crate turns on zbus's `tokio` feature.
+    - Tried (2026-12-23): systemd 257's logind in an emulated PC, with a real suspend (S3) and power-off that waited for
+      their holds, the app as a service of the user; KDE 6.8's real lock screen against the mock; all these tests with
+      zbus's `tokio` on. The first delay lock makes logind start polkit, so `watch_session` doesn't wait for it.
+    - swaylock, swayidle, hyprlock and hypridle never set `LockedHint` (read in their sources).
+    - Not tried: a PC that sleeps for real, elogind.
+    - Could come later: locks on sway (Hyprland alone has a protocol that tells of them), `DisplayOn` from
+      `wlr-output-power-management`, a log-off.
+  - Done (2026-12-23): `idle_time` from `ext_idle_notifier_v1` (`wayland/idle.rs`), on the connection of the windows. One
+    notification of 1 s runs for as long as the connection does.
+    - `session` now turns on `windows-list`, so that the Wayland module has one shape.
+    - Tried (2026-12-23): an idle inhibitor. Sway 1.10 (version 1) then stays at zero, Sway 1.12 (version 2) counts on.
+  - Done (2026-12-23): icons from `.desktop` files and the icon theme (`src/platform/linux_icons.rs`), drawn by `resvg`
+    without its fonts.
+    - Left out: `.desktop` files in subfolders of `applications`, XPM, `~/.icons`, `Exec=env …`, and the icon a KDE
+      window itself has (`get_icon` gives Qt's own format).
+    - Not tried: a real desktop with a theme of the user's choice.
+  - Not tried: other wlroots compositors than sway, several seats, a real desktop, or a real Flatpak or snap.
+    `test-wayland` isn't in CI.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).

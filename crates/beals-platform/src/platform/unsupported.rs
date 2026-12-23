@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "icons", feature = "session"))]
+#[cfg(all(any(feature = "icons", feature = "session"), not(target_os = "linux")))]
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -10,18 +10,18 @@ use std::time::SystemTime;
 use crate::ProcessEntry;
 #[cfg(all(feature = "processes", not(target_os = "linux")))]
 use crate::ProcessStats;
-#[cfg(any(feature = "icons", feature = "processes"))]
-use crate::Unsupported;
 #[cfg(any(
-    feature = "session",
-    all(feature = "windows-list", not(target_os = "linux"))
+    feature = "processes",
+    all(feature = "icons", not(target_os = "linux"))
 ))]
+use crate::Unsupported;
+#[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 use crate::Watch;
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 use crate::{App, SessionEvent};
 #[cfg(all(feature = "focus", not(target_os = "linux")))]
 use crate::{FocusFilter, Focused};
-#[cfg(feature = "icons")]
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
 use crate::{Icon, WindowId};
 #[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 use crate::{Window, WindowEvent};
@@ -73,19 +73,19 @@ pub(crate) fn entries() -> Result<Vec<ProcessEntry>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 pub(crate) fn watch_session(
     _on: impl FnMut(SessionEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 pub(crate) fn watch_attention(_on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 pub(crate) fn idle_time() -> Result<Duration, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
@@ -115,22 +115,22 @@ pub(crate) fn watch_focus(
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "icons")]
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
 pub(crate) fn window_icon(_: WindowId, _: &mut Duration) -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "icons")]
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
 pub(crate) fn app_icon(_id: &str, _side: u16) -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "icons")]
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
 pub(crate) fn exe_icon(_exe: &Path, _side: u16) -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "icons")]
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
 pub(crate) fn default_icon(_side: u16) -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
@@ -148,16 +148,12 @@ mod tests {
             let watch = crate::watch_windows(|_| {});
             assert_eq!(watch.err().unwrap().to_string(), HERE);
             assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
+            let watch = crate::watch_session(|_| {});
+            assert_eq!(watch.err().unwrap().to_string(), HERE);
+            let watch = crate::watch_attention(|_| {});
+            assert_eq!(watch.err().unwrap().to_string(), HERE);
         }
-        assert_eq!(
-            crate::watch_session(|_| {}).err().unwrap().to_string(),
-            HERE
-        );
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
-        assert_eq!(
-            crate::watch_attention(|_| {}).err().unwrap().to_string(),
-            HERE
-        );
         assert!(crate::user_id().is_ok());
         assert!(crate::is_elevated().is_ok());
     }

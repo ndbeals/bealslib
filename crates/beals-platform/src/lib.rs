@@ -1,9 +1,10 @@
 //! OS-neutral focus, window lists, session events, icons, processes, user and priority.
 //!
-//! Windows has the implementations, and Linux has focus and window lists on Wayland (wlroots compositors
-//! such as Sway); on other OSes the neutral calls return [`Unsupported`], except
-//! [`user_id`], [`is_elevated`], [`attach_parent_console`], [`stderr_takes_colour`], [`sync_file`] and, on Linux,
-//! `process_stats`. No `windows`-crate type appears in a documented signature.
+//! Windows has the implementations. Linux has focus, window lists and the idle time on Wayland (wlroots
+//! compositors such as Sway, and KDE Plasma), icons from `.desktop` files and session events from logind. On other OSes the neutral calls
+//! return [`Unsupported`], except [`user_id`], [`is_elevated`], [`attach_parent_console`],
+//! [`stderr_takes_colour`], [`sync_file`] and, on Linux, `process_stats`. No `windows`-crate type appears in a
+//! documented signature.
 //!
 //! The README below is checked as doc tests when every feature is on (`mise run test`).
 #![cfg_attr(

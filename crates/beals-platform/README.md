@@ -1,9 +1,10 @@
 # beals-platform
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
-PCPanel-rs and alt-tab. Windows has the implementations, and Linux has `focus` and `windows-list` on
-[Wayland](#wayland). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
-`process_stats` on Linux too; `raise_process` and
+PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
+`idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
+[logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
+`Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -18,7 +19,7 @@ alone:
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
-| `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
+| `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
 No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
@@ -40,7 +41,7 @@ drop waits for it, at most 5 s. Past that (a callback that waits for the thread 
 or on Windows a focus watch with `FocusFilter::AppWindows` waiting for a hung Explorer) the drop
 returns, and the thread is left to finish the call, drop the callback and end. A callback must
 return; an app that exits meanwhile skips that cleanup.
-A watch ends by itself if the callback panics, or if the Wayland compositor ends: `watch.is_running()` is false then, and a new
+A watch ends by itself if the callback panics, or if the Wayland compositor or (for a session watch) the system bus ends: `watch.is_running()` is false then, and a new
 watch takes its place. `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
 sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that. A `Hold` can
@@ -55,19 +56,56 @@ The types an app only reads (`App`, `Window`, `Focused`, `Backends`, and the eve
 
 ## Wayland
 
-Compositors with `wlr-foreign-toplevel-management` (Sway, Hyprland, labwc, niri, river, Wayfire). On others,
-such as KDE and GNOME, the calls return `Unsupported`, which names what is missing. No X11.
+| | Compositors with `wlr-foreign-toplevel-management` (Sway, Hyprland, labwc, niri, river, Wayfire) | KDE Plasma 6 |
+|---|---|---|
+| `App::pid`, `App::exe` | `None`: an app is known by its `app_id` only | yes |
+| order of `app_windows` | the most recently focused first, as far as known since the first call | z-order |
+| `on_current_desktop` | `None` | yes, also with a desktop for each screen |
+| `watch_attention` | `Unsupported` | when a window begins to ask |
+| panels and launchers in front | no window (`None`) | their window, or none |
 
-- An app is known by its `app_id` only: `App::pid` and `App::exe` are `None`.
-- `app_windows` gives the most recently focused window first: Wayland has no z-order to read. Before the first
-  call nothing is known of the order.
-- This process's own windows are listed too: nothing tells them apart.
+On others, such as GNOME, the calls return `Unsupported`, which names what is missing. No X11.
+
+- KDE before 6.8 shows its windows only to a program whose `.desktop` file, installed with the program's path in
+  `Exec`, has `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`. Since 6.8 every program sees them,
+  except in a sandbox (Flatpak, snap), where there is nothing to ask for.
+- KDE calls that protocol an implementation detail that regular programs must not use, and may change it.
+- `idle_time` is zero until there has been no input for 1 s, and counts from the process's first call at the earliest: call
+  it once at the start. It needs `ext_idle_notifier_v1`, not a backend for windows. With version 1 of that (Sway 1.10,
+  KDE 6.3) it stays zero while a program keeps the screen on, such as a video player.
+- This process's own windows are listed too.
 - The process keeps one connection of its own, so a `WindowId` is the same window in every call and watch. The
   first call makes it, and waits at most 1 s for the compositor. If the compositor ends, so do the watches; the
   next call connects again, and windows get new ids.
 
-To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add its probe in
-`choose` (`src/platform/wayland/mod.rs`). `mise run test-sway` tests against a headless Sway in Docker.
+To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add it to
+`BACKENDS` (`src/platform/wayland/mod.rs`). `mise run test-wayland` runs the same tests on a headless Sway and
+KWin in Docker.
+
+## Icons on Linux
+
+- **`app_icon`** reads the app's `.desktop` file and finds its icon in the user's theme (KDE's setting, then GTK's, then
+  `breeze`, `Adwaita` and `hicolor`). PNG and SVG; an SVG has exactly the size asked for. No XPM, and no text in an SVG.
+- **`exe_icon`** looks for an app that starts a program of that file name, so `app_icon` is surer. A program that a wrapper
+  script starts under another name has none.
+- **`window_icon`** is always `None`: Wayland doesn't show other apps' window icons.
+
+Nothing is cached, and each call reads the theme's files again: keep what it gives.
+
+## Session events on Linux
+
+`watch_session` asks logind (systemd's, or elogind) over the system bus.
+
+- **`Locked`** follows the session's `LockedHint`, which the lock screen sets. KDE's does; swaylock and hyprlock don't, so with
+  them no `Locked` comes. logind's `Lock` signal isn't used: it asks for a lock, which needn't follow, and nothing
+  would tell of the unlock.
+- **`Sleeping` and `Ending`** hold a delay lock of logind's, taken before they are needed. logind itself waits at most
+  `InhibitDelayMaxSec`, 5 s unless the PC's owner changed it. If it refuses the lock, the events still come, but
+  their holds keep nothing waiting. The locks come a moment after `watch_session` returns.
+- **`Ending`** comes for a shutdown or restart. A log-off has no event: the desktop just ends.
+- **Never delivered:** `DisplayOn`, and `Locked` when the user has no session. `missing()` names them.
+
+`mise run test-wayland` also tests this, against python-dbusmock's logind on a bus of its own.
 
 ## lghub-rs: focus into a channel, lights off on lock and sleep
 
