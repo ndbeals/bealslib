@@ -9,7 +9,7 @@ use gpui_kit::{
     Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
 };
 
-use crate::{SegmentedLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook};
+use crate::{PopoverLook, SegmentedLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook};
 
 /// The name of a look or of a size. Apps add their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -231,6 +231,7 @@ pub struct Style {
     pub switch: Looks<SwitchLook>,
     pub segmented: Looks<SegmentedLook>,
     pub tooltip: Surface,
+    pub popover: PopoverLook,
 }
 
 impl Style {
@@ -333,6 +334,10 @@ impl Style {
                     ..Font::default()
                 },
                 ..plain_surface(theme)
+            },
+            popover: PopoverLook {
+                surface: plain_surface(theme),
+                gap: px(4.),
             },
         }
     }

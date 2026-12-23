@@ -4,6 +4,7 @@
 
 mod button;
 mod dimmed;
+mod popover;
 mod segmented;
 mod spinner;
 mod style;
@@ -12,6 +13,7 @@ mod tooltip;
 
 pub use button::Button;
 pub use dimmed::Dimmed;
+pub use popover::{Popover, PopoverLook, Side};
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
 pub use style::{
