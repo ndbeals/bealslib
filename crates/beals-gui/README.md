@@ -297,8 +297,9 @@ through `theme::keep_broken`: a file that an editor is halfway through saving th
 
 ## Overlay windows
 
-A window that floats over the others and never takes the focus. `remove_frame` and `click_through` act on Windows only:
-elsewhere they do nothing, so the window takes the clicks.
+A window that floats over the others and doesn't take the focus when it opens. On Windows a click on it still
+activates it, unless it is click-through. `remove_frame` and `click_through` act on Windows only: elsewhere they do
+nothing, so the window takes the clicks.
 
 ```rust,no_run
 use beals_gui::{click_through, overlay_options, remove_frame};

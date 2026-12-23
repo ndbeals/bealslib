@@ -8,8 +8,11 @@ use gpui_kit::{
 #[cfg(windows)]
 mod windows;
 
-/// Options for a transparent popup at `bounds` that doesn't take the focus and that the user can't move or resize.
-/// It draws at full rate, though it is never the active window. Change what differs on the result, such as `show`.
+/// Options for a transparent popup at `bounds` that doesn't take the focus when it opens and that the user can't
+/// move or resize. It draws at full rate, though it is rarely the active window. Change what differs on the result,
+/// such as `show`.
+///
+/// On Windows a click on it still activates it and takes the focus, unless it is [`click_through`].
 ///
 /// On Wayland the compositor places windows. An overlay there is a layer-shell surface, which is another
 /// [`WindowKind`].
@@ -25,7 +28,7 @@ pub fn overlay_options(bounds: Bounds<Pixels>, display: Option<DisplayId>) -> Wi
         is_resizable: false,
         is_minimizable: false,
         window_background: WindowBackgroundAppearance::Transparent,
-        // It is never the active window, so GPUI's limit for inactive ones (about 30 fps) would always apply.
+        // It is rarely the active window, so GPUI's limit for inactive ones (about 30 fps) would apply.
         inactive_frame_interval: None,
         ..WindowOptions::default()
     }
