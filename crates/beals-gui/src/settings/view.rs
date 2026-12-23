@@ -4,27 +4,39 @@ use std::rc::Rc;
 
 use beals_config::KeyPath;
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
+    AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div, point,
     px,
 };
 
-use super::row::{extra_row, named_icon, revealed_row, row};
+use super::controls::Row;
+use super::filter::{self, Filter, Found};
+use super::header::header;
+use super::layouts::flat;
+use super::row::{extra_row, named_icon, row_with};
 use super::save_bar::save_bar;
-use super::{Controls, Form, Item, Layout, Open, Options, Section, SettingField};
+use super::search::Query;
+use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
 
-gpui_kit::actions!(settings, [Save]);
+gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch]);
 
 const CONTEXT: &str = "SettingsView";
 
-/// Binds the keys of the settings pages: Ctrl+S saves. Without it, only the keys are missing.
+/// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. Without it, only the
+/// keys are missing.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("ctrl-s", Save, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
+        KeyBinding::new("ctrl-f", Find, Some(CONTEXT)),
+        KeyBinding::new("escape", ClearSearch, Some(CONTEXT)),
+    ]);
 }
 
 /// A settings page for a [`Form`], in the layout that its [`Options`] say.
@@ -34,7 +46,17 @@ pub struct SettingsView {
     pub(super) form: Entity<Form>,
     controls: Controls,
     options: Options,
+    /// All there are.
     sections: Rc<Vec<Section>>,
+    /// What the search and the switches leave of them.
+    shown: Rc<Vec<Section>>,
+    pub(super) search: Entity<InputState>,
+    query: Query,
+    advanced: bool,
+    only_changed: bool,
+    /// What counts as changed: what was when the switch went on, and has been since. A row that is reset then stays
+    /// where it is.
+    kept: Vec<KeyPath>,
     /// The [`Section::id`] of the current one.
     pub(super) at: String,
     /// Set by a jump, until it is drawn: what is at the top until then doesn't count.
@@ -46,7 +68,7 @@ pub struct SettingsView {
     pub(super) tabs: ScrollHandle,
     focus: FocusHandle,
     reveal: Option<Reveal>,
-    _form: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 /// A setting to bring into view and to focus.
@@ -63,28 +85,49 @@ impl SettingsView {
         form: &Entity<Form>,
         controls: Controls,
         options: impl Into<Options>,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let options = options.into();
         form.update(cx, |form, _| form.set_save_mode(options.save));
         let sections = controls.tree(form.read(cx).shape()).sections;
-        let at = sections.first().map(|section| section.id.clone());
-        let at = at.unwrap_or_default();
-        SettingsView {
-            open: opened(&options.layout, &sections, &at),
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        let subscriptions = [
+            cx.observe(form, |view, _, cx| {
+                if view.only_changed {
+                    view.refilter(cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&search, window, |view, _, event, window, cx| match event {
+                InputEvent::Change => view.searched(cx),
+                InputEvent::PressEnter { .. } => view.first_match(window, cx),
+                _ => {}
+            }),
+        ];
+        let mut view = SettingsView {
+            open: Vec::new(),
             tabs: ScrollHandle::new(),
             form: form.clone(),
             controls,
-            options,
             sections: Rc::new(sections),
-            at,
+            shown: Rc::default(),
+            search,
+            query: Query::default(),
+            advanced: options.advanced,
+            only_changed: false,
+            kept: Vec::new(),
+            at: String::new(),
+            options,
             jumped: false,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             reveal: None,
-            _form: cx.observe(form, |_, _, cx| cx.notify()),
-        }
+            _subscriptions: subscriptions,
+        };
+        view.refilter(cx);
+        view.open = opened(&view.options.layout, &view.sections, &view.at);
+        view
     }
 
     pub fn set_options(&mut self, options: impl Into<Options>, cx: &mut Context<Self>) {
@@ -99,7 +142,8 @@ impl SettingsView {
         }
         let mode = self.options.save;
         self.form.update(cx, |form, _| form.set_save_mode(mode));
-        cx.notify();
+        self.refilter(cx);
+        self.jump(cx);
     }
 
     #[must_use]
@@ -113,38 +157,202 @@ impl SettingsView {
         &self.at
     }
 
-    /// Opens a section, by [`Section::id`]. One that isn't there changes nothing.
-    pub fn go_to(&mut self, section: &str, _: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a section, by [`Section::id`]. One that isn't there changes nothing. If a search or a switch hides it, that
+    /// ends.
+    pub fn go_to(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         if find(&self.sections, section).is_none() {
             return;
         }
-        section.clone_into(&mut self.at);
-        self.unfold();
-        let sections = self.visible();
-        let index = {
-            let shown = self.on_page(&sections);
-            let index = shown.iter().position(|shown| shown.id == section);
-            index.unwrap_or_default()
-        };
-        self.scroll.scroll_to_top_of_item(index);
-        self.jumped = true;
-        cx.notify();
+        self.uncover(|shown| find(shown, section).is_some(), window, cx);
+        self.enter(section, cx);
+        self.jump(cx);
     }
 
     /// Opens the page that a setting is on, scrolls to it and focuses its control. A path inside a setting, such as
-    /// that of a list's item, shows the setting.
-    pub fn show(&mut self, path: &KeyPath, _: &mut Window, cx: &mut Context<Self>) {
-        let Some((section, item)) = find_item(&self.sections, path) else {
+    /// that of a list's item, shows the setting. If a search or a switch hides it, that ends.
+    pub fn show(&mut self, path: &KeyPath, window: &mut Window, cx: &mut Context<Self>) {
+        let sections = self.sections.clone();
+        let Some((section, item)) = find_item(&sections, path) else {
             return;
         };
-        self.at.clone_from(&section.id);
+        self.uncover(|shown| find_item(shown, path).is_some(), window, cx);
+        self.enter(&section.id, cx);
         self.reveal = Some(Reveal {
             path: item.path.clone(),
             focus: cx.focus_handle(),
         });
-        self.unfold();
         self.jumped = true;
         cx.notify();
+    }
+
+    /// Searches, as if it was typed. An empty text ends the search.
+    pub fn set_query(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.search
+            .update(cx, |search, cx| search.set_value(text, window, cx));
+        self.searched(cx);
+    }
+
+    /// Whether the advanced settings are shown: for an app that remembers it, for [`Options::advanced`].
+    #[must_use]
+    pub fn advanced(&self) -> bool {
+        self.advanced
+    }
+
+    pub fn set_advanced(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.advanced = on;
+        self.refilter(cx);
+        self.jump(cx);
+    }
+
+    /// Whether only the settings are shown that aren't at their default.
+    #[must_use]
+    pub fn only_changed(&self) -> bool {
+        self.only_changed
+    }
+
+    pub fn set_only_changed(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.only_changed = on;
+        self.kept.clear();
+        self.refilter(cx);
+        self.jump(cx);
+    }
+
+    fn searched(&mut self, cx: &mut Context<Self>) {
+        self.refilter(cx);
+        self.jump(cx);
+    }
+
+    /// Goes to the best one that the search found.
+    fn first_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.query.is_empty() {
+            return;
+        }
+        let path = if self.is_list() {
+            let results = self.results();
+            results.first().map(|found| found.item.path.clone())
+        } else {
+            let first = flat(&self.shown)
+                .into_iter()
+                .find_map(|section| section.groups.first()?.items.first());
+            first.map(|item| item.path.clone())
+        };
+        if let Some(path) = path {
+            self.show(&path, window, cx);
+        }
+    }
+
+    /// Whether there is one flat list instead of the layout.
+    pub(super) fn is_list(&self) -> bool {
+        match self.options.search {
+            Some(SearchStyle::First) => true,
+            Some(SearchStyle::Results) => !self.query.is_empty(),
+            Some(SearchStyle::Filter) | None => false,
+        }
+    }
+
+    pub(super) fn results(&self) -> Vec<Found> {
+        self.with_filter(|filter| filter::results(&self.sections, filter))
+    }
+
+    pub(super) fn has_advanced(&self) -> bool {
+        self.items().any(|item| item.hints.advanced)
+    }
+
+    /// How many advanced settings aren't at their default.
+    pub(super) fn advanced_changed(&self, cx: &App) -> usize {
+        let form = self.form.read(cx);
+        let items = self.items().filter(|item| item.hints.advanced);
+        items.filter(|item| !form.is_default(&item.path)).count()
+    }
+
+    fn items(&self) -> impl Iterator<Item = &Rc<Item>> {
+        let groups = flat(&self.sections)
+            .into_iter()
+            .flat_map(|section| &section.groups);
+        groups.flat_map(|group| &group.items)
+    }
+
+    fn with_filter<R>(&self, run: impl FnOnce(&Filter) -> R) -> R {
+        let changed = |path: &KeyPath| self.kept.contains(path);
+        run(&Filter {
+            query: &self.query,
+            advanced: self.advanced,
+            changed: self.only_changed.then_some(&changed),
+        })
+    }
+
+    /// Finds out what is shown, after a change to the search, a switch, the page or the form.
+    fn refilter(&mut self, cx: &App) {
+        self.query = match self.options.search {
+            Some(_) => Query::new(&self.search.read(cx).value()),
+            None => Query::default(),
+        };
+        if self.only_changed {
+            let form = self.form.read(cx);
+            let changed = self.items().map(|item| &item.path);
+            let changed =
+                changed.filter(|path| !form.is_default(path) && !self.kept.contains(path));
+            let changed: Vec<_> = changed.cloned().collect();
+            self.kept.extend(changed);
+        }
+        let shown = self.with_filter(|filter| {
+            filter::visible(&self.sections, filter, &|section| self.has_rows(section))
+        });
+        self.shown = Rc::new(shown);
+        // The current one may be gone: then one around it, or else the first.
+        let mut around = Vec::new();
+        path_to(&self.sections, &self.at, &mut around);
+        let mut around = around.into_iter().rev();
+        let at = around.find(|id| find(&self.shown, id).is_some());
+        let at = at.or_else(|| Some(self.shown.first()?.id.clone()));
+        self.at = at.unwrap_or_default();
+    }
+
+    /// Makes a section the current one. On another page, what was reset on the last one is no longer kept.
+    fn enter(&mut self, section: &str, cx: &App) {
+        let page = |view: &Self| view.on_page(&view.shown).first().map(|top| top.id.clone());
+        let before = page(self);
+        section.clone_into(&mut self.at);
+        if self.only_changed && page(self) != before {
+            self.kept.clear();
+            self.refilter(cx);
+        }
+        self.unfold();
+    }
+
+    /// Scrolls to the current section.
+    fn jump(&mut self, cx: &mut Context<Self>) {
+        let index = match self.is_list() {
+            true => None,
+            false => {
+                let shown = self.on_page(&self.shown);
+                shown.iter().position(|shown| shown.id == self.at)
+            }
+        };
+        self.scroll.scroll_to_top_of_item(index.unwrap_or_default());
+        self.jumped = true;
+        cx.notify();
+    }
+
+    /// Ends what hides something: the search and "Only changed", and then "Basic".
+    fn uncover(
+        &mut self,
+        is_there: impl Fn(&[Section]) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if is_there(&self.shown) {
+            return;
+        }
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.only_changed = false;
+        self.refilter(cx);
+        if !is_there(&self.shown) {
+            self.advanced = true;
+            self.refilter(cx);
+        }
     }
 
     /// Saves, with what is typed but not entered yet.
@@ -162,9 +370,43 @@ impl SettingsView {
         });
     }
 
-    /// Whether the app added rows to a section.
+    /// Whether the app added rows to a section that the search finds.
     pub(super) fn has_rows(&self, section: &Section) -> bool {
-        self.controls.rows(&section.id).next().is_some()
+        found_rows(&self.controls, &self.query, section)
+            .next()
+            .is_some()
+    }
+
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options.search.is_some() {
+            self.search
+                .update(cx, |search, cx| search.focus(window, cx));
+        }
+    }
+
+    /// Why the page is empty.
+    fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let searched = !self.query.is_empty();
+        let text = match (searched, self.only_changed) {
+            (true, _) => "No setting matches",
+            (false, true) => "Everything is at its default",
+            (false, false) => "There are no settings",
+        };
+        let clear = searched.then(|| {
+            Button::new("settings:clear-search")
+                .outline()
+                .small()
+                .label("Clear the search")
+                .on_click(cx.listener(|view, _, window, cx| view.set_query("", window, cx)))
+        });
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(div().child(text).test_text(text))
+            .children(clear)
+            .into_any_element()
     }
 
     /// Opens the top section that the current one is in, and brings its tab into view.
@@ -172,7 +414,7 @@ impl SettingsView {
         let Some(index) = top_index(&self.sections, &self.at) else {
             return;
         };
-        if let Some(tab) = top_index(&self.visible(), &self.at) {
+        if let Some(tab) = top_index(&self.shown, &self.at) {
             self.tabs.scroll_to_item(tab);
         }
         let id = &self.sections[index].id;
@@ -182,10 +424,6 @@ impl SettingsView {
             }
             self.open.push(id.clone());
         }
-    }
-
-    fn visible(&self) -> Rc<Vec<Section>> {
-        self.sections.clone()
     }
 
     /// Scrolls to a row that was asked for, and focuses its control.
@@ -217,8 +455,12 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = self.visible();
-        let body = if let Layout::Custom(draw) = &self.options.layout {
+        let sections = self.shown.clone();
+        let body = if sections.is_empty() {
+            self.nothing(cx)
+        } else if self.is_list() {
+            self.list(sections, window, cx)
+        } else if let Layout::Custom(draw) = &self.options.layout {
             let draw = draw.clone();
             draw(&self.page(sections, cx), window, cx)
         } else {
@@ -226,17 +468,29 @@ impl Render for SettingsView {
         };
         let read_only = self.form.read(cx).read_only();
         let read_only = read_only.map(|why| SharedString::from(why.to_owned()));
+        let header = header(self, cx);
         let bar = save_bar(self, cx);
         v_flex()
             .id("settings")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|view, _: &Save, window, cx| view.save(window, cx)))
+            .on_action(cx.listener(|view, _: &Find, window, cx| view.find(window, cx)))
+            .on_action(cx.listener(|view, _: &FirstMatch, window, cx| view.first_match(window, cx)))
+            .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
+                if view.search.read(cx).value().is_empty() {
+                    // The app may close the window on Escape.
+                    cx.propagate();
+                } else {
+                    view.set_query("", window, cx);
+                }
+            }))
             .size_full()
             .children(read_only.map(|why| {
                 let line = div().px_4().py_2().text_sm().bg(cx.theme().muted);
                 line.child(why.clone()).test_text(why)
             }))
+            .children(header)
             .child(div().flex_1().min_h_0().w_full().child(body))
             .children(bar)
     }
@@ -250,6 +504,8 @@ pub struct Page {
     pub(super) options: Options,
     form: Entity<Form>,
     controls: Controls,
+    query: Query,
+    only_changed: bool,
     scroll: ScrollHandle,
     reveal: Option<Reveal>,
     view: WeakEntity<SettingsView>,
@@ -263,6 +519,8 @@ impl SettingsView {
             options: self.options.clone(),
             form: self.form.clone(),
             controls: self.controls.clone(),
+            query: self.query.clone(),
+            only_changed: self.only_changed,
             scroll: self.scroll.clone(),
             reveal: self.reveal.clone(),
             view: cx.weak_entity(),
@@ -382,8 +640,7 @@ impl Page {
                 );
             }
         }
-        let extra: Vec<_> = self.controls.rows(&section.id).cloned().collect();
-        for row in &extra {
+        for row in &self.rows(section) {
             let row = extra_row(row, window, cx);
             parts.push(
                 div()
@@ -404,6 +661,17 @@ impl Page {
             .children(doc)
             .children(parts)
             .into_any_element()
+    }
+
+    /// The rows that the app added to a section, as far as they are shown. They have no default.
+    pub(super) fn rows(&self, section: &Section) -> Vec<Row> {
+        match self.only_changed {
+            true => Vec::new(),
+            false => {
+                let rows = found_rows(&self.controls, &self.query, section);
+                rows.cloned().collect()
+            }
+        }
     }
 
     /// The list of sections. The current one is marked, and a click opens one.
@@ -440,17 +708,18 @@ impl Page {
         Some(draw(&self.form, window, cx))
     }
 
-    fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
+    pub(super) fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
         let field = SettingField::new(&self.form, item, &self.controls);
         let descriptions = self.options.descriptions;
-        let Some(reveal) = self
-            .reveal
-            .as_ref()
-            .filter(|reveal| reveal.path == item.path)
-        else {
-            return row(&field, descriptions, window, cx);
-        };
-        let row = revealed_row(&field, descriptions, &reveal.focus, window, cx);
+        // A search finds advanced ones whatever the switch says.
+        let advanced = item.hints.advanced && !self.query.is_empty();
+        let reveal = self.reveal.as_ref();
+        let reveal = reveal.filter(|reveal| reveal.path == item.path);
+        let focus = reveal.map(|reveal| &reveal.focus);
+        let row = row_with(&field, descriptions, focus, advanced, window, cx);
+        if reveal.is_none() {
+            return row;
+        }
         let view = self.view.clone();
         div()
             .relative()
@@ -484,6 +753,16 @@ impl Page {
                 let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
             })
     }
+}
+
+/// The app's rows in a section that the search finds, by their titles.
+fn found_rows<'a>(
+    controls: &'a Controls,
+    query: &'a Query,
+    section: &'a Section,
+) -> impl Iterator<Item = &'a Row> {
+    let rows = controls.rows(&section.id);
+    rows.filter(|row| query.matches([&*row.title, &*section.title]))
 }
 
 /// The section with this id, at any depth.
@@ -549,14 +828,14 @@ pub(super) mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
-        AppContext, ElementId, Entity, IntoElement, ParentElement, ScrollDelta, Styled,
-        TestAppContext, div, point, px,
+        ElementId, Entity, IntoElement, ParentElement, ScrollDelta, Styled, TestAppContext, div,
+        point, px,
     };
 
-    use super::{SettingsView, init};
-    use crate::settings::testing::{Memory, Page as Bench};
+    use super::SettingsView;
+    use crate::settings::testing::{Page as Bench, open_view};
     use crate::settings::{
-        Controls, Depth, Form, Layout, Open, Options, Preset, SaveMode, Status, key_path,
+        Controls, Depth, Layout, Open, Options, Preset, SaveMode, Status, key_path,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -608,17 +887,7 @@ pub(super) mod tests {
         cx: &mut TestAppContext,
     ) -> (Bench, View) {
         // Low, so that there is something to scroll.
-        let store = Memory::new(&Settings::default());
-        let sent = store.sent.clone();
-        let form = cx.new(|_| Form::new(store));
-        let shared = form.clone();
-        let (mut bench, view) = Bench::sized(width, 300., form, cx, move |window, cx| {
-            init(cx);
-            cx.new(|cx| SettingsView::new(&shared, controls, options, window, cx))
-        });
-        bench.sent = sent;
-        bench.settle(cx);
-        (bench, view)
+        open_view(&Settings::default(), (width, 350.), controls, options, cx)
     }
 
     fn pages(depth: Depth) -> Options {

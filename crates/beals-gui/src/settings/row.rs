@@ -3,6 +3,7 @@
 use beals_config::KeyPath;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -34,24 +35,15 @@ pub fn row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    draw(field, descriptions, None, window, cx)
+    row_with(field, descriptions, None, false, window, cx)
 }
 
-/// [`row`], with `focus` around the control: to focus the control from outside.
-pub(super) fn revealed_row(
-    field: &SettingField,
-    descriptions: Descriptions,
-    focus: &FocusHandle,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    draw(field, descriptions, Some(focus), window, cx)
-}
-
-fn draw(
+/// [`row`], with `focus` around the control, to focus the control from outside, and the mark of an advanced setting.
+pub(super) fn row_with(
     field: &SettingField,
     descriptions: Descriptions,
     focus: Option<&FocusHandle>,
+    advanced: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -104,6 +96,7 @@ fn draw(
         icon,
         doc: paragraphs(&item.doc).into(),
         descriptions,
+        advanced,
     };
     frame(
         field.id("setting"),
@@ -124,6 +117,7 @@ pub(super) fn extra_row(row: &Row, window: &mut Window, cx: &mut App) -> AnyElem
         icon: None,
         doc: SharedString::default(),
         descriptions: Descriptions::Hidden,
+        advanced: false,
     };
     let id = ElementId::Name(format!("row:{}", row.id).into());
     let control = (row.draw)(window, cx);
@@ -140,6 +134,7 @@ struct Title {
     icon: Option<Icon>,
     doc: SharedString,
     descriptions: Descriptions,
+    advanced: bool,
 }
 
 fn frame(
@@ -155,6 +150,7 @@ fn frame(
         icon,
         doc,
         descriptions,
+        advanced,
     } = title;
     let shown = |descriptions_of| descriptions == descriptions_of && !doc.is_empty();
     let muted = cx.theme().muted_foreground;
@@ -176,6 +172,10 @@ fn frame(
                 .children(icon.map(|icon| icon.small().flex_none()))
                 .child(div().min_w_0().child(text.clone()).test_text(text))
                 .children(tooltip)
+                .when(advanced, |line| {
+                    let mark = Tag::secondary().small().child("Advanced");
+                    line.child(mark.test_text("Advanced"))
+                })
                 .children(reset),
         )
         .when(shown(Descriptions::Below), |words| {

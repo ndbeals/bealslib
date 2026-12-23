@@ -14,7 +14,8 @@ use gpui_kit::{
 
 use super::row::row;
 use super::{
-    Controls, Descriptions, Failure, Form, SaveMode, SettingField, Store, Stored, key_path,
+    Controls, Descriptions, Failure, Form, Options, SaveMode, SettingField, SettingsView, Store,
+    Stored, key_path,
 };
 
 /// Keeps every value that was saved.
@@ -259,6 +260,27 @@ impl Page {
     pub fn saves(&self) -> usize {
         self.sent.borrow().len()
     }
+}
+
+/// A window with a whole settings page of `value`.
+pub fn open_view<T: FileType>(
+    value: &T,
+    (width, height): (f32, f32),
+    controls: Controls,
+    options: impl Into<Options> + 'static,
+    cx: &mut TestAppContext,
+) -> (Page, Entity<SettingsView>) {
+    let store = Memory::new(value);
+    let sent = store.sent.clone();
+    let form = cx.new(|_| Form::new(store));
+    let shared = form.clone();
+    let (mut page, view) = Page::sized(width, height, form, cx, move |window, cx| {
+        super::init(cx);
+        cx.new(|cx| SettingsView::new(&shared, controls, options, window, cx))
+    });
+    page.sent = sent;
+    page.settle(cx);
+    (page, view)
 }
 
 fn name(id: &str) -> ElementId {

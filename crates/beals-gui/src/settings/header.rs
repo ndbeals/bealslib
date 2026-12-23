@@ -1,0 +1,331 @@
+//! The search field and the switches above a page.
+
+use gpui_kit::component::input::Input;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+
+use super::SettingsView;
+
+/// Nothing, if the options have none of it.
+pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Option<AnyElement> {
+    let options = view.options();
+    let search = options.search.is_some().then(|| {
+        Input::new(&view.search)
+            .id("settings:search")
+            .aria_label("Search settings")
+            .prefix(Icon::new(IconName::Search).small())
+            .cleanable(true)
+    });
+    // Only if there is something behind it.
+    let advanced = (options.advanced_switch && view.has_advanced()).then(|| {
+        let label = match view.advanced_changed(cx) {
+            // Hidden ones that aren't at their default: nobody should have to hunt for them.
+            count if count > 0 && !view.advanced() => format!("Advanced ({count} changed)"),
+            _ => "Advanced".to_owned(),
+        };
+        Switch::new("settings:advanced")
+            .label(label)
+            .checked(view.advanced())
+            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_advanced(*on, cx)))
+    });
+    let changed = options.changed_switch.then(|| {
+        Switch::new("settings:only-changed")
+            .label("Only changed")
+            .checked(view.only_changed())
+            .on_change(cx.listener(|view, on: &bool, _, cx| view.set_only_changed(*on, cx)))
+    });
+    if search.is_none() && advanced.is_none() && changed.is_none() {
+        return None;
+    }
+    let bar = h_flex()
+        .flex_none()
+        .w_full()
+        .px_4()
+        .py_2()
+        .gap_4()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when_some(search, |place, search| place.child(search)),
+        )
+        .children(changed)
+        .children(advanced);
+    Some(bar.into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use beals_config::{FileType, Value};
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Entity, TestAppContext};
+
+    use crate::settings::testing::{Page, open_view};
+    use crate::settings::{
+        Controls, Depth, Layout, Options, Preset, SearchStyle, SettingsView, key_path,
+    };
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Look {
+        size: i64,
+        #[file(advanced)]
+        depth: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Sound {
+        volume: i64,
+        /// The size of what is kept.
+        buffer: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Settings {
+        start: bool,
+        look: Look,
+        sound: Sound,
+        #[file(advanced)]
+        expert: Sound,
+    }
+
+    const PATHS: [&str; 7] = [
+        "start",
+        "look.size",
+        "look.depth",
+        "sound.volume",
+        "sound.buffer",
+        "expert.volume",
+        "expert.buffer",
+    ];
+
+    fn open(options: impl Into<Options>, cx: &mut TestAppContext) -> (Page, Entity<SettingsView>) {
+        let controls = Controls::new().row("sound", "token", "Token", |_, _| Button::new("token"));
+        let options = options.into();
+        open_view(&Settings::default(), (1000., 1500.), controls, options, cx)
+    }
+
+    fn with(layout: Layout, search: SearchStyle) -> Options {
+        Options {
+            layout,
+            search: Some(search),
+            ..Options::default()
+        }
+    }
+
+    fn layouts() -> [Layout; 4] {
+        let pages = |depth| Layout::Pages { depth };
+        [
+            Layout::Scroll,
+            pages(Depth::Section),
+            pages(Depth::Subsection),
+            Layout::Tabs,
+        ]
+    }
+
+    fn shown(page: &Page, cx: &mut TestAppContext) -> Vec<&'static str> {
+        let mut paths = PATHS.to_vec();
+        paths.retain(|path| page.has(&format!("setting:{path}"), cx));
+        paths
+    }
+
+    fn search(page: &Page, text: &str, cx: &mut TestAppContext) {
+        page.type_into("Search settings", text, cx);
+        page.settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_search_leaves_what_it_finds_in_every_layout(cx: &mut TestAppContext) {
+        for layout in layouts() {
+            let is_scroll = matches!(layout, Layout::Scroll);
+            let (page, view) = open(with(layout, SearchStyle::Filter), cx);
+            let before = shown(&page, cx);
+            assert_eq!(before.contains(&"look.size"), is_scroll);
+            // The page that was open has none of it.
+            search(&page, "volume", cx);
+            let found = shown(&page, cx);
+            assert_eq!(found.first(), Some(&"sound.volume"));
+            assert_eq!(found.len(), if is_scroll { 2 } else { 1 });
+            let at = view.read_with(cx, |view, _| view.current().to_owned());
+            assert_eq!(at, "sound");
+            page.press("escape", cx);
+            page.settle(cx);
+            if is_scroll {
+                assert_eq!(shown(&page, cx), before);
+            } else {
+                assert!(shown(&page, cx).contains(&"sound.buffer"));
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_search_finds_an_apps_row_and_says_when_it_finds_nothing(cx: &mut TestAppContext) {
+        let (page, _) = open(Preset::Desktop, cx);
+        search(&page, "token", cx);
+        assert!(page.has("row:token", cx) && shown(&page, cx).is_empty());
+        search(&page, "volume", cx);
+        assert!(!page.has("row:token", cx));
+        search(&page, "nothing", cx);
+        assert!(page.shows("No setting matches", cx));
+        page.click("settings:clear-search", cx);
+        page.settle(cx);
+        assert!(shown(&page, cx).contains(&"start"));
+    }
+
+    #[gpui_kit::test]
+    fn results_are_one_list_whose_links_go_there(cx: &mut TestAppContext) {
+        let layout = Layout::Pages {
+            depth: Depth::Section,
+        };
+        let (page, view) = open(with(layout, SearchStyle::Results), cx);
+        assert!(!page.has("place:start", cx));
+        search(&page, "size", cx);
+        assert_eq!(
+            shown(&page, cx),
+            ["look.size", "sound.buffer", "expert.buffer"]
+        );
+        assert!(page.shows("Advanced", cx), "the row says so");
+        let top = |id: &str, cx: &mut TestAppContext| {
+            let id = gpui_kit::ElementId::Name(id.to_owned().into());
+            page.update(cx, |window, _| window.find(id).bounds().top())
+        };
+        // The one with it in its title is the best.
+        assert!(top("setting:look.size", cx) < top("setting:sound.buffer", cx));
+        page.click("place:sound.buffer", cx);
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), ["sound.volume", "sound.buffer"]);
+        let at = view.read_with(cx, |view, _| view.current().to_owned());
+        assert_eq!(at, "sound");
+    }
+
+    #[gpui_kit::test]
+    fn search_first_has_everything_in_one_list(cx: &mut TestAppContext) {
+        let (page, _) = open(with(Layout::Scroll, SearchStyle::First), cx);
+        assert_eq!(
+            shown(&page, cx),
+            ["start", "look.size", "sound.volume", "sound.buffer"]
+        );
+        assert!(page.has("place:start", cx) && page.has("place:row:token", cx));
+        assert!(!page.has("section:look", cx));
+        search(&page, "look", cx);
+        assert_eq!(shown(&page, cx), ["look.size", "look.depth"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_keys_search_go_to_the_first_and_clear(cx: &mut TestAppContext) {
+        let (page, _) = open(Preset::Desktop, cx);
+        // From inside another input.
+        page.click_label("Volume", cx);
+        page.press("ctrl-f", cx);
+        page.update(cx, |window, cx| window.input("buffer", cx));
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), ["sound.buffer", "expert.buffer"]);
+        page.press("enter", cx);
+        page.settle(cx);
+        // Now in the control.
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("7", cx));
+        assert_eq!(page.get("sound.buffer", cx), Some(Value::Int(7)));
+        page.press("escape", cx);
+        page.settle(cx);
+        assert!(shown(&page, cx).contains(&"start"));
+    }
+
+    #[gpui_kit::test]
+    fn the_advanced_switch_counts_what_it_hides(cx: &mut TestAppContext) {
+        let (page, view) = open(Preset::Desktop, cx);
+        let label = |cx: &mut TestAppContext| {
+            page.update(cx, |window, _| {
+                let switch = window.find("settings:advanced");
+                switch.label().map(str::to_owned)
+            })
+        };
+        assert_eq!(
+            shown(&page, cx),
+            ["start", "look.size", "sound.volume", "sound.buffer"]
+        );
+        page.form.update(cx, |form, cx| {
+            form.set(&key_path("look.depth"), Value::Int(3), cx);
+        });
+        assert_eq!(label(cx).as_deref(), Some("Advanced (1 changed)"));
+        page.click("settings:advanced", cx);
+        assert_eq!(shown(&page, cx), PATHS);
+        assert_eq!(label(cx).as_deref(), Some("Advanced"));
+        assert!(view.read_with(cx, |view, _| view.advanced()));
+    }
+
+    #[gpui_kit::test]
+    fn without_advanced_settings_there_is_no_switch(cx: &mut TestAppContext) {
+        let options = Options::from(Preset::Desktop);
+        let (page, _) = open_view(
+            &Sound::default(),
+            (1000., 600.),
+            Controls::new(),
+            options,
+            cx,
+        );
+        assert!(page.has("settings:only-changed", cx));
+        assert!(!page.has("settings:advanced", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_reset_row_stays_until_the_switch_is_flipped(cx: &mut TestAppContext) {
+        let (page, _) = open(Preset::Desktop, cx);
+        page.click("settings:only-changed", cx);
+        assert!(page.shows("Everything is at its default", cx));
+        page.click("settings:only-changed", cx);
+
+        page.click("control:start", cx);
+        page.click("settings:only-changed", cx);
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), ["start"]);
+        assert!(!page.has("row:token", cx));
+        page.click("reset:start", cx);
+        assert_eq!(shown(&page, cx), ["start"]);
+        page.click("settings:only-changed", cx);
+        page.click("settings:only-changed", cx);
+        assert!(page.shows("Everything is at its default", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_reset_row_goes_with_its_page(cx: &mut TestAppContext) {
+        let (page, view) = open(Preset::Pages, cx);
+        for path in ["look.size", "sound.volume"] {
+            let path = key_path(path);
+            page.form
+                .update(cx, |form, cx| form.set(&path, Value::Int(3), cx));
+        }
+        page.click("settings:only-changed", cx);
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), ["look.size"]);
+        page.click("reset:look.size", cx);
+        assert_eq!(shown(&page, cx), ["look.size"]);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.go_to("sound", window, cx));
+        });
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), ["sound.volume"]);
+        assert!(!page.has("nav:look", cx));
+        let is_there = view.read_with(cx, |view, _| view.current().to_owned());
+        assert_eq!(is_there, "sound");
+    }
+
+    /// Whatever hides a setting ends when the app asks for it.
+    #[gpui_kit::test]
+    fn showing_a_hidden_setting_brings_it_back(cx: &mut TestAppContext) {
+        let (page, view) = open(Preset::Desktop, cx);
+        search(&page, "start", cx);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| {
+                view.set_only_changed(true, cx);
+                view.show(&key_path("expert.volume"), window, cx);
+            });
+        });
+        page.settle(cx);
+        assert_eq!(shown(&page, cx), PATHS);
+    }
+}
