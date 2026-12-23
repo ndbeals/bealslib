@@ -362,3 +362,111 @@ fn tavos_divided_list_starts_with_a_blank(cx: &mut TestAppContext) {
     bench.update(cx, |window, cx| window.input("two", cx));
     assert_eq!(above("found", "Two", cx), 7.);
 }
+
+#[gpui_kit::test]
+fn enter_without_a_lit_row(cx: &mut TestAppContext) {
+    let more = Log::default();
+    let to = more.clone();
+    let change = move |select: Select<&'static str>| {
+        let to = to.clone();
+        let more = move |_: &mut _, _: &mut _| to.borrow_mut().push("more".into());
+        select.searchable(true).footer("More", None, more)
+    };
+    let picks = Picks::new(plain(), fruit(), change, cx);
+    let bench = &picks.bench;
+    click(bench, "pick", cx);
+    click(bench, row("Cherry"), cx);
+    assert_eq!(picks.picked(), ["cherry"]);
+    // The pointer went over a row and away: the value, not the first row.
+    click(bench, "pick", cx);
+    bench.hover(row("Banana"), cx);
+    bench.hover("field", cx);
+    picks.keys("enter", cx);
+    assert_eq!(picks.picked(), ["cherry"]);
+    // Nothing is found: not the footer.
+    click(bench, "pick", cx);
+    bench.update(cx, |window, cx| window.input("zzz", cx));
+    picks.keys("enter", cx);
+    assert!(picks.is_open(cx) && more.borrow().is_empty());
+    // Only by going there.
+    picks.keys("down enter", cx);
+    assert_eq!(more.take(), ["more"]);
+}
+
+#[gpui_kit::test]
+fn a_list_goes_where_there_is_room(cx: &mut TestAppContext) {
+    let build = |rows: u32, above: f32| {
+        move || {
+            let entries = (0..rows).map(|n| Entry::new(n, format!("Row {n}")));
+            let select = Select::new("pick", entries, Some(rows - 1));
+            div().mt(px(above)).w(px(200.)).child(select)
+        }
+    };
+    let bench = open(tavo::style(), build(5, 0.), cx);
+    let height = bench.update(cx, |window, _| f32::from(window.viewport_size().height));
+    let places = |bench: &Bench, cx: &mut TestAppContext| {
+        click(bench, "pick", cx);
+        bench.settle(cx);
+        bench.update(cx, |window, _| {
+            let list = window.find(row("list")).bounds();
+            (window.find("pick").bounds(), list)
+        })
+    };
+    let (field, list) = places(&bench, cx);
+    assert_eq!(list.top(), field.bottom() + px(6.));
+
+    let bench = open(tavo::style(), build(5, height - 150.), cx);
+    let (field, list) = places(&bench, cx);
+    assert_eq!(list.bottom(), field.top() - px(6.));
+
+    // On neither side: fewer rows, with the value in view.
+    let tall = move || {
+        let entries = (0..100).map(|n| Entry::new(n, format!("Row {n}")));
+        let select = Select::new("pick", entries, Some(99));
+        let select = select.look(|look| look.max_height = px(5000.));
+        div().mt(px(height / 2.)).w(px(200.)).child(select)
+    };
+    let bench = open(tavo::style(), tall, cx);
+    let (field, list) = places(&bench, cx);
+    assert!(
+        list.top() >= px(7.) && list.bottom() <= field.top() - px(5.),
+        "{list:?}"
+    );
+    let last = bench.update(cx, |window, _| window.find(row("Row 99")).bounds());
+    assert!(last.top() >= list.top() && last.bottom() <= list.bottom());
+}
+
+#[gpui_kit::test]
+fn a_list_closes_when_its_select_is_disabled(cx: &mut TestAppContext) {
+    let off = Rc::new(std::cell::Cell::new(false));
+    let now = off.clone();
+    let picks = Picks::new(
+        plain(),
+        fruit(),
+        move |select| select.disabled(now.get()),
+        cx,
+    );
+    click(&picks.bench, "pick", cx);
+    assert!(picks.is_open(cx));
+    for disabled in [true, false] {
+        off.set(disabled);
+        picks.bench.update(cx, |window, _| window.refresh());
+        assert!(!picks.is_open(cx));
+    }
+}
+
+#[gpui_kit::test]
+fn tavos_list_has_one_lit_row(cx: &mut TestAppContext) {
+    let picks = Picks::new(tavo::style(), fruit(), |select| select, cx);
+    let bench = &picks.bench;
+    click(bench, "pick", cx);
+    click(bench, row("Apple"), cx);
+    click(bench, "pick", cx);
+    let lit = |cx: &mut TestAppContext| {
+        ["Apple", "Banana"].map(|label| bench.boxed(row(label), cx).0 == 0x2c3045ff)
+    };
+    bench.hover("field", cx);
+    assert_eq!(lit(cx), [true, false]);
+    picks.keys("down", cx);
+    assert_eq!(lit(cx), [false, true]);
+}

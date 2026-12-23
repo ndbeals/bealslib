@@ -7,12 +7,13 @@ use std::sync::Arc;
 use gpui_kit::base::{PopoverState, Selectable};
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Enter, Input, InputState, MoveDown, MoveUp};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, AppContext, BoxShadow, Context, Div, Edges, ElementId, Entity, FocusHandle, Focusable,
-    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, Window, canvas, div, point, px,
+    App, AppContext, Bounds, BoxShadow, Context, Div, Edges, ElementId, Entity, FocusHandle,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Pixels, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt, Window, canvas, div, point, px,
 };
 
 use crate::dimmed::is_dimmed;
@@ -24,6 +25,9 @@ type OnChange<V> = Rc<dyn Fn(V, &mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut SelectLook)>;
 type Custom<V> = Rc<dyn Fn(SharedString) -> V>;
+
+/// Between a list and the window's edge.
+const MARGIN: Pixels = px(8.);
 
 /// A line between rows.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,6 +56,8 @@ pub struct SearchLook {
     pub margin: Edges<Pixels>,
     pub icon: Option<SharedString>,
     pub placeholder: Option<Hsla>,
+    /// The placeholder's text, if it isn't "Filter…". A select that takes typed text has another.
+    pub hint: Option<SharedString>,
     /// Whether it has a button that empties it.
     pub clears: bool,
 }
@@ -76,10 +82,12 @@ pub struct SelectLook {
     pub grows: bool,
     /// Of the rows, without the search field. More of them scroll.
     pub max_height: Pixels,
+    /// Whether a list that scrolls has a scrollbar.
+    pub scrollbar: bool,
     pub search: SearchLook,
     /// A list with more rows than this can always be searched.
     pub search_over: Option<usize>,
-    /// The value's row has the selected face.
+    /// The value's row has the selected face. If the keys' face is the same, only while the keys aren't on another.
     pub row: Look,
     /// Over the face of the row that the keys are on.
     pub keys: Face,
@@ -197,7 +205,12 @@ struct Memory {
     scroll: ScrollHandle,
     field: FocusHandle,
     list: FocusHandle,
-    width: Pixels,
+    /// Where the field is.
+    place: Bounds<Pixels>,
+    /// Where the open list is, once it has been measured.
+    side: Option<Side>,
+    /// Of the rows, where there is less room than they need.
+    max_height: Option<Pixels>,
 }
 
 impl Memory {
@@ -211,7 +224,9 @@ impl Memory {
             scroll: ScrollHandle::new(),
             field: cx.focus_handle(),
             list: cx.focus_handle(),
-            width: px(0.),
+            place: Bounds::default(),
+            side: None,
+            max_height: None,
         }
     }
 
@@ -231,6 +246,7 @@ impl Memory {
         cx: &mut Context<Self>,
     ) {
         self.open = true;
+        (self.side, self.max_height) = (None, None);
         self.row = row;
         self.by_keys = window.last_input_was_keyboard();
         self.text = SharedString::default();
@@ -252,6 +268,41 @@ impl Memory {
             (query, typing)
         });
         cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.query = None;
+        cx.notify();
+    }
+
+    /// Puts a list of this height where there is room for it: on the other side if it doesn't fit on the wanted one,
+    /// and with fewer rows in view if it fits on neither.
+    fn fit(&mut self, height: Pixels, wanted: Side, gap: Pixels, window: &Window) {
+        let room = |side| {
+            let room = match side {
+                Side::Below => window.viewport_size().height - self.place.bottom(),
+                Side::Above => self.place.top(),
+            };
+            room - gap - MARGIN
+        };
+        let other = match wanted {
+            Side::Below => Side::Above,
+            Side::Above => Side::Below,
+        };
+        let side = match height > room(wanted) && room(other) > room(wanted) {
+            true => other,
+            false => wanted,
+        };
+        let over = height - room(side);
+        if over > px(0.) {
+            let rows = self.scroll.bounds().size.height;
+            self.max_height = Some((rows - over).max(px(0.)));
+            if let Some(row) = self.row {
+                self.scroll.scroll_to_item(row);
+            }
+        }
+        self.side = Some(side);
     }
 
     fn light(&mut self, row: Option<usize>, by_keys: bool, cx: &mut Context<Self>) {
@@ -476,6 +527,10 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             opens: opens.clone(),
         };
         if self.disabled {
+            // Or it would be open again once it is enabled.
+            if memory.read(cx).open {
+                memory.update(cx, Memory::close);
+            }
             return trigger.into_any_element();
         }
 
@@ -485,6 +540,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             value: self.value,
             name: self.name,
             width: self.list_width,
+            side: self.side,
             custom: self.custom,
             footer: self.footer,
             on_change: self.on_change,
@@ -493,10 +549,11 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
         };
         let focus = memory.read(cx).focus(cx);
         let is_open = memory.read(cx).open;
+        let side = memory.read(cx).side.unwrap_or(self.side);
         Popover::new(ElementId::NamedChild(Arc::new(self.id), "popover".into()))
             .bare()
             .gap(look.gap)
-            .side(self.side)
+            .side(side)
             .focus(&focus)
             .open(is_open)
             .on_open_change(move |open, window, cx| {
@@ -505,11 +562,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
                     // The search field is new.
                     memory.read(cx).focus(cx).focus(window, cx);
                 } else {
-                    memory.update(cx, |memory, cx| {
-                        memory.open = false;
-                        memory.query = None;
-                        cx.notify();
-                    });
+                    memory.update(cx, Memory::close);
                 }
             })
             .when(self.fill, Styled::w_full)
@@ -591,11 +644,10 @@ impl RenderOnce for Trigger {
             canvas(
                 move |bounds, _, cx| {
                     memory.update(cx, |memory, cx| {
-                        if memory.width != bounds.size.width {
-                            memory.width = bounds.size.width;
-                            if memory.open {
-                                cx.notify();
-                            }
+                        let is_new = memory.place.size.width != bounds.size.width;
+                        memory.place = bounds;
+                        if is_new && memory.open {
+                            cx.notify();
                         }
                     });
                 },
@@ -653,7 +705,10 @@ impl RenderOnce for Trigger {
                         }
                     })
             })
-            .children(self.dot.map(|color| dot(&look.dot, color)))
+            .children(self.dot.map(|color| {
+                let dot = dot(&look.dot, color);
+                dot.mr(look.dot.gap - shape.gap)
+            }))
             .children(self.prefix.map(|text| look.prefix.draw(text)))
             .child(text)
             .children(chevron)
@@ -693,6 +748,7 @@ struct List<V> {
     value: Option<V>,
     name: Option<SharedString>,
     width: Option<Pixels>,
+    side: Side,
     custom: Option<Custom<V>>,
     footer: Option<(SharedString, Option<Icon>, Action)>,
     on_change: Option<OnChange<V>>,
@@ -727,7 +783,8 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         let memory = self.memory.read(cx);
         let (text, by_keys) = (memory.text.clone(), memory.by_keys);
         let (scroll, focus) = (memory.scroll.clone(), memory.list.clone());
-        let (width, mut lit) = (memory.width, memory.row);
+        let (width, mut lit) = (memory.place.size.width, memory.row);
+        let (is_placed, most) = (memory.side.is_some(), memory.max_height);
         let query = memory.query.as_ref().map(|(query, _)| query.clone());
 
         let mut shown = found(&self.entries, &text);
@@ -762,7 +819,13 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         }
         let can: Vec<bool> = actions.iter().map(Option::is_some).collect();
         lit = lit.filter(|row| can.get(*row) == Some(&true));
-        let first = can.iter().position(|can| *can);
+        // Not the footer.
+        let first = can[..shown.len()].iter().position(|can| *can);
+        let is_value = |ix: &usize| {
+            let row = self.entries[*ix].row();
+            row.is_some_and(|row| self.value.as_ref() == Some(&row.value))
+        };
+        let value = shown.iter().position(is_value).filter(|row| can[*row]);
         // Enter takes the first row that a search finds.
         let searched = lit.is_none() && !text.trim().is_empty();
         if searched {
@@ -778,7 +841,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                     memory.update(cx, |memory, cx| memory.light(row, true, cx));
                 }
                 Key::Enter => {
-                    let action = lit.or(first).and_then(|row| actions[row].clone());
+                    let action = lit.or(value).or(first).and_then(|row| actions[row].clone());
                     if let Some(action) = action {
                         action(window, cx);
                     }
@@ -798,22 +861,28 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .flex()
             .flex_col()
             .when(!is_empty && has_line, |list| list.pt(self.look.divided_top))
-            .max_h(self.look.max_height)
+            .max_h(most.unwrap_or(self.look.max_height))
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .children(rows)
             .when(is_empty, |list| list.child(self.nothing()));
+        let options = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .child(options)
+            .when(self.look.scrollbar, |list| list.vertical_scrollbar(&scroll));
         let footer = self.footer.as_ref().map(|(label, icon, _)| {
             let (id, look) = (self.child("+footer"), &self.look.footer);
             let at = shown.len();
-            let row = self.row(id, look, at, false, &actions, lit, by_keys);
+            let row = self.row(id, look, at, false, &actions, lit, by_keys, false);
             let icon = icon.clone().map(|icon| {
                 let icon = icon.size(look.shape.icon).flex_none();
                 icon.when_some(look.rest.icon, Styled::text_color)
             });
             let label = div().flex_1().whitespace_nowrap().child(label.clone());
             div()
-                .when(!is_empty, |footer| footer.child(line(&self.look.line)))
+                .child(line(&self.look.line))
                 .child(row.children(icon).child(label))
         });
 
@@ -828,13 +897,37 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .collect();
         let (up, down, enter) = (on_key.clone(), on_key.clone(), on_key.clone());
         let lists = self.memory.clone();
+        let measure = {
+            let (memory, wanted, gap) = (self.memory.clone(), self.side, look.gap);
+            let border = 2. * look.list.border_width;
+            canvas(
+                move |bounds, window, cx| {
+                    if memory.read(cx).side.is_none() {
+                        memory.update(cx, |memory, cx| {
+                            memory.fit(bounds.size.height + border, wanted, gap, window);
+                            // Not in the middle of a frame.
+                            let memory = cx.entity();
+                            cx.defer(move |cx| memory.update(cx, |_, cx| cx.notify()));
+                        });
+                    }
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
         div()
             .id(self.child("list"))
             .test_support()
             .track_focus(&focus)
+            .relative()
             .flex()
             .flex_col()
             .draw_surface(&look.list)
+            // Where it goes isn't known in its first frame.
+            .when(!is_placed, |list| list.opacity(0.))
             .map(|list| match (self.width, look.grows) {
                 (Some(width), _) => list.w(width),
                 (None, true) => list.min_w(width.max(look.min_width)),
@@ -876,6 +969,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .children(search)
             .child(options)
             .children(footer)
+            .child(measure)
     }
 
     fn rows(
@@ -887,6 +981,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         by_keys: bool,
     ) -> Vec<gpui_kit::AnyElement> {
         let look = &self.look;
+        let moved = by_keys && lit.is_some() && look.keys == look.row.selected;
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let rows = shown.iter().enumerate().map(|(at, ix)| {
             let row = match &self.entries[*ix] {
@@ -906,7 +1001,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             };
             let is_value = self.value.as_ref() == Some(&row.value);
             let face = look.row.face(State {
-                selected: is_value,
+                selected: is_value && !moved,
                 disabled: row.off,
                 ..State::default()
             });
@@ -933,7 +1028,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 let icon = Icon::empty().path(path).size(side).flex_none();
                 icon.when(!is_value, Styled::invisible)
             });
-            self.row(id, &look.row, at, is_value, actions, lit, by_keys)
+            self.row(id, &look.row, at, is_value, actions, lit, by_keys, moved)
                 .children(row.dot.map(|color| dot(&look.dot, color)))
                 .children(icon)
                 .child(label)
@@ -956,12 +1051,13 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         actions: &[Option<Action>],
         lit: Option<usize>,
         by_keys: bool,
+        moved: bool,
     ) -> impl ParentElement + IntoElement + use<V> {
         let action = actions[at].clone();
         let is_lit = lit == Some(at);
         let mut face = look.face(State {
             hover: is_lit,
-            selected,
+            selected: selected && !moved,
             disabled: action.is_none(),
             ..State::default()
         });
@@ -1019,8 +1115,9 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         let size = look.field.shape.font.size;
         let hint = match self.custom {
             Some(_) => "Filter or type a value…",
-            None => "Filter…",
-        };
+            None => look.hint.as_deref().unwrap_or("Filter…"),
+        }
+        .to_owned();
         let hint = query.read(cx).value().is_empty().then(|| {
             div()
                 .absolute()

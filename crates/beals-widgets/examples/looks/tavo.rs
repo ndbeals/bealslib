@@ -366,12 +366,6 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
         size: Some(px(size)),
         ..Font::default()
     };
-    // The kit's text on its `accent`, which the app leaves as it is.
-    let lit = |fill: Hsla| Face {
-        fill: Some(fill.into()),
-        text: Some(rgba(0xfafafaff).into()),
-        ..Face::default()
-    };
     let small = |color| TextLook {
         font: sized(12.25),
         color: Some(color),
@@ -420,8 +414,8 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
             ..Shape::default()
         },
         rest: text(p.text),
-        hover: lit(p.selected.opacity(0.7)),
-        selected: lit(p.selected),
+        hover: fill(p.selected.opacity(0.7)),
+        selected: fill(p.selected),
         disabled: Face {
             cursor: Some(CursorStyle::OperationNotAllowed),
             ..text(p.muted_text)
@@ -435,9 +429,9 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
                 bottom: px(1.),
                 ..Edges::default()
             },
-            gap: px(3.5),
+            gap: px(6.),
             font: sized(12.25),
-            icon: px(14.),
+            icon: px(12.25),
             ..Shape::default()
         },
         rest: Face {
@@ -463,7 +457,9 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
             ..kit_surface(p)
         },
         gap: px(6.),
-        max_height: px(280.),
+        // 280 with the list's padding.
+        max_height: px(272.),
+        scrollbar: true,
         search: SearchLook {
             field,
             // Up to the list's edges.
@@ -475,11 +471,13 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
             },
             icon: Some("icons/search.svg".into()),
             placeholder: Some(p.muted_text),
+            hint: Some("Search...".into()),
             clears: true,
         },
         footer: row.clone(),
         row,
-        keys: lit(p.selected),
+        // The kit has one lit row, which starts at the value.
+        keys: fill(p.selected),
         check: Some(("icons/check.svg".into(), px(10.5))),
         detail: small(p.muted_text),
         heading: TextLook {
@@ -499,8 +497,8 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
         empty: TextLook {
             color: Some(p.muted_text.opacity(0.6)),
             padding: Edges {
-                top: px(21.),
-                bottom: px(21.),
+                top: px(17.),
+                bottom: px(17.),
                 ..Edges::default()
             },
             ..TextLook::default()

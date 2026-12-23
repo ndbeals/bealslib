@@ -55,6 +55,8 @@ pub struct Palette {
     pub popover: Hsla,
     pub raised_line: Hsla,
     pub accent: Hsla,
+    /// For text. The light palette has another.
+    pub accent_fg: Hsla,
     pub accent_deep: Hsla,
     pub accent_ink: Hsla,
     pub accent_text: Hsla,
@@ -90,6 +92,7 @@ impl Palette {
             popover: color(0x16181d),
             raised_line: color(0x2a2e37),
             accent,
+            accent_fg: accent,
             accent_deep: color(0xe8870e),
             accent_ink: color(0x1a1206),
             accent_text: color(0xffd089),
@@ -359,8 +362,8 @@ fn select(p: &Palette) -> SelectLook {
     row.disabled.opacity = Some(0.4);
     row.disabled.cursor = Some(CursorStyle::OperationNotAllowed);
     let mut footer = row.clone();
-    footer.rest.text = Some(p.accent);
-    footer.rest.icon = Some(p.accent);
+    footer.rest.text = Some(p.accent_fg);
+    footer.rest.icon = Some(p.accent_fg);
 
     let mut field = Look::default();
     field.shape.padding = pad(8., 10.);
