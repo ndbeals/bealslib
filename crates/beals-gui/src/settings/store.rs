@@ -839,6 +839,46 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    #[file(tag = "type")]
+    enum Action {
+        Open { app: String, name: String },
+        Play { name: String, sound: String },
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Acting {
+        action: Option<Action>,
+        delay: i64,
+    }
+
+    impl ConfigFile for Acting {}
+
+    #[gpui_kit::test]
+    fn another_kind_of_a_single_table_is_saved(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        let file = |delay| {
+            format!(
+                "delay = {delay}\n\n# Why.\n[action]\ntype = \"open\" # tag\napp = \"a\"\nname = \"n\" # name\n"
+            )
+        };
+        fs::write(&path, file(1)).unwrap();
+        let form = form::<Acting>(&path, cx);
+        let play = Action::Play {
+            name: "n".to_owned(),
+            sound: "s".to_owned(),
+        };
+        set(&form, "action", play.to_value(), cx);
+        // By hand meanwhile.
+        fs::write(&path, file(2)).unwrap();
+        assert_eq!(save(&form, cx), Status::Idle);
+        assert_eq!(
+            read(&path),
+            "delay = 2\n\n# Why.\n[action]\ntype = \"play\" # tag\nname = \"n\" # name\nsound = \"s\"\n"
+        );
+    }
+
     #[gpui_kit::test]
     fn a_secret_is_not_written(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();

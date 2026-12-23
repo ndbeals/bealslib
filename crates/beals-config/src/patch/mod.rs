@@ -296,7 +296,7 @@ struct Patcher<'a> {
     draft_items: Vec<Option<usize>>,
     /// Whether lists may edit an item into another variant, as their [`VariantMatch`] says.
     edits_variants: bool,
-    /// The last list item that was edited into another variant.
+    /// The last table that was edited into another variant, or list item.
     new_variant: Option<KeyPath>,
     template: Option<&'a Template<'a>>,
     /// The paths of what is written anew, as [`patch_from_template`] says.
@@ -406,10 +406,11 @@ impl Step {
     }
 
     /// Whether `new` can't be written where `place` is, with headers or dotted keys, so it's added
-    /// as a new key and `place` is deleted. Only any TOML changes like that.
-    fn changes_form(&self, place: &Place, new: &Value) -> bool {
+    /// as a new key and `place` is deleted. Only any TOML changes like that, and what two variants have under
+    /// one name.
+    fn changes_form(&self, place: &Place, new: &Value, in_new_variant: bool) -> bool {
         let is_table = |value: &Value| matches!(value, Value::Table(_));
-        matches!(self.shape, Shape::Any)
+        (in_new_variant || matches!(self.shape, Shape::Any))
             && !self.is_empty_list
             && match place {
                 Place::Line(_) => false,
@@ -450,6 +451,18 @@ impl Patcher<'_> {
         item.is_some_and(|item| self.path.0.starts_with(&item.0))
     }
 
+    /// Notes that the table at the current path becomes another variant, if it does. `in_file` as in
+    /// [`Patcher::steps`].
+    fn note_new_tag(&mut self, old: &Value, new: &Value, shape: &Shape, in_file: &[&str]) {
+        if let Shape::Tagged { tag, .. } = shape
+            && in_file.contains(tag)
+            && get(old, tag) != get(new, tag)
+            && !self.in_new_variant()
+        {
+            self.new_variant = Some(self.path.clone());
+        }
+    }
+
     fn within_key<T>(
         &mut self,
         key: &str,
@@ -477,14 +490,6 @@ impl Patcher<'_> {
             _ => {}
         }
         let in_new_variant = self.in_new_variant();
-        if let Shape::Tagged { tag, .. } = shape
-            && in_file.contains(tag)
-            && get(old, tag) != get(new, tag)
-            && !in_new_variant
-        {
-            // Lists only match items of different kinds if they say so, so nothing should ask for this.
-            return Err(self.refuse());
-        }
         let fields = layout::fields(shape, new).ok_or_else(|| self.refuse())?;
         let mut steps = Vec::new();
         for field in fields {
@@ -659,6 +664,7 @@ impl Patcher<'_> {
             ..
         } = list
             && self.edits_variants
+            && !self.in_new_variant()
             && get(old, kind) != get(new, kind)
         {
             self.new_variant = Some(self.path.clone());
@@ -754,7 +760,7 @@ impl Patcher<'_> {
             let (last, table) = path.0.split_last().expect("a key's path");
             table == self.path.0 && matches!(last, Seg::Key(key) if *key == step.key)
         };
-        step.changes_form(place, new)
+        step.changes_form(place, new, self.in_new_variant())
             || (!matches!(place, Place::Line(_)) && self.rewritten.iter().any(is_rewritten))
     }
 
@@ -770,6 +776,7 @@ impl Patcher<'_> {
         layout: Layout,
     ) -> Patched {
         let in_file: Vec<&str> = place.entries.iter().map(|(key, _)| key.as_str()).collect();
+        self.note_new_tag(old, new, shape, &in_file);
         let steps = self.steps(old, new, shape, &in_file)?;
 
         // A place doesn't include anything that's added in it. So add things before changing what's
@@ -1065,7 +1072,12 @@ impl Patcher<'_> {
             }
             _ => false,
         };
+        if let TomlValue::InlineTable(table) = &*value {
+            let in_file: Vec<&str> = table.iter().map(|(key, _)| key).collect();
+            self.note_new_tag(old, new, &shape, &in_file);
+        }
         let is_same = is_same_scalar(value, new);
+        let in_new_variant = self.in_new_variant();
         let has_loose_comments = trivia::has_loose_comments(value);
         match (&mut *value, old, new) {
             _ if is_blank => {
@@ -1075,12 +1087,19 @@ impl Patcher<'_> {
             (TomlValue::Array(array), Value::List(old), Value::List(new)) => {
                 self.array(array, old, new, &shape, spot)
             }
-            (TomlValue::InlineTable(table), Value::Table(_), Value::Table(_)) => {
+            // One with dotted keys can't be edited, but a new variant can be written anew. In one line it has no
+            // comments to lose.
+            (TomlValue::InlineTable(table), Value::Table(_), Value::Table(_))
+                if !(in_new_variant
+                    && trivia::has_dotted_keys(table)
+                    && !table.to_string().contains('\n')) =>
+            {
                 self.inline_table(table, old, new, &shape, spot)
             }
             // A different kind of value replaces the old one's entries, so their comments go too.
-            // Any other comments have to stay, but there's nowhere to put them.
-            _ if has_loose_comments => Err(self.refuse()),
+            // Any other comments have to stay, but there's nowhere to put them. Unless they are about what
+            // only the old variant has.
+            _ if has_loose_comments && !in_new_variant => Err(self.refuse()),
             (_, _, Value::List(_) | Value::Table(_)) => {
                 let text = value_text(&minimal(new, &shape), &shape, spot);
                 self.replace(value, &text)
