@@ -16,6 +16,7 @@ use crate::lock::{Applied, LOCK_PATH, Lock, Project};
 use crate::merge::{
     Choice, Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
 };
+use crate::once::{Once, without_given};
 use crate::project::{self, BEALS_VAR, NAME_VAR};
 use crate::template::{Template, read_set};
 use crate::vars::{self, Problem};
@@ -424,6 +425,18 @@ impl Engine<'_> {
                 let ours = current(dir, &BTreeMap::new(), &path)?.map(|bytes| {
                     Text::decode(bytes.clone()).map_or(bytes, |text| text.body.into_bytes())
                 });
+                let base = applied.files.get(&path);
+                let new = match t.once.get(&path) {
+                    Some(Once::File) if ours.is_some() || base.is_some() => continue,
+                    Some(Once::Keys(keys)) => {
+                        let base = base.map_or("", String::as_str);
+                        let ours = ours
+                            .as_deref()
+                            .and_then(|ours| std::str::from_utf8(ours).ok());
+                        without_given(&path, keys, base, ours.unwrap_or_default(), &new).1
+                    }
+                    _ => new,
+                };
                 // A file other templates also write holds more than this template's render, so
                 // compare with what this template would make of the project's own file.
                 let expected = match ours.as_deref().map(std::str::from_utf8) {
@@ -644,6 +657,10 @@ impl Engine<'_> {
                 }
             }
             files.insert(path.clone(), new.clone());
+            let once = t.once.get(path);
+            if old.is_some() && once == Some(&Once::File) {
+                continue;
+            }
 
             let bytes = current(dir, &plan.writes, path)?;
             if !plan.writes.contains_key(path) {
@@ -669,13 +686,19 @@ impl Engine<'_> {
             if text.as_ref().is_some_and(|text| text.body == *new) {
                 continue;
             }
-            if old.is_none() && kind == Kind::Owned {
+            if old.is_none() && (kind == Kind::Owned || once == Some(&Once::File)) {
                 note(plan, NoteKind::Kept, path, "exists; left as it is".into());
                 continue;
             }
             let text =
                 text.with_context(|| format!("{path}: not UTF-8 text, so it cannot be merged"))?;
-            let old = old.map_or("", String::as_str);
+            let mut old = old.map_or("", String::as_str);
+            let mut new = new.as_str();
+            let stripped;
+            if let Some(Once::Keys(keys)) = once {
+                stripped = without_given(path, keys, old, &text.body, new);
+                (old, new) = (&stripped.0, &stripped.1);
+            }
             let merged = match kind {
                 Kind::Toml => merge_toml(path, old, &text.body, new, decisions)?,
                 Kind::Json => {
@@ -763,8 +786,9 @@ fn completed(path: &str, tag: &str, ours: &str, new: &str) -> String {
     merge(&take).map_or_else(|| new.to_owned(), |merged| merged.content)
 }
 
+/// How a file is merged.
 #[derive(PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Toml,
     Json,
     Lines,
@@ -772,7 +796,7 @@ enum Kind {
 }
 
 impl Kind {
-    fn of(path: &str) -> Kind {
+    pub(crate) fn of(path: &str) -> Kind {
         let name = path.rsplit('/').next().unwrap_or(path);
         if Path::new(name)
             .extension()

@@ -52,6 +52,11 @@ item = "crate"
 name = "crate_name"
 pattern = "crate_pattern"
 
+# Given once, then the project's own: `beals update` and `beals diff --mine` leave them alone.
+[once]
+"Cargo.toml" = ["workspace.package.version"]
+"crates/.gitkeep" = true
+
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
 # Not beals: its pin is the version that applies or updates the template.
 [[upgrade]]

@@ -49,6 +49,12 @@ an unusual place or rule also gets an `[upgrade.override.<tool>]`. Not covered: 
 `upgrade-deps`, which otherwise says the project is behind its templates), mise's `min_version`,
 `rust-version` and the action pinned in the path-guard template.
 
+## What a template gives only once
+
+Files and TOML/JSON keys that every project makes its own (`CLAUDE.md`, `workspace.package.version`) go under
+`[once]` in `template.toml`: `beals update` adds them only to a project that never had them, and `beals diff --mine`
+leaves them out.
+
 ## Running it safely
 
 What the code can do to the PC: take focus and hook window events (`beals-platform`), open named

@@ -10,6 +10,7 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
 use crate::deps::{Dep, parse_deps};
+use crate::once::{Once, parse_once};
 use crate::project::{BEALS_VAR, NAME_VAR};
 use crate::repeat::{Repeat, parse_repeats};
 use crate::vars::{Var, parse_vars};
@@ -32,6 +33,8 @@ pub struct Template {
     pub deps: Vec<Dep>,
     /// The folders that `apply` renders once for each name in a list, from `[[repeat]]`.
     pub repeats: Vec<Repeat>,
+    /// What a project gets once and then owns, by output path, from `[once]`.
+    pub once: BTreeMap<String, Once>,
 }
 
 impl Template {
@@ -41,7 +44,7 @@ impl Template {
     ///
     /// Fails if the manifest is not valid TOML, has no `[vars]` table or an invalid variable, or the
     /// template is named `list` (reserved by `apply list`), a source path does not end in `.jinja`, or
-    /// an `[[upgrade]]` or `[[repeat]]` entry is invalid.
+    /// an `[[upgrade]]`, `[[repeat]]` or `[once]` entry is invalid.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
@@ -86,6 +89,9 @@ impl Template {
                 repeat.folder
             );
         }
+        let once = parse_once(name, manifest.remove("once"), |path| {
+            files.contains_key(path) && !repeats.iter().any(|r| below(path, &r.folder))
+        })?;
         Ok(Template {
             name: name.to_owned(),
             description,
@@ -95,6 +101,7 @@ impl Template {
             json_tags,
             deps,
             repeats,
+            once,
         })
     }
 

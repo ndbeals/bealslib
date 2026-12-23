@@ -23,7 +23,8 @@ behaviour is in [the CLI design](../specs/2026-12-12-beals-cli-template-design.m
 - **Conflicts and notes are not in the viewer.** They are printed on stderr once it is closed. The diff itself
   shows the files as they are with no conflict settled.
 - **`--mine` always lists deliberate differences** such as `workspace.version`. An ignore list was left out until
-  that is a nuisance.
+  that is a nuisance. Done (2026-12-22): templates name them under `[once]`, see
+  [its design](../specs/2026-12-22-beals-template-once-design.md).
 - **`--dry-run` diffs still say `a/` and `b/`**, not `project/` and `updated/`: `apply` and `semver` share the code.
 
 ## Not verified

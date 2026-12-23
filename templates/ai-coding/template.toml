@@ -2,6 +2,10 @@ description = "Claude Code setup: rules, hooks, graphify"
 
 [vars]
 
+# Given once, then the project's own: `beals update` and `beals diff --mine` leave them alone.
+[once]
+"CLAUDE.md" = true
+
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
 [[upgrade]]
 from = "mise"

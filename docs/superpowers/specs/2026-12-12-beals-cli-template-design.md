@@ -112,6 +112,8 @@ Arrays and arrays of tables count as one value (TOML; JSON arrays merge item by 
 | Template changed, project file was deleted | Stays deleted, reported |
 | Removed from template | Left alone, reported |
 
+**What `[once]` in `template.toml` names** (whole files, or keys of TOML and JSON files) is only for a project that never had it; after that it is the project's own, and neither `update` nor `diff --mine` mentions it. See `2026-12-22-beals-template-once-design.md`.
+
 In all cases:
 
 - update exits non-zero if anything conflicted. apply does not: differences are expected when adopting.
