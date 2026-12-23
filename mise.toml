@@ -19,6 +19,8 @@ sccache = "0.22.0"
 # Python.
 uv = "0.9.30"
 "pipx:graphifyy" = "0.9.132"
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.18.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
@@ -115,12 +117,12 @@ run = [
 description = "Test beals-platform's Wayland backend on a headless sway in Docker"
 run = "sh crates/beals-platform/tests/sway/run.sh"
 
-# Git hooks that keep machine paths and personal emails out of commits (.githooks/).
 [tasks.hooks]
-description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
-run = "git config core.hooksPath .githooks"
-# Windows has no executable bit, and no chmod outside Git Bash.
-run_windows = "git config core.hooksPath .githooks"
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
+# The same: replaces the one from before hk, which an update would otherwise leave in place.
+run_windows = "hk install --mise"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"

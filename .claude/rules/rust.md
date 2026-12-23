@@ -31,6 +31,9 @@
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
 
+The `pre-commit` hook (`.config/hk/rust-fmt.pkl`, turned on by `mise run hooks`) refuses
+unformatted code; `mise run fmt` fixes it.
+
 Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
 Machine-specific tweaks (linkers, env) go in uncommitted local config.
 

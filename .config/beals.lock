@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.0"
+beals = "0.3.4"
 skipped = []
 
 [template.ai-coding.vars]
@@ -28,6 +28,9 @@ Never push to a remote unless explicitly asked. Commit locally only.
 
 Commit subjects read `type(scope): summary` (`feat`, `fix`, `docs`, `style`, `refactor`, `test`,
 `chore`); the body says why, not what. Never skip hooks.
+
+hk runs the git hooks in `.config/hk/`; its `commit-msg` hook rejects other subjects. Turn them on once
+per clone with `mise run hooks`. A hook of the project's own goes in a new file there.
 """
 ".claude/rules/graphify.md" = """
 # graphify
@@ -150,6 +153,12 @@ To merge a worktree branch into `main`, exit the worktree first (`ExitWorktree` 
   }
 }
 """
+".config/hk/commit-subject.pkl" = """
+import "hk:/Builtins.pkl"
+
+// Commit subjects must be "type(scope): text".
+hooks = Map("commit-msg", Map("conventional-commit", Builtins.check_conventional_commit))
+"""
 ".gitattributes" = """
 # A shell script with CRLF line ends doesn't run on Linux and macOS.
 *.sh text eol=lf
@@ -178,6 +187,25 @@ rules for agents (git, testing, worktrees and docs, safety, graphify, plugins) a
 
 (Add what this project can do to the PC it runs on, and which commands agents may run.)
 """
+"hk.pkl" = """
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more.
+local parts = import*(".config/hk/*.pkl")
+
+hooks {
+  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
+    [hook] {
+      steps {
+        for (_, part in parts) {
+          ...part.hooks.getOrNull(hook) ?? Map()
+        }
+      }
+    }
+  }
+}
+"""
 "mise.toml" = """
 min_version = "2026.12.8"
 
@@ -186,6 +214,13 @@ min_version = "2026.12.8"
 # Python.
 uv = "0.9.30"
 "pipx:graphifyy" = "0.9.132"
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.18.0"
+
+[tasks.hooks]
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.
@@ -223,7 +258,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.0"
+beals = "0.3.4"
 skipped = []
 
 [template.path-guard.vars]
@@ -239,7 +274,8 @@ a network share or a home, user or WSL mount folder: they leak the user's name a
 The path guard in `.githooks/` checks what a commit adds: machine paths, personal mail addresses,
 this machine's user name and commit emails that aren't noreply addresses.
 
-- `mise run hooks`: turn on its pre-commit and pre-push hooks, once per clone.
+- `mise run hooks`: turn on its pre-commit and pre-push hooks (`.config/hk/path-guard.pkl`, run by
+  hk), once per clone. It needs Git 2.54 or newer if `core.hooksPath` is set.
 - `sh .githooks/check-paths.sh staged`: check what is staged now.
 - `mise run check-paths`: check the commits not yet on `origin/main`.
 - `mise run hooks-test`: test the guard itself.
@@ -248,6 +284,22 @@ this machine's user name and commit emails that aren't noreply addresses.
 
 A deliberate path goes in `.githooks/allow-paths`, or on a line that carries `path-ok`. Never skip
 the hooks with `--no-verify`.
+"""
+".config/hk/path-guard.pkl" = """
+import "hk:/Config.pkl"
+
+// Keeps machine paths and personal emails out of commits. The scripts are in .githooks/.
+hooks = Map(
+  "pre-commit", Map("path-guard", new Config.Step {
+    check = "sh .githooks/check-paths.sh staged"
+  }),
+  "pre-push", Map("path-guard", new Config.Step {
+    check = "sh .githooks/check-push.sh"
+    // Not an argument: a remote's URL can hold characters the shell would read.
+    env { ["PATH_GUARD_REMOTE"] = "{{hook_args}}" }
+    stdin = "{{hook_stdin}}"
+  })
+)
 """
 ".gitattributes" = """
 # A shell script with CRLF line ends doesn't run on Linux and macOS.
@@ -338,7 +390,7 @@ END { exit bad }
 # commits and out of the remote. Looks only at what a change ADDS. Allowed: a file listed in
 # allow-paths, or a line that carries `path-ok`.
 #   check-paths.sh staged           what is staged            (pre-commit)
-#   check-paths.sh commits <args>   the commits `git log <args>` lists   (pre-push, CI)
+#   check-paths.sh commits <args>   the commits `git log <args>` lists   (check-push.sh, CI)
 # Set up once per clone: `mise run hooks`.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -388,19 +440,17 @@ if [ "$status" -ne 0 ]; then
 fi
 exit "$status"
 '''
-".githooks/pre-commit" = """
+".githooks/check-push.sh" = """
 #!/bin/sh
-exec sh "$(dirname "$0")/check-paths.sh" staged
-"""
-".githooks/pre-push" = """
-#!/bin/sh
-# git runs: pre-push <remote> <url>, and sends "<local ref> <local sha> <remote ref> <remote sha>"
-# lines on stdin. Checks every commit that is about to reach the remote.
+# Checks every commit that is about to reach the remote (hk's pre-push hook, .config/hk/path-guard.pkl).
+# PATH_GUARD_REMOTE is git's "<remote> <url>"; stdin has its "<local ref> <local sha> <remote ref>
+# <remote sha>" lines.
 here=$(cd "$(dirname "$0")" && pwd)
-remote=$1
+remote=${PATH_GUARD_REMOTE%% *}
 zero=0000000000000000000000000000000000000000
 status=0
-while read -r _ local_sha _ remote_sha; do
+# The last line may come without its line end.
+while read -r _ local_sha _ remote_sha || [ -n "$local_sha" ]; do
     [ "$local_sha" = "$zero" ] && continue # a deletion sends nothing
     if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         sh "$here/check-paths.sh" commits "$remote_sha..$local_sha" || status=1
@@ -508,12 +558,13 @@ expect 1 "a range that does not exist fails" sh "$guard" commits "no-such-ref..H
 git commit -q --allow-empty --no-verify -m other --author="x <me@example.com>"
 expect 1 "a commit with another author email fails" sh "$guard" commits "HEAD~1..HEAD"
 
-# The hooks, wired up as git would.
-git config core.hooksPath "$here"
-stage ok.md "fine"
-expect 0 "pre-commit lets a clean change in" git commit -q -m ok
-stage bad.md "see $drive"
-expect 1 "pre-commit stops a path" git commit -q -m bad
+# A push, as git's pre-push hook describes it on stdin.
+zero=0000000000000000000000000000000000000000
+push() { printf '%s' "$1" | PATH_GUARD_REMOTE="origin ../x" sh "$(dirname "$guard")/check-push.sh"; }
+expect 1 "a push holding a leaked commit fails" push "refs/heads/main $(git rev-parse HEAD~1) refs/heads/main $base"
+expect 0 "a push of a clean commit passes" push "refs/heads/main $(git rev-parse HEAD~1) refs/heads/main $(git rev-parse HEAD~2)"
+expect 1 "a new branch holding a leaked commit fails" push "refs/heads/new $(git rev-parse HEAD~1) refs/heads/new $zero"
+expect 0 "a deleted branch passes" push "(delete) $zero refs/heads/old $base"
 exit $failed
 '''
 ".github/workflows/path-guard.yml" = """
@@ -551,17 +602,36 @@ jobs:
             sh .githooks/check-paths.sh commits "$SHA"  # a new branch, or a rewritten one: everything
           fi
 """
+"hk.pkl" = """
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more.
+local parts = import*(".config/hk/*.pkl")
+
+hooks {
+  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
+    [hook] {
+      steps {
+        for (_, part in parts) {
+          ...part.hooks.getOrNull(hook) ?? Map()
+        }
+      }
+    }
+  }
+}
+"""
 "mise.toml" = """
-# Git hooks that keep machine paths and personal emails out of commits (.githooks/).
+[tools]
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.18.0"
+
 [tasks.hooks]
-description = "Turn on the repo's git hooks (path guard) in this clone and all its worktrees"
-# The hooks need the executable bit on Linux and macOS; a file written by beals may lack it.
-run = [
-    "git config core.hooksPath .githooks",
-    "chmod +x .githooks/pre-commit .githooks/pre-push",
-]
-# Windows has no executable bit, and no chmod outside Git Bash.
-run_windows = "git config core.hooksPath .githooks"
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
+# The same: replaces the one from before hk, which an update would otherwise leave in place.
+run_windows = "hk install --mise"
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
@@ -573,14 +643,17 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.0"
+beals = "0.3.4"
 skipped = []
 
 [template.rust.vars]
+crate_pattern = "{{ project_name }}-{{ crate }}"
 edition = "2024"
 gui = false
 holder = "Nathan Beals"
+libraries = []
 license = false
+programs = []
 
 [template.rust.files]
 ".cargo/config.toml" = """
@@ -635,6 +708,9 @@ SCCACHE_CLIENT_SIDE = "1"
 | `test` | nextest (passes with zero tests) |
 | `fmt` / `lint` | rustfmt / clippy |
 | `dev` | bacon watch loop |
+
+The `pre-commit` hook (`.config/hk/rust-fmt.pkl`, turned on by `mise run hooks`) refuses
+unformatted code; `mise run fmt` fixes it.
 
 Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
 Machine-specific tweaks (linkers, env) go in uncommitted local config.
@@ -866,6 +942,12 @@ End with three short lists: what was checked and found sound, what was not
 checked and why, and for a re-review which earlier findings or fixes were
 wrong.
 """
+".config/hk/rust-fmt.pkl" = """
+import "hk:/Builtins.pkl"
+
+// Only checks: `mise run fmt` fixes.
+hooks = Map("pre-commit", Map("cargo-fmt", Builtins.cargo_fmt))
+"""
 ".config/nextest.toml" = """
 # Tests that use the real desktop are named `live_*` and marked `#[ignore]`. They run one at a time.
 [test-groups]
@@ -960,6 +1042,25 @@ debug = false
 "crates/.gitkeep" = """
 Keeps crates/ in git, so that `cargo new --lib crates/x` finds a repository and does not start a nested one. Delete it once a crate is here.
 """
+"hk.pkl" = """
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more.
+local parts = import*(".config/hk/*.pkl")
+
+hooks {
+  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
+    [hook] {
+      steps {
+        for (_, part in parts) {
+          ...part.hooks.getOrNull(hook) ?? Map()
+        }
+      }
+    }
+  }
+}
+"""
 "mise.toml" = """
 min_version = "2026.12.8"
 
@@ -978,6 +1079,8 @@ idiomatic_version_file_enable_tools = ["rust"]
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json.
 "github:ndbeals/bealslib" = "0.3.0"
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.18.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
@@ -1007,6 +1110,11 @@ RUSTC_WRAPPER = "sccache"
 SCCACHE_CLIENT_SIDE = "1"
 
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
+
+[tasks.hooks]
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
 
 [tasks.build]
 description = "Build the whole workspace"
@@ -1040,7 +1148,7 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.0"
+beals = "0.3.4"
 skipped = []
 
 [template.rust-ci.vars]
@@ -1131,8 +1239,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        # GitHub is often short of macOS runners, and a job that gets none fails: only main's pushes
+        # use one.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'macos-latest' || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       # sccache (RUSTC_WRAPPER in mise.toml) keeps compiled crates in GitHub's cache service.
       SCCACHE_GHA_ENABLED: "true"
@@ -1157,7 +1269,7 @@ jobs:
             ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
           # The file's components are part of what the cache holds.
           key: rustup-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # mise.toml pins the tool versions.
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"

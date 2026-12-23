@@ -1,0 +1,4 @@
+import "hk:/Builtins.pkl"
+
+// Commit subjects must be "type(scope): text".
+hooks = Map("commit-msg", Map("conventional-commit", Builtins.check_conventional_commit))

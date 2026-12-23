@@ -1,0 +1,14 @@
+import "hk:/Config.pkl"
+
+// Keeps machine paths and personal emails out of commits. The scripts are in .githooks/.
+hooks = Map(
+  "pre-commit", Map("path-guard", new Config.Step {
+    check = "sh .githooks/check-paths.sh staged"
+  }),
+  "pre-push", Map("path-guard", new Config.Step {
+    check = "sh .githooks/check-push.sh"
+    // Not an argument: a remote's URL can hold characters the shell would read.
+    env { ["PATH_GUARD_REMOTE"] = "{{hook_args}}" }
+    stdin = "{{hook_stdin}}"
+  })
+)
