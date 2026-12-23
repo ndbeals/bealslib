@@ -337,7 +337,9 @@ macro_rules! file_struct {
                     );
                     // A flattened field's labels go on its first field; a secret has none.
                     $(if let Some(first) = out.get_mut(before) {
+                        let hints = ::std::mem::take(&mut first.labels.hints);
                         first.labels = $crate::file_struct!(@labels $($label: $value),*);
+                        first.labels.hints = hints;
                     })?
                 })+
                 out

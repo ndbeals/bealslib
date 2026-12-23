@@ -67,7 +67,7 @@ description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
 [tasks.features]
-description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file, beals-telemetry and beals-timer build without dev-dependencies, and that beals-telemetry builds with delivery and with testing alone"
+description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file, beals-telemetry, beals-timer, beals-gui and beals-window-state build without dev-dependencies, that beals-telemetry builds with delivery and with testing alone, and that each feature of beals-gui builds alone"
 run = [
     "cargo check -q -p beals-files --no-default-features --all-targets",
     "cargo check -q -p beals-files --no-default-features --features watch --all-targets",
@@ -105,6 +105,11 @@ run = [
     "cargo check -q -p beals-timer --lib",
     "cargo check -q -p beals-telemetry --no-default-features --features delivery --all-targets",
     "cargo check -q -p beals-telemetry --no-default-features --features testing --all-targets",
+    "cargo check -q -p beals-gui --lib",
+    "cargo check -q -p beals-gui --no-default-features --all-targets",
+    "cargo check -q -p beals-gui --no-default-features --features icons --all-targets",
+    "cargo check -q -p beals-gui --no-default-features --features settings --all-targets",
+    "cargo check -q -p beals-window-state --lib",
 ]
 
 # Quiet: cargo prints only warnings and errors, and .config/nextest.toml only failures and the summary.

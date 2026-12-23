@@ -34,8 +34,8 @@ use syn::{
 /// hand, for a type from another crate with its marker), and the newtype's own attributes apply
 /// (`unknown`, the labels, `id_key`). Like a flattened field, it takes its default from the
 /// newtype's `Default`, or `default =`. `rename_all` is an error on it (there's no key to rename). Its
-/// field takes only the labels and `own_section`, `inline` or `blocks`: they go on its fields, as on a
-/// flattened field. Any other attribute on it is an error.
+/// field takes only the labels, `advanced`, `hidden` and `own_section`, `inline` or `blocks`: they go on its
+/// fields, as on a flattened field. Any other attribute on it is an error.
 ///
 /// **On a field:**
 /// - Key: `rename = ".."`.
@@ -49,6 +49,10 @@ use syn::{
 ///   what it allows.
 /// - `default = expr` (an error on a struct's flattened field, which has its own type's defaults; a
 ///   variant's field may have it, for a type without a `Default`), and the labels, as on a struct. A flattened field's labels go on its first field.
+/// - Hints for a settings page (see `Hints`): `advanced`, `hidden`, `keywords("..", ..)`, `unit = ".."` and
+///   `step = n` (a number above 0), both for a number, and `placeholder = ".."`, and `item_title = "key"` (a
+///   list or map: the field that an item is called by). A flattened field takes only the first two, and they go on
+///   each of its fields. A `secret` takes none.
 /// - Options of the field's own shape: `fixed`, `edit_variants` and `match_by = "key"` (a list; an
 ///   item that becomes another variant is edited where it is, see `VariantMatch`),
 ///   `missing_is_default`, `order = path`, `exactly_one` and `all_keys = path` (a map), `ignore_case` (a choice), and its layout, `own_section`, `inline` or `blocks`
@@ -193,6 +197,14 @@ struct FieldOpts {
     own_section: Flag,
     inline: Flag,
     blocks: Flag,
+    // Not in a struct of their own: darling takes only one `flatten`.
+    advanced: Flag,
+    hidden: Flag,
+    keywords: Option<Words>,
+    unit: Option<LitStr>,
+    step: Option<SpannedValue<Step>>,
+    placeholder: Option<LitStr>,
+    item_title: Option<LitStr>,
     #[darling(flatten)]
     labels: LabelOpts,
 }
@@ -257,6 +269,36 @@ fn pair(input: ParseStream) -> syn::Result<(LitStr, LitStr)> {
     let key = input.parse()?;
     input.parse::<Token![=]>()?;
     Ok((key, input.parse()?))
+}
+
+/// `keywords("word", ..)`.
+struct Words(Vec<LitStr>);
+
+impl FromMeta for Words {
+    fn from_meta(item: &Meta) -> Result<Self> {
+        let Meta::List(list) = item else {
+            return Err(Error::custom("write `keywords(\"word\", ..)`").with_span(item));
+        };
+        let words = list.parse_args_with(Punctuated::<LitStr, Token![,]>::parse_terminated)?;
+        Ok(Words(words.into_iter().collect()))
+    }
+}
+
+/// A number above 0, with or without a decimal point.
+struct Step(f64);
+
+impl FromMeta for Step {
+    fn from_value(value: &Lit) -> Result<Self> {
+        let number = match value {
+            Lit::Int(number) => number.base10_parse().ok(),
+            Lit::Float(number) => number.base10_parse().ok(),
+            _ => None,
+        };
+        number
+            .filter(|number: &f64| number.is_finite() && *number > 0.0)
+            .map(Step)
+            .ok_or_else(|| Error::custom("a step is a number above 0").with_span(value))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -397,6 +439,7 @@ fn labels(opts: &LabelOpts, doc_title: Option<String>) -> Option<TokenStream> {
             icon: #icon,
             custom: #custom,
             wants: #wants,
+            hints: ::beals_config::Hints::default(),
         }
     })
 }
@@ -491,6 +534,8 @@ struct FieldPlan {
     /// The field's default value.
     default: TokenStream,
     labels: Option<TokenStream>,
+    /// Statements that set the field's hints; empty if it has none.
+    hints: TokenStream,
     layout: Option<TokenStream>,
     /// For a field with values (not `flatten`, `secret` or `with`): the `Values`, the type they
     /// read, and whether the field is an `Option` of it.
@@ -742,6 +787,14 @@ fn plan_field(
         errors.push(Error::custom(message).with_span(&second.span()));
     }
 
+    let hints = hints(
+        field,
+        flatten,
+        inner.unwrap_or(&field.ty),
+        &ident,
+        &mut errors,
+    );
+
     errors.finish_with(FieldPlan {
         binding: format_ident!("__field{index}"),
         ident,
@@ -751,9 +804,88 @@ fn plan_field(
         kind,
         default,
         labels: labels(&field.labels, doc_title),
+        hints,
         layout,
         values: with_values,
     })
+}
+
+/// Statements that put the field's hints in `__hints`; empty without any. Reports those that can't fit.
+fn hints(
+    field: &FieldOpts,
+    flatten: bool,
+    ty: &Type,
+    ident: &Ident,
+    errors: &mut darling::error::Accumulator,
+) -> TokenStream {
+    let step = field.step.as_ref();
+    let words = field.keywords.as_ref().map(|Words(words)| words);
+    let numeric = [
+        ("unit", field.unit.as_ref().map(LitStr::span)),
+        ("step", step.map(SpannedValue::span)),
+    ];
+    let of_one_field = [
+        ("placeholder", field.placeholder.as_ref().map(LitStr::span)),
+        ("item_title", field.item_title.as_ref().map(LitStr::span)),
+        (
+            "keywords",
+            words.map(|words| words.first().map_or(ident.span(), LitStr::span)),
+        ),
+    ];
+    if flatten {
+        for (name, span) in numeric.into_iter().chain(of_one_field) {
+            if let Some(span) = span {
+                let message = format!(
+                    "`{name}` is for one field: set it in the flattened type (`advanced` and `hidden` can go here)"
+                );
+                errors.push(Error::custom(message).with_span(&span));
+            }
+        }
+    } else if let Some(known @ ("a bool" | "text" | "a list")) = known_shape(ty) {
+        for (name, span) in numeric {
+            if let Some(span) = span {
+                let message = format!("`{name}` is for a number, and this field is {known}");
+                errors.push(Error::custom(message).with_span(&span));
+            }
+        }
+    }
+    if let Some(title) = &field.item_title
+        && !flatten
+        && let Some(known) = known_shape(ty)
+        && known != "a list"
+    {
+        let message = format!("`item_title` is for a list or a map, and this field is {known}");
+        errors.push(Error::custom(message).with_span(&title.span()));
+    }
+    let mut set = TokenStream::new();
+    if field.advanced.is_present() {
+        set.extend(quote!(__hints.advanced = true;));
+    }
+    if field.hidden.is_present() {
+        set.extend(quote!(__hints.hidden = true;));
+    }
+    if let Some(words) = words {
+        set.extend(quote!(__hints.keywords = &[#(#words),*];));
+    }
+    for (name, text) in [
+        ("unit", &field.unit),
+        ("placeholder", &field.placeholder),
+        ("item_title", &field.item_title),
+    ] {
+        if let Some(text) = text {
+            let name = format_ident!("{name}");
+            set.extend(quote!(__hints.#name = ::std::option::Option::Some(#text);));
+        }
+    }
+    if let Some(Step(step)) = step.map(|step| &**step) {
+        set.extend(quote!(__hints.step = ::std::option::Option::Some(#step);));
+    }
+    if field.secret.is_some() && !set.is_empty() {
+        let message =
+            "a `secret` isn't in the file, so a settings page can't show it: it has no hints";
+        errors.push(Error::custom(message).with_span(ident));
+    }
+    set
 }
 
 /// Reports each of the map, list and choice options that can't fit the field, as far as its type's
@@ -876,7 +1008,16 @@ fn describe(plans: &[FieldPlan]) -> TokenStream {
         // A flattened field's labels go on its first field; a secret has none.
         let labels = plan.labels.as_ref().map(|labels| {
             quote!(if let ::std::option::Option::Some(first) = __out.get_mut(__before) {
+                let __hints = ::std::mem::take(&mut first.labels.hints);
                 first.labels = #labels;
+                first.labels.hints = __hints;
+            })
+        });
+        let set = &plan.hints;
+        let hints = (!set.is_empty()).then(|| {
+            quote!(for field in &mut __out[__before..] {
+                let __hints = &mut field.labels.hints;
+                #set
             })
         });
         let layout = plan.layout.as_ref().map(|layout| {
@@ -884,12 +1025,13 @@ fn describe(plans: &[FieldPlan]) -> TokenStream {
                 field.layout = #layout;
             })
         });
-        let before =
-            (labels.is_some() || layout.is_some()).then(|| quote!(let __before = __out.len();));
+        let before = (labels.is_some() || hints.is_some() || layout.is_some())
+            .then(|| quote!(let __before = __out.len();));
         quote!({
             #before
             ::beals_config::FieldKind::describe(&#kind, #key, #doc, &#default, &mut __out);
             #labels
+            #hints
             #layout
         })
     });
@@ -1643,6 +1785,26 @@ mod tests {
             (
                 "#[file(tag = \"t\")] enum E { A { #[file(order = f)] a: bool } }",
                 "f",
+            ),
+            ("struct S { #[file(step = 0)] a: u8 }", "0"),
+            ("struct S { #[file(step = \"1\")] a: u8 }", "\"1\""),
+            ("struct S { #[file(step = 1)] a: String }", "1"),
+            ("struct S { #[file(unit = \"ms\")] a: bool }", "\"ms\""),
+            (
+                "struct S { #[file(unit = \"ms\")] a: Option<String> }",
+                "\"ms\"",
+            ),
+            ("struct S { #[file(keywords = \"x\")] a: u8 }", "keywords"),
+            (
+                "struct S { #[file(flatten, unit = \"ms\")] a: T }",
+                "\"ms\"",
+            ),
+            ("struct S(#[file(placeholder = \"x\")] T);", "\"x\""),
+            ("struct S(#[file(item_title = \"x\")] T);", "\"x\""),
+            ("struct S { #[file(item_title = \"x\")] a: u8 }", "\"x\""),
+            (
+                "struct S { #[file(secret = \"there\", advanced)] a: u8 }",
+                "a",
             ),
             // Where the `=` is missing.
             ("#[file(ignored(\"a\"))] struct S { a: u8 }", ")"),

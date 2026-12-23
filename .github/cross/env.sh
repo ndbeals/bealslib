@@ -11,6 +11,8 @@ case "$TARGET" in
     eval "$xwin_env"
     # aws-lc-sys has its assembly prebuilt, so nasm isn't needed.
     export AWS_LC_SYS_PREBUILT_NASM=1
+    # For the manifest that gpui-fast embeds; the runner has no llvm-rc.
+    export RC_x86_64_pc_windows_msvc="$PWD/.github/cross/zigrc.sh"
     ;;
 aarch64-apple-darwin)
     export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$PWD/.github/cross/zigcc-macos.sh"

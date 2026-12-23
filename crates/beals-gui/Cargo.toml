@@ -1,0 +1,52 @@
+[package]
+name = "beals-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "GUI code shared by apps on gpui-kit"
+
+[features]
+# Each builds alone.
+icons = ["dep:beals-platform", "dep:image"]
+settings = ["dep:beals-config", "dep:beals-files"]
+
+# Not on macOS, where the crate is empty (see lib.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+beals-config = { path = "../beals-config", features = ["files"], optional = true }
+beals-files = { path = "../beals-files", optional = true }
+beals-platform = { path = "../beals-platform", features = ["icons"], optional = true }
+gpui-kit = { workspace = true, features = ["assets", "component"] }
+image = { workspace = true, optional = true }
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+# Without it, a debug build reads the files where they were when it was built: CI runs the Windows tests on
+# another machine.
+rust-embed = { workspace = true, features = ["debug-embed"] }
+tempfile.workspace = true
+
+# A window with every layout and control, to look at.
+[[example]]
+name = "gallery"
+required-features = ["settings"]
+
+[[test]]
+name = "gallery"
+required-features = ["settings"]
+
+[lints]
+workspace = true

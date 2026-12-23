@@ -340,13 +340,34 @@ pub enum Layout {
 }
 
 /// What a UI or docs page shows for a field or table, besides its description.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Labels {
     pub title: Option<String>,
     pub group: Option<&'static str>,
     pub icon: Option<&'static str>,
     pub custom: Option<&'static str>,
     pub wants: Option<&'static str>,
+    pub hints: Hints,
+}
+
+/// What a settings page needs to know of a field besides its shape and labels. Only data: nothing in this crate
+/// draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hints {
+    /// For people who know what they're doing: a page shows it only when asked for such fields.
+    pub advanced: bool,
+    /// Never on a page. It's still in the file, its schema and its docs.
+    pub hidden: bool,
+    /// Other words that a search finds it by.
+    pub keywords: &'static [&'static str],
+    /// What a number counts, such as `ms`.
+    pub unit: Option<&'static str>,
+    /// What one step of a number's control adds or takes away.
+    pub step: Option<f64>,
+    /// What an empty input shows.
+    pub placeholder: Option<&'static str>,
+    /// For a list or map of tables: the field whose text an item is called by.
+    pub item_title: Option<&'static str>,
 }
 
 /// What reading does with a key that isn't a field of the table.

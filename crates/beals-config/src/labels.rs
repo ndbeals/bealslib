@@ -16,6 +16,22 @@ impl TableShape {
     }
 }
 
+impl Shape {
+    /// What this shape is for `value`: never [`Shape::Named`], and [`Shape::OneOf`] only if none of its shapes
+    /// fits.
+    #[must_use]
+    pub fn for_value(&self, value: &Value) -> Shape {
+        resolve(self, value)
+    }
+
+    /// The fields that `value` can have, if this is a table or a tagged one whose variant `value` says. Ask the
+    /// shape that [`Shape::for_value`] gives.
+    #[must_use]
+    pub fn fields_for(&self, value: &Value) -> Option<&[Field]> {
+        fields(self, value)
+    }
+}
+
 // ---- check_field ----
 
 /// Whether `value` fits `shape`, for the field at `path`: every way it doesn't, with paths

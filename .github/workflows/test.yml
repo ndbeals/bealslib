@@ -65,6 +65,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
+      # GPUI finds fonts with fontconfig and reads keys with xkbcommon; building and linking it needs the
+      # development files of both.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig-dev libxkbcommon-dev
       - run: mise run test
       # Needs passwordless sudo, which the runner has.
       - env:
