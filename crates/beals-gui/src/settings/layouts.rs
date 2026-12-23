@@ -30,7 +30,7 @@ impl SettingsView {
             Layout::Collapsible { .. } => {
                 let mut all = Vec::new();
                 for top in sections {
-                    match self.open.contains(&top.id) {
+                    match self.is_open(&top.id) {
                         true => all.extend(flat(std::slice::from_ref(top))),
                         false => all.push(top),
                     }
@@ -65,7 +65,7 @@ impl SettingsView {
         let mut children = Vec::new();
         for (index, section) in shown.into_iter().enumerate() {
             let folds = folds && sections.iter().any(|top| top.id == section.id);
-            let is_open = !folds || self.open.contains(&section.id);
+            let is_open = !folds || self.is_open(&section.id);
             let section = match folds {
                 true => collapsible::section(&page, section, is_open, window, cx),
                 false => page.section(section, false, window, cx),

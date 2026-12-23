@@ -14,6 +14,9 @@ use super::super::{Page, Section, SettingsView};
 impl SettingsView {
     /// Opens a top section, or closes it.
     fn fold(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.is_narrowed() {
+            return;
+        }
         if let Some(index) = self.open.iter().position(|open| open == id) {
             self.open.remove(index);
             if let Some(last) = self.open.last() {
@@ -178,6 +181,37 @@ mod tests {
         assert_eq!(current(&view, cx), "look.colours");
         show(&bench, &view, &key_path("delay"), cx);
         assert_eq!(are_open(&bench, cx), [true, false, false]);
+    }
+
+    #[gpui_kit::test]
+    fn what_a_search_finds_is_open_and_folds_again_after_it(cx: &mut TestAppContext) {
+        let (bench, _) = folded(Open::None, cx);
+        bench.type_into("Search settings", "size", cx);
+        bench.settle(cx);
+        assert_eq!(are_open(&bench, cx), [false, true, false]);
+        assert_eq!(shown(&bench, cx), ["look"]);
+        // A click doesn't fold it: that would only show after the search.
+        fold(&bench, "look", cx);
+        assert_eq!(are_open(&bench, cx), [false, true, false]);
+        bench.press("escape", cx);
+        bench.settle(cx);
+        assert_eq!(shown(&bench, cx), ["group:", "look", "shell"]);
+        assert_eq!(are_open(&bench, cx), [false; 3]);
+    }
+
+    #[gpui_kit::test]
+    fn what_is_changed_is_open_while_only_that_is_shown(cx: &mut TestAppContext) {
+        let (bench, _) = folded(Open::None, cx);
+        let size = key_path("look.size");
+        bench
+            .form
+            .update(cx, |form, cx| form.set(&size, Value::Int(1), cx));
+        bench.click("settings:only-changed", cx);
+        bench.settle(cx);
+        assert_eq!(are_open(&bench, cx), [false, true, false]);
+        bench.click("settings:only-changed", cx);
+        bench.settle(cx);
+        assert_eq!(are_open(&bench, cx), [false; 3]);
     }
 
     #[gpui_kit::test]
