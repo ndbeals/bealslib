@@ -36,8 +36,10 @@ pub fn by_field(
         };
         let table_shape = child.shape.for_value(from);
         let is_optional = |field: &Field| field.presence == Presence::Optional;
+        // None for a map: beals-config merges that by its keys, and so it does a table without fields.
         let fields = table_shape.fields_for(from).unwrap_or_default();
-        if !fields.iter().all(is_optional) || !matches!(now, Value::Table(_)) {
+        let is_choice = !fields.is_empty() && fields.iter().all(is_optional);
+        if !is_choice || !matches!(now, Value::Table(_)) {
             continue;
         }
         let now = now.clone();
