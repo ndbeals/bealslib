@@ -55,7 +55,7 @@ fn is_bare_key(key: &str) -> bool {
 }
 
 /// A problem in a file. The message never includes a value from the file, since it could be a
-/// secret.
+/// secret. (`read_pkl` makes one exception.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
     pub severity: Severity,

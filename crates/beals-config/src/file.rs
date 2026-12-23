@@ -330,13 +330,22 @@ fn read_text<T: ConfigFile>(
         Ok(node) => node,
         Err(diagnostics) => return Err(T::clean_diagnostics(diagnostics, true)),
     };
+    read_node(&node, &text, mode)
+}
+
+/// [`read_text`] for the file `node`, whose spans are in `text`.
+pub(crate) fn read_node<T: ConfigFile>(
+    node: &Node,
+    text: &str,
+    mode: &Mode,
+) -> Result<(Parsed<T>, Vec<KeyPath>), Vec<Diagnostic>> {
     let mut cx = match mode {
         Mode::Strict => ReadCx::new(),
-        Mode::Lenient { .. } => ReadCx::lenient(&text),
+        Mode::Lenient { .. } => ReadCx::lenient(text),
     };
-    let value = read_file::<T>(&node, &mut cx);
+    let value = read_file::<T>(node, &mut cx);
     let fallbacks = cx.fallbacks().to_vec();
-    let mut diagnostics = T::clean_diagnostics(cx.into_diagnostics(&text), false);
+    let mut diagnostics = T::clean_diagnostics(cx.into_diagnostics(text), false);
     if let Mode::Lenient {
         on_problem: Some(on_problem),
     } = mode
