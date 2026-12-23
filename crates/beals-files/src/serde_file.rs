@@ -139,7 +139,7 @@ fn bad_path(path: &Path) -> PathBuf {
 }
 
 /// Copies `bytes` over `aside` (the latest bad file wins), then deletes `path` if it still holds
-/// them. `Fs` has no rename, and `write_new` would fail once an `.bad` exists.
+/// them. Not `Fs::rename_new`: that fails once a `.bad` exists, and doesn't check the bytes.
 fn move_aside(fs: &impl Fs, path: &Path, aside: &Path, bytes: &[u8]) -> io::Result<()> {
     let changed = || io::Error::other("the file changed while it was moved");
     let old = fs.read(aside)?;
