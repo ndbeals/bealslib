@@ -3,7 +3,6 @@
 #![allow(unsafe_code)]
 
 use std::cell::OnceCell;
-use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::time::{Instant, SystemTime};
 
@@ -12,8 +11,7 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::{
     APTTYPE, APTTYPEQUALIFIER, APTTYPEQUALIFIER_IMPLICIT_MTA, APTTYPEQUALIFIER_NA_ON_IMPLICIT_MTA,
-    CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
-    CoGetApartmentType,
+    CLSCTX_ALL, CoCreateInstance, CoGetApartmentType,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -23,9 +21,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::BOOL;
 
-use super::hook::Com;
+use super::com::Com;
 use super::process::{Process, app_of};
-use super::{size_u32, window_id};
+use super::{raw, size_u32, window_id};
 use crate::kept::Kept;
 use crate::{App, ProcessEntry, Unsupported, Window, WindowId};
 
@@ -107,11 +105,9 @@ pub struct FactsReader {
 impl FactsReader {
     #[must_use]
     pub fn new() -> FactsReader {
-        // The second succeeds on a thread that is single-threaded already.
-        let com = Com::init(COINIT_MULTITHREADED).or_else(|_| Com::init(COINIT_APARTMENTTHREADED));
         FactsReader {
             desktops: Kept::new(),
-            com: com.ok(),
+            com: Com::any().ok(),
         }
     }
 
@@ -258,10 +254,6 @@ fn read_app(
     Some((app, started))
 }
 
-fn raw(window: WindowId) -> HWND {
-    HWND(super::hwnd(window) as *mut c_void)
-}
-
 /// `None` once the window has closed.
 fn pid_of(window: WindowId) -> Option<u32> {
     let mut pid = 0;
@@ -381,6 +373,7 @@ impl Desktops {
 #[cfg(test)]
 mod tests {
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
     };

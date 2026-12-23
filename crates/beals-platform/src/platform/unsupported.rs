@@ -2,20 +2,24 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "session")]
+#[cfg(any(feature = "icons", feature = "session"))]
 use std::time::Duration;
 use std::time::SystemTime;
 
+#[cfg(feature = "processes")]
+use crate::ProcessEntry;
 #[cfg(all(feature = "processes", not(target_os = "linux")))]
 use crate::ProcessStats;
+#[cfg(any(feature = "icons", feature = "processes"))]
+use crate::Unsupported;
 #[cfg(any(feature = "session", feature = "windows-list"))]
 use crate::Watch;
 #[cfg(feature = "session")]
 use crate::{App, SessionEvent};
 #[cfg(feature = "focus")]
 use crate::{FocusFilter, Focused};
-#[cfg(feature = "processes")]
-use crate::{ProcessEntry, Unsupported};
+#[cfg(feature = "icons")]
+use crate::{Icon, WindowId};
 #[cfg(feature = "windows-list")]
 use crate::{Window, WindowEvent};
 
@@ -105,6 +109,26 @@ pub(crate) fn watch_focus(
     _filter: FocusFilter,
     _on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "icons")]
+pub(crate) fn window_icon(_: WindowId, _: &mut Duration) -> Result<Option<Icon>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "icons")]
+pub(crate) fn app_icon(_id: &str, _side: u16) -> Result<Option<Icon>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "icons")]
+pub(crate) fn exe_icon(_exe: &Path, _side: u16) -> Result<Option<Icon>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "icons")]
+pub(crate) fn default_icon() -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 

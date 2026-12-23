@@ -5,11 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "OS-neutral focus, window lists, session events, processes, user and priority"
+description = "OS-neutral focus, window lists, session events, icons, processes, user and priority"
 
 [features]
 # None on by default; each builds alone.
 focus = ["windows-list", "priority"]
+icons = []
 session = ["processes"]
 windows-list = ["processes"]
 processes = []
@@ -20,6 +21,7 @@ windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Diagnostics_ToolHelp",
