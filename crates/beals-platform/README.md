@@ -2,7 +2,7 @@
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations, and Linux has `focus` and `windows-list` on
-[Wayland](#wayland), and `watch_session` from [logind](#session-events-on-linux). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
+[Wayland](#wayland), with `idle_time`, and `watch_session` from [logind](#session-events-on-linux). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
 `process_stats` on Linux too; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
@@ -18,7 +18,7 @@ alone:
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
-| `session` (enables `processes`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
+| `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows) |
 
 No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
@@ -67,6 +67,9 @@ On others, such as GNOME, the calls return `Unsupported`, which names what is mi
   `Exec`, has `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`. Since 6.8 every program sees them,
   except in a sandbox (Flatpak, snap), where there is nothing to ask for.
 - KDE calls that protocol an implementation detail that regular programs must not use, and may change it.
+- `idle_time` is zero until there has been no input for 1 s, and counts from the process's first call at the earliest: call
+  it once at the start. It needs `ext_idle_notifier_v1`, not a backend for windows. With version 1 of that (Sway 1.10,
+  KDE 6.3) it stays zero while a program keeps the screen on, such as a video player.
 - This process's own windows are listed too.
 - The process keeps one connection of its own, so a `WindowId` is the same window in every call and watch. The
   first call makes it, and waits at most 1 s for the compositor. If the compositor ends, so do the watches; the

@@ -1,7 +1,7 @@
 //! Focus and window lists on a real compositor. They open, focus and close windows, so they only run in
 //! the containers of `mise run test-wayland`, which set `BEALS_WAYLAND_TESTS` to the compositor's name and
 //! start a new headless one for each test.
-#![cfg(all(target_os = "linux", feature = "focus"))]
+#![cfg(all(target_os = "linux", feature = "focus", feature = "session"))]
 
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,9 +10,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use beals_platform::{
-    FocusFilter, Focused, Window, WindowEvent, WindowId, app_windows, backends, focused,
+    FocusFilter, Focused, Window, WindowEvent, WindowId, app_windows, backends, focused, idle_time,
     watch_focus, watch_windows,
 };
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::{Connection, Dispatch, QueueHandle, delegate_noop};
+use wayland_protocols_plasma::fake_input::client::org_kde_kwin_fake_input::OrgKdeKwinFakeInput as FakeInput;
+use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1 as Pointers;
+use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1 as Pointer;
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -121,6 +127,41 @@ fn open(name: &str) -> (Term, WindowId) {
     open_running(name, "sleep 100")
 }
 
+/// A program that acts as a mouse.
+struct Mouse;
+
+impl Dispatch<WlRegistry, GlobalListContents> for Mouse {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(Mouse: ignore FakeInput);
+delegate_noop!(Mouse: Pointers);
+delegate_noop!(Mouse: Pointer);
+
+fn move_the_mouse() {
+    let connection = Connection::connect_to_env().unwrap();
+    let (globals, mut queue) = registry_queue_init(&connection).unwrap();
+    if on_kwin() {
+        let mouse: FakeInput = globals.bind(&queue.handle(), 1..=1, ()).unwrap();
+        mouse.authenticate("tests".into(), "to move the mouse".into());
+        mouse.pointer_motion(5.0, 5.0);
+    } else {
+        let mice: Pointers = globals.bind(&queue.handle(), 1..=1, ()).unwrap();
+        let mouse = mice.create_virtual_pointer(None, &queue.handle(), ());
+        mouse.motion(0, 5.0, 5.0);
+        mouse.frame();
+    }
+    queue.roundtrip(&mut Mouse).unwrap();
+}
+
 fn names(windows: &[Window]) -> Vec<&str> {
     windows.iter().map(|w| w.title.as_str()).collect()
 }
@@ -147,13 +188,17 @@ fn live_the_window_focused_last_is_listed_first() {
     let (term_a, a) = open("a");
     let (_b, b) = open("b");
     let (_c, c) = open("c");
-    assert_eq!(names(&app_windows().unwrap()), ["c", "b", "a"]);
+    // KWin tells the order a moment after the focus.
+    let in_order = |wanted: [WindowId; 3]| {
+        wait_for("the order", || {
+            let windows = app_windows().unwrap();
+            windows.iter().map(|w| w.id).eq(wanted).then_some(windows)
+        })
+    };
+    in_order([c, b, a]);
     focus("a");
-    wait_for("a in front", || {
-        (focused().unwrap()?.window == Some(a)).then_some(())
-    });
-    let windows = app_windows().unwrap();
-    assert_eq!(windows.iter().map(|w| w.id).collect::<Vec<_>>(), [a, c, b]);
+    let windows = in_order([a, c, b]);
+    assert_eq!(focused().unwrap().unwrap().window, Some(a));
     assert_eq!(windows[0].title, "a");
     let app = &windows[0].app;
     assert_eq!(app.id.as_deref(), Some("a"));
@@ -263,6 +308,32 @@ fn live_a_dropped_watch_is_quiet_and_the_others_go_on() {
     focus("a");
     until(&seen, &WindowEvent::Focused(a));
     assert!(quiet.try_iter().next().is_none());
+}
+
+#[test]
+#[ignore = "live: needs a compositor's container"]
+fn live_the_idle_time_counts_from_the_last_input() {
+    if !in_the_container() {
+        return;
+    }
+    let started = Instant::now();
+    assert_eq!(idle_time().unwrap(), Duration::ZERO);
+    thread::sleep(Duration::from_millis(1500));
+    let idle = idle_time().unwrap();
+    // KWin's timers may be 5% early.
+    let (least, early) = (Duration::from_millis(1300), Duration::from_millis(100));
+    assert!(
+        idle >= least && idle <= started.elapsed() + early,
+        "{idle:?}"
+    );
+    let moved = Instant::now();
+    move_the_mouse();
+    wait_for("the input to count", || {
+        (idle_time().unwrap() == Duration::ZERO).then_some(())
+    });
+    thread::sleep(Duration::from_millis(1500));
+    let idle = idle_time().unwrap();
+    assert!(idle >= least && idle <= moved.elapsed() + early, "{idle:?}");
 }
 
 /// The compositor's end ends the watches, and the calls say so instead of giving old windows.

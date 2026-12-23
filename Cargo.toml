@@ -44,6 +44,7 @@ trybuild = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
 wayland-client = "0.31"
+wayland-protocols = "0.32"
 wayland-protocols-plasma = "0.3"
 wayland-protocols-wlr = "0.3"
 widestring = "1.2"

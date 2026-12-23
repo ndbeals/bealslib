@@ -12,6 +12,9 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
   - Done (2026-12-23): focus and window lists for wlroots compositors and KDE (`src/platform/wayland/`), tested by
     `mise run test-wayland`: one connection per process, and `#[non_exhaustive]` types. `Choice` keeps a fallback when the
     earlier backends can never work, as for KDE after wlroots.
+  - Open: KWin tells the stacking order a moment after the focus. An app that calls `app_windows` as soon as it hears
+    of a focus change can get the old order, and no event says when the new one is there. Seen in the live test with
+    little CPU (2 of 60 runs).
   - KWin's rule for who sees its windows changed in 6.8 (read in its source, `src/wayland_server.cpp`): before, a
     `.desktop` file with `X-KDE-Wayland-Interfaces`; since, everyone but Flatpaks and snaps.
   - KDE could also give `on_current_desktop` (with `org_kde_plasma_virtual_desktop_management`) and `watch_attention`
@@ -23,7 +26,11 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
     - Not tried: a real logind, sleep or shutdown; zbus with `tokio` on.
     - Could come later: locks on sway (Hyprland alone has a protocol that tells of them), `DisplayOn` from
       `wlr-output-power-management`, a log-off.
-  - Not done: idle time (`ext_idle_notifier_v1`), icons from `.desktop` files.
+  - Done (2026-12-23): `idle_time` from `ext_idle_notifier_v1` (`wayland/idle.rs`), on the connection of the windows. One
+    notification of 1 s runs for as long as the connection does.
+    - `session` now turns on `windows-list`, so that the Wayland module has one shape.
+    - Not tried: version 2 of the protocol (its request for input alone), an idle inhibitor.
+  - Not done: icons from `.desktop` files.
   - Not tried: other wlroots compositors than sway 1.10, several seats, a real desktop, or a real Flatpak or snap.
     `test-wayland` isn't in CI.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.

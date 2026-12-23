@@ -271,7 +271,10 @@ app can't build the structs itself. Of the apps only PCPanel-rs has such a `matc
 compositors of the wlroots kind and on KDE Plasma 6 (its README says what differs).
 
 **New:** `beals_platform::watch_session` works on Linux, from logind: lock (KDE), sleep, wake and shutdown, with holds.
-Never `DisplayOn`. The `session` feature builds `zbus` there.
+Never `DisplayOn`. The `session` feature builds `zbus` there, and turns on `windows-list` on every OS.
+
+**New:** `beals_platform::idle_time` works on Wayland, to the second. It counts from the first call, so call it once at the
+start.
 
 **New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
 the shared crates' warnings.

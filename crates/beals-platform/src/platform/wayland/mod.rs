@@ -1,4 +1,4 @@
-//! Focus and window lists on Wayland.
+//! Focus, window lists and the idle time on Wayland.
 //!
 //! The process has one connection to the compositor, on a thread of its own: window handles belong to a
 //! connection, so this is what makes a `WindowId` mean the same window in every call and watch. It is made
@@ -6,6 +6,8 @@
 //!
 //! Another compositor (GNOME, say) needs a module like `wlr` that feeds `Model`, and a line in `BACKENDS`.
 
+#[cfg(feature = "session")]
+mod idle;
 mod mailbox;
 mod model;
 mod plasma;
@@ -35,16 +37,22 @@ use crate::{Unsupported, Watch, Window, WindowEvent, WindowId};
 /// Asks for the windows on a new connection, or says why it can't.
 type Bind = fn(&GlobalList, &QueueHandle<Open>) -> Result<(), String>;
 
-/// The first that the compositor has is used.
+/// Those for windows. The first that the compositor has is used.
 const BACKENDS: [(&str, Bind); 2] = [(wlr::NAME, wlr::bind), (plasma::NAME, plasma::bind)];
 
 /// How long a call waits for a compositor that doesn't answer.
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 
+/// The protocols that aren't used, each with the reason.
+type Refused = Vec<(&'static str, String)>;
+
 /// What a working connection knows, and who listens.
 #[derive(Default)]
 struct Open {
-    backend: &'static str,
+    /// What the compositor lacks or this doesn't use, and why.
+    refused: Refused,
+    #[cfg(feature = "session")]
+    idle: idle::Idle,
     model: Model,
     plasma: plasma::Plasma,
     windows: Vec<Arc<Mailbox<WindowEvent>>>,
@@ -85,8 +93,8 @@ enum Phase {
     Ready(Box<Open>),
     /// It may work the next time.
     Failed(String),
-    /// The compositor has none of the `BACKENDS`: why, for each.
-    Refused(Vec<(&'static str, String)>),
+    /// The compositor has nothing of use.
+    Refused(Refused),
 }
 
 /// Connects and reads the windows there are.
@@ -96,16 +104,27 @@ fn connect(socket: &Path) -> Result<(EventQueue<Open>, Open), Phase> {
         .map_err(|e| failed(&format!("can't connect to the compositor: {e}")))?;
     let connection = Connection::from_socket(stream).map_err(|e| failed(&e))?;
     let (globals, mut queue) = registry_queue_init(&connection).map_err(|e| failed(&e))?;
-    let mut refused = vec![];
-    let bound = BACKENDS.iter().find(|(name, bind)| {
-        let bound = bind(&globals, &queue.handle());
-        bound.map_err(|why| refused.push((*name, why))).is_ok()
-    });
-    let Some((backend, _)) = bound else {
+    let (mut refused, mut used) = (vec![], None);
+    for (name, bind) in BACKENDS {
+        let bound = match used {
+            Some(other) => Err(format!("{other} is used")),
+            None => bind(&globals, &queue.handle()),
+        };
+        match bound {
+            Ok(()) => used = Some(name),
+            Err(why) => refused.push((name, why)),
+        }
+    }
+    #[cfg(feature = "session")]
+    match idle::bind(&globals, &queue.handle()) {
+        Ok(()) => used = Some(idle::NAME),
+        Err(why) => refused.push((idle::NAME, why)),
+    }
+    if used.is_none() {
         return Err(Phase::Refused(refused));
-    };
+    }
     let mut open = Open::default();
-    open.backend = backend;
+    open.refused = refused;
     // The second is for what a backend asks about each window that the first one brings.
     for _ in 0..2 {
         queue.roundtrip(&mut open).map_err(|e| failed(&e))?;
@@ -200,7 +219,7 @@ impl Session {
         matches!(*self.lock(), Phase::Failed(_))
     }
 
-    /// Runs `f` if the compositor has `backend`. Waits for the connection until `ANSWER_LIMIT` after the
+    /// Runs `f` if `backend` is used. Waits for the connection until `ANSWER_LIMIT` after the
     /// start.
     fn with<T>(&self, backend: &str, f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
         let left = ANSWER_LIMIT.saturating_sub(self.started.elapsed());
@@ -208,17 +227,17 @@ impl Session {
             .changed
             .wait_timeout_while(self.lock(), left, |phase| matches!(phase, Phase::Starting))
             .unwrap_or_else(PoisonError::into_inner);
-        match &mut *phase {
-            Phase::Ready(open) if open.backend == backend => Ok(f(open)),
-            Phase::Ready(open) => Err(Failed::ForGood(format!("{} is used", open.backend))),
-            Phase::Failed(why) => Err(Failed::Now(why.clone())),
-            Phase::Refused(all) => {
-                let why = all.iter().find(|(name, _)| *name == backend);
-                Err(Failed::ForGood(
-                    why.map(|(_, why)| why.clone()).unwrap_or_default(),
-                ))
-            }
-            Phase::Starting => Err(Failed::Now("the compositor doesn't answer".into())),
+        let refused = match &*phase {
+            Phase::Ready(open) => &open.refused,
+            Phase::Refused(refused) => refused,
+            Phase::Failed(why) => return Err(Failed::Now(why.clone())),
+            Phase::Starting => return Err(Failed::Now("the compositor doesn't answer".into())),
+        };
+        let why = refused.iter().find(|(name, _)| *name == backend);
+        let why = why.map(|(_, why)| why.clone());
+        match (why, &mut *phase) {
+            (None, Phase::Ready(open)) => Ok(f(open)),
+            (why, _) => Err(Failed::ForGood(why.unwrap_or_default())),
         }
     }
 }
@@ -345,6 +364,13 @@ pub(crate) fn watch_windows(
     watch("beals-windows", backend, mailbox, on)
 }
 
+#[cfg(feature = "session")]
+pub(crate) fn idle_time() -> Result<Duration, Unsupported> {
+    with(idle::NAME, |open| open.idle.time()).map_err(|failed| Unsupported {
+        tried: vec![(idle::NAME, failed.why())],
+    })
+}
+
 #[cfg(feature = "focus")]
 pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
     choose(&FOCUS, |open| open.model.focused()).map(|(_, focused)| focused)
@@ -425,6 +451,13 @@ mod tests {
             panic!("not refused for good");
         };
         assert!(why.contains("org_kde_plasma_window_management"), "{why}");
+        #[cfg(feature = "session")]
+        {
+            let Err(Failed::ForGood(why)) = session.with(idle::NAME, |_| ()) else {
+                panic!("not refused for good");
+            };
+            assert!(why.contains("ext_idle_notifier_v1"), "{why}");
+        }
         assert!(!session.is_over());
     }
 

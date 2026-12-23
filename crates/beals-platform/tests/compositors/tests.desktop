@@ -2,4 +2,4 @@
 Type=Application
 Name=beals-platform tests
 Exec=/tests
-X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,org_kde_kwin_fake_input

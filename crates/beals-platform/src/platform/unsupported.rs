@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "icons", feature = "session"))]
+#[cfg(any(feature = "icons", all(feature = "session", not(target_os = "linux"))))]
 use std::time::Duration;
 use std::time::SystemTime;
 
@@ -87,7 +87,7 @@ pub(crate) fn watch_attention(_on: impl FnMut(App) + Send + 'static) -> Result<W
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "session")]
+#[cfg(all(feature = "session", not(target_os = "linux")))]
 pub(crate) fn idle_time() -> Result<Duration, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
