@@ -8,7 +8,8 @@ Against v0.3.0 (run `51193085892`). New: run `51230027589`, with caches.
 
 - **Windows:** 730 s before. Now 391 s from start to end: 284 s on Linux, then 99 s on the Windows runner.
 - **Linux:** 321 s before, 315 s now.
-- **macOS:** 1485 s before, without a build cache. Now 198 s to build and lint on Linux, and no tests.
+- **macOS:** 1485 s before, without a build cache. Now 198 s to build and lint on Linux, and no tests. The one time
+  a Mac was free, its job took under a minute.
 - **`beals` tests on Windows** (the move to `gix`): 65.5 s for 328 tests before, 31.0 s for 378 now.
 - **Without caches** the builds took 27 minutes for Windows, 10 of them the SDK download, and 14 for macOS.
 
@@ -18,8 +19,9 @@ One run each, so differences of a few seconds mean nothing.
 
 - [ ] **The first run on `main` after the merge is slow:** a pull request's caches aren't visible to `main`, so it
   downloads the SDK and builds both targets from scratch.
-- [ ] **The cross-built macOS tests have never run on a Mac.** Three jobs got no runner. The root daemon test
-  (`live_root`) no longer runs there either.
+- [ ] **No tests run on macOS any more.** The cross-built ones work: all 1208 passed on a Mac on 2026-12-23, the root
+  daemon test (`live_root`) included. To bring them back, give the target a `runner` in `test.yml` again, and a step
+  for `live_root` in `cross-test.yml` (removed in "run no tests on macOS").
 - [ ] **The `rust-ci` template** still has the native workflow. When it follows, bring back the comparison of the two
   workflows in `crates/beals/tests/rust_ci_template.rs`.
 - [ ] **`upgrade-deps` doesn't know** the sccache version in `cross-test.yml` (a test fails when it differs from

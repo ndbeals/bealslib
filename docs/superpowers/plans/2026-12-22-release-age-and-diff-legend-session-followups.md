@@ -7,7 +7,7 @@ is no plan or design doc; the reasons are in the commits. More on the pin is in
 
 ## Needs the owner
 
-- **Done on `ci-cross`, with v0.3.8: this repo pins `beals` 0.3.7, which has no release** (`40f9613`, pushed). Its release run was still waiting for a
+- **Done (`82c2911`, v0.3.8): this repo pins `beals` 0.3.7, which has no release** (`40f9613`, pushed). Its release run was still waiting for a
   macOS runner at 18:41 PST; v0.3.6's was cancelled for that reason. Until the pin moves, `mise exec` fails here, and in
   any worktree that has this commit. Once v0.3.8 is published (its run was building at 18:41 PST):
   `mise exec github:ndbeals/bealslib@0.3.8 -- beals update`, `mise install`, commit. To work here before that, set
