@@ -15,8 +15,8 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Context, Edges, ElementId, Entity,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels,
-    Point, RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
-    canvas, deferred, div, point, px,
+    Point, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, anchored, canvas, deferred, div, point, px,
 };
 
 use crate::rows::{Step, by_letter};
@@ -159,6 +159,8 @@ struct Memory {
     entries: Option<Rc<[MenuEntry]>>,
     /// The lit row, and in it the lit row of its own menu, and so on. A menu is open while its row is lit.
     path: Vec<usize>,
+    /// Of each open menu, the first one first.
+    scrolls: Vec<ScrollHandle>,
     focus: FocusHandle,
     /// Of a right click, in the element.
     at: Point<Pixels>,
@@ -173,6 +175,7 @@ impl Memory {
         Memory {
             entries: None,
             path: Vec::new(),
+            scrolls: vec![ScrollHandle::new()],
             focus: cx.focus_handle(),
             at: Point::default(),
             places: Vec::new(),
@@ -183,6 +186,7 @@ impl Memory {
     fn open(&mut self, entries: Vec<MenuEntry>, by_keys: bool, cx: &mut Context<Self>) {
         let entries: Rc<[MenuEntry]> = entries.into();
         self.path.clear();
+        self.scrolls = vec![ScrollHandle::new()];
         if by_keys {
             self.path.extend(Step::First.from(None, &can(&entries)));
         }
@@ -199,6 +203,10 @@ impl Memory {
 
     fn light(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
         if self.path != path {
+            // The menu of another row starts at its top.
+            let same = self.path.iter().zip(&path).take_while(|(a, b)| a == b);
+            self.scrolls.truncate(same.count() + 1);
+            self.scrolls.resize_with(path.len() + 1, ScrollHandle::new);
             self.path = path;
             self.watch(cx);
             cx.notify();
@@ -236,18 +244,27 @@ impl Memory {
         Some((entries, Some(*last)))
     }
 
+    /// Brings the lit row into view, after a key.
+    fn scroll(&self) {
+        if let Some(row) = self.path.last() {
+            self.scrolls[self.path.len() - 1].scroll_to_item(*row);
+        }
+    }
+
     /// Lights `row` in the menu that the last lit row is in.
     fn step(&mut self, row: Option<usize>, cx: &mut Context<Self>) {
         let mut path = self.path.clone();
         path.pop();
         path.extend(row);
         self.light(path, cx);
+        self.scroll();
     }
 
     fn enter(&mut self, entries: &[MenuEntry], cx: &mut Context<Self>) {
         let mut path = self.path.clone();
         path.extend(Step::First.from(None, &can(entries)));
         self.light(path, cx);
+        self.scroll();
     }
 }
 
@@ -482,6 +499,7 @@ impl Level {
         let look = self.look.clone();
         let depth = self.before.len();
         let path = self.memory.read(cx).path.clone();
+        let scroll = self.memory.read(cx).scrolls.get(depth).cloned();
         let lit = path.get(depth).copied();
         let column = look.icon_column && self.entries.iter().any(|entry| entry.icon().is_some());
         let rows: Vec<AnyElement> = (0..self.entries.len())
@@ -501,6 +519,7 @@ impl Level {
             .when_some(look.max_width, Styled::max_w)
             .max_h(window.viewport_size().height - 2. * MARGIN)
             .overflow_y_scroll()
+            .when_some(scroll, |menu, scroll| menu.track_scroll(&scroll))
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(depth > 0, |menu| {
                 menu.on_mouse_down_out(move |event, _, cx| {
