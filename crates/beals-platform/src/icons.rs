@@ -28,10 +28,10 @@ impl fmt::Debug for Icon {
 /// The icon the window itself has, in the size it has. Asking can mean waiting for the window's app:
 /// at most `budget`, from which this subtracts what it used. `None` is common, so always try
 /// `app_icon` next: on Windows, packaged (Store) apps' windows have none, and on other OSes windows
-/// often have none, or none that another app can read (Wayland).
+/// often have none, or none that another app can read (Wayland: always `None`).
 ///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Linux.
 pub fn window_icon(window: WindowId, budget: &mut Duration) -> Result<Option<Icon>, Unsupported> {
     platform::window_icon(window, budget)
 }
@@ -43,8 +43,11 @@ pub fn window_icon(window: WindowId, budget: &mut Duration) -> Result<Option<Ico
 /// On Windows only packaged (Store) apps have one, at most 48 pixels, without the tile Windows can put
 /// behind it: a white one (Settings) needs a dark background. Other apps' icons are in their exes.
 ///
+/// On Linux it is the icon that the app's `.desktop` file names, from the user's icon theme. The file is the
+/// one with the id as its name, or else one that has it as `StartupWMClass`.
+///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Linux.
 pub fn app_icon(id: &str, side: u16) -> Result<Option<Icon>, Unsupported> {
     platform::app_icon(id, side)
 }
@@ -52,17 +55,20 @@ pub fn app_icon(id: &str, side: u16) -> Result<Option<Icon>, Unsupported> {
 /// The program's own icon, `side` pixels square, or smaller if the OS has no such size. `None` if it
 /// has none or can't be read. On Windows it is the first icon inside the exe.
 ///
+/// On Linux programs have no icons inside. It is that of an app whose `.desktop` file starts a program with
+/// the same file name, without telling it to open something. `app_icon` is surer and faster: use it first.
+///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Linux.
 pub fn exe_icon(exe: &Path, side: u16) -> Result<Option<Icon>, Unsupported> {
     platform::exe_icon(exe, side)
 }
 
 /// The OS's icon for a program without one, `side` pixels square, or smaller if the OS has no such
-/// size.
+/// size. On Linux it is the icon theme's `application-x-executable`, or `None` without such a theme.
 ///
 /// # Errors
-/// `Unsupported` off Windows.
+/// `Unsupported` off Windows and Linux.
 pub fn default_icon(side: u16) -> Result<Option<Icon>, Unsupported> {
     platform::default_icon(side)
 }

@@ -276,6 +276,9 @@ Never `DisplayOn`. The `session` feature builds `zbus` there, and turns on `wind
 **New:** `beals_platform::idle_time` works on Wayland, to the second. It counts from the first call, so call it once at the
 start.
 
+**New:** `beals_platform`'s `app_icon`, `exe_icon` and `default_icon` work on Linux, from `.desktop` files and the icon
+theme. `window_icon` gives `None` there instead of an error. The `icons` feature builds `resvg` on Linux.
+
 **New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
 the shared crates' warnings.
 

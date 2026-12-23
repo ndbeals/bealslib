@@ -1,7 +1,12 @@
 //! Focus and window lists on a real compositor. They open, focus and close windows, so they only run in
 //! the containers of `mise run test-wayland`, which set `BEALS_WAYLAND_TESTS` to the compositor's name and
 //! start a new headless one for each test.
-#![cfg(all(target_os = "linux", feature = "focus", feature = "session"))]
+#![cfg(all(
+    target_os = "linux",
+    feature = "focus",
+    feature = "icons",
+    feature = "session"
+))]
 
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,8 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use beals_platform::{
-    FocusFilter, Focused, Window, WindowEvent, WindowId, app_windows, backends, focused, idle_time,
-    watch_focus, watch_windows,
+    FocusFilter, Focused, Window, WindowEvent, WindowId, app_icon, app_windows, backends, exe_icon,
+    focused, idle_time, watch_focus, watch_windows,
 };
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
@@ -214,6 +219,20 @@ fn live_the_window_focused_last_is_listed_first() {
             (app.pid, app.exe.as_deref(), app.name.as_str()),
             (None, None, "a")
         );
+    }
+}
+
+/// The terminal of these tests is installed like any app.
+#[test]
+#[ignore = "live: needs a compositor's container"]
+fn live_an_installed_app_has_an_icon() {
+    if !in_the_container() {
+        return;
+    }
+    for icon in [app_icon("foot", 48), exe_icon("/usr/bin/foot".as_ref(), 48)] {
+        let icon = icon.unwrap().expect("no icon");
+        assert_eq!((icon.width, icon.height), (48, 48));
+        assert!(icon.bgra.as_chunks::<4>().0.iter().any(|p| p[3] == 255));
     }
 }
 

@@ -24,6 +24,7 @@ quote = "1"
 regex = "1.13"
 regex-syntax = "0.8"
 regress = "0.12"
+resvg = { version = "0.51", default-features = false, features = ["svgz"] }
 rustix = "1"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

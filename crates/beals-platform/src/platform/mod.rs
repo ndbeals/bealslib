@@ -1,5 +1,7 @@
 //! The OS's side of the neutral calls.
 
+#[cfg(all(target_os = "linux", feature = "icons"))]
+mod linux_icons;
 #[cfg(all(target_os = "linux", feature = "processes"))]
 mod linux_stats;
 #[cfg(all(target_os = "linux", feature = "session"))]
@@ -13,6 +15,8 @@ mod wayland;
 #[cfg(windows)]
 pub mod windows;
 
+#[cfg(all(target_os = "linux", feature = "icons"))]
+pub(crate) use linux_icons::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(all(target_os = "linux", feature = "processes"))]
 pub(crate) use linux_stats::process_stats;
 #[cfg(all(target_os = "linux", feature = "session"))]
@@ -27,7 +31,7 @@ pub(crate) use unsupported::process_stats;
 pub(crate) use unsupported::watch_attention;
 #[cfg(not(windows))]
 pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
-#[cfg(all(not(windows), feature = "icons"))]
+#[cfg(all(not(any(windows, target_os = "linux")), feature = "icons"))]
 pub(crate) use unsupported::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "windows-list"))]
 pub(crate) use unsupported::{app_windows, watch_windows};

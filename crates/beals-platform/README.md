@@ -1,9 +1,10 @@
 # beals-platform
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
-PCPanel-rs and alt-tab. Windows has the implementations, and Linux has `focus` and `windows-list` on
-[Wayland](#wayland), with `idle_time`, and `watch_session` from [logind](#session-events-on-linux). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
-`process_stats` on Linux too; `raise_process` and
+PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list` and
+`idle_time` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
+[logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
+`Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -78,6 +79,16 @@ On others, such as GNOME, the calls return `Unsupported`, which names what is mi
 To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add it to
 `BACKENDS` (`src/platform/wayland/mod.rs`). `mise run test-wayland` runs the same tests on a headless Sway and
 KWin in Docker.
+
+## Icons on Linux
+
+- **`app_icon`** reads the app's `.desktop` file and finds its icon in the user's theme (KDE's setting, then GTK's, then
+  `breeze`, `Adwaita` and `hicolor`). PNG and SVG; an SVG has exactly the size asked for. No XPM, and no text in an SVG.
+- **`exe_icon`** looks for an app that starts a program of that file name, so `app_icon` is surer. A program that a wrapper
+  script starts under another name has none.
+- **`window_icon`** is always `None`: Wayland doesn't show other apps' window icons.
+
+Nothing is cached, and each call reads the theme's files again: keep what it gives.
 
 ## Session events on Linux
 

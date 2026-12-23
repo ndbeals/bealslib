@@ -2,7 +2,7 @@
 FROM debian:trixie-slim
 # The binary may raise its priority, which a container doesn't allow: without setcap -r it won't start.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends kwin-wayland foot fonts-dejavu-core dbus-bin dbus-daemon libcap2-bin \
+    && apt-get install -y --no-install-recommends kwin-wayland foot fonts-dejavu-core hicolor-icon-theme dbus-bin dbus-daemon libcap2-bin \
     && setcap -r /usr/bin/kwin_wayland \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home tester

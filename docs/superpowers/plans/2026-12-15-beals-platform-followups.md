@@ -30,7 +30,11 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
     notification of 1 s runs for as long as the connection does.
     - `session` now turns on `windows-list`, so that the Wayland module has one shape.
     - Not tried: version 2 of the protocol (its request for input alone), an idle inhibitor.
-  - Not done: icons from `.desktop` files.
+  - Done (2026-12-23): icons from `.desktop` files and the icon theme (`src/platform/linux_icons.rs`), drawn by `resvg`
+    without its fonts.
+    - Left out: `.desktop` files in subfolders of `applications`, XPM, `~/.icons`, `Exec=env …`, and the icon a KDE
+      window itself has (`get_icon` gives Qt's own format).
+    - Not tried: a real desktop with a theme of the user's choice.
   - Not tried: other wlroots compositors than sway 1.10, several seats, a real desktop, or a real Flatpak or snap.
     `test-wayland` isn't in CI.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
