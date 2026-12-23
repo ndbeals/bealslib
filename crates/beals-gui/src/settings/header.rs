@@ -67,7 +67,7 @@ mod tests {
 
     use crate::settings::testing::{Page, open_view};
     use crate::settings::{
-        Controls, Depth, Layout, Options, Preset, SearchStyle, SettingsView, key_path,
+        Controls, Depth, Layout, Open, Options, Preset, SearchStyle, SettingsView, key_path,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -154,11 +154,7 @@ mod tests {
             assert_eq!(at, "sound");
             page.press("escape", cx);
             page.settle(cx);
-            if is_scroll {
-                assert_eq!(shown(&page, cx), before);
-            } else {
-                assert!(shown(&page, cx).contains(&"sound.buffer"));
-            }
+            assert_eq!(shown(&page, cx), before);
         }
     }
 
@@ -312,6 +308,60 @@ mod tests {
         assert!(!page.has("nav:look", cx));
         let is_there = view.read_with(cx, |view, _| view.current().to_owned());
         assert_eq!(is_there, "sound");
+    }
+
+    #[gpui_kit::test]
+    fn a_filter_goes_with_its_switch(cx: &mut TestAppContext) {
+        let (page, view) = open(Preset::Desktop, cx);
+        page.click("settings:advanced", cx);
+        page.click("settings:only-changed", cx);
+        page.update(cx, |_, cx| {
+            view.update(cx, |view, cx| view.set_options(Preset::Compact, cx));
+        });
+        page.settle(cx);
+        let filters = view.read_with(cx, |view, _| (view.advanced(), view.only_changed()));
+        assert_eq!(filters, (false, false));
+        assert_eq!(shown(&page, cx), ["start"]);
+    }
+
+    #[gpui_kit::test]
+    fn without_a_switch_advanced_ends_with_the_page_or_a_search(cx: &mut TestAppContext) {
+        let (page, view) = open(Preset::Compact, cx);
+        let advanced = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.advanced());
+        let show = |path: &str, cx: &mut TestAppContext| {
+            let path = key_path(path);
+            page.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.show(&path, window, cx));
+            });
+            page.settle(cx);
+        };
+        show("look.depth", cx);
+        // Another one asked for, on the same page or not, is there too.
+        show("expert.volume", cx);
+        assert!(advanced(cx) && page.has("setting:expert.volume", cx));
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.go_to("look", window, cx));
+        });
+        page.settle(cx);
+        assert!(!advanced(cx));
+        assert_eq!(shown(&page, cx), ["look.size"]);
+        show("look.depth", cx);
+        search(&page, "size", cx);
+        assert!(!advanced(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_folded_heading_marks_a_hidden_setting_that_is_wrong(cx: &mut TestAppContext) {
+        let options = Options {
+            layout: Layout::Collapsible { open: Open::None },
+            ..Options::default()
+        };
+        let (page, _) = open(options, cx);
+        assert!(!page.has("mark:look", cx));
+        page.form.update(cx, |form, cx| {
+            form.set(&key_path("look.depth"), Value::Str("deep".into()), cx);
+        });
+        assert!(page.has("mark:look", cx));
     }
 
     /// Whatever hides a setting ends when the app asks for it.
