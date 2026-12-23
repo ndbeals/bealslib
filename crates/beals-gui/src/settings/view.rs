@@ -587,6 +587,11 @@ impl SettingsView {
     fn nothing(&self, cx: &mut Context<Self>) -> AnyElement {
         let searched = !self.query.is_empty();
         let text = match (searched, self.only_changed) {
+    /// Whether the search and the switches leave the setting at `path`.
+    pub(super) fn is_shown(&self, path: &KeyPath) -> bool {
+        find_item(&self.shown, path).is_some()
+    }
+
             (true, _) => "No setting matches",
             (false, true) => "Everything is at its default",
             (false, false) => "There are no settings",
