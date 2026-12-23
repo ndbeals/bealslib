@@ -5,9 +5,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use beals_widgets::{Dimmed, Entry, Row, Select, Style};
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Theme, ThemeColor};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, ParentElement, Styled, TestAppContext, div, px};
+use gpui_kit::{
+    ElementId, InteractiveElement, ParentElement, Styled, TestAppContext, TestSupportExt, div, px,
+};
 
 use super::{Bench, Log, color, fill, open, pcpanel, tavo};
 
@@ -469,6 +471,59 @@ fn tavos_list_has_one_lit_row(cx: &mut TestAppContext) {
     assert_eq!(lit(cx), [true, false]);
     picks.keys("down", cx);
     assert_eq!(lit(cx), [false, true]);
+}
+
+#[gpui_kit::test]
+fn the_pointer_takes_the_light_from_the_value(cx: &mut TestAppContext) {
+    let light = Style::plain(&Theme::from(&*ThemeColor::light()));
+    let picks = Picks::new(light, fruit(), |select| select, cx);
+    let bench = &picks.bench;
+    click(bench, "pick", cx);
+    click(bench, row("Apple"), cx);
+    click(bench, "pick", cx);
+    let lit = |cx: &mut TestAppContext| {
+        ["Apple", "Banana"].map(|label| bench.boxed(row(label), cx).0 != 0)
+    };
+    bench.hover(row("Banana"), cx);
+    assert_eq!(lit(cx), [false, true]);
+    bench.hover(row("Apple"), cx);
+    assert_eq!(lit(cx), [true, false]);
+    bench.hover("field", cx);
+    assert_eq!(lit(cx), [true, false]);
+}
+
+#[gpui_kit::test]
+fn a_list_is_as_wide_as_its_rows(cx: &mut TestAppContext) {
+    const LABEL: &str = "A much longer label than the field";
+    for style in [plain()] {
+        let build = || {
+            let mut row = Row::new(1, LABEL);
+            // It takes several lines before the list gets too wide.
+            row.doc = Some("Some words about it. ".repeat(9).into());
+            let rows = [row.into(), Entry::new(2, "Short")];
+            let select = Select::new("pick", rows, None).fill();
+            let label = div().id("label").test_support().text_size(px(14.));
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(label.child(LABEL))
+                .child(div().w(px(120.)).child(select))
+        };
+        let bench = open(style, build, cx);
+        click(&bench, "pick", cx);
+        let label = bench.size("label", cx).0;
+        assert!(label > 120. && bench.size("pick", cx).0 == 120.);
+        bench.update(cx, |window, _| {
+            let list = window.find(row("list")).bounds();
+            let short = window.find(row("Short")).bounds();
+            let row = window.find(row(LABEL)).bounds();
+            assert!(row.size.width >= px(label), "{row:?} for {label}");
+            assert!(list.size.width < px(400.), "{list:?}");
+            assert!(row.left() >= list.left() && row.right() <= list.right());
+            assert!(row.size.height > short.size.height * 3.);
+        });
+    }
 }
 
 #[gpui_kit::test]

@@ -645,7 +645,10 @@ fn plain_select(theme: &Theme) -> SelectLook {
     SelectLook {
         trigger,
         placeholder: Some(c.muted_foreground),
-        prefix: TextLook::default(),
+        prefix: TextLook {
+            color: Some(c.muted_foreground),
+            ..TextLook::default()
+        },
         dot: DotLook {
             size: r(6.),
             gap: r(6.),
@@ -657,6 +660,7 @@ fn plain_select(theme: &Theme) -> SelectLook {
             ..plain_surface(theme)
         },
         gap: px(6.),
+        grows: true,
         // 20 parts of the font size with the padding.
         max_height: r(320.) - px(8.),
         scrollbar: true,

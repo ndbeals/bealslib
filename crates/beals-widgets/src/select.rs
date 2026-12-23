@@ -14,7 +14,7 @@ use gpui_kit::{
     App, AppContext, Bounds, BoxShadow, Context, Div, Edges, ElementId, Entity, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     Pixels, RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt, Window, canvas, div, point, px,
+    Subscription, TestSupportExt, Window, canvas, div, point, px, rems,
 };
 
 use crate::dialog::{ENTER_AS_KEY, bind_enter_as_key};
@@ -91,7 +91,7 @@ pub struct SelectLook {
     pub search: SearchLook,
     /// A list with more rows than this can always be searched.
     pub search_over: Option<usize>,
-    /// The value's row has the selected face. If the keys' face is the same, only while the keys aren't on another.
+    /// The value's row has the selected face. If the keys' face is the same, only while no other row is lit.
     pub row: Look,
     /// Over the face of the row that the keys are on.
     pub keys: Face,
@@ -1006,7 +1006,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
         by_keys: bool,
     ) -> Vec<gpui_kit::AnyElement> {
         let look = &self.look;
-        let moved = by_keys && lit.is_some() && look.keys == look.row.selected;
+        let one_light = look.keys == look.row.selected;
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let rows = shown.iter().enumerate().map(|(at, ix)| {
             let row = match &self.entries[*ix] {
@@ -1029,6 +1029,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 (false, nth) => self.child(format!("{}#{nth}", row.label)),
             };
             let is_value = self.value.as_ref() == Some(&row.value);
+            let moved = one_light && lit.is_some_and(|lit| lit != at);
             let face = look.row.face(State {
                 selected: is_value && !moved,
                 disabled: row.off,
@@ -1041,12 +1042,12 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             let label = div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
                 .when_some(row.family.clone(), Styled::font_family)
-                .child(row.label.clone())
+                .child(div().truncate().child(row.label.clone()))
                 .children(row.doc.clone().map(|doc| {
+                    // A list grows with its rows, but a long one takes more lines instead.
                     let doc = look.detail.draw(doc);
-                    doc.whitespace_normal()
+                    doc.whitespace_normal().max_w(rems(20.))
                 }));
             let detail = row.detail.clone().map(|text| look.detail.draw(text));
             let badge = row.badge.clone().map(|text| {
@@ -1153,6 +1154,7 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                 .inset_0()
                 .flex()
                 .items_center()
+                .overflow_hidden()
                 .whitespace_nowrap()
                 .when_some(look.placeholder, Styled::text_color)
                 .child(hint)
