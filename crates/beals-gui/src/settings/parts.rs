@@ -9,13 +9,11 @@ use gpui_kit::component::input::{Input, InputContentType, InputState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex,
-};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, div,
+    SharedString, Styled, Window, div,
 };
 #[cfg(feature = "widgets")]
 use gpui_kit::{InteractiveElement, TestSupportExt};
@@ -31,7 +29,7 @@ pub enum Kind {
     Ghost,
 }
 
-/// A button, small unless it is given another size. `beals-widgets` has one size.
+/// A button, small unless it says so.
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
@@ -43,10 +41,11 @@ pub struct Button {
     name: Option<SharedString>,
     tooltip: Option<SharedString>,
     disabled: bool,
-    size: Size,
+    smaller: bool,
+    medium: bool,
     color: Option<Hsla>,
-    style: StyleRefinement,
-    row: Option<(bool, Option<Hsla>)>,
+    /// One of a list: whether it is the chosen one.
+    row: Option<bool>,
     on_click: Option<OnClick>,
 }
 
@@ -66,9 +65,9 @@ impl Button {
             name: None,
             tooltip: None,
             disabled: false,
-            size: Size::Small,
+            smaller: false,
+            medium: false,
             color: None,
-            style: StyleRefinement::default(),
             row: None,
             on_click: None,
         }
@@ -102,20 +101,25 @@ impl Button {
 
     /// Fits in a line of text.
     pub fn smaller(mut self) -> Self {
-        self.size = Size::XSmall;
+        self.smaller = true;
         self
     }
 
-    /// Of the kit's label and icon. `beals-widgets` keeps the app's look.
-    pub fn kit_color(mut self, color: Hsla) -> Self {
+    /// As high as an input. Only the kit's: `beals-widgets` has one size.
+    pub fn medium(mut self) -> Self {
+        self.medium = true;
+        self
+    }
+
+    /// Of its text, if not the usual.
+    pub fn color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
         self
     }
 
-    /// One of a list: whether it is the chosen one, and the colour of its text if not the usual. Its icon marks it:
-    /// the kit's button has it at the end.
-    pub fn row(mut self, chosen: bool, color: Option<Hsla>) -> Self {
-        self.row = Some((chosen, color));
+    /// One of a list, over its whole width, with its icon at the end: whether it is the chosen one.
+    pub fn row(mut self, chosen: bool) -> Self {
+        self.row = Some(chosen);
         self
     }
 
@@ -127,23 +131,24 @@ impl Button {
         self
     }
 
-    /// Opens a menu of these labels. `pick` is given the place of the one that is chosen.
+    /// Opens a menu of these labels, and is as wide as its text. `pick` is given the place of the one that is chosen.
     pub fn menu(self, labels: Vec<String>, pick: impl Fn(usize, &mut App) + 'static) -> AnyElement {
         let pick = Rc::new(pick);
         #[cfg(feature = "widgets")]
         if self.widgets {
             use beals_widgets::{Menu, MenuEntry, MenuItem};
             let id = ElementId::NamedChild(self.id.clone().into(), "menu".into());
-            let menu = Menu::new(id, self.widget(), move |_| {
+            // With a caret, as the kit's below.
+            let button = self.widget().end_icon(IconName::ChevronDown);
+            let menu = Menu::new(id, button, move |_| {
                 let items = labels.iter().enumerate().map(|(ix, label)| {
                     let pick = pick.clone();
                     MenuEntry::from(MenuItem::new(label.clone(), move |_, cx| pick(ix, cx)))
                 });
                 items.collect()
             });
-            return menu.into_any_element();
+            return h_flex().child(menu).into_any_element();
         }
-        // With a caret, or it looks like any other button.
         let button = self.kit().dropdown_caret(true);
         let menu = button.dropdown_menu(move |menu, _, _| {
             labels.iter().enumerate().fold(menu, |menu, (ix, label)| {
@@ -152,7 +157,27 @@ impl Button {
                 menu.item(item.on_click(move |_, _, cx| pick(ix, cx)))
             })
         });
-        menu.into_any_element()
+        h_flex().child(menu).into_any_element()
+    }
+
+    /// One of a list: not with a label, which the button would centre.
+    fn kit_row(mut self, chosen: bool, cx: &App) -> KitButton {
+        let (label, mark) = (self.label.take().unwrap_or_default(), self.icon.take());
+        let mark = mark.map(|mark| mark.small().flex_none().text_color(cx.theme().danger));
+        let color = self.color.take().filter(|_| !chosen);
+        let title = div().flex_1().min_w_0().truncate().child(label.clone());
+        let title = title.test_text(label);
+        self.kit()
+            .w_full()
+            .selected(chosen)
+            .when(chosen, |button| {
+                // As the current entry of the sidebar.
+                button
+                    .bg(cx.theme().tokens.sidebar_accent)
+                    .text_color(cx.theme().sidebar_accent_foreground)
+            })
+            .when_some(color, Styled::text_color)
+            .child(h_flex().w_full().gap_2().child(title).children(mark))
     }
 
     fn kit(self) -> KitButton {
@@ -162,28 +187,19 @@ impl Button {
             Kind::Primary => button.primary(),
             Kind::Ghost => button.ghost(),
         };
-        let button = button
-            .with_size(self.size)
-            .refine_style(&self.style)
-            .when_some(self.color, Styled::text_color)
+        let button = match (self.smaller, self.medium) {
+            (true, _) => button.xsmall(),
+            (_, true) => button,
+            _ => button.small(),
+        };
+        button
+            .when_some(self.icon, KitButton::icon)
+            .when_some(self.label, KitButton::label)
             .when_some(self.tooltip, KitButton::tooltip)
             .when_some(self.name, KitButton::accessibility_label)
             .disabled(self.disabled)
-            .when_some(self.on_click, KitButton::on_click);
-        let Some((chosen, color)) = self.row else {
-            let button = button.when_some(self.icon, KitButton::icon);
-            return button.when_some(self.label, KitButton::label);
-        };
-        // A child over the whole width and not a label, which the button would centre.
-        let title = self.label.unwrap_or_default();
-        let name = div().flex_1().min_w_0().truncate();
-        let name = name.child(title.clone()).test_text(title);
-        let mark = self.icon.map(|mark| mark.small().flex_none());
-        button
-            .w_full()
-            .selected(chosen)
-            .when_some(color.filter(|_| !chosen), Styled::text_color)
-            .child(h_flex().w_full().gap_2().child(name).children(mark))
+            .when_some(self.color, Styled::text_color)
+            .when_some(self.on_click, KitButton::on_click)
     }
 
     #[cfg(feature = "widgets")]
@@ -197,31 +213,22 @@ impl Button {
         };
         Button::new(self.id)
             .kind(kind)
-            .refine_style(&self.style)
+            // Fits in a line of text, as the kit's.
+            .when(self.smaller, |button| button.size(Looks::SMALL))
             .when_some(self.icon, Button::icon)
             .when_some(self.label, Button::label)
             .when_some(self.tooltip, Button::tooltip)
             .when_some(self.name, Button::name)
             .disabled(self.disabled)
-            .when_some(self.row, |button, (chosen, color)| {
-                let button = button.toggled(chosen).w_full().justify_start();
-                button.when_some(color, Styled::text_color)
+            .when_some(self.row, |button, chosen| {
+                button.toggled(chosen).w_full().justify_start()
             })
+            // The chosen one of a list is not muted, as the kit's.
+            .when_some(
+                self.color.filter(|_| self.row != Some(true)),
+                Styled::text_color,
+            )
             .when_some(self.on_click, Button::on_click)
-    }
-}
-
-/// Margins and the like, over either look.
-impl Styled for Button {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-impl Sizable for Button {
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.size = size.into();
-        self
     }
 }
 
@@ -229,16 +236,16 @@ impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         #[cfg(feature = "widgets")]
         if self.widgets {
-            return self.widget().into_any_element();
+            // The mark of a problem, in its colour.
+            let mark = self.row.map(|_| cx.theme().danger);
+            let button = self.widget();
+            let button = button.when_some(mark, beals_widgets::Button::icon_color);
+            return button.into_any_element();
         }
-        // As the current entry of the sidebar.
-        let is_chosen = matches!(self.row, Some((true, _)));
-        let background = cx.theme().tokens.sidebar_accent;
-        let foreground = cx.theme().sidebar_accent_foreground;
-        let button = self.kit().when(is_chosen, |button| {
-            button.bg(background).text_color(foreground)
-        });
-        button.into_any_element()
+        match self.row {
+            Some(chosen) => self.kit_row(chosen, cx).into_any_element(),
+            None => self.kit().into_any_element(),
+        }
     }
 }
 

@@ -144,16 +144,15 @@ pub(super) fn row_with(
         let field = field.clone();
         Button::new(field.id("reset"), Kind::Ghost, &field.controls)
             .smaller()
-            .kit_color(cx.theme().muted_foreground)
+            .color(cx.theme().muted_foreground)
             .icon(IconName::Undo2)
             .tooltip("Reset to the default")
             .name(format!("Reset {}", item.title))
             .on_click(move |_, _, cx| field.reset(cx))
     });
     let title = Title {
-        text: item.title.clone().into(),
-        untitled,
-        icon: item.icon.map(named_icon),
+        text: (!untitled).then(|| item.title.clone().into()),
+        icon: item.icon.filter(|_| !untitled).map(named_icon),
         doc: paragraphs(&item.doc).into(),
         descriptions,
         advanced,
@@ -179,8 +178,7 @@ pub(super) fn extra_row(
     cx: &mut App,
 ) -> AnyElement {
     let title = Title {
-        text: row.title.clone(),
-        untitled: false,
+        text: Some(row.title.clone()),
         icon: None,
         doc: SharedString::default(),
         descriptions: Descriptions::Hidden,
@@ -208,9 +206,8 @@ pub(super) fn icon_slot(section: &Section, siblings: &[Section]) -> Option<Icon>
 }
 
 struct Title {
-    text: SharedString,
-    /// Without it, the description is in its place.
-    untitled: bool,
+    /// Without one, the description is in its place.
+    text: Option<SharedString>,
     icon: Option<Icon>,
     doc: SharedString,
     descriptions: Descriptions,
@@ -228,12 +225,12 @@ fn frame(
 ) -> impl ParentElement + IntoElement {
     let Title {
         text,
-        untitled,
         icon,
         doc,
         descriptions,
         advanced,
     } = title;
+    let is_untitled = text.is_none();
     let shown = |descriptions_of| descriptions == descriptions_of && !doc.is_empty();
     let muted = cx.theme().muted_foreground;
     let tooltip = shown(Descriptions::Tooltip).then(|| {
@@ -252,7 +249,9 @@ fn frame(
     });
     let row = v_flex().id(id).test_support().w_full();
     #[cfg(feature = "widgets")]
-    if controls.draws_widgets() {
+    if controls.draws_widgets()
+        && let Some(text) = text.clone()
+    {
         use beals_widgets::{Kind, SettingRow, Tag, style};
         let words = SettingRow::new(text)
             .when_some(icon, SettingRow::icon)
@@ -265,19 +264,17 @@ fn frame(
             .when(shown(Descriptions::Below), |words| words.hint(doc));
         let padding = style(cx).row.padding;
         // Such a look leaves the space between rows to what they are in. PCPanel-rs's are 14 apart.
-        let row = row.when(padding.top + padding.bottom == gpui_kit::px(0.), |row| {
-            row.py(gpui_kit::px(7.))
-        });
+        let bare = padding.top + padding.bottom == gpui_kit::px(0.);
+        let row = row.when(bare, |row| row.py(gpui_kit::px(7.)));
         if !wide {
             return row.child(words.control(control));
         }
         let control = div().w_full().child(control);
         let control = control.pl(padding.left).pr(padding.right);
-        return row.child(words).child(control.pb(padding.bottom));
+        // As far under the words as in the kit's row, if the look has no space of its own.
+        let control = control.pb(padding.bottom).when(bare, Styled::pt_3);
+        return row.child(words).child(control);
     }
-    // Only the kit's row can leave its title out: `SettingRow` needs one.
-    let text = (!untitled).then_some(text);
-    let icon = icon.filter(|_| !untitled);
     let below = shown(Descriptions::Below).then(|| {
         let line = div().min_w_0().text_color(muted).child(doc.clone());
         line.test_text(doc).into_any_element()
@@ -289,11 +286,11 @@ fn frame(
         }
         None => (below, None),
     };
-    let is_only_doc = first.is_some() && untitled;
+    let is_only_doc = first.is_some() && is_untitled;
     let starts_empty = first.is_none() && tooltip.is_none() && !advanced;
     let is_empty = starts_empty && reset.is_none();
     // Its icon is in line with the page.
-    let reset = reset.map(|reset| reset.when(starts_empty, |reset| reset.ml_neg_1()));
+    let reset = reset.map(|reset| div().when(starts_empty, Styled::ml_neg_1).child(reset));
     let line = h_flex()
         .gap_2()
         .children(icon.map(|icon| icon.small().flex_none()))

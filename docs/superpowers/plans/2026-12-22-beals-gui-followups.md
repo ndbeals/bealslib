@@ -74,11 +74,15 @@
   be read isn't in the form and the others have other places there.
 - The colour control takes `#rrggbb` only with the kit's picker, and also 3, 4 and 8 digits and no `#` with
   `Controls::with_widgets`. A pick writes `#rrggbb`, without an alpha.
-- With `Descriptions::Tooltip` (`Preset::Compact`), the keyboard can't reach a setting's description: the icon that shows it only
-  reacts to the mouse.
 - With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
   the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
   than an icon and a label. An app can draw its own with `Layout::Custom`.
+- With `Controls::with_widgets`, parts of the [design pass](2026-12-23-beals-gui-unslop.md) are missing where `beals-widgets`
+  draws: in a narrow window a row doesn't put its control under the title, titles and the space around rows are the style's,
+  every button but the reset arrow is the style's default size, and in a list a problem's mark is before the name and the chosen one
+  looks as the style says. A row without a title is drawn with the kit's layout, as a `SettingRow` needs one.
+- With `Descriptions::Tooltip` (`Preset::Compact`), the keyboard can't reach a setting's description: the icon that shows it only
+  reacts to the mouse.
 - `SettingsView::show` keeps the path it was asked for in the form, so of two views of one form, either can open the item that
   was meant for the other. And a double click on Remove takes two items, of which Undo brings back the last.
 

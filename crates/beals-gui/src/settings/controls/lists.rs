@@ -7,7 +7,7 @@ use std::rc::Rc;
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
 use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Size, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
@@ -271,15 +271,13 @@ impl Shown<'_> {
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
             let has_problem = form.problem(&self.path_of(entry)).is_some();
             let state = self.state.clone();
-            let title = SharedString::from(entry.title.clone());
             let id = self.id(&format!("entry:{index}"));
-            let mark = has_problem
-                .then(|| Icon::new(IconName::TriangleAlert).text_color(cx.theme().danger));
             Button::new(id, Part::Ghost, &self.field.controls)
-                .label(title.clone())
-                .name(spoken(&title, 0, has_problem))
-                .row(Some(index) == chosen, (!entry.is_titled).then_some(muted))
-                .when_some(mark, Button::icon)
+                .label(entry.title.clone())
+                .name(spoken(&entry.title, 0, has_problem))
+                .row(Some(index) == chosen)
+                .when(!entry.is_titled, |button| button.color(muted))
+                .when(has_problem, |button| button.icon(IconName::TriangleAlert))
                 .on_click(move |_, _, cx| {
                     state.update(cx, |list, cx| {
                         if index != list.index {
@@ -727,7 +725,7 @@ fn rows(
                     let inner = item.path.0[path.0.len()..].to_vec();
                     let state = state.clone();
                     Button::new(child.id("inside"), Part::Outline, &field.controls)
-                        .with_size(Size::Medium)
+                        .medium()
                         .label(label.clone())
                         .name(format!("{}: {label}", item.title))
                         .on_click(move |_, _, cx| {
@@ -828,7 +826,7 @@ pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .map(words)
         .unwrap_or_else(|| "Not set".to_owned());
     let button = Button::new(field.id("control"), Part::Outline, &field.controls)
-        .with_size(Size::Medium)
+        .medium()
         .label(label.clone())
         .name(format!("{}: {label}", item.title))
         .disabled(field.read_only(cx));
@@ -890,7 +888,7 @@ fn add_key(
     let title = &field.item().title;
     if let Some(keys) = &rules.keys {
         let button = Button::new(field.id("add"), Part::Outline, &field.controls)
-            .with_size(add_size(field))
+            .when(!adds_small(field), Button::medium)
             .icon(IconName::Plus)
             .label("Add")
             .name(format!("Add to {title}"));
@@ -907,11 +905,8 @@ fn add_key(
 }
 
 /// Small in the column of a list's items, but not as the control of a map of values.
-fn add_size(field: &SettingField) -> Size {
-    match Kind::of_shape(field.item()) {
-        Kind::Items => Size::Small,
-        _ => Size::Medium,
-    }
+fn adds_small(field: &SettingField) -> bool {
+    matches!(Kind::of_shape(field.item()), Kind::Items)
 }
 
 /// A button, as wide as its text, that asks for one of `names`. An empty one is "Not set".
@@ -921,8 +916,7 @@ fn menu(button: Button, names: Vec<String>, pick: impl Fn(&str, &mut App) + 'sta
         name => words(name),
     };
     let labels = names.iter().map(label).collect();
-    let menu = button.menu(labels, move |ix, cx| pick(&names[ix], cx));
-    h_flex().child(menu).into_any_element()
+    button.menu(labels, move |ix, cx| pick(&names[ix], cx))
 }
 
 /// The input of a map's key, and why the last one was refused.
@@ -1049,10 +1043,10 @@ fn key_input(
         let line = div().text_sm().text_color(cx.theme().danger);
         line.child(refused.clone()).test_text(refused)
     });
-    // Small in the column of a list's items, as the Add button there.
-    let is_small = is_new && add_size(field) == Size::Small;
+    let is_small = is_new && adds_small(field);
     let input = Field::new(id, label.to_owned(), &input, &field.controls);
     let input = input.disabled(read_only).when(is_small, Field::small);
+    let input = div().w_full().max_w_64().child(input);
     v_flex()
         .w_full()
         .gap_1()

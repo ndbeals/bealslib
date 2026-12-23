@@ -2,7 +2,7 @@
 
 use beals_config::KeyPath;
 use gpui_kit::base::TestTextExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, Size, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
 use super::parts::{Button, Kind};
@@ -47,14 +47,13 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     let link = |path: &KeyPath, text: String| {
         let path = path.clone();
         let icon = Icon::new(IconName::TriangleAlert).text_color(cx.theme().danger);
-        Button::new("settings:first-problem", Kind::Ghost, view.controls())
-            .with_size(Size::Medium)
-            // Its icon is in line with the other texts here.
-            .ml_neg_2p5()
+        let button = Button::new("settings:first-problem", Kind::Ghost, view.controls())
+            .medium()
             .icon(icon)
             .label(text)
-            .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |view, _, window, cx| view.show(&path, window, cx)));
+        // Its icon is in line with the other texts here.
+        div().ml_neg_2p5().child(button).into_any_element()
     };
     if form.mode() == SaveMode::Each {
         // What it holds up isn't saved, and nothing else would say so.
@@ -112,11 +111,11 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
         .children(left)
         .children(failure.map(failed));
     let discard = Button::new("settings:discard", Kind::Outline, view.controls())
-        .with_size(Size::Medium)
+        .medium()
         .label("Discard")
         .on_click(cx.listener(|view, _, _, cx| view.form.update(cx, |form, cx| form.discard(cx))));
     let save = Button::new("settings:save", Kind::Primary, view.controls())
-        .with_size(Size::Medium)
+        .medium()
         .label("Save")
         .disabled(!blocking.is_empty() || unsaved == 0 || saving)
         .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)));

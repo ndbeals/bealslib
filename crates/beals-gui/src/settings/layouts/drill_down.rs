@@ -143,8 +143,6 @@ fn way(
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
     let back = parts::Button::new("settings:back", parts::Kind::Ghost, controls)
-        // Its icon is in line with the page.
-        .ml_neg_2()
         .icon(IconName::ArrowLeft)
         .label("Back")
         .on_click(cx.listener(|view, _, window, cx| {
@@ -173,7 +171,8 @@ fn way(
         .mx_auto()
         .flex_wrap()
         .gap_1()
-        .child(back)
+        // Its icon is in line with the page.
+        .child(div().ml_neg_2().child(back))
         .children(steps);
     let line = div().flex_none().w_full().px_6().pt_2().child(line);
     line.into_any_element()
