@@ -66,6 +66,18 @@ tempfile = { workspace = true }
 # Only session.rs's tests use it. beals-daemon depends on this crate: cargo allows that for tests.
 [target.'cfg(windows)'.dev-dependencies]
 beals-daemon = { path = "../beals-daemon" }
+# More of it for the priority_bench example only.
+windows = { workspace = true, features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
+    "Win32_System_Registry",
+] }
+
+# Measures thread priorities on Windows. `test`: its unit tests run with the others; they load nothing.
+[[example]]
+name = "priority_bench"
+required-features = ["priority"]
+test = true
 
 [lints]
 workspace = true

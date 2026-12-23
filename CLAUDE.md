@@ -84,8 +84,11 @@ personal details) in `.claude/rules/path-guard.md`.
 ## Testing
 
 The opt-in environment variables for `live_*` tests (agents never set them) are
-`BEALS_LIVE_AUTOSTART`, `BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, and `BEALS_LIVE_OTLP_ENDPOINT` with
+`BEALS_LIVE_AUTOSTART`, `BEALS_LIVE_FOCUS`, `BEALS_SUDO_TESTS`, `BEALS_LIVE_INPUT` (the `priority_bench` example of
+`beals-platform` sends input and hooks the keyboard), and `BEALS_LIVE_OTLP_ENDPOINT` with
 `BEALS_LIVE_OTLP_TOKEN` (a real telemetry server; the token is a secret, so never print either).
+
+Agents ask before running `priority_bench` too: its plans load the CPU for minutes to hours.
 
 `BEALS_WAYLAND_TESTS` and `BEALS_LOGIND_TESTS` are set only inside the containers of
 `mise run test-wayland`, which agents may run: they can't reach the user's desktop.
