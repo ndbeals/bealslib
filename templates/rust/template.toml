@@ -62,6 +62,7 @@ tools = [
     "aqua:nextest-rs/nextest/cargo-nextest",
     "github:Canop/bacon",
     "rust",
+    "hk",
 ]
 
 # CI's sccache action pins it too.

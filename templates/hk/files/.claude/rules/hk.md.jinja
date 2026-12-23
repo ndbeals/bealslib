@@ -1,9 +1,0 @@
-# Commit subjects
-
-Commit subjects must be conventional commits (`type(scope): text`). The `commit-msg` hook
-(`hk.pkl`, run by hk) rejects others and lists the types it allows. Merge, revert and fixup commits
-pass as git writes them.
-
-- `mise run hk-install`: turn it on, once per clone. It needs Git 2.54 or newer to run beside
-  another `core.hooksPath`, such as the path guard's.
-- Never skip it with `--no-verify` or `HK=0`.

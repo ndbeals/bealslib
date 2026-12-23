@@ -5,6 +5,13 @@ min_version = "2026.12.8"
 # Python.
 uv = "0.9.30"
 "pipx:graphifyy" = "0.9.132"
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hk-install
+hk = "2.18.0"
+
+[tasks.hk-install]
+description = "Turn on the hk git hooks (.config/hk/) in this clone"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.

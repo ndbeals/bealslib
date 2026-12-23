@@ -174,6 +174,10 @@ fn upgrades_the_tools_it_shares() {
     };
     assert_eq!(pin("rust-ci", "sccache"), pin("rust", "sccache"));
     assert_eq!(pin("rust-ci", "uv"), pin("ai-coding", "uv"));
+    assert_eq!(pin("rust", "hk"), pin("ai-coding", "hk"));
+    // Each template with hooks ships the same loader, so any of them works alone.
+    let loader = |template| &find(&templates, template).files["hk.pkl"];
+    assert_eq!(loader("rust"), loader("ai-coding"));
 }
 
 #[test]
@@ -185,7 +189,7 @@ fn applies_with_the_other_templates() {
     };
     let p = Proj::new();
     p.git_init();
-    for name in ["rust", "ai-coding", "path-guard", "rust-ci", "hk"] {
+    for name in ["rust", "ai-coding", "path-guard", "rust-ci"] {
         let plan = engine.plan_apply(p.path(), name, &[]).unwrap();
         assert!(plan.conflicts.is_empty(), "{name}: {:?}", plan.conflicts);
         p.put(&plan);

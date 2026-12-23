@@ -1,8 +1,0 @@
-[tools]
-# Git hooks (hk.pkl). Once per clone: mise run hk-install
-hk = "2.18.0"
-
-[tasks.hk-install]
-description = "Turn on the hk git hooks (hk.pkl) in this clone"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"

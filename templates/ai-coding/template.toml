@@ -5,4 +5,4 @@ description = "Claude Code setup: rules, hooks, graphify"
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
 [[upgrade]]
 from = "mise"
-tools = ["uv", "pipx:graphifyy"]
+tools = ["uv", "pipx:graphifyy", "hk"]

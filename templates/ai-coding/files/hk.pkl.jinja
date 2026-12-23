@@ -1,0 +1,17 @@
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more.
+local parts = import*(".config/hk/*.pkl")
+
+hooks {
+  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
+    [hook] {
+      steps {
+        for (_, part in parts) {
+          ...part.hooks.getOrNull(hook) ?? Map()
+        }
+      }
+    }
+  }
+}
