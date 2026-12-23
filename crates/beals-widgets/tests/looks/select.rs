@@ -277,7 +277,7 @@ fn typed_text_and_the_footer(cx: &mut TestAppContext) {
                 .footer("More", None, move |_, _| {
                     more.borrow_mut().push("more".into())
                 })
-                .on_open(move |_, _| opened.borrow_mut().push("open".into()))
+                .on_open_change(move |open, _, _| opened.borrow_mut().push(open.to_string()))
         }
     };
     let picks = Picks::new(plain(), fruit(), change, cx);
@@ -297,7 +297,7 @@ fn typed_text_and_the_footer(cx: &mut TestAppContext) {
     assert!(!shows(bench, row("+custom"), cx));
     click(bench, row("+footer"), cx);
     assert!(!picks.is_open(cx));
-    assert_eq!(log.take(), ["open", "open", "more"]);
+    assert_eq!(log.take(), ["true", "false", "true", "more", "false"]);
 }
 
 #[gpui_kit::test]

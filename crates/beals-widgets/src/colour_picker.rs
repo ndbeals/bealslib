@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
+use crate::popover::tell_later;
 use crate::style::{Drawn, focus_ring};
 use crate::{Face, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
@@ -514,21 +515,9 @@ impl RenderOnce for ColourPicker {
             open: false,
             look: look.clone(),
         };
-        let tell = {
-            let handler = self.on_open_change;
-            move |open, window: &mut Window, cx: &mut App| {
-                // Like the other handlers, after the picker's own update.
-                if let Some(handler) = handler.clone() {
-                    window.defer(cx, move |window, cx| handler(open, window, cx));
-                }
-            }
-        };
+        let tell = tell_later(self.on_open_change);
         if self.disabled {
-            // Or it would be open again once it is enabled.
-            if memory.read(cx).panel.is_some() {
-                memory.update(cx, |memory, cx| memory.close(window, cx));
-                tell(false, window, cx);
-            }
+            // An open panel closes, as its popover isn't drawn.
             return trigger.into_any_element();
         }
         let is_open = memory.read(cx).panel.is_some();

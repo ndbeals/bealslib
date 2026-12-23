@@ -2,8 +2,8 @@
 
 use gpui_kit::base::Tooltip as Base;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, rems,
+    AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, TestSupportExt, Window, div, rems,
 };
 
 use crate::style;
@@ -18,7 +18,8 @@ impl Render for Tooltip {
             Base::new("tooltip")
                 .m(rems(0.75))
                 .draw_surface(&style(cx).tooltip)
-                .child(self.0.clone()),
+                // For tests. The base tooltip isn't there for them.
+                .child(div().id("tooltip").test_support().child(self.0.clone())),
         )
     }
 }

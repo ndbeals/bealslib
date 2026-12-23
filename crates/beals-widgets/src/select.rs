@@ -17,12 +17,14 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
+use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
 use crate::style::{Drawn, focus_ring};
 use crate::{Face, Kind, Look, Popover, Side, State, Surface, TextLook, style};
 
 type OnChange<V> = Rc<dyn Fn(V, &mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut SelectLook)>;
 type Custom<V> = Rc<dyn Fn(SharedString) -> V>;
 
@@ -335,7 +337,7 @@ pub struct Select<V: Clone + PartialEq + 'static> {
     disabled: bool,
     custom: Option<Custom<V>>,
     footer: Option<(SharedString, Option<Icon>, Action)>,
-    on_open: Option<Action>,
+    on_open_change: Option<OnOpenChange>,
     on_change: Option<OnChange<V>>,
     change: Option<Change>,
 }
@@ -362,7 +364,7 @@ impl<V: Clone + PartialEq + 'static> Select<V> {
             disabled: false,
             custom: None,
             footer: None,
-            on_open: None,
+            on_open_change: None,
             on_change: None,
             change: None,
         }
@@ -453,10 +455,14 @@ impl<V: Clone + PartialEq + 'static> Select<V> {
         self
     }
 
-    /// To get entries that change by themselves.
+    /// The list opened or closed, in whatever way. An app can get new entries at the opening. The closing comes after
+    /// `on_change`.
     #[must_use]
-    pub fn on_open(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_open = Some(Rc::new(handler));
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
         self
     }
 
@@ -501,13 +507,12 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             };
             shown.iter().position(is_it)
         });
+        let tell = tell_later(self.on_open_change);
         let opens: Action = {
-            let (memory, on_open) = (memory.clone(), self.on_open);
+            let (memory, tell) = (memory.clone(), tell.clone());
             Rc::new(move |window, cx| {
                 memory.update(cx, |memory, cx| memory.open(start, searches, window, cx));
-                if let Some(on_open) = &on_open {
-                    on_open(window, cx);
-                }
+                tell(true, window, cx);
             })
         };
 
@@ -527,10 +532,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
             opens: opens.clone(),
         };
         if self.disabled {
-            // Or it would be open again once it is enabled.
-            if memory.read(cx).open {
-                memory.update(cx, Memory::close);
-            }
+            // An open list closes, as its popover isn't drawn.
             return trigger.into_any_element();
         }
 
@@ -563,6 +565,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
                     memory.read(cx).focus(cx).focus(window, cx);
                 } else {
                     memory.update(cx, Memory::close);
+                    tell(false, window, cx);
                 }
             })
             .when(self.fill, Styled::w_full)

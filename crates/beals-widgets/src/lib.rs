@@ -40,7 +40,7 @@ pub use dimmed::{Dimmed, is_dimmed};
 pub use input::{Input, InputLook, NumberField, TextArea};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
-pub use popover::{Popover, PopoverLook, Side};
+pub use popover::{Popover, PopoverLook, Side, close_popover, close_popovers};
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
 pub use setting_row::{Columns, RowLook, SettingRow};

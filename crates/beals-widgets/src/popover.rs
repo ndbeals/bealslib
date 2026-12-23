@@ -1,12 +1,16 @@
 //! What opens at a button and floats over the window.
 
+use std::collections::HashMap;
+use std::mem;
 use std::rc::Rc;
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{Popover as Base, PopoverState, Selectable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, ElementId, Entity, FocusHandle, IntoElement, ParentElement, Pixels,
-    Refineable, RenderOnce, StyleRefinement, Styled, Window, div,
+    Anchor, AnyElement, App, Div, ElementId, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Refineable, RenderOnce, StyleRefinement,
+    Styled, WeakEntity, Window, WindowId, canvas, div, px,
 };
 
 use crate::around::Around;
@@ -16,6 +20,70 @@ use crate::{Surface, style};
 type Content = Box<dyn FnOnce(&Entity<PopoverState>, &mut Window, &mut App) -> AnyElement>;
 type Change = Box<dyn FnOnce(&mut PopoverLook)>;
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
+/// The open popovers of each window, with menus, selects and pickers, the newest last.
+#[derive(Default)]
+struct Opened(HashMap<WindowId, Vec<WeakEntity<PopoverState>>>);
+
+impl Global for Opened {}
+
+fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<WeakEntity<PopoverState>> {
+    let id = window.window_handle().window_id();
+    cx.default_global::<Opened>().0.entry(id).or_default()
+}
+
+/// Closes the newest open popover, menu, select or colour picker of the window. For what is in a popover: a list that
+/// was open in it has closed when its handler runs.
+pub fn close_popover(window: &mut Window, cx: &mut App) {
+    if let Some(newest) = opened(window, cx).pop() {
+        dismiss(&newest, window, cx);
+    }
+}
+
+/// Closes every open popover, menu, select and colour picker of the window: another page comes, or covers them.
+pub fn close_popovers(window: &mut Window, cx: &mut App) {
+    for popover in mem::take(opened(window, cx)).iter().rev() {
+        dismiss(popover, window, cx);
+    }
+}
+
+fn dismiss(popover: &WeakEntity<PopoverState>, window: &mut Window, cx: &mut App) {
+    // Else it is gone.
+    if let Some(popover) = popover.upgrade() {
+        popover.update(cx, |popover, cx| popover.dismiss(window, cx));
+    }
+}
+
+/// Of a menu, select or picker: the app hears of it after what the same press or key does, such as a choice.
+pub(crate) fn tell_later(handler: Option<OnOpenChange>) -> OnOpenChange {
+    Rc::new(move |open, window, cx| {
+        if let Some(handler) = handler.clone() {
+            window.defer(cx, move |window, cx| handler(open, window, cx));
+        }
+    })
+}
+
+/// What a popover keeps between frames.
+#[derive(Default)]
+struct Memory {
+    /// Its closing hasn't been told yet.
+    open: bool,
+    on_open_change: Option<OnOpenChange>,
+    popover: Option<WeakEntity<PopoverState>>,
+    /// Of the row that it is under.
+    width: Pixels,
+}
+
+impl Memory {
+    /// Whom to tell.
+    fn close(&mut self, window: &Window, cx: &mut App) -> Option<OnOpenChange> {
+        self.open = false;
+        if let Some(popover) = self.popover.take() {
+            opened(window, cx).retain(|other| *other != popover);
+        }
+        self.on_open_change.clone()
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PopoverLook {
@@ -39,7 +107,8 @@ pub enum Side {
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,
-    trigger: Option<Box<dyn FnOnce(Base, bool) -> Base>>,
+    trigger: Option<Box<dyn FnOnce(bool) -> AnyElement>>,
+    row: Option<Div>,
     content: Option<Content>,
     open: Option<bool>,
     on_open_change: Option<OnOpenChange>,
@@ -57,6 +126,7 @@ impl Popover {
         Popover {
             id: id.into(),
             trigger: None,
+            row: None,
             content: None,
             open: None,
             on_open_change: None,
@@ -73,20 +143,21 @@ impl Popover {
     /// It is selected while the popover is open.
     #[must_use]
     pub fn trigger(mut self, trigger: impl Selectable + IntoElement + 'static) -> Self {
-        self.trigger = Some(Box::new(move |base, blocks| {
-            base.trigger_with(move |is_open, _, _| {
-                let open = is_open || trigger.is_open();
-                let trigger = trigger.open(open);
-                match is_open && blocks {
-                    true => Around::covering(trigger).into_any_element(),
-                    false => trigger.into_any_element(),
-                }
-            })
+        self.trigger = Some(Box::new(move |is_open| {
+            let open = is_open || trigger.is_open();
+            trigger.open(open).into_any_element()
         }));
         self
     }
 
-    /// Made only while it is open.
+    /// Puts the trigger at the end of `row`. The popover opens under the whole row and is as wide as it.
+    #[must_use]
+    pub fn row(mut self, row: Div) -> Self {
+        self.row = Some(row);
+        self
+    }
+
+    /// Made only while it is open. It can close the popover with [`close_popover`].
     #[must_use]
     pub fn content<E: IntoElement>(
         self,
@@ -113,6 +184,8 @@ impl Popover {
         self
     }
 
+    /// Told once at every closing, also by the app itself, or if the popover isn't drawn any more. What the app opens
+    /// itself isn't told.
     #[must_use]
     pub fn on_open_change(
         mut self,
@@ -172,7 +245,7 @@ impl Styled for Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut look = style(cx).popover.clone();
         if let Some(change) = self.change {
             change(&mut look);
@@ -183,32 +256,143 @@ impl RenderOnce for Popover {
             (Side::Above, false) => Anchor::BottomLeft,
             (Side::Above, true) => Anchor::BottomRight,
         };
+        let key = ElementId::NamedChild(self.id.clone().into(), "memory".into());
+        let memory = window.use_keyed_state(key, cx, |window, cx| {
+            // It isn't drawn any more.
+            cx.on_release_in(window, |memory: &mut Memory, window, cx| {
+                if memory.open
+                    && let Some(handler) = memory.close(window, cx)
+                {
+                    handler(false, window, cx);
+                }
+            })
+            .detach();
+            Memory::default()
+        });
+        let told = memory.update(cx, |memory, cx| {
+            memory.on_open_change = self.on_open_change;
+            let closed = memory.open && self.open == Some(false);
+            let told = closed.then(|| memory.close(window, cx)).flatten();
+            memory.open = self.open.unwrap_or(memory.open);
+            told
+        });
+        if let Some(handler) = told {
+            window.defer(cx, move |window, cx| handler(false, window, cx));
+        }
+        let (is_controlled, has_row) = (self.open.is_some(), self.row.is_some());
+        // The base popover would open at a press anywhere in the row, so its state is kept here.
+        let open = self.open.or(has_row.then(|| memory.read(cx).open));
+        let changed = {
+            let memory = memory.clone();
+            Rc::new(move |open: bool, window: &mut Window, cx: &mut App| {
+                let handler = memory.update(cx, |memory, cx| {
+                    cx.notify();
+                    if !open {
+                        return memory.close(window, cx);
+                    }
+                    memory.open |= !is_controlled;
+                    memory.on_open_change.clone()
+                });
+                if let Some(handler) = handler {
+                    handler(open, window, cx);
+                }
+            })
+        };
+        let width = has_row.then(|| memory.read(cx).width);
         let (bare, blocks, surface) = (self.bare, look.blocks, look.surface);
-        let mut popover = Base::new(self.id)
+        let (kept, tells) = (memory.clone(), changed.clone());
+        let popover = Base::new(self.id)
             .anchor(anchor)
             .offset(self.gap.unwrap_or(look.gap))
-            .when_some(self.open, Base::open)
+            .when_some(open, Base::open)
             .when_some(self.focus, |popover, focus| popover.track_focus(&focus))
-            .when_some(self.on_open_change, |popover, handler| {
-                popover.on_open_change(move |open, window, cx| handler(*open, window, cx))
-            })
+            .on_open_change(move |open, window, cx| tells(*open, window, cx))
             .when_some(self.content, |popover, content| {
                 popover.content(move |_, window, cx| {
                     let state = cx.entity();
+                    kept.update(cx, |memory, cx| {
+                        let popover = state.downgrade();
+                        let all = opened(window, cx);
+                        if !all.contains(&popover) {
+                            all.push(popover.clone());
+                        }
+                        memory.popover = Some(popover);
+                    });
                     let content = content(&state, window, cx);
                     match bare {
                         true => content,
                         false => div()
                             .draw_surface(&surface)
+                            .when_some(width, Styled::w)
                             .child(content)
                             .into_any_element(),
                     }
                 })
             });
-        popover.style().refine(&self.style);
-        match self.trigger {
-            Some(trigger) => trigger(popover, blocks),
-            None => popover,
-        }
+        let trigger = self.trigger.unwrap_or_else(|| {
+            // Nothing to open it with.
+            Box::new(|_| div().into_any_element())
+        });
+        let covered = move |trigger: AnyElement, is_open| match is_open && blocks {
+            true => Around::covering(trigger).into_any_element(),
+            false => trigger,
+        };
+        let Some(row) = self.row else {
+            let mut popover =
+                popover.trigger_with(move |is_open, _, _| covered(trigger(is_open), is_open));
+            popover.style().refine(&self.style);
+            return popover.into_any_element();
+        };
+
+        // The popover hangs at a line along the row's edge, which nothing presses.
+        let is_open = open == Some(true);
+        let measure = {
+            let memory = memory.clone();
+            canvas(
+                move |bounds, _, cx| {
+                    memory.update(cx, |memory, cx| {
+                        if memory.width != bounds.size.width {
+                            memory.width = bounds.size.width;
+                            cx.notify();
+                        }
+                    });
+                },
+                |_, (), _, _| {},
+            )
+        };
+        let line = popover
+            .trigger_with(move |is_open, _, _| {
+                covered(measure.w_full().h(px(0.)).into_any_element(), is_open)
+            })
+            .absolute()
+            .left_0()
+            .right_0()
+            .map(|line| match self.side {
+                Side::Below => line.bottom_0(),
+                Side::Above => line.top_0(),
+            });
+        let toggles = Rc::new(move |window: &mut Window, cx: &mut App| {
+            // Unless this very press closed it, as one outside of it.
+            if memory.read(cx).open == is_open {
+                changed(!is_open, window, cx);
+            }
+        });
+        let by_key = toggles.clone();
+        // As the base popover has it around a trigger.
+        let trigger = div()
+            .flex()
+            .key_context("Popover")
+            .on_action(move |_: &Confirm, window, cx| by_key(window, cx))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                toggles(window, cx);
+            })
+            .child(trigger(is_open));
+        let mut around = div().relative().w_full();
+        around.style().refine(&self.style);
+        around
+            .child(row.w_full().child(trigger))
+            .child(line)
+            .into_any_element()
     }
 }
