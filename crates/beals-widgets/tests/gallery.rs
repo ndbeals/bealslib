@@ -8,7 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::component::ActiveTheme;
+use beals_widgets::{close_dialogs, dialog_is_open};
+use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, ElementId, Hsla, TestAppContext, Window,
@@ -42,12 +43,13 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
             // Tall enough for all of it: what is scrolled away can't be clicked.
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.), px(0.)),
-                size(px(1100.), px(2400.)),
+                size(px(1100.), px(4000.)),
             ))),
             ..WindowOptions::default()
         };
-        let task =
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Page::new(&["tavo"], cx)));
+        let task = gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| Page::new(&["tavo"], window, cx))
+        });
         let opened = opened.clone();
         cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
             .detach();
@@ -82,7 +84,7 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
                 assert!(window.try_find(id).is_some(), "{look}: {id}");
             }
         });
-        for control in ["default Chosen", "default switch"] {
+        for control in ["default Chosen", "default switch", "checkbox", "row switch"] {
             update(window, cx, |window, cx| window.click(control, cx));
         }
         let painted =
@@ -108,5 +110,13 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
             assert_ne!(painted(cx), before, "{look}: {opener} opens");
             update(window, cx, |window, cx| window.press("escape", cx));
         }
+        update(window, cx, |window, cx| window.click("default notice", cx));
+        update(window, cx, |window, cx| window.click("danger dialog", cx));
+        update(window, cx, |window, cx| {
+            assert!(!window.notifications(cx).is_empty(), "{look}");
+            assert!(dialog_is_open(window, cx), "{look}");
+            window.clear_notifications(cx);
+            close_dialogs(window, cx);
+        });
     }
 }

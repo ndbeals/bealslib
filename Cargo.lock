@@ -991,7 +991,10 @@ dependencies = [
 name = "beals-widgets"
 version = "0.3.11"
 dependencies = [
+ "beals-config",
+ "beals-gui",
  "gpui-kit",
+ "tempfile",
  "tracing",
 ]
 

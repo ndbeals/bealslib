@@ -951,6 +951,8 @@ fn tags(p: &Palette) -> Looks<TagLook> {
         TagLook {
             look,
             dot: px(6.),
+            // The app has no tag that can be removed. A generated settings page has.
+            remove: ("icons/close.svg".into(), px(12.), Some(p.muted_text)),
             ..TagLook::default()
         }
     };
