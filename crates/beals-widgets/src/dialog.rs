@@ -14,9 +14,10 @@ use gpui_kit::component::input::Enter;
 use gpui_kit::component::{ActiveTheme, Theme, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Div, Edges, FocusHandle, Global, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled, Task,
-    TestSupportExt, Window, WindowId, div, px, transparent_black,
+    AnyElement, App, Div, Edges, FocusHandle, Global, Hsla, InputEvent, InteractiveElement,
+    IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Role, SharedString,
+    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, WindowId, div, px,
+    transparent_black,
 };
 
 use crate::style::Drawn;
@@ -223,12 +224,22 @@ fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<DialogHandle> {
     cx.default_global::<Opened>().0.entry(id).or_default()
 }
 
+/// The key context of a dialog that [is new](Shown::is_new).
+const NEW: &str = "NewDialog";
+
+/// Whether the binding for it is there.
+struct NewKeys;
+
+impl Global for NewKeys {}
+
 /// What the kit's layer holds of an open dialog.
 struct Shown {
     dialog: Dialog,
     reply: Rc<RefCell<Reply>>,
     /// Enter pressed the confirm, and wasn't let go of since.
     enter_is_down: Cell<bool>,
+    /// Until an Enter is let go of or pressed in it: one that comes before may be held since before it opened.
+    is_new: Cell<bool>,
 }
 
 /// Let go unanswered: the window closed, or something else closed the dialog.
@@ -321,7 +332,14 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
         dialog,
         reply: reply.clone(),
         enter_is_down: Cell::new(false),
+        is_new: Cell::new(true),
     });
+    if !cx.has_global::<NewKeys>() {
+        cx.set_global(NewKeys);
+        // No binding takes Enter in a new one, whatever has the focus: an action doesn't say that the key is held.
+        let anywhere = format!("{NEW} > !{NEW}");
+        cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&anywhere))]);
+    }
     // Where the focus goes from a confirm button that stays.
     let rest = cx.focus_handle();
     let held = rest.clone();
@@ -392,7 +410,7 @@ fn card(
     if !rest.contains_focused(window, cx) || !window.is_window_active() {
         shown.enter_is_down.set(false);
     }
-    let let_go = shown.clone();
+    let (first, let_go) = (shown.clone(), shown.clone());
     let dialog = &shown.dialog;
     let content = (dialog.body)(window, cx);
     let left = dialog.left.as_ref().map(|left| left(window, cx));
@@ -456,15 +474,32 @@ fn card(
         .flex()
         .flex_col()
         .draw_surface(&look.card)
+        .when(shown.is_new.get(), |card| card.key_context(NEW))
+        .capture_key_down(move |event, window, cx| {
+            if event.keystroke.key != "enter" || !first.is_new.get() {
+                return;
+            }
+            if !event.is_held {
+                // A press of its own: once more, now that the bindings take it. At once, as its release may be next.
+                first.is_new.set(false);
+                window.refresh();
+                window.dispatch_event(event.clone().to_platform_input(), cx);
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         // A held Enter is not another press: the dialog leaves it alone.
         .on_key_down(|event, window, _| {
             if event.is_held && event.keystroke.key == "enter" {
                 window.prevent_default();
             }
         })
-        .capture_key_up(move |event, _, _| {
+        .capture_key_up(move |event, window, _| {
             if event.keystroke.key == "enter" {
                 let_go.enter_is_down.set(false);
+                if let_go.is_new.replace(false) {
+                    window.refresh();
+                }
             }
         })
         .child(
@@ -486,8 +521,8 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, App, AppContext, Empty, InputEvent, KeyDownEvent, KeyUpEvent, Keystroke,
-        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, TestAppContext,
-        Window, div, point, px, red,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point,
+        TestAppContext, Window, div, point, px, red,
     };
 
     use super::{
@@ -758,6 +793,51 @@ mod tests {
         });
         enter(false, cx);
         assert_eq!(pressed.get(), 3);
+    }
+
+    #[gpui_kit::test]
+    fn an_enter_held_since_before_it_opened_does_nothing(cx: &mut TestAppContext) {
+        let window = window(cx);
+        for on in ["field", "confirm", "card"] {
+            let input = update(window, cx, |window, cx| {
+                cx.new(|cx| InputState::new(window, cx))
+            });
+            let field = input.clone();
+            let mut dialog = Dialog::new("Name", move |_, _| div().child(Input::new(&field)));
+            dialog.confirm = Some(Confirm::new("Delete"));
+            let answers = show(window, dialog, cx);
+            match on {
+                "field" => update(window, cx, |window, cx| {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }),
+                "confirm" => press(window, &["tab", "tab", "tab"], cx),
+                _ => {}
+            }
+            let keystroke = Keystroke::parse("enter").unwrap();
+            let down = |is_held| KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held,
+                prefer_character_input: false,
+            };
+            let up = KeyUpEvent {
+                keystroke: keystroke.clone(),
+            };
+            let send = |event: PlatformInput, cx: &mut TestAppContext| {
+                update(window, cx, |window, cx| {
+                    window.dispatch_event(event, cx);
+                });
+            };
+            for _ in 0..3 {
+                send(down(true).to_platform_input(), cx);
+            }
+            assert!(answers.borrow().is_empty(), "held, on the {on}");
+            send(up.clone().to_platform_input(), cx);
+            assert!(answers.borrow().is_empty(), "let go, on the {on}");
+            // A press of its own.
+            send(down(false).to_platform_input(), cx);
+            send(up.to_platform_input(), cx);
+            assert_eq!(*answers.borrow(), [true], "pressed, on the {on}");
+        }
     }
 
     #[gpui_kit::test]

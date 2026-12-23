@@ -21,7 +21,6 @@ needs it today, unless it says so.
 
 - A dialog's `handle` is for one opening: a clone of it given to a second dialog while the first is open closes the wrong one.
 - The scrim is one for the window. A dialog over another with a scrim of its own leaves it behind when it closes.
-- A repeat of an Enter that was already held when a dialog opened, with the focus in a one-line field, still confirms it once.
 - A tag that opens a popover and can be removed opens it at Enter on its x. Nothing has both.
 
 ## tavo
