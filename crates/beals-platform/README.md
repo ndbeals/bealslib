@@ -96,12 +96,12 @@ Nothing is cached, and each call reads the theme's files again: keep what it giv
 
 `watch_session` asks logind (systemd's, or elogind) over the system bus.
 
-- **`Locked`** follows the session's `LockedHint`, which the lock screen sets. KDE's does; swaylock doesn't, so with
-  it no `Locked` comes. logind's `Lock` signal isn't used: it asks for a lock, which needn't follow, and nothing
+- **`Locked`** follows the session's `LockedHint`, which the lock screen sets. KDE's does; swaylock and hyprlock don't, so with
+  them no `Locked` comes. logind's `Lock` signal isn't used: it asks for a lock, which needn't follow, and nothing
   would tell of the unlock.
 - **`Sleeping` and `Ending`** hold a delay lock of logind's, taken before they are needed. logind itself waits at most
   `InhibitDelayMaxSec`, 5 s unless the PC's owner changed it. If it refuses the lock, the events still come, but
-  their holds keep nothing waiting.
+  their holds keep nothing waiting. The locks come a moment after `watch_session` returns.
 - **`Ending`** comes for a shutdown or restart. A log-off has no event: the desktop just ends.
 - **Never delivered:** `DisplayOn`, and `Locked` when the user has no session. `missing()` names them.
 

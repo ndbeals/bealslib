@@ -76,7 +76,10 @@ fn start() -> (Watch, Receiver<SessionEvent>) {
     let watch = watch_session(move |event| {
         let _ = send.send(event);
     });
-    (watch.unwrap(), events)
+    let watch = watch.unwrap();
+    // It doesn't wait for them.
+    wait_for("the delay locks", || locks() == ["shutdown", "sleep"]);
+    (watch, events)
 }
 
 /// The next event as text, which has no use for the hold and drops it.
@@ -128,8 +131,36 @@ fn live_sleep_waits_for_the_hold() {
     prepare("PrepareForSleep", false);
     assert_eq!(next(&events), "Woke");
     assert_eq!(next(&events), "Locked(true)");
-    // For the next sleep.
-    assert_eq!(locks(), ["shutdown", "sleep"]);
+    wait_for("the lock for the next sleep", || {
+        locks() == ["shutdown", "sleep"]
+    });
+}
+
+/// The first delay lock can make logind start polkit, which takes seconds on a slow PC.
+#[test]
+#[ignore = "live: needs the logind container"]
+fn live_a_slow_delay_lock_does_not_fail_the_start() {
+    if !in_the_container() {
+        return;
+    }
+    add_session();
+    let slow = "import os, time; time.sleep(4); ret = dbus.types.UnixFd(os.open('/dev/null', 0))";
+    let args = [
+        "org.freedesktop.login1.Manager",
+        "Inhibit",
+        "ssss",
+        "h",
+        slow,
+    ];
+    call(LOGIND, "org.freedesktop.DBus.Mock.AddMethod", &args);
+    let (send, events) = channel();
+    let watch = watch_session(move |event| {
+        let _ = send.send(event);
+    })
+    .unwrap();
+    assert_eq!(watch.missing(), [EventKind::Display]);
+    set_locked(true);
+    assert_eq!(next(&events), "Locked(true)");
 }
 
 #[test]

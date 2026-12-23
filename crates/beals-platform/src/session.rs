@@ -30,7 +30,7 @@ pub enum SessionEvent {
 ///
 /// # Errors
 /// `Unsupported` off Windows and Linux, when the watch's window or thread can't be created, or when the
-/// system bus or logind doesn't answer within 1 s.
+/// system bus or logind doesn't answer within 3 s.
 pub fn watch_session(on: impl FnMut(SessionEvent) + Send + 'static) -> Result<Watch, Unsupported> {
     platform::watch_session(on)
 }

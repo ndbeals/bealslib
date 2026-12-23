@@ -5,13 +5,14 @@
 //! that share one runtime.
 
 use std::cell::Cell;
-use std::future::poll_fn;
+use std::future::{pending, poll_fn};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::{Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use futures_lite::future::or;
+use futures_lite::future::{or, zip};
 use futures_lite::stream::{Boxed, StreamExt, or as either};
 use zbus::connection::Builder;
 use zbus::{OwnedFd, OwnedObjectPath};
@@ -24,8 +25,9 @@ use crate::{
 
 const NAME: &str = "logind";
 
-/// How long a call waits for a bus or a logind that doesn't answer.
-const ANSWER_LIMIT: Duration = Duration::from_secs(1);
+/// How long the start waits for a bus or a logind that doesn't answer. Long, because an app that starts at
+/// sign-in finds the PC busy: in an emulated one it took just over 1 s.
+const ANSWER_LIMIT: Duration = Duration::from_secs(3);
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -104,14 +106,47 @@ struct Logind {
     signals: Boxed<Signal>,
     /// The last lock state told, or read at the start.
     locked: bool,
-    /// While these are open, logind waits before it sleeps or shuts down.
-    sleep_lock: Option<OwnedFd>,
-    shutdown_lock: Option<OwnedFd>,
+    sleep_lock: DelayLock,
+    shutdown_lock: DelayLock,
+}
+
+/// Has logind wait before it sleeps or shuts down, for as long as this holds its answer. If logind refuses, the
+/// signals still come, but nothing waits.
+#[derive(Default)]
+struct DelayLock {
+    /// Asked for, not yet given: logind may have to start polkit first, which can take seconds.
+    asked: Option<Pin<Box<dyn Future<Output = zbus::Result<OwnedFd>> + Send>>>,
+    given: Option<OwnedFd>,
+}
+
+impl DelayLock {
+    fn ask(manager: &ManagerProxy<'static>, what: &'static str) -> DelayLock {
+        let manager = manager.clone();
+        let asked = async move {
+            let who = std::env::current_exe().ok();
+            let who = who.as_deref().and_then(|exe| exe.file_name()?.to_str());
+            let why = "finishing its work";
+            let lock = manager.inhibit(what, who.unwrap_or("an app"), why, "delay");
+            lock.await
+        };
+        DelayLock {
+            asked: Some(Box::pin(asked)),
+            given: None,
+        }
+    }
+
+    /// Takes the answer. It goes on where it was if it is dropped and called again.
+    async fn take(&mut self) {
+        if let Some(asked) = &mut self.asked {
+            self.given = asked.await.ok();
+            self.asked = None;
+        }
+    }
 }
 
 impl Logind {
     async fn open(bus: Builder<'_>) -> zbus::Result<Logind> {
-        let connection = bus.method_timeout(ANSWER_LIMIT).build().await?;
+        let connection = bus.build().await?;
         let manager = ManagerProxy::new(&connection).await?;
         // Whether there is a logind at all.
         manager.preparing_for_sleep().await?;
@@ -131,8 +166,8 @@ impl Logind {
             signals = either(signals, changes.filter_map(|now| now.map(Signal::Locked))).boxed();
         }
         Ok(Logind {
-            sleep_lock: lock(&manager, "sleep").await,
-            shutdown_lock: lock(&manager, "shutdown").await,
+            sleep_lock: DelayLock::ask(&manager, "sleep"),
+            shutdown_lock: DelayLock::ask(&manager, "shutdown"),
             session: session.map(|(session, _)| session),
             connection,
             manager,
@@ -143,11 +178,16 @@ impl Logind {
 
     /// `None` once the bus is gone.
     async fn next(&mut self) -> Option<Signal> {
-        or(self.signals.next(), async {
+        let gone = async {
             self.connection.closed().await;
             None
-        })
-        .await
+        };
+        let locks = async {
+            zip(self.sleep_lock.take(), self.shutdown_lock.take()).await;
+            pending().await
+        };
+        // The locks first: a signal that is there already would leave them unasked for.
+        or(locks, or(self.signals.next(), gone)).await
     }
 
     fn handle(&mut self, signal: Signal, stop: &Stop, on: &mut impl FnMut(SessionEvent)) {
@@ -164,11 +204,10 @@ impl Logind {
             }
             Signal::Sleep(true) => {
                 hold(send, SessionEvent::Sleeping, SLEEP_HOLD_LIMIT);
-                self.sleep_lock = None;
+                self.sleep_lock = DelayLock::default();
             }
             Signal::Sleep(false) => {
-                // Before the app's code, which may take until the next sleep.
-                self.sleep_lock = stop.or(lock(&self.manager, "sleep")).flatten();
+                self.sleep_lock = DelayLock::ask(&self.manager, "sleep");
                 send(SessionEvent::Woke);
                 if let Some(session) = &self.session {
                     if let Some(Ok(now)) = stop.or(session.locked_hint()) {
@@ -179,10 +218,10 @@ impl Logind {
             }
             Signal::Shutdown(true) => {
                 hold(send, SessionEvent::Ending, ENDING_HOLD_LIMIT);
-                self.shutdown_lock = None;
+                self.shutdown_lock = DelayLock::default();
             }
             Signal::Shutdown(false) => {
-                self.shutdown_lock = stop.or(lock(&self.manager, "shutdown")).flatten();
+                self.shutdown_lock = DelayLock::ask(&self.manager, "shutdown");
             }
         }
     }
@@ -200,15 +239,6 @@ async fn this_session(
     // Not the signals `Lock` and `Unlock`: they ask for it, and a lock screen needn't follow.
     let locked = session.locked_hint().await.ok()?;
     Some((session, locked))
-}
-
-/// Has logind wait before `what`. `None` if it refuses: the signals still come, but nothing waits.
-async fn lock(manager: &ManagerProxy<'_>, what: &str) -> Option<OwnedFd> {
-    let who = std::env::current_exe().ok();
-    let who = who.as_deref().and_then(|exe| exe.file_name()?.to_str());
-    let why = "finishing its work";
-    let lock = manager.inhibit(what, who.unwrap_or("an app"), why, "delay");
-    lock.await.ok()
 }
 
 /// Sends `make`'s event with a new hold and waits until the app drops it, or until `limit` has passed since
