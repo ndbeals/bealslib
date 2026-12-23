@@ -42,16 +42,19 @@ struct List {
     /// The list inside the item that is open in place of its settings: its path in the item.
     inner: Vec<Seg>,
     removed: Option<Removed>,
+    /// The list as it was after the form's last event: what a reset of the whole list is undone to.
+    last: Option<Value>,
     is_wide: bool,
     _form: Option<Subscription>,
 }
 
 struct Removed {
-    title: String,
+    /// What is said of it.
+    text: String,
     before: Value,
     after: Value,
-    /// Where it was in `before`.
-    at: Seg,
+    /// Where it was in `before`. `None`: the whole list was reset.
+    at: Option<Seg>,
 }
 
 impl List {
@@ -139,20 +142,40 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     let state = window.use_keyed_state(field.state_id("items"), cx, |_, cx| List {
         _form: Some({
             let (own, id_key) = (field.clone(), rules.id_key);
-            cx.subscribe(
-                field.form(),
-                move |list: &mut List, _, event, cx| match event {
+            cx.subscribe(field.form(), move |list: &mut List, _, event, cx| {
+                let path = own.path(cx);
+                let now = path.as_ref().map(|_| {
+                    let value = own.value(cx);
+                    value.unwrap_or_else(|| empty(&own.item().shape))
+                });
+                let before = std::mem::replace(&mut list.last, now.clone());
+                match (event, now) {
                     // Another id in the same place is then another item, and not a new id of the chosen one.
-                    FormEvent::Reloaded(_) => list.names.clear(),
+                    (FormEvent::Reloaded(_), _) => list.names.clear(),
                     // Before the item's inputs ask for its values, under an id that it no longer has.
-                    FormEvent::Restored(at) | FormEvent::Edited(at) if own.is_in(at, cx) => {
-                        if let Some(value) = own.value(cx) {
-                            list.settle(&value, depth, id_key);
+                    (FormEvent::Restored(at) | FormEvent::Edited(at), Some(now))
+                        if own.is_in(at, cx) =>
+                    {
+                        // The row's button takes every item away at one click: that can be undone as a removal can.
+                        let is_reset =
+                            matches!(event, FormEvent::Restored(_)) && path.as_ref() == Some(at);
+                        if is_reset
+                            && let Some(before) = before
+                            && before != now
+                        {
+                            list.removed = Some(Removed {
+                                text: "Reset to the default.".to_owned(),
+                                before,
+                                after: now.clone(),
+                                at: None,
+                            });
+                            cx.notify();
                         }
+                        list.settle(&now, depth, id_key);
                     }
                     _ => {}
-                },
-            )
+                }
+            })
         }),
         ..List::default()
     });
@@ -175,6 +198,7 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
             list.is_open = true;
         }
         list.settle(&value, depth, rules.id_key);
+        list.last.get_or_insert_with(|| value.clone());
     });
     let shown = Shown {
         read_only: field.read_only(cx),
@@ -266,7 +290,7 @@ impl Shown<'_> {
         let undo = removed.map(|removed| {
             let (field, before) = (self.field.clone(), removed.before.clone());
             let at = removed.at.clone();
-            let text = SharedString::from(format!("Removed {}.", removed.title));
+            let text = SharedString::from(removed.text.clone());
             h_flex()
                 .gap_2()
                 .text_sm()
@@ -278,8 +302,14 @@ impl Shown<'_> {
                         .on_click(move |_, _, cx| {
                             let (field, before, at) = (field.clone(), before.clone(), at.clone());
                             after_typed(&field.form().clone(), cx, move |cx| {
-                                if let Some(list) = field.value(cx) {
-                                    field.set(items::restore(&list, &before, &at), cx);
+                                let list = match &at {
+                                    Some(at) => field
+                                        .value(cx)
+                                        .map(|list| items::restore(&list, &before, at)),
+                                    None => Some(before),
+                                };
+                                if let Some(list) = list {
+                                    field.set(list, cx);
                                 }
                             });
                         }),
@@ -507,10 +537,10 @@ impl Shown<'_> {
                 move |list, after, before, at| {
                     if is_gone {
                         list.removed = Some(Removed {
-                            title: title.clone(),
+                            text: format!("Removed {title}."),
                             before,
                             after: after.clone(),
-                            at: at.clone(),
+                            at: Some(at.clone()),
                         });
                         list.is_open = false;
                         list.choose(list.index.min(length(after).saturating_sub(1)));
@@ -1915,6 +1945,20 @@ mod tests {
             page.press("ctrl-s", cx);
             page.settle(cx);
             assert_eq!(page.saves(), 2, "after the item was removed");
+        }
+    }
+
+    /// One click on the row's button takes every item away, and with `Preset::Live` that is saved at once.
+    #[gpui_kit::test]
+    fn a_reset_of_the_whole_list_can_be_undone(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Live, cx);
+            click(&page, "reset:profiles", cx);
+            assert!(all(&page, "id", cx).is_empty());
+            assert!(page.shows("Reset to the default.", cx));
+            click(&page, "undo:profiles", cx);
+            assert_eq!(all(&page, "id", cx), ["a", "b"]);
+            assert!(!page.has("undo:profiles", cx));
         }
     }
 
