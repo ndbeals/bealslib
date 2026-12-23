@@ -309,6 +309,18 @@ Nothing to change in code. Install the new `beals`, run `beals update` with noth
   once. `beals update` rewrites the old form. By hand, only
   `"github:ndbeals/bealslib" = { version = "x.y.z", … }` on one line is still raised.
 
+## Past v0.3.10: beals-timer
+
+**New:** the crate `beals-timer`, moved from tavo: async waits finer than Tokio's, with the same API as there. A
+`Timer` ignores Tokio's paused clock; its README says what tests do instead.
+
+tavo from v0.1.15, type-checked for Windows on 2026-12-22 without `tavo-gui` (it needs a resource compiler). Besides
+the tags, and `crates/beals-timer` that goes:
+
+- `tavo-ipc`: `start_via_task(TASK_NAME)` is `Autostart::new(TASK_NAME).start()`. Drop the unused re-exports of
+  `user_sid` (`instance.rs`, `lib.rs`).
+- `tavo-daemon`: `attach_parent_console` without `windows::`, and a `_` arm for `SessionEvent` in `desktop.rs`.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
