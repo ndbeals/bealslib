@@ -3,6 +3,7 @@
 #![cfg(not(target_os = "macos"))]
 
 mod button;
+mod colour;
 mod dimmed;
 mod segmented;
 mod spinner;
@@ -11,6 +12,7 @@ mod switch;
 mod tooltip;
 
 pub use button::Button;
+pub use colour::{Hsv, Rgba8};
 pub use dimmed::Dimmed;
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
