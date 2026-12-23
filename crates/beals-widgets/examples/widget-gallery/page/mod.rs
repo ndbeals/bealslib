@@ -15,10 +15,12 @@ pub mod tavo;
 
 use beals_widgets::{Segment, Segmented, Style, set_style};
 use fields::Fields;
+use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative, rgb,
+    App, Context, Div, Entity, FontWeight, Global, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
+    px, relative, rgb,
 };
 use settings::Settings;
 
@@ -28,6 +30,8 @@ pub enum Look {
     PcPanel,
     Plain,
 }
+
+impl Global for Look {}
 
 /// The look that is set, and its colours for what isn't a widget.
 #[derive(Clone, Copy)]
@@ -104,6 +108,7 @@ impl Page {
             Look::Plain => Style::plain(cx.theme()),
         };
         set_style(style, cx);
+        cx.set_global(self.look);
     }
 }
 
@@ -155,20 +160,37 @@ impl Render for Page {
             .child(self.fields.section(paper, window, cx))
             .child(messages::section(paper))
             .child(self.settings.section(paper));
-        let body = div()
+        div()
             .size_full()
             .flex()
             .flex_col()
             .bg(fill)
             .text_color(paper.text)
             .child(top)
-            .child(sections);
-        match paper.look {
-            // Its window's line height.
-            Look::PcPanel => body.line_height(relative(1.3)),
-            Look::Tavo | Look::Plain => body,
+            .child(sections)
+    }
+}
+
+/// What PCPanel-rs sets for its whole window. Dialogs and notices aren't in the page.
+struct Lines;
+
+impl Render for Lines {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl RootPlugin for Lines {
+    fn style(&self, surface: &mut Stateful<Div>, _: &mut Window, cx: &mut App) {
+        if cx.try_global::<Look>() == Some(&Look::PcPanel) {
+            surface.style().text.line_height = Some(relative(1.3));
         }
     }
+}
+
+/// Before the window opens.
+pub fn init(cx: &mut App) {
+    Root::register_plugin::<Lines>(cx, |_, _| Lines);
 }
 
 /// Rows under a title.

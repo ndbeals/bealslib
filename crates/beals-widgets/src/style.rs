@@ -675,6 +675,7 @@ fn plain_select(theme: &Theme) -> SelectLook {
         footer: row.clone(),
         // The kit has one lit row, which starts at the value.
         keys: row.selected.clone(),
+        lights_first: true,
         row,
         check: Some(("icons/check.svg".into(), r(12.))),
         detail: small(px(0.)),
@@ -755,6 +756,7 @@ fn plain_menu(theme: &Theme) -> MenuLook {
             },
         },
         max_height: None,
+        long: Some((20, r(450.))),
         scrollbar: true,
         icon_column: true,
         chevron: (
@@ -762,6 +764,7 @@ fn plain_menu(theme: &Theme) -> MenuLook {
             r(12.),
             Some(c.muted_foreground),
         ),
+        chevron_gap: r(8.),
         sub_gap: r(4.),
     }
 }

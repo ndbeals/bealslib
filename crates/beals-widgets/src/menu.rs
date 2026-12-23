@@ -44,6 +44,8 @@ pub struct MenuLook {
     pub max_width: Option<Pixels>,
     /// Else as high as the window lets it be. More rows scroll.
     pub max_height: Option<Pixels>,
+    /// With more rows than this, a menu is at most this high, and half as high as the window.
+    pub long: Option<(usize, Pixels)>,
     /// Whether a menu that scrolls has a scrollbar.
     pub scrollbar: bool,
     /// By the kind of the item. The lit row has the hover face, also when the keys are on it.
@@ -55,6 +57,8 @@ pub struct MenuLook {
     pub icon_column: bool,
     /// At the end of a row with a menu of its own: its icon, size and colour.
     pub chevron: (SharedString, Pixels, Option<gpui_kit::Hsla>),
+    /// Between the label and that, in place of the row's gap.
+    pub chevron_gap: Pixels,
     /// Between a menu and the one that its row opens.
     pub sub_gap: Pixels,
 }
@@ -553,6 +557,12 @@ impl Level {
         let column = look.icon_column && self.entries.iter().any(|entry| entry.icon().is_some());
         let most = window.viewport_size().height - 2. * MARGIN;
         let most = look.max_height.map_or(most, |height| height.min(most));
+        let most = match look.long {
+            Some((rows, height)) if self.entries.len() > rows => {
+                most.min(height).min(window.viewport_size().height / 2.)
+            }
+            _ => most,
+        };
         let rows: Vec<AnyElement> = (0..self.entries.len())
             .map(|at| self.row(at, lit == Some(at), column))
             .collect();
@@ -612,6 +622,7 @@ impl Level {
             MenuEntry::Sub { .. } | MenuEntry::Line => Kind::DEFAULT,
         };
         let row = look.row.get(kind);
+        let gap = row.shape.gap;
         let face = row.face(State {
             hover: is_lit,
             disabled: !entry.can(),
@@ -688,6 +699,7 @@ impl Level {
             .when(has_sub, |row| {
                 let (path, side, color) = look.chevron.clone();
                 let icon = Icon::empty().path(path).size(side).flex_none();
+                let icon = icon.ml(look.chevron_gap - gap);
                 row.child(icon.when_some(color, Styled::text_color))
             })
             .when_some(sub.filter(|_| is_lit), |row, entries| {

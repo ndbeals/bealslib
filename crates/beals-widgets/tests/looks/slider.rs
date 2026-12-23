@@ -1,11 +1,15 @@
 //! Sliders.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use beals_widgets::{Slider, Style};
 use gpui_kit::base::slider::SliderState;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Bounds, Entity, InteractiveElement, ParentElement, Pixels, Styled, TestAppContext,
-    TestSupportExt, div, point, px, size,
+    AppContext, Bounds, Entity, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, PlatformInput, Styled, TestAppContext, TestSupportExt,
+    div, point, px, size,
 };
 
 use crate::{Bench, hex, open, pcpanel, tavo};
@@ -102,4 +106,82 @@ fn sliders_take_presses_and_keys(cx: &mut TestAppContext) {
         window.click_at("dead", point(px(20.), px(7.)), cx);
     });
     assert_eq!((value(&live, cx), value(&dead, cx)), (10., 50.));
+}
+
+#[gpui_kit::test]
+fn a_ring_goes_when_the_pointer_can_do_nothing_more(cx: &mut TestAppContext) {
+    let (state, off) = (
+        cx.new(|_| SliderState::new().default_value(50.)),
+        Rc::new(Cell::new(false)),
+    );
+    let build = {
+        let off = off.clone();
+        move || {
+            let slider = Slider::new(&state).disabled(off.get());
+            div().id("slider").test_support().w(px(200.)).child(slider)
+        }
+    };
+    let bench = open(tavo::style(), build, cx);
+    // Something around the thumb of 14.
+    let ringed = |cx: &mut TestAppContext| {
+        bench.settle(cx);
+        let middle = bounds("slider", &bench, cx).center();
+        bench.update(cx, |window, _| {
+            let middle = middle.scale(window.scale_factor());
+            let quads = window.painted_quads().into_iter();
+            quads
+                .filter(|quad| hex(quad.border_color) & 0xff != 0)
+                .any(|quad| {
+                    let wide = quad.bounds.size.width.0 / window.scale_factor();
+                    quad.bounds.contains(&middle) && (15. ..30.).contains(&wide)
+                })
+        })
+    };
+    let at = |x: f32, cx: &mut TestAppContext| {
+        bounds("slider", &bench, cx).origin + point(px(x), px(10.))
+    };
+    let (thumb, away) = (at(100., cx), at(100., cx) + point(px(0.), px(100.)));
+    let send = |event: PlatformInput, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    };
+    let to = |position, cx: &mut TestAppContext| {
+        let event = MouseMoveEvent {
+            position,
+            ..MouseMoveEvent::default()
+        };
+        send(PlatformInput::MouseMove(event), cx);
+    };
+    to(thumb, cx);
+    assert!(ringed(cx));
+    // Disabled under the pointer.
+    off.set(true);
+    bench.update(cx, |window, _| window.refresh());
+    assert!(!ringed(cx));
+    to(away, cx);
+    off.set(false);
+    bench.update(cx, |window, _| window.refresh());
+    assert!(!ringed(cx));
+    // Another button, let go outside.
+    to(thumb, cx);
+    let (button, click_count) = (MouseButton::Right, 1);
+    let down = MouseDownEvent {
+        button,
+        position: thumb,
+        click_count,
+        ..MouseDownEvent::default()
+    };
+    send(PlatformInput::MouseDown(down), cx);
+    to(away, cx);
+    let up = MouseUpEvent {
+        button,
+        position: away,
+        click_count,
+        ..MouseUpEvent::default()
+    };
+    send(PlatformInput::MouseUp(up), cx);
+    // The press gave it the focus, which has the ring as well.
+    bench.update(cx, |window, cx| window.blur(cx));
+    assert!(!ringed(cx));
 }

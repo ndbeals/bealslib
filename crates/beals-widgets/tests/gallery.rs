@@ -39,6 +39,7 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
     let opened = Rc::new(RefCell::new(None));
     cx.update(|cx| {
         gpui_kit::init(cx);
+        page::init(cx);
         let options = WindowOptions {
             // Tall enough for all of it: what is scrolled away can't be clicked.
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(

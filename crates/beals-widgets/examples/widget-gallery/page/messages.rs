@@ -5,7 +5,7 @@ use beals_widgets::{
 };
 use gpui_kit::{Div, IntoElement, ParentElement, Styled, div, px};
 
-use super::{Look, Paper, group, judge, row};
+use super::{Look, Paper, group, judge, pcpanel, row};
 
 pub fn section(paper: Paper) -> impl IntoElement {
     let card = Card::new().title("A card").child("What is in it");
@@ -21,8 +21,8 @@ pub fn section(paper: Paper) -> impl IntoElement {
         .child(notices(paper))
         .child(
             row(paper, "dialogs")
-                .child(dialog("dialog", "Save", None))
-                .child(dialog("danger dialog", "Delete", Some(Kind::DANGER))),
+                .child(dialog(paper, "dialog", "Save", None))
+                .child(dialog(paper, "danger dialog", "Delete", Some(Kind::DANGER))),
         )
 }
 
@@ -56,7 +56,7 @@ fn notices(paper: Paper) -> Div {
 }
 
 /// A button that opens one.
-fn dialog(id: &'static str, confirm: &'static str, kind: Option<Kind>) -> Button {
+fn dialog(paper: Paper, id: &'static str, confirm: &'static str, kind: Option<Kind>) -> Button {
     Button::new(id)
         .label(confirm)
         .on_click(move |_, window, cx| {
@@ -66,6 +66,9 @@ fn dialog(id: &'static str, confirm: &'static str, kind: Option<Kind>) -> Button
             let mut confirm = Confirm::new(confirm);
             confirm.kind = kind;
             dialog.confirm = Some(confirm);
+            if paper.look == Look::PcPanel {
+                dialog.look = Some(std::rc::Rc::new(pcpanel::narrow_dialog));
+            }
             open_dialog(dialog, window, cx).detach();
         })
 }

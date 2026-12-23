@@ -93,11 +93,15 @@ pub struct SelectLook {
     pub row: Look,
     /// Over the face of the row that the keys are on.
     pub keys: Face,
+    /// Whether the first row that a search finds has that face too. Enter takes it either way.
+    pub lights_first: bool,
     /// An icon at the end of the value's row, with its size.
     pub check: Option<(SharedString, Pixels)>,
     pub detail: TextLook,
     pub badge: Surface,
     pub heading: TextLook,
+    /// Whether headings are in capitals.
+    pub heading_capitals: bool,
     pub line: LineLook,
     /// Above the first row of a list with an [`Entry::Line`] in it, also at its start, where no line is drawn.
     pub divided_top: Pixels,
@@ -840,6 +844,10 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             lit = first;
         }
         let by_keys = by_keys || searched;
+        let takes = lit;
+        if searched && !self.look.lights_first {
+            lit = None;
+        }
 
         let on_key: OnKey = {
             let (memory, actions) = (self.memory.clone(), actions.clone());
@@ -849,7 +857,10 @@ impl<V: Clone + PartialEq + 'static> List<V> {
                     memory.update(cx, |memory, cx| memory.light(row, true, cx));
                 }
                 Key::Enter => {
-                    let action = lit.or(value).or(first).and_then(|row| actions[row].clone());
+                    let action = takes
+                        .or(value)
+                        .or(first)
+                        .and_then(|row| actions[row].clone());
                     if let Some(action) = action {
                         action(window, cx);
                     }
@@ -995,7 +1006,11 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             let row = match &self.entries[*ix] {
                 Entry::Line => return line(&look.line).into_any_element(),
                 Entry::Heading(text) => {
-                    let heading = look.heading.draw(text.clone());
+                    let text = match look.heading_capitals {
+                        true => text.to_uppercase().into(),
+                        false => text.clone(),
+                    };
+                    let heading = look.heading.draw(text);
                     return heading.whitespace_nowrap().into_any_element();
                 }
                 Entry::Row(row) => row,

@@ -112,3 +112,44 @@ fn a_dragged_chips_grip_is_nearer(cx: &mut TestAppContext) {
     assert!((x - bare - 16.).abs() < 0.6, "{x} {bare}");
     assert_eq!(bench.size(remove("x"), cx).0, 11.);
 }
+
+#[gpui_kit::test]
+fn removing_is_not_a_click_too(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let to = log.clone();
+    let build = move || {
+        let say = |what: &'static str| {
+            let to = to.clone();
+            move || to.borrow_mut().push(what.to_owned())
+        };
+        let (left, gone, off) = (say("left"), say("gone"), say("off"));
+        let opens = Tag::new(Kind::DEFAULT, "Opens").on_remove(move |_, _| off());
+        let popover = Popover::new("popover")
+            .trigger(opens)
+            .content(|_, _| div().id("inside").test_support().size(px(20.)));
+        let both = Tag::new(Kind::DEFAULT, "Both").suffix(" in call");
+        div()
+            .flex()
+            .child(
+                both.on_click(move |_, _, _| left())
+                    .on_remove(move |_, _| gone()),
+            )
+            .child(popover)
+    };
+    let bench = open(pcpanel::style(), build, cx);
+    bench.update(cx, |window, cx| window.click(remove("Both"), cx));
+    bench.update(cx, |window, cx| window.click(remove("Opens"), cx));
+    assert!(bench.update(cx, |window, _| window.try_find("inside").is_none()));
+    assert_eq!(log.take(), ["gone", "off"]);
+    bench.update(cx, |window, cx| window.blur(cx));
+    for key in ["tab", "tab", "enter"] {
+        bench.press(key, cx);
+    }
+    assert_eq!(log.take(), ["gone"]);
+    bench.update(cx, |window, _| {
+        assert_eq!(
+            window.find(ElementId::Name("Both".into())).label(),
+            Some("Both in call")
+        );
+    });
+}

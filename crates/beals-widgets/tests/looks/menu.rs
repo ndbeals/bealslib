@@ -336,3 +336,37 @@ fn a_right_click_runs_the_elements_own_handler_first(cx: &mut TestAppContext) {
     right_click(&bench, "child", cx);
     assert_eq!(log.take(), ["own", "menu"]);
 }
+
+#[gpui_kit::test]
+fn tavos_menus_are_the_kits(cx: &mut TestAppContext) {
+    let build = |rows: usize, with_sub: bool| {
+        move || {
+            let entries = move |_: &mut gpui_kit::App| {
+                let name = "A row that is wider than the least width";
+                let item =
+                    |ix: usize| MenuEntry::from(MenuItem::new(format!("Row {ix}"), |_, _| {}));
+                let first = match with_sub {
+                    true => MenuEntry::sub(name, vec![item(0)]),
+                    false => MenuItem::new(name, |_, _| {}).into(),
+                };
+                std::iter::once(first).chain((1..rows).map(item)).collect()
+            };
+            Menu::new("menu", Button::new("open").label("Open"), entries)
+        }
+    };
+    let mut size = |rows, with_sub| {
+        let bench = open(tavo::style(), build(rows, with_sub), cx);
+        click(&bench, "open", cx);
+        bench.size(
+            ElementId::NamedChild(Arc::new("menu".into()), "menu".into()),
+            cx,
+        )
+    };
+    // The chevron of 10.5, 7 after the label.
+    let (with, without) = (size(1, true).0, size(1, false).0);
+    assert!((with - without - 17.5).abs() < 0.6, "{with} {without}");
+    // 20 rows of 22.75 and more between them. With one more they scroll.
+    let (all, scrolls) = (size(20, false).1, size(21, false).1);
+    assert!(all > 480., "{all}");
+    assert!((scrolls - 393.75).abs() < 0.6, "{scrolls}");
+}

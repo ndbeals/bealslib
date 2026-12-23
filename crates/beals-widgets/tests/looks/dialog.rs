@@ -1,8 +1,10 @@
 //! Dialogs.
 
+use std::rc::Rc;
+
 use beals_widgets::{Confirm, Dialog, Entry, Select, open_dialog};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Styled, TestAppContext, div, px};
+use gpui_kit::{InteractiveElement, Styled, TestAppContext, TestSupportExt, div, px};
 
 use crate::{Log, hex, open, pcpanel, tavo};
 
@@ -78,4 +80,22 @@ fn enter_in_an_open_select_is_not_the_dialogs(cx: &mut TestAppContext) {
     // Closed, it is a button again: Enter opens it.
     bench.press("enter", cx);
     assert_eq!(*log.borrow(), ["b"]);
+}
+
+#[gpui_kit::test]
+fn pcpanels_confirm_is_narrower_than_its_dialog(cx: &mut TestAppContext) {
+    let bench = open(pcpanel::style(), div, cx);
+    let text = || div().id("text").test_support().w_full().h(px(20.));
+    let mut dialog = Dialog::new("Delete?", move |_, _| text());
+    dialog.confirm = Some(Confirm::new("Delete"));
+    dialog.look = Some(Rc::new(pcpanel::narrow_dialog));
+    bench.update(cx, |window, cx| {
+        open_dialog(dialog, window, cx).detach();
+    });
+    bench.settle(cx);
+    assert_eq!(bench.size("text", cx).0, 280.);
+    bench.update(cx, |window, _| {
+        let right = window.find("text").bounds().right();
+        assert_eq!(window.find("dialog-confirm").bounds().right(), right);
+    });
 }
