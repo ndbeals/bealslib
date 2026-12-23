@@ -3,6 +3,7 @@
 #![cfg(not(target_os = "macos"))]
 
 mod button;
+mod checkbox;
 mod colour;
 mod dimmed;
 mod menu;
@@ -17,6 +18,7 @@ mod switch;
 mod tooltip;
 
 pub use button::Button;
+pub use checkbox::{Checkbox, CheckboxFace, CheckboxLook};
 pub use colour::{Hsv, Rgba8};
 pub use dimmed::Dimmed;
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};

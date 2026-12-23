@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    DotLook, LineLook, MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, SliderLook,
-    SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
+    CheckboxFace, CheckboxLook, DotLook, LineLook, MenuLook, PopoverLook, SearchLook,
+    SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -273,6 +273,7 @@ pub struct Style {
     /// Of a right click.
     pub context_menu: MenuLook,
     pub slider: SliderLook,
+    pub checkbox: Looks<CheckboxLook>,
 }
 
 impl Style {
@@ -384,6 +385,7 @@ impl Style {
             menu: plain_menu(theme),
             context_menu: plain_menu(theme),
             slider: plain_slider(theme),
+            checkbox: Looks::new(plain_checkbox(theme)),
         }
     }
 }
@@ -636,6 +638,36 @@ fn plain_slider(theme: &Theme) -> SliderLook {
         value: sized(14.),
         value_gap: px(12.),
         value_width: px(40.),
+    }
+}
+
+fn plain_checkbox(theme: &Theme) -> CheckboxLook {
+    let c = &theme.colors;
+    let face = |fill: Hsla, border, mark| CheckboxFace {
+        fill: fill.into(),
+        border,
+        mark,
+    };
+    let (mark, half) = (c.primary_foreground, c.primary.opacity(0.5));
+    let field = theme.input_background();
+    CheckboxLook {
+        size: px(16.),
+        radius: theme.radius.min(px(4.)),
+        mark: px(12.),
+        on: face(c.primary, c.primary, mark),
+        off: face(field, c.muted_foreground, mark),
+        disabled_on: face(half, half, mark.opacity(0.5)),
+        disabled_off: face(field, c.muted_foreground.opacity(0.5), mark.opacity(0.5)),
+        cursor: None,
+        label: TextLook {
+            color: Some(c.foreground),
+            ..sized(14.)
+        },
+        label_disabled: Some(c.muted_foreground),
+        top: px(0.75),
+        gap: px(8.),
+        focus: plain_focus(theme, false),
+        focus_radius: theme.radius * 0.5,
     }
 }
 

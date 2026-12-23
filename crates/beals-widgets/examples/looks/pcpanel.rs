@@ -1,9 +1,9 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
-    SwitchFace, SwitchLook, TextLook,
+    CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
+    MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -132,6 +132,7 @@ pub fn style() -> Style {
     style.menu = menu(p);
     style.context_menu = menu(p);
     style.slider = slider(p);
+    style.checkbox = Looks::new(checkbox(p));
     style
 }
 
@@ -606,6 +607,31 @@ fn slider(p: &Palette) -> SliderLook {
         value: ui(12., p.text_2),
         value_gap: px(12.),
         value_width: px(40.),
+    }
+}
+
+/// The app has none: its switch's colours.
+fn checkbox(p: &Palette) -> CheckboxLook {
+    let face = |fill: Hsla, mark| CheckboxFace {
+        fill: fill.into(),
+        border: fill,
+        mark,
+    };
+    CheckboxLook {
+        size: px(15.),
+        radius: px(4.),
+        mark: px(11.),
+        on: face(p.accent, p.accent_ink),
+        off: face(p.raised_line, p.text_3),
+        disabled_on: face(p.accent.opacity(0.5), p.accent_ink.opacity(0.5)),
+        disabled_off: face(p.raised_line.opacity(0.5), p.text_3.opacity(0.5)),
+        cursor: Some(CursorStyle::PointingHand),
+        label: ui(13., p.text_soft),
+        label_disabled: Some(p.text_soft.opacity(0.5)),
+        top: px(1.),
+        gap: px(10.),
+        focus: focus(p),
+        focus_radius: px(4.),
     }
 }
 

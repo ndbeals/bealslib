@@ -1,9 +1,9 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface,
-    SwitchFace, SwitchLook, TextLook,
+    CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
+    MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
+    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -155,6 +155,7 @@ pub fn style() -> Style {
     style.menu = menu(p, 13.);
     style.context_menu = menu(p, 12.25);
     style.slider = slider(p);
+    style.checkbox = Looks::new(checkbox(p));
     style
 }
 
@@ -759,6 +760,38 @@ fn slider(p: &Palette) -> SliderLook {
         },
         value_gap: px(12.),
         value_width: px(40.),
+    }
+}
+
+/// The kit's, too.
+fn checkbox(p: &Palette) -> CheckboxLook {
+    let face = |fill: Hsla, border, mark| CheckboxFace {
+        fill: fill.into(),
+        border,
+        mark,
+    };
+    let (half, field) = (p.accent.opacity(0.5), p.border.opacity(0.3));
+    CheckboxLook {
+        size: px(14.),
+        radius: px(4.),
+        mark: px(10.5),
+        on: face(p.accent, p.accent, p.on_accent),
+        off: face(field, p.muted_text, p.on_accent),
+        disabled_on: face(half, half, p.on_accent.opacity(0.5)),
+        disabled_off: face(field, p.muted_text.opacity(0.5), p.on_accent.opacity(0.5)),
+        cursor: None,
+        label: TextLook {
+            color: Some(p.text),
+            ..line(13., 18.)
+        },
+        label_disabled: Some(p.muted_text),
+        top: px(0.65625),
+        gap: px(7.),
+        focus: focus(p, false).map(|ring| FocusRing {
+            edge: Some(p.accent),
+            ..ring
+        }),
+        focus_radius: px(3.),
     }
 }
 

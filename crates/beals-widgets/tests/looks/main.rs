@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 mod button;
+mod checkbox;
 mod menu;
 mod popover;
 mod select;
