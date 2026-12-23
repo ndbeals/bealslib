@@ -119,12 +119,16 @@ fn parse_color(text: &str) -> Option<Hsla> {
             .filter_map(|stop| stop.split_whitespace().next())
             .find_map(parse_color);
     }
-    // The kit's parser drops a scale or opacity that isn't a number ("blue-ish" is blue-500).
+    // The kit's parser drops a scale or opacity that isn't a number ("blue-ish" is blue-500). It reads the
+    // scale as a whole number and the opacity as a decimal one.
+    let (name, opacity) = text
+        .split_once('/')
+        .map_or((text, None), |(name, opacity)| (name, Some(opacity)));
     let junk = !text.starts_with('#')
-        && text
-            .split(['-', '/'])
-            .skip(1)
-            .any(|part| part.parse::<u32>().is_err());
+        && (name
+            .split_once('-')
+            .is_some_and(|(_, scale)| scale.parse::<usize>().is_err())
+            || opacity.is_some_and(|opacity| opacity.parse::<f32>().is_err()));
     (!junk).then(|| try_parse_color(text).ok()).flatten()
 }
 
@@ -265,7 +269,11 @@ mod tests {
             );
         }
         // Named colours the kit documents still work.
-        assert_eq!(over_base(json!({"app.accent": "blue-600/50"})).1, []);
+        for good in ["blue-600/50", "blue-600/12.5", "blue/12.5"] {
+            let (palette, problems) = over_base(json!({"app.accent": good}));
+            assert_eq!(problems, [], "{good}");
+            assert_eq!(palette.accent, colour(good), "{good}");
+        }
     }
 
     #[test]

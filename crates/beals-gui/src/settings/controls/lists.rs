@@ -1,0 +1,1525 @@
+//! Lists and maps of tables, each with the settings of the chosen item beside them; maps of single values; and one
+//! table of several kinds.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
+use gpui_kit::base::{ElementExt, TestTextExt};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    AnyElement, App, AppContext, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, SharedString, Styled, Subscription, Window, div, px,
+};
+
+use super::{Anchor, SettingField};
+use crate::settings::items::{
+    self, Entry, Rules, change_kind, detail, entries, id_of, kinds, new_item, rename, rules,
+};
+use crate::settings::layouts::flat;
+use crate::settings::parts::{Button, Kind as Part};
+use crate::settings::row::{Around, paragraphs, row_with};
+use crate::settings::tree::words;
+use crate::settings::values::{at, put};
+use crate::settings::{FormEvent, Item};
+
+/// What is open in a list. The list itself is the form's.
+#[derive(Default)]
+struct List {
+    /// Where the chosen item is.
+    index: usize,
+    /// Another number for each item that is chosen: what is typed for one doesn't show up in the next.
+    choice: usize,
+    /// What the chosen item is known by, if it has an id or a key.
+    anchor: Option<Rc<Anchor>>,
+    /// Each item's id or key, as they were drawn last.
+    names: Vec<Option<String>>,
+    /// In a narrow place: whether the item is shown, and not the list.
+    is_open: bool,
+    /// The list inside the item that is open in place of its settings: its path in the item.
+    inner: Vec<Seg>,
+    removed: Option<Removed>,
+    is_wide: bool,
+    _form: Option<Subscription>,
+}
+
+struct Removed {
+    title: String,
+    before: Value,
+    after: Value,
+}
+
+impl List {
+    fn choose(&mut self, index: usize) {
+        self.index = index;
+        self.choice += 1;
+        self.anchor = None;
+        self.inner.clear();
+    }
+
+    /// Finds the chosen item in the list as it is now. If it is gone, the next one is chosen.
+    fn settle(&mut self, list: &Value, depth: usize, id_key: Option<&'static str>) {
+        let names: Vec<Option<String>> = match list {
+            Value::List(items) => {
+                let id = |item| id_key.and_then(|key| id_of(item, key));
+                items.iter().map(id).collect()
+            }
+            Value::Table(entries) => entries.iter().map(|(key, _)| Some(key.clone())).collect(),
+            _ => Vec::new(),
+        };
+        let last = names.len().saturating_sub(1);
+        if let Some(anchor) = self.anchor.clone() {
+            let name = Some(anchor.name.borrow().clone());
+            if names.get(self.index) != Some(&name) {
+                let here = names.get(self.index).cloned().flatten();
+                let is_new = !self.names.contains(&here) && names.len() == self.names.len();
+                if let Some(index) = names.iter().position(|other| *other == name) {
+                    self.index = index;
+                } else if let Some(here) = here.filter(|_| is_new) {
+                    // It has another id now.
+                    *anchor.name.borrow_mut() = here;
+                } else {
+                    self.choose(self.index.min(last));
+                }
+            }
+        } else if self.index > last {
+            self.choose(last);
+        }
+        if self.anchor.is_none()
+            && let Some(name) = names.get(self.index).cloned().flatten()
+        {
+            self.anchor = Some(Rc::new(Anchor {
+                depth,
+                id_key: id_key.filter(|_| matches!(list, Value::List(_))),
+                name: RefCell::new(name),
+            }));
+        }
+        self.names = names;
+    }
+
+    /// Where the chosen item is in `list`, which may be newer than what was drawn.
+    fn at(&self, list: &Value) -> Option<Seg> {
+        let here = Seg::Index(self.index);
+        match &self.anchor {
+            Some(anchor) => anchor.find(list, &here),
+            None => at(list, std::slice::from_ref(&here)).map(|_| here),
+        }
+    }
+}
+
+/// A list or map of tables, as it is drawn now.
+struct Shown<'a> {
+    field: &'a SettingField,
+    rules: Rules,
+    value: Value,
+    entries: Vec<Entry>,
+    state: Entity<List>,
+    read_only: bool,
+}
+
+/// A list or map of tables: its items, and the settings of the chosen one. Beside each other if there is room and it
+/// isn't inside another one, else one at a time.
+pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let item = field.item();
+    let options = field.controls.list_options(&item.path);
+    let value = field.value(cx).unwrap_or_else(|| empty(&item.shape));
+    let mut rules = rules(&item.shape, &value);
+    rules.add &= options.add;
+    rules.remove &= options.remove;
+    rules.reorder &= options.reorder;
+    let entries = field.controls.entries(item, &value);
+    let depth = item.path.0.len();
+    let asked = field.form().read(cx).asked.clone();
+    let asked = asked.filter(|asked| asked.0.len() > depth && asked.0.starts_with(&item.path.0));
+    let state = window.use_keyed_state(field.state_id("items"), cx, |_, cx| List {
+        // Another id in the same place is then another item, and not a new id of the chosen one.
+        _form: Some(cx.subscribe(field.form(), |list: &mut List, _, event, _| {
+            if matches!(event, FormEvent::Reloaded(_)) {
+                list.names.clear();
+            }
+        })),
+        ..List::default()
+    });
+    let is_asked = |entry: &Entry| {
+        asked
+            .as_ref()
+            .is_some_and(|asked| entry.at == asked.0[depth])
+    };
+    let asked_index = entries.iter().position(is_asked);
+    if asked.is_some() && asked_index.is_none() {
+        // It is gone. Asking on would keep opening the items around it.
+        field.form().update(cx, |form, _| form.asked = None);
+    }
+    state.update(cx, |list, _| {
+        if let Some(index) = asked_index {
+            if index != list.index {
+                list.choose(index);
+            }
+            list.inner.clear();
+            list.is_open = true;
+        }
+        list.settle(&value, depth, rules.id_key);
+    });
+    let shown = Shown {
+        read_only: field.read_only(cx),
+        field,
+        rules,
+        value,
+        entries,
+        state: state.clone(),
+    };
+    let (is_wide, is_open, index) = {
+        let list = state.read(cx);
+        (
+            list.is_wide && field.inside.is_empty(),
+            list.is_open,
+            list.index,
+        )
+    };
+    let detail = (is_wide || is_open)
+        .then(|| shown.entries.get(index))
+        .flatten()
+        .map(|entry| shown.detail(entry, asked.as_ref(), !is_wide, window, cx));
+    let list = (is_wide || detail.is_none()).then(|| shown.list(index, window, cx));
+    let reorder = shown.rules.reorder && !shown.read_only;
+    let moved = shown.mover();
+    let measured = state.clone();
+    h_flex()
+        .id(field.id("control"))
+        .relative()
+        .w_full()
+        .items_start()
+        .gap_4()
+        .on_key_down(move |event: &KeyDownEvent, _, cx| {
+            let keystroke = &event.keystroke;
+            if keystroke.modifiers.alt && matches!(&*keystroke.key, "up" | "down") {
+                if reorder {
+                    moved(keystroke.key == "down", cx);
+                }
+                // Never on to a list around this one.
+                cx.stop_propagation();
+            }
+        })
+        .on_prepaint(move |bounds, _, cx| {
+            let is_wide = bounds.size.width >= px(640.);
+            if measured.read(cx).is_wide != is_wide {
+                measured.update(cx, |list, cx| {
+                    list.is_wide = is_wide;
+                    cx.notify();
+                });
+            }
+        })
+        .children(list.map(|list| match is_wide {
+            true => div().w_48().flex_none().child(list),
+            false => div().w_full().child(list),
+        }))
+        .children(detail.map(|detail| div().flex_1().min_w_0().child(detail)))
+        .into_any_element()
+}
+
+impl Shown<'_> {
+    fn id(&self, part: &str) -> ElementId {
+        ElementId::Name(format!("{part}:{}", self.field.item().path).into())
+    }
+
+    /// The items' names, Add, and Undo after one was removed.
+    fn list(&self, chosen: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+        let form = self.field.form().read(cx);
+        let muted = cx.theme().muted_foreground;
+        let entries = self.entries.iter().enumerate().map(|(index, entry)| {
+            let has_problem = form.problem(&self.path_of(entry)).is_some();
+            let state = self.state.clone();
+            let id = self.id(&format!("entry:{index}"));
+            Button::new(id, Part::Ghost, &self.field.controls)
+                .label(entry.title.clone())
+                .row(index == chosen, (!entry.is_titled).then_some(muted))
+                .when(has_problem, |button| button.icon(IconName::TriangleAlert))
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |list, cx| {
+                        if index != list.index {
+                            list.choose(index);
+                        }
+                        list.is_open = true;
+                        cx.notify();
+                    });
+                })
+        });
+        let entries: Vec<_> = entries.collect();
+        let removed = self.state.read(cx).removed.as_ref();
+        let removed = removed.filter(|removed| removed.after == self.value);
+        let undo = removed.map(|removed| {
+            let (field, before) = (self.field.clone(), removed.before.clone());
+            let text = SharedString::from(format!("Removed {}.", removed.title));
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .text_color(muted)
+                .child(div().child(text.clone()).test_text(text))
+                .child(
+                    Button::new(self.id("undo"), Part::Link, &self.field.controls)
+                        .label("Undo")
+                        .on_click(move |_, _, cx| field.set(before.clone(), cx)),
+                )
+        });
+        let add = (self.rules.add && !self.read_only).then(|| self.add(window, cx));
+        v_flex()
+            .w_full()
+            .gap_1()
+            .children(entries)
+            .children(undo)
+            .children(add)
+            .into_any_element()
+    }
+
+    fn add(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let state = self.state.clone();
+        let added = move |list: &Value, cx: &mut App| {
+            let last = length(list).saturating_sub(1);
+            state.update(cx, |list, cx| {
+                list.choose(last);
+                list.is_open = true;
+                cx.notify();
+            });
+        };
+        if matches!(self.field.item().shape, Shape::Map { .. }) {
+            return add_key(self.field, &self.rules, added, window, cx);
+        }
+        let button = Button::new(self.id("add"), Part::Outline, &self.field.controls)
+            .icon(IconName::Plus)
+            .label("Add");
+        let field = self.field.clone();
+        let name = singular(field.item());
+        let add = move |kind: Option<&str>, cx: &mut App| {
+            let shape = &field.item().shape;
+            let list = field.value(cx).unwrap_or_else(|| empty(shape));
+            let new = new_item(shape, &list, kind, kind.unwrap_or(&name));
+            let list = items::add(&list, new, None);
+            field.set(list.clone(), cx);
+            added(&list, cx);
+        };
+        if self.rules.kinds.is_empty() {
+            return button
+                .on_click(move |_, _, cx| add(None, cx))
+                .into_any_element();
+        }
+        let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
+        menu(button, names.collect(), move |kind, cx| add(Some(kind), cx))
+    }
+
+    /// The settings of one item, with what can be done to it.
+    fn detail(
+        &self,
+        entry: &Entry,
+        asked: Option<&KeyPath>,
+        has_back: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let path = self.path_of(entry);
+        let (choice, anchor) = {
+            let list = self.state.read(cx);
+            (list.choice, list.anchor.clone())
+        };
+        let value = at(&self.value, std::slice::from_ref(&entry.at));
+        let (table, kind) = value.and_then(|value| detail(&entry.shape, value)).unzip();
+        let tree = table.map(|table| self.field.controls.tree_at(&table, &path).sections);
+        let tree = tree.unwrap_or_default();
+        if let Some(asked) = asked {
+            let mut items = flat(&tree).into_iter().flat_map(|section| &section.groups);
+            let inner = items.find_map(|group| {
+                let mut items = group.items.iter();
+                items.find(|item| {
+                    let is_in = asked.0.len() > item.path.0.len();
+                    is_in && asked.0.starts_with(&item.path.0) && self.field.controls.is_list(item)
+                })
+            });
+            match inner {
+                // The list inside takes it on from there.
+                Some(item) => {
+                    let inner = item.path.0[path.0.len()..].to_vec();
+                    self.state.update(cx, |list, _| list.inner = inner);
+                }
+                None => self.field.form().update(cx, |form, _| form.asked = None),
+            }
+        }
+        let inner = self.state.read(cx).inner.clone();
+        let inner = flat(&tree)
+            .into_iter()
+            .flat_map(|section| &section.groups)
+            .flat_map(|group| &group.items)
+            .find(|item| !inner.is_empty() && item.path.0[path.0.len()..] == inner)
+            .cloned();
+        let kind = kind.flatten();
+        // What the controls keep belongs to this item only, and to its kind: another one can have the same fields.
+        let id = format!("item:{choice}:{}", kind.as_deref().unwrap_or_default());
+        let id = ElementId::Name(id.into());
+        window.with_id(id, |window| {
+            if let Some(inner) = inner {
+                let title = SharedString::from(inner.title.clone());
+                let field = self.field.child(inner, anchor.as_ref());
+                return v_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(self.back(entry.title.clone(), |list| list.inner.clear()))
+                    .child(div().font_semibold().child(title.clone()).test_text(title))
+                    .child(field.control(window, cx))
+                    .into_any_element();
+            }
+            let back = has_back.then(|| {
+                let title = self.field.item().title.clone();
+                self.back(title, |list| list.is_open = false)
+            });
+            let name = match (&entry.at, &anchor) {
+                (Seg::Key(_), Some(anchor)) if self.rules.keys.is_none() => {
+                    Some(self.name(anchor, window, cx))
+                }
+                _ => None,
+            };
+            let kind = kind.map(|kind| {
+                let button = Button::new(self.id("kind"), Part::Outline, &self.field.controls)
+                    .label(words(&kind))
+                    .name(format!("Kind: {}", words(&kind)))
+                    .disabled(self.read_only);
+                let names = self.rules.kinds.iter().map(|(name, _)| (*name).to_owned());
+                menu(button, names.collect(), self.change_kind(entry))
+            });
+            let title = SharedString::from(entry.title.clone());
+            let bar = h_flex()
+                .w_full()
+                .gap_1()
+                .children(back)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_semibold()
+                        .child(title.clone())
+                        .test_text(title),
+                )
+                .children((!self.read_only).then(|| self.actions(entry)));
+            let nested = Some(&self.state);
+            let rows = rows(
+                self.field,
+                &tree,
+                anchor.as_ref(),
+                &path,
+                nested,
+                window,
+                cx,
+            );
+            v_flex()
+                .w_full()
+                .child(bar)
+                .children(name)
+                .children(kind.map(|kind| h_flex().py_2().child(kind)))
+                .children(rows)
+                .into_any_element()
+        })
+    }
+
+    fn back(&self, label: String, change: impl Fn(&mut List) + 'static) -> Button {
+        let state = self.state.clone();
+        Button::new(self.id("back"), Part::Ghost, &self.field.controls)
+            .icon(IconName::ChevronLeft)
+            .label(label.clone())
+            .name(format!("Back to {label}"))
+            .on_click(move |_, _, cx| {
+                state.update(cx, |list, cx| {
+                    change(list);
+                    cx.notify();
+                });
+            })
+    }
+
+    /// Up, Down, Duplicate and Remove, as far as they are allowed.
+    fn actions(&self, entry: &Entry) -> AnyElement {
+        let last = self.entries.len().saturating_sub(1);
+        let place = match entry.at {
+            Seg::Index(index) => index,
+            Seg::Key(_) => 0,
+        };
+        let button = |part: &str, icon: IconName, label: &str| {
+            Button::new(self.id(part), Part::Ghost, &self.field.controls)
+                .icon(icon)
+                .tooltip(label.to_owned())
+                .name(format!("{label} {}", entry.title))
+        };
+        let step = |part, icon, label, down| {
+            let mover = self.mover();
+            let is_end = place == if down { last } else { 0 };
+            button(part, icon, label)
+                .disabled(is_end)
+                .on_click(move |_, _, cx| mover(down, cx))
+        };
+        let moves = self.rules.reorder.then(|| {
+            [
+                step("up", IconName::ChevronUp, "Move up", false),
+                step("down", IconName::ChevronDown, "Move down", true),
+            ]
+        });
+        let duplicate = (self.rules.add && self.rules.remove).then(|| {
+            let rules = self.rules.clone();
+            button("duplicate", IconName::Copy, "Duplicate").on_click(self.edit(
+                move |list, at| items::duplicate(list, at, &rules),
+                |list, after, _, _| {
+                    // A map's copy is after it as well.
+                    if length(after) > list.names.len() {
+                        list.choose(list.index + 1);
+                    }
+                },
+            ))
+        });
+        let shipped = entry.shipped.clone();
+        let is_as_shipped = shipped.as_ref() == at(&self.value, std::slice::from_ref(&entry.at));
+        let title = entry.title.clone();
+        let remove = (self.rules.remove && !is_as_shipped).then(|| {
+            let (icon, label) = match shipped {
+                Some(_) => (IconName::Undo2, "Reset"),
+                None => (IconName::Delete, "Remove"),
+            };
+            let is_gone = shipped.is_none();
+            button("remove", icon, label).on_click(self.edit(
+                move |list, at| items::remove(list, at, shipped.as_ref()),
+                move |list, after, before, _| {
+                    if is_gone {
+                        list.removed = Some(Removed {
+                            title: title.clone(),
+                            before,
+                            after: after.clone(),
+                        });
+                        list.is_open = false;
+                        list.choose(list.index.min(length(after).saturating_sub(1)));
+                    }
+                },
+            ))
+        });
+        h_flex()
+            .flex_none()
+            .children(moves.into_iter().flatten())
+            .children(duplicate)
+            .children(remove)
+            .into_any_element()
+    }
+
+    /// Changes the list as it is when it is called: leaving an input for the button may have written it.
+    fn edit(
+        &self,
+        edit: impl Fn(&Value, &Seg) -> Value + 'static,
+        then: impl Fn(&mut List, &Value, Value, &Seg) + 'static,
+    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
+        let (field, state) = (self.field.clone(), self.state.clone());
+        move |_, _, cx| {
+            let Some(before) = field.value(cx) else {
+                return;
+            };
+            let Some(at) = state.read(cx).at(&before) else {
+                return;
+            };
+            let after = edit(&before, &at);
+            field.set(after.clone(), cx);
+            state.update(cx, |list, cx| {
+                then(list, &after, before, &at);
+                cx.notify();
+            });
+        }
+    }
+
+    /// Moves the chosen item down or up.
+    fn mover(&self) -> impl Fn(bool, &mut App) + 'static {
+        let (field, state) = (self.field.clone(), self.state.clone());
+        move |down, cx| {
+            let Some(before) = field.value(cx) else {
+                return;
+            };
+            let Some(Seg::Index(index)) = state.read(cx).at(&before) else {
+                return;
+            };
+            let after = items::shift(&before, index, down);
+            if after == before {
+                return;
+            }
+            state.update(cx, |list, cx| {
+                list.index = if down { index + 1 } else { index - 1 };
+                cx.notify();
+            });
+            field.set(after, cx);
+        }
+    }
+
+    fn change_kind(&self, entry: &Entry) -> impl Fn(&str, &mut App) + 'static {
+        let (field, state) = (self.field.clone(), self.state.clone());
+        let shape = entry.shape.clone();
+        move |kind, cx| {
+            let Some(mut list) = field.value(cx) else {
+                return;
+            };
+            let Some(place) = state.read(cx).at(&list) else {
+                return;
+            };
+            let place = [place];
+            if let Some(old) = at(&list, &place) {
+                let new = change_kind(&shape, old, kind);
+                put(&mut list, &field.item().shape, &place, Some(new));
+                field.set(list, cx);
+            }
+        }
+    }
+
+    /// The input for a map's key.
+    fn name(&self, anchor: &Rc<Anchor>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let (field, anchor) = (self.field.clone(), anchor.clone());
+        let name = anchor.name.borrow().clone();
+        let commit = move |to: &str, _: bool, cx: &mut App| {
+            let from = anchor.name.borrow().clone();
+            if let Some(map) = field.value(cx)
+                && from != to
+            {
+                let map = rename(&field.item().shape, &map, &from, to)?;
+                // First, as the controls look for their item while the form changes.
+                *anchor.name.borrow_mut() = to.to_owned();
+                field.set(map, cx);
+            }
+            Ok(())
+        };
+        let input = key_input(self.field, "name", "Name", Some(&name), commit, window, cx);
+        v_flex()
+            .py_2()
+            .gap_1()
+            .child("Name")
+            .child(input)
+            .into_any_element()
+    }
+
+    fn path_of(&self, entry: &Entry) -> KeyPath {
+        let mut path = self.field.item().path.clone();
+        path.0.push(entry.at.clone());
+        path
+    }
+}
+
+/// The rows of the settings in `sections`, with their headings. With `nested`, the state of the list they are in, a
+/// list among them is a button that opens it there.
+fn rows(
+    field: &SettingField,
+    sections: &[crate::settings::Section],
+    anchor: Option<&Rc<Anchor>>,
+    path: &KeyPath,
+    nested: Option<&Entity<List>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+    let mut rows = Vec::new();
+    for section in flat(sections) {
+        if section.advanced && !field.look.advanced {
+            continue;
+        }
+        // What is right in the item needs no heading.
+        if section.id != "group:" {
+            let title = SharedString::from(section.title.clone());
+            let heading = div().pt_4().font_semibold().child(title.clone());
+            rows.push(heading.test_text(title).into_any_element());
+            if !section.doc.is_empty() {
+                let doc = div()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(paragraphs(&section.doc));
+                rows.push(doc.into_any_element());
+            }
+        }
+        for group in &section.groups {
+            let mut items = group.items.iter();
+            let is_shown = |item: &&Rc<Item>| field.look.advanced || !item.hints.advanced;
+            if let Some(title) = group.title
+                && items.clone().any(|item| is_shown(&item))
+            {
+                let title = div().pt_4().text_sm().text_color(muted).child(title);
+                rows.push(title.into_any_element());
+            }
+            for item in items.by_ref().filter(is_shown) {
+                let child = field.child(item.clone(), anchor);
+                let state = nested.filter(|_| field.controls.is_list(item));
+                let control = state.map(|state| {
+                    let count = child.value(cx).map_or(0, |list| length(&list));
+                    let label = match count {
+                        1 => "1 item".to_owned(),
+                        count => format!("{count} items"),
+                    };
+                    let inner = item.path.0[path.0.len()..].to_vec();
+                    let state = state.clone();
+                    Button::new(child.id("inside"), Part::Outline, &field.controls)
+                        .label(label.clone())
+                        .name(format!("{}: {label}", item.title))
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |list, cx| {
+                                list.inner.clone_from(&inner);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                });
+                let around = Around {
+                    descriptions: field.look.descriptions,
+                    control,
+                    ..Around::default()
+                };
+                let row = row_with(&child, around, window, cx);
+                let row = div().border_b_1().border_color(border).child(row);
+                rows.push(row.into_any_element());
+            }
+        }
+    }
+    rows
+}
+
+/// A map of single values: a row for each key.
+pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let item = field.item();
+    let options = field.controls.list_options(&item.path);
+    let value = field.value(cx).unwrap_or_else(|| empty(&item.shape));
+    let mut rules = rules(&item.shape, &value);
+    rules.add &= options.add;
+    rules.remove &= options.remove;
+    let read_only = field.read_only(cx);
+    let mut rows = Vec::new();
+    for entry in entries(item, &value) {
+        let Seg::Key(key) = entry.at else { continue };
+        let mut path = item.path.clone();
+        path.0.push(Seg::Key(key.clone()));
+        let anchor = Rc::new(Anchor {
+            depth: item.path.0.len(),
+            id_key: None,
+            name: RefCell::new(key.clone()),
+        });
+        let pair = Rc::new(Item {
+            path,
+            title: key.clone(),
+            doc: String::new(),
+            icon: None,
+            shape: entry.shape,
+            type_name: None,
+            presence: Presence::Required,
+            custom: None,
+            hints: Hints {
+                // What the map's values count, not its keys.
+                unit: item.hints.unit,
+                ..Hints::default()
+            },
+        });
+        let child = field.child(pair, Some(&anchor));
+        let row = row_with(&child, Around::default(), window, cx);
+        let remove = (rules.remove && !read_only).then(|| {
+            let field = field.clone();
+            Button::new(child.id("remove"), Part::Ghost, &field.controls)
+                .icon(IconName::Delete)
+                .name(format!("Remove {key}"))
+                .on_click(move |_, _, cx| {
+                    if let Some(map) = field.value(cx) {
+                        field.set(items::remove(&map, &Seg::Key(key.clone()), None), cx);
+                    }
+                })
+        });
+        rows.push(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(row))
+                .children(remove),
+        );
+    }
+    let add = (rules.add && !read_only).then(|| add_key(field, &rules, |_, _| {}, window, cx));
+    v_flex()
+        .id(field.id("control"))
+        .w_full()
+        .children(rows)
+        .children(add)
+        .into_any_element()
+}
+
+/// One table of several kinds: which kind, and its settings.
+pub fn tagged(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let item = field.item();
+    let shown = field
+        .value(cx)
+        .and_then(|value| detail(&item.shape, &value));
+    let (table, kind) = shown.unzip();
+    let kind = kind.flatten();
+    let label = kind
+        .as_deref()
+        .map(words)
+        .unwrap_or_else(|| "Not set".to_owned());
+    let button = Button::new(field.id("control"), Part::Outline, &field.controls)
+        .label(label.clone())
+        .name(format!("{}: {label}", item.title))
+        .disabled(field.read_only(cx));
+    let mut names: Vec<String> = Vec::new();
+    names.extend(
+        kinds(&item.shape)
+            .into_iter()
+            .map(|(name, _)| name.to_owned()),
+    );
+    let is_optional = item.presence == Presence::Optional;
+    if is_optional {
+        // No kind has this name.
+        names.insert(0, String::new());
+    }
+    let writer = field.clone();
+    let menu = menu(button, names, move |kind, cx| {
+        if kind.is_empty() {
+            return writer.clear(cx);
+        }
+        let old = writer.value(cx).unwrap_or(Value::Table(Vec::new()));
+        writer.set(change_kind(&writer.item().shape, &old, kind), cx);
+    });
+    let tree = table.map(|table| field.controls.tree_at(&table, &item.path).sections);
+    let tree = tree.unwrap_or_default();
+    // Another kind can have the same fields.
+    let id = ElementId::Name(format!("kind:{}", kind.unwrap_or_default()).into());
+    let rows = window.with_id(id, |window| {
+        rows(field, &tree, None, &item.path, None, window, cx)
+    });
+    v_flex()
+        .w_full()
+        .child(h_flex().child(menu))
+        .children(rows)
+        .into_any_element()
+}
+
+/// Adds an entry to a map: one of the keys that it lists, or the one that is typed. `then` isn't called for one that was
+/// typed and left: the user is somewhere else by then.
+fn add_key(
+    field: &SettingField,
+    rules: &Rules,
+    then: impl Fn(&Value, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let writer = field.clone();
+    let add = move |key: &str, is_entered: bool, cx: &mut App| {
+        let shape = &writer.item().shape;
+        let map = writer.value(cx).unwrap_or_else(|| empty(shape));
+        items::check_key(shape, &map, key)?;
+        let new = new_item(shape, &map, None, key);
+        let map = items::add(&map, new, Some(key));
+        writer.set(map.clone(), cx);
+        if is_entered {
+            then(&map, cx);
+        }
+        Ok(())
+    };
+    let title = &field.item().title;
+    if let Some(keys) = &rules.keys {
+        let button = Button::new(field.id("add"), Part::Outline, &field.controls)
+            .icon(IconName::Plus)
+            .label("Add")
+            .name(format!("Add to {title}"));
+        return menu(button, keys.clone(), move |key, cx| {
+            let _ = add(key, true, cx);
+        });
+    }
+    let label = format!("Add to {title}");
+    let add = move |key: &str, is_entered: bool, cx: &mut App| match key.is_empty() {
+        true => Ok(()),
+        false => add(key, is_entered, cx),
+    };
+    key_input(field, "add", &label, None, add, window, cx)
+}
+
+/// A button that asks for one of `names`. An empty one is "Not set".
+fn menu(button: Button, names: Vec<String>, pick: impl Fn(&str, &mut App) + 'static) -> AnyElement {
+    let label = |name: &String| match name.as_str() {
+        "" => "Not set".to_owned(),
+        name => words(name),
+    };
+    let labels = names.iter().map(label).collect();
+    button.menu(labels, move |ix, cx| pick(&names[ix], cx))
+}
+
+/// The input of a map's key, and why the last one was refused.
+struct KeyInput {
+    input: Entity<InputState>,
+    is_typed: bool,
+    refused: Option<String>,
+    /// After a reset or discard, even an input with the focus shows the key as it is.
+    is_restored: bool,
+    _subscriptions: [Subscription; 3],
+}
+
+/// `name`: the key as it is. `None`: for a new one, and the input is empty again after it. `commit` gets what is typed
+/// on Enter and when the input is left, and whether it was Enter.
+fn key_input(
+    field: &SettingField,
+    part: &'static str,
+    label: &str,
+    name: Option<&str>,
+    commit: impl Fn(&str, bool, &mut App) -> Result<(), String> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (id, read_only) = (field.id(part), field.read_only(cx));
+    let is_new = name.is_none();
+    let placeholder = if is_new { "Add" } else { "" };
+    let state = window.use_keyed_state(field.state_id(part), cx, |window, cx| {
+        let path = field.item().path.clone();
+        let commit = Rc::new(commit);
+        let last = commit.clone();
+        // The page changed under it, so there is no blur.
+        let dropped = cx.on_release(move |this: &mut KeyInput, cx| {
+            if this.is_typed {
+                let _ = last(this.input.read(cx).value().trim(), false, cx);
+            }
+        });
+        let restored = cx.subscribe_in(
+            field.form(),
+            window,
+            move |this: &mut KeyInput, _, event: &FormEvent, window, cx| {
+                if let FormEvent::Restored(at) = event
+                    && path.0.starts_with(&at.0)
+                {
+                    this.is_typed = false;
+                    this.refused = None;
+                    this.is_restored = true;
+                    if is_new {
+                        let input = &this.input;
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    cx.notify();
+                }
+            },
+        );
+        let text = name.unwrap_or_default().to_owned();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(text)
+        });
+        let typed = cx.subscribe_in(
+            &input,
+            window,
+            move |this: &mut KeyInput, input, event: &InputEvent, window, cx| {
+                // Another app coming to the front blurs too, but the input keeps the focus then.
+                let is_left = !input.read(cx).focus_handle(cx).is_focused(window);
+                let is_entered = matches!(event, InputEvent::PressEnter { .. });
+                match event {
+                    InputEvent::Change => this.is_typed = true,
+                    InputEvent::PressEnter { .. } | InputEvent::Blur
+                        if this.is_typed && (is_entered || is_left) =>
+                    {
+                        this.is_typed = false;
+                        let text = input.read(cx).value().trim().to_owned();
+                        this.refused = commit(&text, is_entered, cx).err();
+                        if is_new && this.refused.is_none() {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            },
+        );
+        KeyInput {
+            input,
+            is_typed: false,
+            refused: None,
+            is_restored: false,
+            _subscriptions: [typed, dropped, restored],
+        }
+    });
+    let (input, refused, is_restored) = state.update(cx, |state, _| {
+        let is_restored = std::mem::take(&mut state.is_restored);
+        (state.input.clone(), state.refused.clone(), is_restored)
+    });
+    // The key can change elsewhere, such as by Undo.
+    let is_idle = refused.is_none() && !state.read(cx).is_typed;
+    if let Some(name) = name
+        && is_idle
+        && (is_restored || !input.focus_handle(cx).is_focused(window))
+        && input.read(cx).value() != name
+    {
+        input.update(cx, |input, cx| input.set_value(name.to_owned(), window, cx));
+    }
+    let refused = refused.map(|refused| {
+        let refused = SharedString::from(refused);
+        let line = div().text_sm().text_color(cx.theme().danger);
+        line.child(refused.clone()).test_text(refused)
+    });
+    let input = Input::new(&input)
+        .id(id)
+        .aria_label(label.to_owned())
+        .disabled(read_only)
+        .small()
+        .w_full()
+        .max_w_64();
+    v_flex()
+        .w_full()
+        .gap_1()
+        .child(input)
+        .children(refused)
+        .into_any_element()
+}
+
+/// What an item of a list is called at first: "profile" in `profiles`.
+fn singular(item: &Item) -> String {
+    let name = match item.path.0.last() {
+        Some(Seg::Key(key)) => key.as_str(),
+        _ => "item",
+    };
+    let one = name.strip_suffix('s').filter(|one| one.len() > 2);
+    one.unwrap_or(name).to_owned()
+}
+
+/// A list or map without anything in it.
+fn empty(shape: &Shape) -> Value {
+    match shape {
+        Shape::Map { .. } => Value::Table(Vec::new()),
+        _ => Value::List(Vec::new()),
+    }
+}
+
+fn length(value: &Value) -> usize {
+    match value {
+        Value::List(items) => items.len(),
+        Value::Table(entries) => entries.len(),
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use beals_config::{
+        ConfigFile, Field, FileType, KeyPath, KeyRule, Labels, Layout as FieldLayout, MapOptions,
+        Presence, Seg, Shape, TableShape, Value,
+    };
+    use gpui_kit::component::button::Button;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+
+    use crate::settings::testing::{Memory, Page, open_store, open_view};
+    use crate::settings::{
+        Controls, FileStore, ListOptions, Options, Preset, SettingsView, key_path,
+    };
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Rule {
+        name: String,
+        limit: i64,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    #[file(id_key = "id")]
+    struct Profile {
+        #[file(required)]
+        id: String,
+        name: String,
+        level: i64,
+        rules: Vec<Rule>,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Settings {
+        profiles: Vec<Profile>,
+    }
+
+    impl ConfigFile for Settings {}
+
+    fn settings() -> Settings {
+        let profile = |id: &str, name: &str| Profile {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            ..Profile::default()
+        };
+        Settings {
+            profiles: vec![profile("a", "First"), profile("b", "Second")],
+        }
+    }
+
+    /// Wide enough for both, or not.
+    const WIDE: (f32, f32) = (1200., 1500.);
+    const NARROW: (f32, f32) = (700., 1500.);
+
+    fn open(cx: &mut TestAppContext) -> (Page, Entity<SettingsView>) {
+        open_view(&settings(), WIDE, Controls::new(), Preset::Desktop, cx)
+    }
+
+    /// What the items have at `key`.
+    fn all(page: &Page, key: &str, cx: &mut TestAppContext) -> Vec<String> {
+        let Some(Value::List(items)) = page.get("profiles", cx) else {
+            panic!("a list");
+        };
+        let texts = items.iter().map(|item| {
+            let at = crate::settings::values::at(item, &[Seg::Key(key.to_owned())]);
+            match at {
+                Some(Value::Str(text)) => text.clone(),
+                other => format!("{other:?}"),
+            }
+        });
+        texts.collect()
+    }
+
+    /// Clicks an entry of a menu that is open.
+    fn pick(page: &Page, label: &str, cx: &mut TestAppContext) {
+        page.settle(cx);
+        page.click_label(label, cx);
+        page.settle(cx);
+    }
+
+    fn click(page: &Page, id: &str, cx: &mut TestAppContext) {
+        page.click(id, cx);
+        page.settle(cx);
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_changes_only_its_line_in_the_file(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("settings.toml");
+        let text = "[[profiles]] # one\nid = \"a\"\nname = \"First\"\n\n\
+                    [[profiles]] # two\nid = \"b\"\nname = \"Second\" # mine\n";
+        std::fs::write(&path, text).unwrap();
+        let store = FileStore::<Settings>::open("test", &path).unwrap();
+        let (page, _) = open_store(store, WIDE, Controls::new(), Preset::Live, cx);
+        click(&page, "entry:1:profiles", cx);
+        page.type_into("Name", "Other", cx);
+        page.press("enter", cx);
+        cx.run_until_parked();
+        let new = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(new, text.replace("Second", "Other"));
+    }
+
+    #[gpui_kit::test]
+    fn items_are_added_copied_moved_and_removed(cx: &mut TestAppContext) {
+        let (page, _) = open(cx);
+        click(&page, "add:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "b", "profile"]);
+        // The new one is open.
+        page.type_into("Name", "Third", cx);
+        assert_eq!(all(&page, "name", cx), ["First", "Second", "Third"]);
+        click(&page, "up:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "profile", "b"]);
+        click(&page, "duplicate:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "profile", "profile-2", "b"]);
+        page.type_into("Name", "Fourth", cx);
+        page.press("alt-down", cx);
+        page.settle(cx);
+        assert_eq!(
+            all(&page, "name", cx),
+            ["First", "Third", "Second", "Fourth"]
+        );
+        click(&page, "remove:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "profile", "b"]);
+        assert!(page.shows("Removed Fourth.", cx));
+        click(&page, "undo:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "profile", "b", "profile-2"]);
+        assert!(!page.has("undo:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_stays_with_its_item(cx: &mut TestAppContext) {
+        let (page, _) = open_view(&settings(), WIDE, Controls::new(), Preset::Live, cx);
+        click(&page, "entry:1:profiles", cx);
+        // Not entered yet.
+        page.type_into("Name", "Typed", cx);
+        let mut without = settings();
+        without.profiles.remove(0);
+        page.form
+            .update(cx, |form, cx| form.reload(without.to_value(), cx));
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["b"]);
+        assert_eq!(all(&page, "name", cx), ["Typed"]);
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_does_not_go_to_an_item_that_took_the_place(cx: &mut TestAppContext) {
+        let (page, _) = open_view(&settings(), WIDE, Controls::new(), Preset::Live, cx);
+        click(&page, "entry:1:profiles", cx);
+        page.type_into("Name", "Typed", cx);
+        let mut other = settings();
+        other.profiles[1].id = "c".to_owned();
+        page.form
+            .update(cx, |form, cx| form.reload(other.to_value(), cx));
+        page.settle(cx);
+        page.blur(cx);
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["a", "c"]);
+        assert_eq!(all(&page, "name", cx), ["First", "Second"]);
+    }
+
+    #[gpui_kit::test]
+    fn an_id_can_be_typed_letter_by_letter(cx: &mut TestAppContext) {
+        let (page, _) = open(cx);
+        click(&page, "entry:1:profiles", cx);
+        page.click_label("Id", cx);
+        // The last letter makes it another one's for a moment.
+        for keys in ["ctrl-a", "a", "x", "y"] {
+            page.press(keys, cx);
+        }
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["a", "axy"]);
+        assert_eq!(all(&page, "name", cx), ["First", "Second"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_keeps_the_chosen_item(cx: &mut TestAppContext) {
+        let (page, _) = open(cx);
+        click(&page, "entry:1:profiles", cx);
+        let mut more = settings();
+        let new = Profile {
+            id: "new".to_owned(),
+            ..Profile::default()
+        };
+        more.profiles.insert(0, new);
+        page.form
+            .update(cx, |form, cx| form.reload(more.to_value(), cx));
+        page.settle(cx);
+        page.type_into("Name", "Still", cx);
+        assert_eq!(all(&page, "name", cx), ["", "First", "Still"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_page_shows_one_at_a_time(cx: &mut TestAppContext) {
+        let (page, _) = open_view(&settings(), NARROW, Controls::new(), Preset::Desktop, cx);
+        assert!(page.has("entry:0:profiles", cx) && !page.has("remove:profiles", cx));
+        click(&page, "entry:0:profiles", cx);
+        assert!(!page.has("entry:0:profiles", cx) && page.has("remove:profiles", cx));
+        click(&page, "back:profiles", cx);
+        assert!(page.has("entry:0:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_list_inside_an_item_takes_the_items_place(cx: &mut TestAppContext) {
+        let (page, _) = open(cx);
+        click(&page, "entry:1:profiles", cx);
+        click(&page, "inside:profiles[1].rules", cx);
+        assert!(!page.has("remove:profiles", cx));
+        click(&page, "add:profiles[1].rules", cx);
+        page.type_into("Limit", "7", cx);
+        let limit = |cx: &mut TestAppContext| {
+            let mut path = key_path("profiles");
+            let inside = [Seg::Index(1), Seg::Key("rules".into()), Seg::Index(0)];
+            path.0.extend(inside);
+            path.0.push(Seg::Key("limit".into()));
+            page.form.read_with(cx, |form, _| form.get(&path))
+        };
+        assert_eq!(limit(cx), Some(Value::Int(7)));
+        click(&page, "back:profiles[1].rules", cx);
+        assert!(page.has("entry:0:profiles[1].rules", cx));
+        click(&page, "back:profiles", cx);
+        assert!(page.has("remove:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_apps_control_is_used_in_every_item(cx: &mut TestAppContext) {
+        let controls = Controls::new().at("profiles.*.name", |field, _, _| {
+            let field = field.clone();
+            Button::new(field.id("mine"))
+                .on_click(move |_, _, cx| field.set(Value::Str("Mine".into()), cx))
+        });
+        let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+        click(&page, "entry:1:profiles", cx);
+        click(&page, "mine:profiles[1].name", cx);
+        assert_eq!(all(&page, "name", cx), ["First", "Mine"]);
+    }
+
+    #[gpui_kit::test]
+    fn an_app_can_forbid_changes_and_name_the_items(cx: &mut TestAppContext) {
+        let options = ListOptions {
+            add: false,
+            remove: false,
+            reorder: false,
+            title: Some(std::rc::Rc::new(|_| "An item".to_owned())),
+        };
+        let controls = Controls::new().list("profiles", options);
+        let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+        for part in ["add", "duplicate", "remove", "up", "down"] {
+            assert!(!page.has(&format!("{part}:profiles"), cx), "{part}");
+        }
+        assert!(page.shows("An item", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_path_to_an_item_that_is_gone_holds_nothing_up(cx: &mut TestAppContext) {
+        let (page, view) = open(cx);
+        let mut path = key_path("profiles");
+        path.0
+            .extend([Seg::Index(0), Seg::Key("rules".into()), Seg::Index(5)]);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.show(&path, window, cx));
+        });
+        page.settle(cx);
+        click(&page, "entry:1:profiles", cx);
+        assert!(page.has("setting:profiles[1].name", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_search_finds_an_item_by_the_apps_title(cx: &mut TestAppContext) {
+        let options = ListOptions {
+            title: Some(std::rc::Rc::new(|_| "Lamp".to_owned())),
+            ..ListOptions::default()
+        };
+        let controls = Controls::new().list("profiles", options);
+        let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+        page.type_into("Search settings", "lamp", cx);
+        page.settle(cx);
+        assert!(page.has("setting:profiles", cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_path_and_a_search_open_the_item(cx: &mut TestAppContext) {
+        let (page, view) = open(cx);
+        let mut path = key_path("profiles");
+        path.0.extend([Seg::Index(1), Seg::Key("name".into())]);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.show(&path, window, cx));
+        });
+        page.settle(cx);
+        assert!(page.has("setting:profiles[1].name", cx));
+
+        // By a setting inside, and by an item's name.
+        page.type_into("Search settings", "level", cx);
+        page.settle(cx);
+        assert!(page.has("setting:profiles", cx));
+        page.type_into("Search settings", "first", cx);
+        page.press("enter", cx);
+        page.settle(cx);
+        assert!(page.has("setting:profiles[0].name", cx));
+    }
+
+    // ---- Shapes that the derive can't make ----
+
+    fn field(name: &'static str, shape: Shape, presence: Presence) -> Field {
+        Field {
+            name,
+            doc: String::new(),
+            shape,
+            presence,
+            labels: Labels::default(),
+            layout: FieldLayout::Auto,
+        }
+    }
+
+    fn root(shape: Shape, value: Value) -> Memory {
+        let table = TableShape {
+            fields: vec![field("all", shape, Presence::Required)],
+            ..TableShape::default()
+        };
+        let value = Value::Table(vec![("all".to_owned(), value)]);
+        Memory::of(value, Shape::Table(table))
+    }
+
+    fn map(value: Shape) -> Shape {
+        Shape::Map {
+            keys: KeyRule::ID,
+            value: Box::new(value),
+            options: MapOptions::default(),
+        }
+    }
+
+    fn open_root(store: Memory, cx: &mut TestAppContext) -> Page {
+        let options: Options = Preset::Desktop.into();
+        open_store(store, WIDE, Controls::new(), options, cx).0
+    }
+
+    fn keys(page: &Page, cx: &mut TestAppContext) -> Vec<String> {
+        match page.get("all", cx) {
+            Some(Value::Table(entries)) => entries.into_iter().map(|(key, _)| key).collect(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_maps_keys_are_asked_for_and_can_change(cx: &mut TestAppContext) {
+        let rule = Rule::default().to_value();
+        let value = Value::Table(vec![("one".into(), rule.clone()), ("two".into(), rule)]);
+        let page = open_root(root(map(Rule::shape()), value), cx);
+        click(&page, "entry:1:all", cx);
+        page.click("name:all", cx);
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("one", cx));
+        page.press("enter", cx);
+        assert!(page.shows("there is one with this name already", cx));
+        assert_eq!(keys(&page, cx), ["one", "two"]);
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("three", cx));
+        page.press("enter", cx);
+        page.settle(cx);
+        assert_eq!(keys(&page, cx), ["one", "three"]);
+        page.type_into("Limit", "4", cx);
+        let limit = page.get("all.three.limit", cx);
+        assert_eq!(limit, Some(Value::Int(4)));
+
+        page.type_into("Add to All", "No good", cx);
+        page.press("enter", cx);
+        assert_eq!(keys(&page, cx), ["one", "three"]);
+        page.type_into("Add to All", "four", cx);
+        page.press("enter", cx);
+        assert_eq!(keys(&page, cx), ["one", "three", "four"]);
+
+        // The new one is open. Its name is typed, not entered, when another one is opened.
+        page.click("name:all", cx);
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("five", cx));
+        click(&page, "entry:0:all", cx);
+        assert_eq!(keys(&page, cx), ["one", "three", "five"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_key_that_was_only_typed_does_not_take_over(cx: &mut TestAppContext) {
+        let rule = Rule::default().to_value();
+        let value = Value::Table(vec![("one".into(), rule.clone()), ("two".into(), rule)]);
+        let store = root(map(Rule::shape()), value);
+        let (page, _) = open_store(store, NARROW, Controls::new(), Preset::Desktop, cx);
+        page.type_into("Add to All", "three", cx);
+        click(&page, "entry:0:all", cx);
+        page.type_into("Limit", "4", cx);
+        assert_eq!(keys(&page, cx), ["one", "two", "three"]);
+        assert_eq!(page.get("all.one.limit", cx), Some(Value::Int(4)));
+    }
+
+    #[gpui_kit::test]
+    fn a_key_waits_while_another_window_is_in_front(cx: &mut TestAppContext) {
+        let page = open_root(root(map(Shape::Bool), Value::Table(Vec::new())), cx);
+        page.type_into("Add to All", "thr", cx);
+        VisualTestContext::from_window(page.window, cx).deactivate_window();
+        page.settle(cx);
+        assert!(keys(&page, cx).is_empty());
+        // Nor is it added after a discard.
+        page.form.update(cx, |form, cx| form.discard(cx));
+        page.update(cx, |window, _| window.activate_window());
+        page.settle(cx);
+        page.blur(cx);
+        page.settle(cx);
+        assert!(keys(&page, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_map_of_values_has_a_row_for_each(cx: &mut TestAppContext) {
+        let value = Value::Table(vec![("one".into(), Value::Bool(false))]);
+        let page = open_root(root(map(Shape::Bool), value), cx);
+        page.click("control:all.one", cx);
+        assert_eq!(page.get("all.one", cx), Some(Value::Bool(true)));
+        page.type_into("Add to All", "two", cx);
+        page.press("enter", cx);
+        assert_eq!(keys(&page, cx), ["one", "two"]);
+        click(&page, "remove:all.one", cx);
+        assert_eq!(keys(&page, cx), ["two"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_shipped_item_is_reset_and_not_removed(cx: &mut TestAppContext) {
+        fn curve(id: &str, gain: i64) -> Value {
+            Value::Table(vec![
+                ("id".into(), Value::Str(id.into())),
+                ("gain".into(), Value::Int(gain)),
+            ])
+        }
+        let table = TableShape {
+            fields: vec![
+                field("id", String::shape(), Presence::Required),
+                field("gain", Shape::Int(0..=9), Presence::Required),
+            ],
+            ..TableShape::default()
+        };
+        let shape = Shape::List {
+            item: Box::new(Shape::Table(table)),
+            id_key: Some("id"),
+            kind_key: None,
+            fixed: false,
+            shipped: Some(|| vec![curve("soft", 2)]),
+            variants: None,
+        };
+        let value = Value::List(vec![curve("soft", 5), curve("mine", 1)]);
+        let page = open_root(root(shape, value), cx);
+        click(&page, "remove:all", cx);
+        let after = Value::List(vec![curve("soft", 2), curve("mine", 1)]);
+        assert_eq!(page.get("all", cx), Some(after));
+        assert!(!page.has("remove:all", cx) && !page.has("undo:all", cx));
+    }
+
+    // ---- Kinds ----
+
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    #[file(tag = "type")]
+    enum Action {
+        Volume {
+            step: i64,
+            device: String,
+            amount: i64,
+        },
+        OpenApp {
+            device: String,
+            amount: String,
+        },
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct Actions {
+        all: Vec<Action>,
+        #[file(fixed)]
+        pair: Vec<Rule>,
+        one: Option<Action>,
+    }
+
+    fn device(page: &Page, path: &KeyPath, cx: &mut TestAppContext) -> Option<Value> {
+        page.form.read_with(cx, |form, _| form.get(path))
+    }
+
+    #[gpui_kit::test]
+    fn an_item_has_a_kind_that_can_change(cx: &mut TestAppContext) {
+        let (page, _) = open_view(
+            &Actions::default(),
+            WIDE,
+            Controls::new(),
+            Preset::Desktop,
+            cx,
+        );
+        page.click("add:all", cx);
+        pick(&page, "Volume", cx);
+        page.type_into("Device", "speaker", cx);
+        assert!(page.has("setting:all[0].step", cx));
+        page.click("kind:all", cx);
+        pick(&page, "Open app", cx);
+        assert!(!page.has("setting:all[0].step", cx));
+        // The other kind has a text there, not a number.
+        page.type_into("Amount", "much", cx);
+        let mut amount = key_path("all");
+        amount.0.extend([Seg::Index(0), Seg::Key("amount".into())]);
+        assert_eq!(device(&page, &amount, cx), Some(Value::Str("much".into())));
+        let mut path = key_path("all");
+        path.0.extend([Seg::Index(0), Seg::Key("device".into())]);
+        assert_eq!(device(&page, &path, cx), Some(Value::Str("speaker".into())));
+    }
+
+    #[gpui_kit::test]
+    fn one_table_has_a_kind_or_none(cx: &mut TestAppContext) {
+        let (page, _) = open_view(
+            &Actions::default(),
+            WIDE,
+            Controls::new(),
+            Preset::Desktop,
+            cx,
+        );
+        assert_eq!(page.get("one", cx), None);
+        page.click("control:one", cx);
+        pick(&page, "Volume", cx);
+        page.type_into("Device", "speaker", cx);
+        let device = page.get("one.device", cx);
+        assert_eq!(device, Some(Value::Str("speaker".into())));
+        page.click("control:one", cx);
+        pick(&page, "Not set", cx);
+        assert_eq!(page.get("one", cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_fixed_list_keeps_its_items(cx: &mut TestAppContext) {
+        let value = Actions {
+            pair: vec![Rule::default(), Rule::default()],
+            ..Actions::default()
+        };
+        let (page, _) = open_view(&value, WIDE, Controls::new(), Preset::Desktop, cx);
+        assert!(page.has("entry:1:pair", cx));
+        for part in ["add", "duplicate", "remove", "up", "down"] {
+            assert!(!page.has(&format!("{part}:pair"), cx), "{part}");
+        }
+    }
+}

@@ -280,3 +280,33 @@ fn a_right_clicks_menu_opens_by_the_keyboard(cx: &mut TestAppContext) {
     keys(&bench, "tab tab shift-f10 enter", cx);
     assert_eq!(log.take(), ["Copy"]);
 }
+
+#[gpui_kit::test]
+fn the_keys_scroll_a_menu_that_is_too_tall(cx: &mut TestAppContext) {
+    let entries = |_: &mut gpui_kit::App| {
+        let item = |ix: usize| MenuEntry::from(MenuItem::new(format!("Row {ix}"), |_, _| {}));
+        let more = MenuEntry::sub("More", (100..200).map(item).collect());
+        let mut entries: Vec<_> = (0..100).map(item).collect();
+        entries.push(more);
+        entries
+    };
+    let build = move || Menu::new("menu", Button::new("open").label("Open"), entries);
+    let bench = open(plain(), build, cx);
+    click(&bench, "open", cx);
+    let in_sight = |id: ElementId, cx: &mut TestAppContext| {
+        bench.update(cx, |window, _| {
+            let row = window.find(id).bounds();
+            row.top() >= px(0.) && row.bottom() <= window.viewport_size().height
+        })
+    };
+    assert!(in_sight(row("Row 0"), cx) && !in_sight(row("More"), cx));
+    keys(&bench, "end", cx);
+    assert!(in_sight(row("More"), cx) && !in_sight(row("Row 0"), cx));
+    // The menu in it has its own place, and this one keeps its.
+    keys(&bench, "right", cx);
+    assert!(in_sight(sub("Row 100"), cx) && in_sight(row("More"), cx));
+    keys(&bench, "up", cx);
+    assert!(in_sight(sub("Row 199"), cx) && in_sight(row("More"), cx));
+    keys(&bench, "left home", cx);
+    assert!(in_sight(row("Row 0"), cx));
+}

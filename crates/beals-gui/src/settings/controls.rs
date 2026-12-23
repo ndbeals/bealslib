@@ -1,16 +1,21 @@
 //! Which control draws a setting, and what the control is given.
 
 mod choice;
+mod lists;
 mod tags;
 mod text;
+#[cfg(feature = "widgets")]
+mod widgets;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
-use gpui_kit::{AnyElement, App, ElementId, Entity, IntoElement, SharedString, Window};
+use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
-use super::values::resolved;
-use super::{Form, Item, Problem, SaveMode, Tree, TreeOptions};
+use super::items::{Entry, entries, id_of};
+use super::values::{at, resolved};
+use super::{Descriptions, Form, Item, Problem, SaveMode, Tree, TreeOptions};
 
 type Draw = Rc<dyn Fn(&SettingField, &mut Window, &mut App) -> AnyElement>;
 type DrawPane = Rc<dyn Fn(&Entity<Form>, &mut Window, &mut App) -> AnyElement>;
@@ -38,10 +43,37 @@ struct Inner {
     kinds: Vec<(ShapeKind, Draw)>,
     hints: Vec<(Pattern, ChangeHints)>,
     wide: Vec<Pattern>,
+    lists: Vec<(Pattern, ListOptions)>,
     rows: Vec<Row>,
     panes: Vec<(String, DrawPane)>,
     badges: Vec<(String, DrawPane)>,
     open_file: Option<OpenFile>,
+    #[cfg(feature = "widgets")]
+    widgets: bool,
+}
+
+/// What the user can do with a list or map of tables, as far as its shape allows it.
+#[derive(Clone)]
+pub struct ListOptions {
+    pub add: bool,
+    pub remove: bool,
+    pub reorder: bool,
+    /// What an item is called, by its value. `None`: by its fields, see `item_title` in the derive.
+    pub title: Option<ItemTitle>,
+}
+
+/// What a list's item is called, by its value.
+pub type ItemTitle = Rc<dyn Fn(&Value) -> String>;
+
+impl Default for ListOptions {
+    fn default() -> Self {
+        ListOptions {
+            add: true,
+            remove: true,
+            reorder: true,
+            title: None,
+        }
+    }
 }
 
 /// A row that isn't a setting.
@@ -57,6 +89,15 @@ impl Controls {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Draws the crate's own controls with `beals-widgets`, in the style that the app gave those. An app's own
+    /// controls still win.
+    #[cfg(feature = "widgets")]
+    #[must_use]
+    pub fn with_widgets(mut self) -> Self {
+        self.inner().widgets = true;
+        self
     }
 
     /// The control of the setting at `path`.
@@ -117,6 +158,13 @@ impl Controls {
     #[must_use]
     pub fn wide(mut self, path: &str) -> Self {
         self.inner().wide.push(Pattern::new(path));
+        self
+    }
+
+    /// What the user can do with the list or map at `path`, and what its items are called.
+    #[must_use]
+    pub fn list(mut self, path: &str, options: ListOptions) -> Self {
+        self.inner().lists.push((Pattern::new(path), options));
         self
     }
 
@@ -213,6 +261,38 @@ impl Controls {
     pub(super) fn badge_of(&self, section: &str) -> Option<&DrawPane> {
         let mut badges = self.0.badges.iter().rev();
         badges.find(|(id, _)| id == section).map(|(_, draw)| draw)
+    }
+
+    pub(super) fn list_options(&self, path: &KeyPath) -> ListOptions {
+        let mut lists = self.0.lists.iter().rev();
+        let own = lists.find(|(pattern, _)| pattern.fits(path));
+        own.map(|(_, options)| options.clone()).unwrap_or_default()
+    }
+
+    /// What is in the list or map `item`, with the app's own titles.
+    pub(super) fn entries(&self, item: &Item, value: &Value) -> Vec<Entry> {
+        let mut entries = entries(item, value);
+        if let Some(title) = self.list_options(&item.path).title {
+            for entry in &mut entries {
+                if let Some(value) = at(value, std::slice::from_ref(&entry.at)) {
+                    (entry.title, entry.is_titled) = (title(value), true);
+                }
+            }
+        }
+        entries
+    }
+
+    /// Whether the crate draws `item` as a list with a detail pane.
+    pub(super) fn is_list(&self, item: &Item) -> bool {
+        let levels = [Level::Path, Level::Name, Level::Type, Level::Kind];
+        let own = levels.iter().any(|level| self.own(item, *level).is_some());
+        !own && Kind::of_shape(item) == Kind::Items
+    }
+
+    /// Whether `beals-widgets` draws the page.
+    #[cfg(feature = "widgets")]
+    pub(super) fn draws_widgets(&self) -> bool {
+        self.0.widgets
     }
 
     fn inner(&mut self) -> &mut Inner {
@@ -348,6 +428,12 @@ enum Kind {
     Multiline,
     Segmented,
     Colour,
+    /// A list or map of tables.
+    Items,
+    /// A map of anything else that has a control.
+    Pairs,
+    /// One table of several kinds.
+    Tagged,
     /// There is no control for it.
     InFile,
 }
@@ -361,13 +447,18 @@ impl Kind {
             Shape::Str(_) => Kind::Text,
             Shape::Choice { .. } => Kind::Select,
             // One of a fixed list's items can't be added or removed.
-            Shape::List {
-                item, fixed: false, ..
-            } => match resolved(item).0 {
-                Shape::Choice { .. } => Kind::Checks,
-                Shape::Str(_) | Shape::Int(_) | Shape::Float(_) => Kind::Tags,
+            Shape::List { item, fixed, .. } => match resolved(item).0 {
+                Shape::Table(_) | Shape::Tagged { .. } => Kind::Items,
+                Shape::Choice { .. } if !fixed => Kind::Checks,
+                Shape::Str(_) | Shape::Int(_) | Shape::Float(_) if !fixed => Kind::Tags,
                 _ => Kind::InFile,
             },
+            Shape::Map { value, .. } => match resolved(value).0 {
+                Shape::Table(_) | Shape::Tagged { .. } => Kind::Items,
+                Shape::Map { .. } | Shape::OneOf(_) | Shape::Any => Kind::InFile,
+                _ => Kind::Pairs,
+            },
+            Shape::Tagged { .. } => Kind::Tagged,
             _ => Kind::InFile,
         }
     }
@@ -397,6 +488,12 @@ impl Kind {
     }
 
     fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+        #[cfg(feature = "widgets")]
+        if field.controls.draws_widgets()
+            && let Some(control) = widgets::draw(self, field, window, cx)
+        {
+            return control;
+        }
         match self {
             Kind::Switch => choice::switch(field, window, cx),
             Kind::OptionalSwitch | Kind::Select => choice::select(field, window, cx),
@@ -409,7 +506,53 @@ impl Kind {
             Kind::Password => text::password(field, window, cx),
             Kind::Multiline => text::multiline(field, window, cx),
             Kind::Tags => tags::tags(field, window, cx),
+            Kind::Items => lists::items(field, window, cx),
+            Kind::Pairs => lists::pairs(field, window, cx),
+            Kind::Tagged => lists::tagged(field, window, cx),
             Kind::InFile => tags::in_file(field, window, cx),
+        }
+    }
+}
+
+/// How the rows inside a control are drawn: as those around it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Look {
+    pub descriptions: Descriptions,
+    /// Whether advanced settings are shown.
+    pub advanced: bool,
+}
+
+/// Which item of a list or map a setting is in. An item can move while its control is on the page, and what is typed
+/// there must not end up in another one.
+pub(super) struct Anchor {
+    /// Where the item's index or key is in the path.
+    depth: usize,
+    /// `None` for a map.
+    id_key: Option<&'static str>,
+    /// Its id or key. It changes when the user edits that.
+    name: RefCell<String>,
+}
+
+impl Anchor {
+    /// Where the item is in `list` now. `at` is where it was.
+    fn find(&self, list: &Value, at: &Seg) -> Option<Seg> {
+        let name = &*self.name.borrow();
+        match (list, self.id_key) {
+            (Value::List(items), Some(key)) => {
+                let is_it = |item: &Value| id_of(item, key).as_ref() == Some(name);
+                // Two can have the same id while the user is typing one.
+                if let Seg::Index(index) = at
+                    && items.get(*index).is_some_and(is_it)
+                {
+                    return Some(at.clone());
+                }
+                items.iter().position(is_it).map(Seg::Index)
+            }
+            (Value::Table(entries), None) => {
+                let mut keys = entries.iter().map(|(key, _)| key);
+                keys.any(|key| key == name).then(|| Seg::Key(name.clone()))
+            }
+            _ => None,
         }
     }
 }
@@ -419,8 +562,11 @@ impl Kind {
 pub struct SettingField {
     form: Entity<Form>,
     item: Rc<Item>,
-    controls: Controls,
+    pub(super) controls: Controls,
     level: Level,
+    /// The items it is in, the outermost first. Not those of lists without ids: there an item is its place.
+    inside: Vec<Rc<Anchor>>,
+    pub(super) look: Look,
 }
 
 impl SettingField {
@@ -431,6 +577,56 @@ impl SettingField {
             item: item.clone(),
             controls: controls.clone(),
             level: Level::Path,
+            inside: Vec::new(),
+            look: Look {
+                descriptions: Descriptions::default(),
+                advanced: true,
+            },
+        }
+    }
+
+    /// The setting `item` inside this one, in the list's item that `anchor` says.
+    fn child(&self, item: Rc<Item>, anchor: Option<&Rc<Anchor>>) -> SettingField {
+        let mut inside = self.inside.clone();
+        inside.extend(anchor.cloned());
+        SettingField {
+            item,
+            inside,
+            level: Level::Path,
+            ..self.clone()
+        }
+    }
+
+    /// Where the setting is now. `None` if an item that it was in is gone.
+    fn path(&self, cx: &App) -> Option<KeyPath> {
+        let mut path = self.item.path.clone();
+        for anchor in &self.inside {
+            let list = KeyPath(path.0[..anchor.depth].to_vec());
+            let list = self.form.read(cx).get(&list)?;
+            path.0[anchor.depth] = anchor.find(&list, &path.0[anchor.depth])?;
+        }
+        Some(path)
+    }
+
+    /// Changes the form at this setting, unless the item that it was in is gone.
+    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Form, &KeyPath, &mut Context<Form>)) {
+        if let Some(path) = self.path(cx) {
+            self.form.update(cx, |form, cx| change(form, &path, cx));
+            self.follow_id(&path, cx);
+        }
+    }
+
+    /// After a change to the id of the item that this is in, the item is known by the new one.
+    fn follow_id(&self, path: &KeyPath, cx: &App) {
+        if let Some(anchor) = self.inside.last()
+            && let [Seg::Key(key)] = &path.0[anchor.depth + 1..]
+            && anchor.id_key == Some(key)
+        {
+            let item = KeyPath(path.0[..=anchor.depth].to_vec());
+            let item = self.form.read(cx).get(&item);
+            if let Some(id) = item.and_then(|item| id_of(&item, key)) {
+                *anchor.name.borrow_mut() = id;
+            }
         }
     }
 
@@ -447,18 +643,16 @@ impl SettingField {
     /// The draft's value, or the default. `None` for an optional setting that isn't set.
     #[must_use]
     pub fn value(&self, cx: &App) -> Option<Value> {
-        self.form.read(cx).get(&self.item.path)
+        self.form.read(cx).get(&self.path(cx)?)
     }
 
     pub fn set(&self, value: Value, cx: &mut App) {
-        let path = &self.item.path;
-        self.form.update(cx, |form, cx| form.set(path, value, cx));
+        self.change(cx, |form, path, cx| form.set(path, value, cx));
     }
 
     /// Takes an optional setting out: "Not set".
     pub fn clear(&self, cx: &mut App) {
-        let path = &self.item.path;
-        self.form.update(cx, |form, cx| form.clear(path, cx));
+        self.change(cx, |form, path, cx| form.clear(path, cx));
     }
 
     /// The value as a `V`. `None` if there is none, or it isn't one.
@@ -479,24 +673,22 @@ impl SettingField {
 
     /// Keeps a text that is no value for this setting, with the reason.
     pub fn refuse(&self, text: String, message: String, cx: &mut App) {
-        let path = &self.item.path;
-        self.form
-            .update(cx, |form, cx| form.refuse(path, text, message, cx));
+        self.change(cx, |form, path, cx| form.refuse(path, text, message, cx));
     }
 
     #[must_use]
     pub fn problem(&self, cx: &App) -> Option<Problem> {
-        self.form.read(cx).problem(&self.item.path).cloned()
+        self.form.read(cx).problem(&self.path(cx)?).cloned()
     }
 
     #[must_use]
     pub fn can_reset(&self, cx: &App) -> bool {
-        self.form.read(cx).can_reset(&self.item.path)
+        let path = self.path(cx);
+        path.is_some_and(|path| self.form.read(cx).can_reset(&path))
     }
 
     pub fn reset(&self, cx: &mut App) {
-        let path = &self.item.path;
-        self.form.update(cx, |form, cx| form.reset(path, cx));
+        self.change(cx, |form, path, cx| form.reset(path, cx));
     }
 
     /// Whether it can't be changed. A control then only shows it.
@@ -516,6 +708,12 @@ impl SettingField {
     #[must_use]
     pub fn id(&self, part: &'static str) -> ElementId {
         ElementId::Name(format!("{part}:{}", self.item.path).into())
+    }
+
+    /// Where a control's own state is kept. Per form too: an app can draw the same setting of another one in its place.
+    pub(super) fn state_id(&self, part: &str) -> ElementId {
+        let name = format!("{part}:{}", self.item.path);
+        ElementId::NamedInteger(name.into(), self.form.entity_id().as_u64())
     }
 
     /// The control that applies.
@@ -574,8 +772,13 @@ impl SettingField {
             .wide
             .iter()
             .any(|pattern| pattern.fits(path))
-            || custom.is_none() && matches!(shape, Shape::List { .. })
-            || custom.and_then(|name| Kind::named(name, shape)) == Some(Kind::Multiline)
+            || match custom {
+                None => matches!(
+                    Kind::of_shape(&self.item),
+                    Kind::Checks | Kind::Tags | Kind::Items | Kind::Pairs | Kind::Tagged
+                ),
+                Some(name) => Kind::named(name, shape) == Some(Kind::Multiline),
+            }
     }
 
     /// What the button of a setting without a control does.
@@ -667,7 +870,7 @@ mod tests {
             ("words", Kind::Tags),
             ("numbers", Kind::Tags),
             ("pair", Kind::InFile),
-            ("points", Kind::InFile),
+            ("points", Kind::Items),
             ("slider", Kind::Slider),
             // Without a range, a slider has no ends.
             ("endless", Kind::Number),

@@ -8,55 +8,58 @@ same gpui-kit: types of two GPUI versions don't mix.
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
-
-## Embedded files and fonts
-
-An app's own files come before gpui-kit's icons, and its `fonts/*.ttf` go to GPUI. The app has `rust-embed` itself, for
-the derive.
-
-```rust,no_run
-use beals_gui::{Embedded, load_fonts};
-use rust_embed::RustEmbed;
-
-#[derive(RustEmbed)]
-#[folder = "tests/assets"]
-struct Files;
-
-gpui_kit::application()
-    .with_assets(Embedded::<Files, _>::before(gpui_kit::assets::Assets))
-    .run(|cx| {
-        gpui_kit::init(cx);
-        load_fonts::<Files>(cx).expect("the fonts are fine");
-    });
-```
-
-## Colours that read
-
-A theme's accent isn't always readable as text on its background. `readable` keeps it if it is.
-
-```rust
-use beals_gui::{contrast, readable};
-use gpui_kit::{Hsla, rgb};
-
-let [accent, background, text] = [0x7f0000, 0x000000, 0xffffff].map(|hex| Hsla::from(rgb(hex)));
-assert!(contrast(accent, background) < 4.5);
-assert_eq!(readable(accent, background, text), text);
-```
+| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. The sidebar, the tabs, the headings of folding sections and the rows that open a page stay the kit's and follow its theme; `Layout::Custom` draws others |
 
 ## Settings from a config struct
 
-A whole settings page, with its list of sections, its controls and a bar to save:
+A struct that derives `beals-config`'s `FileType` gets a whole settings window: a list of sections, a control for each
+setting, checks, search, resets, and a bar to save. The file keeps its comments and hand edits.
 
-```rust
-use beals_gui::settings::{Controls, Form, Options, Preset, SettingsView};
-use gpui_kit::component::Side;
-use gpui_kit::{App, AppContext, Entity, Window};
+```rust,no_run
+use beals_config::{ConfigFile, FileType};
+use beals_gui::settings::{self, Controls, FileStore, Form, Preset, SettingsView};
+use gpui_kit::{AppContext, WindowOptions};
 
-fn page(form: &Entity<Form>, window: &mut Window, cx: &mut App) -> Entity<SettingsView> {
-    let options = Options { sidebar: Side::Right, ..Preset::Desktop.into() };
-    cx.new(|cx| SettingsView::new(form, Controls::new(), options, window, cx))
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Settings {
+    /// Starts with the system.
+    autostart: bool,
+    overlay: Overlay,
 }
+
+/// The window that shows the volume.
+#[derive(Clone, Debug, Default, PartialEq, FileType)]
+struct Overlay {
+    /// How long it stays.
+    #[file(range = 0..=5000, unit = "ms", step = 50, keywords("time", "hide"))]
+    delay: u32,
+    /// For a second screen.
+    #[file(advanced, placeholder = "The main one")]
+    monitor: String,
+}
+
+impl ConfigFile for Settings {}
+
+gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
+    gpui_kit::init(cx);
+    settings::init(cx);
+    let store = FileStore::<Settings>::open("my-app", "settings.toml").expect("a file without errors");
+    let form = cx.new(|_| Form::new(store));
+    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+        cx.new(|cx| SettingsView::new(&form, Controls::new(), Preset::Desktop, window, cx))
+    })
+    .detach();
+});
 ```
+
+The descriptions are the doc comments. The hints (`advanced`, `hidden`, `keywords`, `unit`, `step`, `placeholder`,
+`item_title`) and labels (`title`, `group`, `icon`, `custom`) are in
+[beals-config's README](../beals-config/README.md). To see it all, run
+`cargo run -p beals-gui --example gallery --all-features`.
+
+### Layouts and presets
+
+A preset is where to start, and any option can be changed: `Options { sidebar: Side::Right, ..Preset::Desktop.into() }`.
 
 | Preset | Is |
 |---|---|
@@ -65,20 +68,27 @@ fn page(form: &Entity<Form>, window: &mut Window, cx: &mut App) -> Entity<Settin
 | `Compact` | a tab for each section, with descriptions as tooltips |
 | `Live` | as `Desktop`, saving each change |
 
-`Options` has what can be changed in each, such as `layout`, `sidebar`, `descriptions` and `save`. With
-`Layout::Collapsible` the sections fold: a closed one says how many of its settings were changed and whether one has a
-problem. With `Layout::DrillDown` each section is a page of its own, with a way back:
-`SettingsView::back`, Alt+Left, Escape or the mouse's back button. With `Layout::Custom` an app draws its own from the parts of `Page`. `Controls::beside` docks a pane, such as a preview, beside a
-section, and `Controls::badge` puts something small after its name. `SettingsView::show` opens the page of a setting and
-focuses it. Call `settings::init(cx)` once at the start for the keys: Ctrl+S saves, Ctrl+F
-searches, Escape ends the search. Before it closes, the app asks
-`Form::is_dirty` whether something is unsaved.
+| `Layout` | What is on the page |
+|---|---|
+| `Scroll` | all sections; the list beside them follows the scrolling |
+| `Pages` | one top section, or one section or subsection |
+| `Tabs` | one top section, with a tab for each |
+| `Collapsible` | all sections, folded: a closed one says how many settings were changed in it and whether one has a problem |
+| `DrillDown` | one section, with the way back above it (`SettingsView::back`, Alt+Left, Escape, the mouse's back button) |
+| `Custom` | what the app draws from the parts of `Page` |
+
+- `Controls::beside` docks a pane, such as a preview, beside a section. `Controls::badge` puts something small after its name,
+  and `Controls::row` adds a row that isn't a setting. Sections are named by path (`"overlay"`), `"group:<name>"` for a group in
+  the root, or `"group:"` for "General".
+- `SettingsView::show` opens the page of a setting and focuses it.
+- `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
+- Before a window closes, the app asks `Form::is_dirty` whether something is unsaved.
 
 Every layout has a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
 search finds a setting by the starts of the words in its title, description, key, `keywords`, choices, group and sections.
 `SearchStyle::Results` shows what is found in one list instead, and `SearchStyle::First` has only that list.
 
-### The parts
+### The form and its store
 
 A `Tree` says which settings a `beals-config` type has, by section and group, with their titles, descriptions and hints. A
 `Form` holds their values and checks, resets and saves them. A `FileStore` keeps them in a config file, with its comments and
@@ -109,6 +119,44 @@ fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
 }
 ```
 
+A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
+itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
+`Store::edited`, which tells a table that was written as a whole from one with a changed field.
+
+```rust
+use beals_config::{FileType, Shape, Value};
+use beals_gui::settings::{Failure, Store, Stored};
+use gpui_kit::{App, Task};
+
+# #[derive(Clone, Debug, Default, PartialEq, FileType)]
+# struct Settings { delay: u32 }
+struct Daemon {
+    settings: Settings,
+}
+
+impl Store for Daemon {
+    fn value(&self) -> Value {
+        self.settings.to_value()
+    }
+
+    fn shape(&self) -> Shape {
+        Settings::shape()
+    }
+
+    fn save(&mut self, _: &Value, draft: &Value, cx: &mut App) -> Task<Result<Stored, Failure>> {
+        let draft = draft.clone();
+        cx.background_executor().spawn(async move {
+            // Ask the daemon here. A `Failure` has a message, and problems for single settings.
+            Ok(Stored { value: draft, notes: Vec::new() })
+        })
+    }
+}
+```
+
+**Secrets.** A `secret` field isn't in the shape, so it is in no form and on no page. A struct made from a form's value has the
+default there: a store must never write that over the real one. Draw it with `Controls::row`. The control `password` only
+hides what is typed: its text is in the file like any other.
+
 ### Controls
 
 Every setting has a control without a line of code, by its shape:
@@ -121,6 +169,9 @@ Every setting has a control without a line of code, by its shape:
 | enum without data | dropdown, with each variant's doc comment |
 | list of such enums | a checkbox for each |
 | list of texts or numbers | tags, with an input to add one |
+| list or map of structs, list of enums with data | the items, with the settings of the chosen one beside them |
+| map of single values | a row for each key |
+| enum with data | a dropdown for its kind, and that kind's settings |
 | anything else | "Edited in the file", with a button if the app gives `on_open_file` |
 
 `custom = ".."` in the derive picks another by name: `slider` (a number with a range), `password`, `multiline`, `colour`
@@ -158,8 +209,56 @@ let controls = Controls::new()
     .hint("profiles.*.id", |hints| hints.advanced = true);
 ```
 
+In a list, an item is called by the field that `item_title = ".."` names in the derive, or else by its `name`, `title`,
+`label`, id or key. Items can be added, copied, moved and removed as far as the shape allows it, and
+`Controls::list("profiles", ListOptions { remove: false, ..ListOptions::default() })` allows less. A control for
+`profiles.*.name` is used in each item.
+
 Text and numbers are written while typing with `SaveMode::Draft`, and on Enter or on leaving the input with `SaveMode::Each`.
 An input that has the focus is never overwritten, but for a reset or a discard.
+
+### Limits
+
+- There is no undo, and a setting can't depend on another one. A type's own check (`Store::check`) can say what doesn't go
+  together.
+- Renaming an item of a list doesn't change a field elsewhere that names it by its id.
+- The texts are English only.
+- All rows of a page are drawn at once. For many hundreds, use a layout with pages.
+- A colour picker writes at each step of its sliders, also with `SaveMode::Each`.
+
+## Colours that read
+
+A theme's accent isn't always readable as text on its background. `readable` keeps it if it is.
+
+```rust
+use beals_gui::{contrast, readable};
+use gpui_kit::{Hsla, rgb};
+
+let [accent, background, text] = [0x7f0000, 0x000000, 0xffffff].map(|hex| Hsla::from(rgb(hex)));
+assert!(contrast(accent, background) < 4.5);
+assert_eq!(readable(accent, background, text), text);
+```
+
+## Embedded files and fonts
+
+An app's own files come before gpui-kit's icons, and its `fonts/*.ttf` go to GPUI. The app has `rust-embed` itself, for
+the derive.
+
+```rust,no_run
+use beals_gui::{Embedded, load_fonts};
+use rust_embed::RustEmbed;
+
+#[derive(RustEmbed)]
+#[folder = "tests/assets"]
+struct Files;
+
+gpui_kit::application()
+    .with_assets(Embedded::<Files, _>::before(gpui_kit::assets::Assets))
+    .run(|cx| {
+        gpui_kit::init(cx);
+        load_fonts::<Files>(cx).expect("the fonts are fine");
+    });
+```
 
 ## Theme files
 
@@ -200,8 +299,9 @@ through `theme::keep_broken`: a file that an editor is halfway through saving th
 
 ## Overlay windows
 
-A window that floats over the others and never takes the focus. `remove_frame` and `click_through` act on Windows only:
-elsewhere they do nothing, so the window takes the clicks.
+A window that floats over the others and doesn't take the focus when it opens. On Windows a click on it still
+activates it, unless it is click-through. `remove_frame` and `click_through` act on Windows only: elsewhere they do
+nothing, so the window takes the clicks.
 
 ```rust,no_run
 use beals_gui::{click_through, overlay_options, remove_frame};

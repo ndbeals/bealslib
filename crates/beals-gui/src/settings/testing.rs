@@ -18,6 +18,15 @@ use super::{
     Stored, key_path,
 };
 
+/// The crate's controls, and the same drawn with `beals-widgets` if they are there.
+pub fn both() -> Vec<Controls> {
+    vec![
+        Controls::new(),
+        #[cfg(feature = "widgets")]
+        Controls::new().with_widgets(),
+    ]
+}
+
 /// Keeps every value that was saved.
 pub struct Memory {
     value: Value,
@@ -27,9 +36,13 @@ pub struct Memory {
 
 impl Memory {
     pub fn new<T: FileType>(value: &T) -> Memory {
+        Memory::of(value.to_value(), T::shape())
+    }
+
+    pub fn of(value: Value, shape: Shape) -> Memory {
         Memory {
-            value: value.to_value(),
-            shape: T::shape(),
+            value,
+            shape,
             sent: Rc::default(),
         }
     }
@@ -140,6 +153,8 @@ impl Page {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             gpui_kit::init(cx);
+            #[cfg(feature = "widgets")]
+            beals_widgets::init(cx);
             let task = gpui_kit::open_window(options, cx, view);
             let opened = opened.clone();
             cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
@@ -265,20 +280,31 @@ impl Page {
 /// A window with a whole settings page of `value`.
 pub fn open_view<T: FileType>(
     value: &T,
-    (width, height): (f32, f32),
+    size: (f32, f32),
     controls: Controls,
     options: impl Into<Options> + 'static,
     cx: &mut TestAppContext,
 ) -> (Page, Entity<SettingsView>) {
     let store = Memory::new(value);
     let sent = store.sent.clone();
+    let (mut page, view) = open_store(store, size, controls, options, cx);
+    page.sent = sent;
+    (page, view)
+}
+
+pub fn open_store(
+    store: impl Store,
+    (width, height): (f32, f32),
+    controls: Controls,
+    options: impl Into<Options> + 'static,
+    cx: &mut TestAppContext,
+) -> (Page, Entity<SettingsView>) {
     let form = cx.new(|_| Form::new(store));
     let shared = form.clone();
-    let (mut page, view) = Page::sized(width, height, form, cx, move |window, cx| {
+    let (page, view) = Page::sized(width, height, form, cx, move |window, cx| {
         super::init(cx);
         cx.new(|cx| SettingsView::new(&shared, controls, options, window, cx))
     });
-    page.sent = sent;
     page.settle(cx);
     (page, view)
 }

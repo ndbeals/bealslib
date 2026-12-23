@@ -1,0 +1,321 @@
+//! Colour pickers.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use beals_widgets::{ColourPicker, Rgba8, Style};
+use gpui_kit::component::Theme;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{
+    Bounds, ElementId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, PlatformInput, Point, Styled, TestAppContext, div, point, px,
+};
+
+use super::{Bench, Log, color, open, pcpanel, tavo};
+
+const RED: Rgba8 = Rgba8::rgb(255, 0, 0);
+
+fn part(name: &'static str) -> ElementId {
+    ElementId::NamedChild(Arc::new("pick".into()), name.into())
+}
+
+/// A picker whose colour comes back as the test says.
+struct Picking {
+    bench: Bench,
+    /// "~" and the colour while it changes, "=" when it is chosen.
+    log: Log,
+    value: Rc<Cell<Rgba8>>,
+    /// Whether it comes back at once.
+    echoes: Rc<Cell<bool>>,
+}
+
+impl Picking {
+    fn new(style: Style, alpha: bool, cx: &mut TestAppContext) -> Picking {
+        let log = Log::default();
+        let (value, echoes) = (Rc::new(Cell::new(RED)), Rc::new(Cell::new(true)));
+        let build = {
+            let (log, value, echoes) = (log.clone(), value.clone(), echoes.clone());
+            move || {
+                let (changed, picked) = (log.clone(), log.clone());
+                let (set, echoes) = (value.clone(), echoes.clone());
+                ColourPicker::new("pick", value.get())
+                    .alpha(alpha)
+                    .presets([Rgba8::rgb(0, 0, 255), Rgba8::rgb(0, 255, 0)])
+                    .on_change(move |color, window, _| {
+                        changed.borrow_mut().push(format!("~{}", color.hex(true)));
+                        if echoes.get() {
+                            set.set(color);
+                            window.refresh();
+                        }
+                    })
+                    .on_pick(move |color, _, _| {
+                        picked.borrow_mut().push(format!("={}", color.hex(true)));
+                    })
+            }
+        };
+        let bench = open(style, build, cx);
+        let picking = Picking {
+            bench,
+            log,
+            value,
+            echoes,
+        };
+        picking.click("pick", cx);
+        picking
+    }
+
+    fn click(&self, id: impl Into<ElementId>, cx: &mut TestAppContext) {
+        self.bench.update(cx, |window, cx| window.click(id, cx));
+    }
+
+    fn bounds(&self, name: &'static str, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        self.bench
+            .update(cx, |window, _| window.find(part(name)).bounds())
+    }
+
+    /// At these fractions of a part.
+    fn at(&self, name: &'static str, x: f32, y: f32, cx: &mut TestAppContext) -> Point<Pixels> {
+        let bounds = self.bounds(name, cx);
+        bounds.origin + point(bounds.size.width * x, bounds.size.height * y)
+    }
+
+    fn send(&self, event: PlatformInput, cx: &mut TestAppContext) {
+        self.bench.update(cx, |window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+
+    fn down(&self, position: Point<Pixels>, cx: &mut TestAppContext) {
+        let event = MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+        self.send(PlatformInput::MouseDown(event), cx);
+    }
+
+    fn drag(&self, position: Point<Pixels>, held: bool, cx: &mut TestAppContext) {
+        let event = MouseMoveEvent {
+            position,
+            pressed_button: held.then_some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        };
+        self.send(PlatformInput::MouseMove(event), cx);
+    }
+
+    fn up(&self, position: Point<Pixels>, cx: &mut TestAppContext) {
+        let event = MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        };
+        self.send(PlatformInput::MouseUp(event), cx);
+    }
+
+    fn comes_back(&self, value: Rgba8, cx: &mut TestAppContext) {
+        self.value.set(value);
+        self.bench.update(cx, |window, _| window.refresh());
+    }
+
+    fn typed(&self, text: &str, cx: &mut TestAppContext) {
+        self.bench.update(cx, |window, cx| window.input(text, cx));
+    }
+
+    fn picks(&self) -> Vec<String> {
+        let log = self.log.take();
+        log.into_iter()
+            .filter(|line| line.starts_with('='))
+            .collect()
+    }
+
+    /// The colour that the picker shows, on its trigger.
+    fn shown(&self, cx: &mut TestAppContext) -> gpui_kit::Background {
+        self.bench.quad("pick", cx).background
+    }
+
+    fn is_open(&self, cx: &mut TestAppContext) -> bool {
+        self.bench
+            .update(cx, |window, _| window.try_find(part("panel")).is_some())
+    }
+}
+
+fn plain() -> Style {
+    Style::plain(&Theme::default())
+}
+
+#[gpui_kit::test]
+fn both_apps_pickers(cx: &mut TestAppContext) {
+    // The trigger, the panel's width, the square's and a strip's height, a preset's height.
+    let looks = [
+        (tavo::style(), 20., 322., [140., 11., 20.]),
+        (pcpanel::style(), 30., 280., [108., 11., 18.]),
+    ];
+    for (style, side, width, heights) in looks {
+        let picking = Picking::new(style, true, cx);
+        assert_eq!(picking.bench.size("pick", cx), (side, side));
+        assert_eq!(picking.bench.size(part("panel"), cx).0, width);
+        let names = ["square", "hue", "preset-0000FF"];
+        let sizes = names.map(|name| picking.bench.size(part(name), cx).1);
+        assert_eq!(sizes, heights);
+        assert_eq!(picking.bench.size(part("alpha"), cx).1, 11.);
+        let preset = picking.bounds("preset-0000FF", cx);
+        let quads = picking.bench.painted(preset, cx);
+        // PCPanel-rs's square has its colours under the border too, tavo's inside a clear one.
+        let square = picking.bounds("square", cx);
+        let under = picking.bench.painted(square, cx);
+        let has_colours = |quad: &gpui_kit::Quad| quad.background.as_solid().is_none();
+        assert_eq!(under.iter().any(has_colours), width == 280.);
+        let blue = color(0x0000ffff).into();
+        assert!(quads.iter().any(|quad| quad.background == blue));
+    }
+}
+
+#[gpui_kit::test]
+fn a_labelled_picker_fills_its_row(cx: &mut TestAppContext) {
+    let build = || {
+        let picker = |id| ColourPicker::new(id, RED).label("Background");
+        div()
+            .w(px(200.))
+            .child(picker("pick"))
+            .child(picker("off").disabled(true))
+    };
+    let bench = open(pcpanel::style(), build, cx);
+    assert_eq!(bench.size("pick", cx).0, 200.);
+    let is_open = |cx: &mut TestAppContext| {
+        bench.update(cx, |window, _| window.try_find(part("panel")).is_some())
+    };
+    bench.update(cx, |window, cx| window.click("off", cx));
+    let off = ElementId::NamedChild(Arc::new("off".into()), "panel".into());
+    assert!(bench.update(cx, |window, _| window.try_find(off).is_none()));
+    bench.update(cx, |window, cx| window.click("pick", cx));
+    assert!(is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_drag_goes_on_outside_and_is_chosen_at_its_end(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    let (left, below) = (
+        picking.at("square", 0.5, 0.1, cx),
+        picking.at("square", -3., 9., cx),
+    );
+    picking.down(left, cx);
+    assert_eq!(picking.log.borrow().len(), 1);
+    // Far outside: black.
+    picking.drag(below, true, cx);
+    assert_eq!(picking.shown(cx), color(0x000000ff).into());
+    // Back: the hue is still red.
+    picking.drag(picking.at("square", 2., -1., cx), true, cx);
+    assert_eq!(picking.shown(cx), color(0xff0000ff).into());
+    assert!(
+        picking
+            .log
+            .borrow()
+            .iter()
+            .all(|line| line.starts_with('~'))
+    );
+    picking.up(below, cx);
+    assert_eq!(picking.picks(), ["=FF0000FF"]);
+    // Over.
+    picking.drag(left, false, cx);
+    assert!(picking.log.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_colour_that_comes_back_late_does_not_pull(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    picking.echoes.set(false);
+    let green = color(0x00ff00ff).into();
+    picking.down(picking.at("hue", 0.5, 0.5, cx), cx);
+    let first = Rgba8::parse_hex(&picking.log.take()[0][1..]).unwrap();
+    picking.click(part("preset-00FF00"), cx);
+    assert_eq!(picking.shown(cx), green);
+    // The one before the last.
+    picking.comes_back(first, cx);
+    assert_eq!(picking.shown(cx), green);
+    picking.comes_back(Rgba8::rgb(0, 255, 0), cx);
+    assert_eq!(picking.shown(cx), green);
+    // An undo, after it.
+    picking.comes_back(RED, cx);
+    assert_eq!(picking.shown(cx), color(0xff0000ff).into());
+}
+
+#[gpui_kit::test]
+fn a_drag_ends_without_its_release(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    picking.down(picking.at("hue", 0.5, 0.5, cx), cx);
+    assert!(picking.picks().is_empty());
+    // By closing the panel.
+    picking.bench.press("escape", cx);
+    assert!(!picking.is_open(cx));
+    assert_eq!(picking.picks().len(), 1);
+    // By a release outside the window.
+    picking.click("pick", cx);
+    let at = picking.at("hue", 0.8, 0.5, cx);
+    picking.down(at, cx);
+    picking.drag(at, false, cx);
+    assert_eq!(picking.picks().len(), 1);
+    // By losing the focus, as when going to another window.
+    picking.down(picking.at("hue", 0.2, 0.5, cx), cx);
+    assert!(picking.picks().is_empty());
+    picking.bench.update(cx, |window, cx| window.blur(cx));
+    assert_eq!(picking.picks().len(), 1);
+}
+
+#[gpui_kit::test]
+fn typed_colours(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), false, cx);
+    let hex = |cx: &mut TestAppContext| {
+        picking.click(part("hex"), cx);
+        picking.bench.press("ctrl-a", cx);
+    };
+    // In full it is shown at once, and chosen by Enter.
+    hex(cx);
+    picking.typed("00ff0", cx);
+    assert!(picking.log.borrow().is_empty());
+    picking.typed("0", cx);
+    assert_eq!(*picking.log.borrow(), ["~00FF00FF"]);
+    picking.bench.press("enter", cx);
+    assert_eq!(picking.log.take(), ["~00FF00FF", "=00FF00FF"]);
+    // A short one at the end, by leaving the field.
+    hex(cx);
+    picking.typed("#00f", cx);
+    // What comes in meanwhile doesn't touch the text.
+    picking.comes_back(RED, cx);
+    assert!(picking.log.borrow().is_empty());
+    picking.bench.press("shift-tab", cx);
+    assert_eq!(picking.log.take(), ["~0000FFFF", "=0000FFFF"]);
+    // No colour.
+    hex(cx);
+    picking.typed("12345", cx);
+    picking.bench.press("enter", cx);
+    assert!(picking.log.borrow().is_empty());
+    assert_eq!(picking.shown(cx), color(0x0000ffff).into());
+}
+
+#[gpui_kit::test]
+fn the_arrow_keys(cx: &mut TestAppContext) {
+    let picking = Picking::new(plain(), true, cx);
+    let hue_of = |line: &str| beals_widgets::Hsv::of(Rgba8::parse_hex(&line[1..]).unwrap()).h;
+    let press = |keys: &str, cx: &mut TestAppContext| {
+        for key in keys.split(' ') {
+            picking.bench.press(key, cx);
+        }
+        picking.log.take()
+    };
+    // From the panel to the square, then to the strips.
+    press("tab", cx);
+    let log = press("left", cx);
+    assert_eq!(log, ["~FF0303FF", "=FF0303FF"]);
+    let log = press("shift-down", cx);
+    assert_eq!(log, ["~E60202FF", "=E60202FF"]);
+    let log = press("tab right", cx);
+    assert!((hue_of(&log[0]) - 1.).abs() < 0.5, "{log:?}");
+    let log = press("shift-up", cx);
+    assert!((hue_of(&log[1]) - 11.).abs() < 0.5, "{log:?}");
+    let log = press("tab shift-left", cx);
+    assert!(log[1].ends_with("E6"), "{log:?}");
+}

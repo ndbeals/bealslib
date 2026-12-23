@@ -1,0 +1,108 @@
+//! The controls drawn with `beals-widgets`. They write when the others do.
+
+use beals_config::{Presence, Value};
+use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Switch};
+use gpui_kit::component::h_flex;
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
+
+use super::choice::{choices, one_line, picks};
+use super::{Kind, SettingField};
+use crate::settings::tree::words;
+
+/// `None` for one that is still the kit's.
+pub fn draw(
+    kind: Kind,
+    field: &SettingField,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    Some(match kind {
+        Kind::Switch => switch(field, cx),
+        Kind::OptionalSwitch | Kind::Select => select(field, cx),
+        Kind::Segmented => segmented(field, cx),
+        Kind::Colour => colour(field, window, cx),
+        _ => return None,
+    })
+}
+
+fn switch(field: &SettingField, cx: &App) -> AnyElement {
+    let writer = field.clone();
+    let on = field.value(cx) == Some(Value::Bool(true));
+    Switch::new(field.id("control"), on)
+        .name(field.item().title.clone())
+        .disabled(field.read_only(cx))
+        .on_change(move |on, _, cx| writer.set(Value::Bool(*on), cx))
+        .into_any_element()
+}
+
+fn select(field: &SettingField, cx: &App) -> AnyElement {
+    let value = field.value(cx);
+    let rows = picks(field.item(), value.as_ref()).into_iter().map(|pick| {
+        let mut row = Row::new(pick.value, pick.title);
+        row.doc = Some(pick.doc).filter(|doc| !doc.trim().is_empty());
+        row
+    });
+    let writer = field.clone();
+    let select = Select::new(field.id("control"), rows, Some(value))
+        .name(field.item().title.clone())
+        .disabled(field.read_only(cx))
+        .fill()
+        .on_change(move |value, _, cx| match value {
+            Some(value) => writer.set(value, cx),
+            None => writer.clear(cx),
+        });
+    div().w_64().child(select).into_any_element()
+}
+
+fn segmented(field: &SettingField, cx: &App) -> AnyElement {
+    let value = match field.value(cx) {
+        Some(Value::Str(value)) => Some(value),
+        _ => None,
+    };
+    let segments = choices(&field.item().shape).iter().map(|(choice, doc)| {
+        let mut segment = Segment::new((*choice).to_owned(), words(choice));
+        segment.tooltip = Some(one_line(doc)).filter(|doc| !doc.is_empty());
+        segment
+    });
+    let optional = field.item().presence == Presence::Optional;
+    let (writer, chosen) = (field.clone(), value.clone());
+    Segmented::new(field.id("control"), segments, value)
+        .disabled(field.read_only(cx))
+        .on_change(move |value, _, cx| match chosen.as_ref() == Some(&value) {
+            true if optional => writer.clear(cx),
+            true => {}
+            false => writer.set(Value::Str(value), cx),
+        })
+        .into_any_element()
+}
+
+/// The text input of any text, with the picker before it.
+fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
+    let input = super::text::text(field, window, cx);
+    let value = match field.value(cx) {
+        Some(Value::Str(text)) => Rgba8::parse_hex(&text),
+        _ => None,
+    };
+    let write = |field: &SettingField, color: Rgba8, cx: &mut App| {
+        let text = format!("#{}", color.hex(false).to_lowercase());
+        field.set(Value::Str(text), cx);
+    };
+    let (dragged, picked) = (field.clone(), field.clone());
+    let picker = ColourPicker::new(field.id("picker"), value.unwrap_or(Rgba8::rgb(0, 0, 0)))
+        .disabled(field.read_only(cx))
+        .on_change(move |color, _, cx| {
+            if dragged.writes_at_once(cx) {
+                write(&dragged, color, cx);
+            }
+        })
+        .on_pick(move |color, _, cx| {
+            if !picked.writes_at_once(cx) {
+                write(&picked, color, cx);
+            }
+        });
+    h_flex()
+        .gap_2()
+        .child(picker)
+        .child(input)
+        .into_any_element()
+}

@@ -7,6 +7,7 @@ mod button;
 mod card;
 mod checkbox;
 mod colour;
+mod colour_picker;
 mod dialog;
 mod dimmed;
 mod input;
@@ -29,6 +30,7 @@ pub use button::Button;
 pub use card::{Card, CardLook};
 pub use checkbox::{Checkbox, CheckboxFace, CheckboxLook};
 pub use colour::{Hsv, Rgba8};
+pub use colour_picker::{ColourLook, ColourPicker};
 pub use dialog::{
     Body, Confirm, Dialog, DialogFooter, DialogHandle, DialogHeader, DialogLook, DialogNow, Live,
     close_dialogs, dialog_is_open, open_dialog, without_enter,

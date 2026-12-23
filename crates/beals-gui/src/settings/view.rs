@@ -19,8 +19,9 @@ use gpui_kit::{
 use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
+use super::items::Entry;
 use super::layouts::flat;
-use super::row::{extra_row, named_icon, row_with};
+use super::row::{Around, extra_row, named_icon, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
 use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
@@ -30,7 +31,8 @@ gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch, Back]);
 const CONTEXT: &str = "SettingsView";
 
 /// Binds the keys of the settings pages: Ctrl+S saves, Ctrl+F searches, Escape ends the search. In
-/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it, only the keys are missing.
+/// [`Layout::DrillDown`], Alt+Left and Escape go back. Without it only the keys are missing, but
+/// `Controls::with_widgets` needs it, or a style of the app's own.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-s", Save, Some(CONTEXT)),
@@ -38,6 +40,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("escape", ClearSearch, Some(CONTEXT)),
         KeyBinding::new("alt-left", Back, Some(CONTEXT)),
     ]);
+    #[cfg(feature = "widgets")]
+    beals_widgets::init(cx);
 }
 
 /// A settings page for a [`Form`], in the layout that its [`Options`] say.
@@ -60,6 +64,10 @@ pub struct SettingsView {
     kept: Vec<KeyPath>,
     /// The [`Section::id`] of the current one.
     pub(super) at: String,
+    /// Where the user was, while a search or "Only changed" keeps them from there.
+    home: Option<String>,
+    /// Advanced is on only to show what was asked for, and there is no switch to end that.
+    peeked: bool,
     /// Set by a jump, until it is drawn: what is at the top until then doesn't count.
     pub(super) jumped: bool,
     pub(super) scroll: ScrollHandle,
@@ -132,6 +140,8 @@ impl SettingsView {
             only_changed: false,
             kept: Vec::new(),
             at: String::new(),
+            home: None,
+            peeked: false,
             options,
             jumped: false,
             scroll: ScrollHandle::new(),
@@ -151,18 +161,32 @@ impl SettingsView {
         };
         let before = folding(&self.options.layout);
         self.options = options.into();
-        if folding(&self.options.layout) != before {
-            self.open = opened(&self.options.layout, &self.sections, &self.at);
+        // Without its switch, a filter would stay on for good.
+        if !self.options.changed_switch {
+            self.only_changed = false;
+            self.kept.clear();
+        }
+        if !self.options.advanced_switch {
+            self.advanced = self.options.advanced;
+            self.peeked = false;
         }
         let mode = self.options.save;
         self.form.update(cx, |form, _| form.set_save_mode(mode));
         self.refilter(cx);
+        // After it: it may have moved the current one, which says what is open.
+        if folding(&self.options.layout) != before {
+            self.open = opened(&self.options.layout, &self.sections, &self.at);
+        }
         self.jump(cx);
     }
 
     #[must_use]
     pub fn options(&self) -> &Options {
         &self.options
+    }
+
+    pub(super) fn controls(&self) -> &Controls {
+        &self.controls
     }
 
     /// The [`Section::id`] of the one that is open, or at the top. Empty on the first page of [`Layout::DrillDown`].
@@ -175,6 +199,7 @@ impl SettingsView {
     /// ends. An empty one is the first page of [`Layout::DrillDown`].
     pub fn go_to(&mut self, section: &str, window: &mut Window, cx: &mut Context<Self>) {
         if section.is_empty() && self.drills() {
+            self.end_peek(cx);
             self.enter("", cx);
             self.jump(cx);
             return;
@@ -182,9 +207,17 @@ impl SettingsView {
         if find(&self.sections, section).is_none() {
             return;
         }
+        self.end_peek(cx);
         self.uncover(|shown| find(shown, section).is_some(), window, cx);
         self.enter(section, cx);
         self.jump(cx);
+        // A list has no pages: to where the section starts in it.
+        let is_within = |id: &str, _: Option<&str>| {
+            let mut way = Vec::new();
+            path_to(&self.sections, id, &mut way);
+            way.iter().any(|step| step == section)
+        };
+        self.scroll_in_list(is_within, cx);
     }
 
     /// In [`Layout::DrillDown`], goes to the page that the current one was opened from, as it was left. `false` on the
@@ -197,6 +230,7 @@ impl SettingsView {
         path_to(&self.sections, &self.at, &mut way);
         let section = way.pop().unwrap_or_default();
         self.enter(&way.pop().unwrap_or_default(), cx);
+        self.end_peek(cx);
         let place = self.places.iter().find(|(id, _)| *id == self.at);
         let place = place.map(|(_, place)| *place).unwrap_or_default();
         self.scroll.set_offset(place);
@@ -219,12 +253,17 @@ impl SettingsView {
         let Some((section, item)) = find_item(&sections, path) else {
             return;
         };
+        self.end_peek(cx);
         self.uncover(|shown| find_item(shown, path).is_some(), window, cx);
         self.enter(&section.id, cx);
         self.reveal = Some(Reveal {
             path: item.path.clone(),
             focus: cx.focus_handle(),
         });
+        if path.0.len() > item.path.0.len() {
+            let asked = Some(path.clone());
+            self.form.update(cx, |form, _| form.asked = asked);
+        }
         self.jumped = true;
         cx.notify();
     }
@@ -245,6 +284,7 @@ impl SettingsView {
 
     pub fn set_advanced(&mut self, on: bool, cx: &mut Context<Self>) {
         self.advanced = on;
+        self.peeked = false;
         self.refilter(cx);
         self.jump(cx);
     }
@@ -263,6 +303,7 @@ impl SettingsView {
     }
 
     fn searched(&mut self, cx: &mut Context<Self>) {
+        self.end_peek(cx);
         self.refilter(cx);
         self.jump(cx);
     }
@@ -273,13 +314,14 @@ impl SettingsView {
             return;
         }
         let path = if self.is_list() {
-            let results = self.results();
-            results.first().map(|found| found.item.path.clone())
+            let results = self.results(cx);
+            let first = results.first();
+            first.map(|found| self.target(&found.item, cx))
         } else {
             let first = flat(&self.shown)
                 .into_iter()
                 .find_map(|section| section.groups.first()?.items.first());
-            first.map(|item| item.path.clone())
+            first.map(|item| self.target(item, cx))
         };
         if let Some(path) = path {
             self.show(&path, window, cx);
@@ -297,8 +339,8 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn results(&self) -> Vec<Found> {
-        self.with_filter(|filter| filter::results(&self.sections, filter))
+    pub(super) fn results(&self, cx: &App) -> Vec<Found> {
+        self.with_filter(cx, |filter| filter::results(&self.sections, filter))
     }
 
     pub(super) fn has_advanced(&self) -> bool {
@@ -319,12 +361,38 @@ impl SettingsView {
         groups.flat_map(|group| &group.items)
     }
 
-    fn with_filter<R>(&self, run: impl FnOnce(&Filter) -> R) -> R {
+    /// The items of a list or map, if `item` is one that the crate draws.
+    fn entries(&self, item: &Item, cx: &App) -> Vec<Entry> {
+        if !self.controls.is_list(item) {
+            return Vec::new();
+        }
+        let list = self.form.read(cx).get(&item.path);
+        list.map(|list| self.controls.entries(item, &list))
+            .unwrap_or_default()
+    }
+
+    /// Where a search leads to for `item`: to the first item of a list that is called so, or else to the setting.
+    pub(super) fn target(&self, item: &Item, cx: &App) -> KeyPath {
+        let mut path = item.path.clone();
+        if !self.query.is_empty() {
+            let mut entries = self.entries(item, cx).into_iter();
+            let found = entries.find(|entry| self.query.matches([&*entry.title]));
+            path.0.extend(found.map(|entry| entry.at));
+        }
+        path
+    }
+
+    fn with_filter<R>(&self, cx: &App, run: impl FnOnce(&Filter) -> R) -> R {
+        let entries = |item: &Item| {
+            let entries = self.entries(item, cx).into_iter();
+            entries.map(|entry| entry.title).collect()
+        };
         let changed = |path: &KeyPath| self.kept.contains(path);
         run(&Filter {
             query: &self.query,
             advanced: self.advanced,
             changed: self.only_changed.then_some(&changed),
+            entries: &entries,
         })
     }
 
@@ -342,18 +410,31 @@ impl SettingsView {
             let changed: Vec<_> = changed.cloned().collect();
             self.kept.extend(changed);
         }
-        let shown = self.with_filter(|filter| {
+        let shown = self.with_filter(cx, |filter| {
             filter::visible(&self.sections, filter, &|section| self.has_rows(section))
         });
         self.shown = Rc::new(shown);
-        // The current one may be gone: then one around it, or else the first.
-        let mut around = Vec::new();
-        path_to(&self.sections, &self.at, &mut around);
-        let mut around = around.into_iter().rev();
-        let at = around.find(|id| find(&self.shown, id).is_some());
+        // Back to where the user was, if that can be seen again. The current one may be gone too: then one around it,
+        // or else the first.
+        let home = self.home.take().unwrap_or_else(|| self.at.clone());
+        let around = |id: &str| {
+            let mut way = Vec::new();
+            path_to(&self.sections, id, &mut way);
+            let mut way = way.into_iter().rev();
+            way.find(|id| find(&self.shown, id).is_some())
+        };
         let first = self.shown.first().filter(|_| !self.drills());
-        let at = at.or_else(|| Some(first?.id.clone()));
-        self.at = at.unwrap_or_default();
+        let at = around(&home).or_else(|| around(&self.at));
+        let at = at.or_else(|| Some(first?.id.clone())).unwrap_or_default();
+        if self.is_narrowed() && at != home && !home.is_empty() {
+            self.home = Some(home);
+        }
+        self.at = at;
+    }
+
+    /// Before a search or a switch moves the user.
+    pub(super) fn remember(&mut self) {
+        self.home.get_or_insert_with(|| self.at.clone());
     }
 
     /// Makes a section the current one. On another page, what was reset on the last one is no longer kept.
@@ -365,6 +446,8 @@ impl SettingsView {
             self.places.push((self.at.clone(), self.scroll.offset()));
             self.returned = None;
         }
+        // The user chose where to be.
+        self.home = None;
         section.clone_into(&mut self.at);
         if self.only_changed && page(self) != before {
             self.kept.clear();
@@ -387,6 +470,38 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// In a list, scrolls to the first child that `fits`, by the id of its section and, for a row of the app, that of
+    /// the row.
+    pub(super) fn scroll_in_list(&self, fits: impl Fn(&str, Option<&str>) -> bool, cx: &App) {
+        if !self.is_list() {
+            return;
+        }
+        let fits = &fits;
+        // In the order that `list` draws them: what was found, then the app's rows.
+        let settings = self.results(cx).into_iter().map(|found| {
+            let section = find_item(&self.sections, &found.item.path);
+            section.is_some_and(|(section, _)| fits(&section.id, None))
+        });
+        let sections = flat(&self.shown).into_iter();
+        let sections = sections.filter(|_| !self.only_changed);
+        let rows = sections.flat_map(|section| {
+            let id = &section.id;
+            let rows = found_rows(&self.controls, &self.query, section);
+            rows.map(move |row| fits(id, Some(row.id)))
+        });
+        if let Some(index) = settings.chain(rows).position(|is_it| is_it) {
+            self.scroll.scroll_to_top_of_item(index);
+        }
+    }
+
+    /// Ends what `uncover` turned on without a switch: on another page, and on a search.
+    fn end_peek(&mut self, cx: &App) {
+        if std::mem::take(&mut self.peeked) {
+            self.advanced = false;
+            self.refilter(cx);
+        }
+    }
+
     /// Ends what hides something: the search and "Only changed", and then "Basic".
     fn uncover(
         &mut self,
@@ -401,8 +516,9 @@ impl SettingsView {
             .update(cx, |search, cx| search.set_value("", window, cx));
         self.only_changed = false;
         self.refilter(cx);
-        if !is_there(&self.shown) {
+        if !is_there(&self.shown) && !self.advanced {
             self.advanced = true;
+            self.peeked = !self.options.advanced_switch;
             self.refilter(cx);
         }
     }
@@ -422,11 +538,16 @@ impl SettingsView {
         });
     }
 
-    /// Whether the app added rows to a section that the search finds.
+    /// Whether the app added rows to a section that are shown, as [`Page::rows`] has them.
     pub(super) fn has_rows(&self, section: &Section) -> bool {
-        found_rows(&self.controls, &self.query, section)
-            .next()
-            .is_some()
+        let mut rows = found_rows(&self.controls, &self.query, section);
+        !self.only_changed && rows.next().is_some()
+    }
+
+    /// Whether there is a row to show for a problem at `path`. There is none for a table, the root or a hidden
+    /// setting.
+    pub(super) fn can_show(&self, path: &KeyPath) -> bool {
+        find_item(&self.sections, path).is_some()
     }
 
     fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -578,10 +699,14 @@ pub struct Page {
     pub sections: Rc<Vec<Section>>,
     pub(super) at: String,
     pub(super) options: Options,
+    /// Also what the search and the switches leave out.
+    all: Rc<Vec<Section>>,
     form: Entity<Form>,
     controls: Controls,
     query: Query,
     only_changed: bool,
+    /// Also inside a list's items.
+    shows_advanced: bool,
     scroll: ScrollHandle,
     reveal: Option<Reveal>,
     view: WeakEntity<SettingsView>,
@@ -593,10 +718,12 @@ impl SettingsView {
             sections,
             at: self.at.clone(),
             options: self.options.clone(),
+            all: self.sections.clone(),
             form: self.form.clone(),
             controls: self.controls.clone(),
             query: self.query.clone(),
             only_changed: self.only_changed,
+            shows_advanced: self.advanced || !self.query.is_empty(),
             scroll: self.scroll.clone(),
             reveal: self.reveal.clone(),
             view: cx.weak_entity(),
@@ -614,21 +741,17 @@ pub struct Mark {
 }
 
 impl Page {
-    /// About the settings in a section and in those inside it.
+    /// About the settings in a section and in those inside it. Changes are counted in what is shown; a problem also in
+    /// what is hidden, so that nothing wrong goes unsaid.
     #[must_use]
     pub fn mark(&self, section: &Section, cx: &App) -> Mark {
         let form = self.form.read(cx);
-        let mut mark = Mark::default();
-        for item in section.groups.iter().flat_map(|group| &group.items) {
-            mark.changed += usize::from(!form.is_default(&item.path));
-            mark.problem |= form.problem(&item.path).is_some();
+        let whole = find(&self.all, &section.id).unwrap_or(section);
+        let changed = items_in(section).filter(|item| !form.is_default(&item.path));
+        Mark {
+            changed: changed.count(),
+            problem: items_in(whole).any(|item| form.problem(&item.path).is_some()),
         }
-        for section in &section.sections {
-            let inside = self.mark(section, cx);
-            mark.changed += inside.changed;
-            mark.problem |= inside.problem;
-        }
-        mark
     }
 
     /// The current section.
@@ -749,6 +872,13 @@ impl Page {
             .into_any_element()
     }
 
+    /// Whether a section is one list with a detail pane, which gets the whole width.
+    pub(super) fn is_list(&self, section: &Section) -> bool {
+        let mut items = section.groups.iter().flat_map(|group| &group.items);
+        let is_list = items.next().is_some_and(|item| self.controls.is_list(item));
+        is_list && items.next().is_none()
+    }
+
     /// The rows that the app added to a section, as far as they are shown. They have no default.
     pub(super) fn rows(&self, section: &Section) -> Vec<Row> {
         match self.only_changed {
@@ -795,14 +925,21 @@ impl Page {
     }
 
     pub(super) fn row(&self, item: &Rc<Item>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let field = SettingField::new(&self.form, item, &self.controls);
+        let mut field = SettingField::new(&self.form, item, &self.controls);
+        field.look.advanced = self.shows_advanced;
         let descriptions = self.options.descriptions;
         // A search finds advanced ones whatever the switch says.
         let advanced = item.hints.advanced && !self.query.is_empty();
         let reveal = self.reveal.as_ref();
         let reveal = reveal.filter(|reveal| reveal.path == item.path);
         let focus = reveal.map(|reveal| &reveal.focus);
-        let row = row_with(&field, descriptions, focus, advanced, window, cx);
+        let around = Around {
+            descriptions,
+            focus,
+            advanced,
+            control: None,
+        };
+        let row = row_with(&field, around, window, cx);
         if reveal.is_none() {
             return row;
         }
@@ -839,6 +976,13 @@ impl Page {
                 let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
             })
     }
+}
+
+/// The settings in a section and in those inside it.
+fn items_in(section: &Section) -> impl Iterator<Item = &Rc<Item>> {
+    let sections = flat(std::slice::from_ref(section)).into_iter();
+    let groups = sections.flat_map(|section| &section.groups);
+    groups.flat_map(|group| &group.items)
 }
 
 /// The app's rows in a section that the search finds, by their titles.
@@ -919,9 +1063,9 @@ pub(super) mod tests {
     };
 
     use super::SettingsView;
-    use crate::settings::testing::{Page as Bench, open_view};
+    use crate::settings::testing::{Page as Bench, both, open_view};
     use crate::settings::{
-        Controls, Depth, Layout, Open, Options, Preset, SaveMode, Status, key_path,
+        Controls, Depth, Layout, Open, Options, Preset, SaveMode, SearchStyle, Status, key_path,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1253,6 +1397,87 @@ pub(super) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_search_or_a_switch_gives_the_page_back(cx: &mut TestAppContext) {
+        for layout in [
+            Layout::Pages {
+                depth: Depth::Section,
+            },
+            Layout::Pages {
+                depth: Depth::Subsection,
+            },
+            Layout::Tabs,
+            Layout::DrillDown,
+        ] {
+            let options = Options {
+                layout,
+                ..Options::default()
+            };
+            let (bench, view) = open(Controls::new(), options, cx);
+            go_to(&bench, &view, "look", cx);
+            // Nothing, something elsewhere, and something inside this one.
+            for text in ["zz", "delay", "front"] {
+                bench.type_into("Search settings", text, cx);
+                bench.settle(cx);
+                bench.press("escape", cx);
+                bench.settle(cx);
+                assert_eq!(current(&view, cx), "look", "{text}");
+            }
+            // Everything is at its default.
+            for _ in 0..2 {
+                bench.click("settings:only-changed", cx);
+                bench.settle(cx);
+            }
+            assert_eq!(current(&view, cx), "look");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_apps_row_alone_keeps_no_page_open_while_it_is_hidden(cx: &mut TestAppContext) {
+        let controls = Controls::new().row("look", "token", "Token", |_, _| Button::new("token"));
+        let (bench, view) = open(controls, pages(Depth::Subsection), cx);
+        let back = key_path("look.colours.back");
+        bench.form.update(cx, |form, cx| {
+            form.set(&back, Value::Str("red".into()), cx);
+        });
+        bench.click("settings:only-changed", cx);
+        bench.settle(cx);
+        go_to(&bench, &view, "look", cx);
+        assert_eq!(current(&view, cx), "look.colours");
+    }
+
+    #[gpui_kit::test]
+    fn a_list_scrolls_to_a_section_or_an_apps_row(cx: &mut TestAppContext) {
+        let controls = Controls::new().row("look", "token", "Token", |_, _| Button::new("token"));
+        let options = Options {
+            search: Some(SearchStyle::First),
+            ..Options::default()
+        };
+        let (bench, view) = open(controls, options, cx);
+        go_to(&bench, &view, "shell.inner", cx);
+        assert!(in_sight(&bench, &view, "setting:shell.inner.front", cx));
+        bench.type_into("Search settings", "token", cx);
+        bench.settle(cx);
+        bench.click("place:row:token", cx);
+        bench.settle(cx);
+        assert!(in_sight(&bench, &view, "row:token", cx));
+    }
+
+    #[gpui_kit::test]
+    fn folding_layouts_open_the_first_from_drill_downs_first_page(cx: &mut TestAppContext) {
+        let layout = |layout| Options {
+            layout,
+            ..Options::default()
+        };
+        let (bench, view) = open(Controls::new(), layout(Layout::DrillDown), cx);
+        bench.update(cx, |_, cx| {
+            let folding = layout(Layout::Collapsible { open: Open::First });
+            view.update(cx, |view, cx| view.set_options(folding, cx));
+        });
+        bench.settle(cx);
+        assert!(bench.has("setting:start", cx));
+    }
+
+    #[gpui_kit::test]
     fn every_preset_draws(cx: &mut TestAppContext) {
         for preset in [
             Preset::Desktop,
@@ -1260,8 +1485,37 @@ pub(super) mod tests {
             Preset::Compact,
             Preset::Live,
         ] {
-            let (bench, _) = open(Controls::new(), preset, cx);
-            assert!(bench.has("setting:start", cx), "{preset:?}");
+            for controls in both() {
+                let (bench, _) = open(controls, preset, cx);
+                bench.click("control:start", cx);
+                if preset != Preset::Live {
+                    bench.click("settings:save", cx);
+                }
+                bench.settle(cx);
+                assert_eq!(bench.saves(), 1, "{preset:?}");
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_other_layouts_draw_with_both_sets_of_controls(cx: &mut TestAppContext) {
+        for controls in both() {
+            let open_with = |layout, cx: &mut TestAppContext| {
+                let options = Options {
+                    layout,
+                    ..Preset::Desktop.into()
+                };
+                open(controls.clone(), options, cx).0
+            };
+            let folded = open_with(Layout::Collapsible { open: Open::All }, cx);
+            assert!(folded.has("control:start", cx));
+            let steps = open_with(Layout::DrillDown, cx);
+            steps.click("open:look", cx);
+            steps.settle(cx);
+            assert!(steps.has("setting:look.size", cx));
+            steps.click("settings:back", cx);
+            steps.settle(cx);
+            assert!(steps.has("open:look", cx));
         }
     }
 }

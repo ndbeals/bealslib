@@ -84,7 +84,7 @@ pub struct Child {
 
 impl Child {
     /// What it is before anything in it is set. A required field is left out, for the check to find.
-    fn start(&self) -> Value {
+    pub fn start(&self) -> Value {
         self.default.clone().unwrap_or_else(|| fresh(&self.shape))
     }
 }

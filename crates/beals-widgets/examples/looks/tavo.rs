@@ -1,11 +1,11 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DialogFooter, DialogHeader,
-    DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook, Look, Looks, MenuLook,
-    NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
-    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
-    TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
+    DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, Hsv, InputLook, Kind, LineLook, Look,
+    Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook,
+    SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
+    SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -154,6 +154,7 @@ pub fn style() -> Style {
         gap: px(3.5),
     };
     style.select = selects(p);
+    style.colour = colour(p);
     style.menu = menu(p, 13.);
     style.context_menu = menu(p, 12.25);
     style.slider = slider(p);
@@ -264,6 +265,99 @@ fn menu(p: &Palette, text_size: f32) -> MenuLook {
             Some(p.muted_text),
         ),
         sub_gap: px(3.5),
+    }
+}
+
+fn colour(p: &Palette) -> ColourLook {
+    let boxed = |height: Option<f32>, radius: f32, border: Hsla| Look {
+        shape: Shape {
+            height: height.map(px),
+            border: Edges::all(px(1.)),
+            radius: px(radius),
+            ..Shape::default()
+        },
+        rest: Face {
+            border: Some(border),
+            ..Face::default()
+        },
+        ..Look::default()
+    };
+    let ring = |always: bool| FocusRing {
+        color: p.accent.opacity(0.5),
+        width: px(3.),
+        always,
+        edge: always.then_some(p.accent),
+    };
+    let small = |size: f32| Font {
+        family: Some(MONO_FONT.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let swatch = |border| {
+        let mut look = boxed(Some(20.), 4., border);
+        look.shape.width = Some(px(20.));
+        look.shape.focus = Some(ring(false));
+        look.disabled.opacity = Some(0.5);
+        look
+    };
+    let none = transparent_black();
+    let mut hex = boxed(Some(28.), 6., p.border);
+    hex.shape.padding = across(10.);
+    hex.shape.font = small(12.);
+    hex.shape.focus = Some(ring(true));
+    hex.rest.fill = Some(p.background.into());
+    let mut channel = Look {
+        rest: fill(p.panel),
+        ..Look::default()
+    };
+    channel.shape.padding = Edges {
+        top: px(4.),
+        bottom: px(4.),
+        ..Edges::default()
+    };
+    channel.shape.radius = px(4.);
+    channel.shape.font = small(11.);
+    // The app has no picker with a label.
+    let mut row = boxed(Some(28.), 6., p.border);
+    row.shape.padding = across(8.);
+    row.shape.font.size = Some(px(13.));
+    row.shape.focus = Some(ring(false));
+    row.hover = fill(p.panel);
+    row.disabled.opacity = Some(0.5);
+    ColourLook {
+        swatch: swatch(p.border),
+        row,
+        row_swatch: swatch(p.border),
+        panel: Surface {
+            padding: Edges::all(px(14.)),
+            ..surface(p)
+        },
+        gap: px(3.5),
+        // 320 in the border.
+        width: px(322.),
+        fields_width: px(104.),
+        column_gap: px(14.),
+        parts_gap: px(10.),
+        fields_gap: px(8.),
+        square: boxed(Some(140.), 6., none),
+        strip: boxed(Some(11.), 0., none),
+        focus: p.accent,
+        hues: (0..=6u8)
+            .map(|ix| {
+                let h = f32::from(ix) * 60.;
+                Hsv { h, s: 1., v: 1. }.rgba(255).into()
+            })
+            .collect(),
+        // The app has no opacity.
+        checks: [p.border, p.muted_text],
+        preview: boxed(None, 6., p.border),
+        hex,
+        hex_sign: None,
+        channel,
+        channel_gap: px(4.),
+        preset: swatch(p.strong_border),
+        preset_columns: 4,
+        preset_gap: px(8.),
     }
 }
 
@@ -400,6 +494,8 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
                 ..Edges::default()
             },
         },
+        // The kit gives every part of a list a header as high as the line's.
+        divided_top: px(7.),
         empty: TextLook {
             color: Some(p.muted_text.opacity(0.6)),
             padding: Edges {

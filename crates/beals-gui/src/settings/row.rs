@@ -2,7 +2,6 @@
 
 use beals_config::KeyPath;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
@@ -14,6 +13,7 @@ use gpui_kit::{
 
 use super::SettingField;
 use super::controls::Row;
+use super::parts::{Button, Kind};
 
 /// Where a page shows the descriptions of its settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,20 +35,42 @@ pub fn row(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    row_with(field, descriptions, None, false, window, cx)
+    let around = Around {
+        descriptions,
+        ..Around::default()
+    };
+    row_with(field, around, window, cx)
 }
 
-/// [`row`], with `focus` around the control, to focus the control from outside, and the mark of an advanced setting.
+/// What a row has besides its field.
+#[derive(Default)]
+pub(super) struct Around<'a> {
+    pub descriptions: Descriptions,
+    /// Goes around the control, to focus the control from outside.
+    pub focus: Option<&'a FocusHandle>,
+    /// Whether to say that the setting is an advanced one.
+    pub advanced: bool,
+    /// In place of the setting's control.
+    pub control: Option<AnyElement>,
+}
+
 pub(super) fn row_with(
     field: &SettingField,
-    descriptions: Descriptions,
-    focus: Option<&FocusHandle>,
-    advanced: bool,
+    around: Around,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let Around {
+        descriptions,
+        focus,
+        advanced,
+        control,
+    } = around;
+    let mut field = field.clone();
+    field.look.descriptions = descriptions;
     let item = field.item();
-    let control = field.control(window, cx);
+    let is_wide = control.is_none() && field.is_wide();
+    let control = control.unwrap_or_else(|| field.control(window, cx));
     let control = match focus {
         Some(focus) => div().track_focus(focus).child(control).into_any_element(),
         None => control,
@@ -82,12 +104,11 @@ pub(super) fn row_with(
     });
     let reset = field.can_reset(cx).then(|| {
         let field = field.clone();
-        Button::new(field.id("reset"))
-            .ghost()
-            .xsmall()
+        Button::new(field.id("reset"), Kind::Ghost, &field.controls)
+            .smaller()
             .icon(IconName::Undo2)
             .tooltip("Reset to the default")
-            .accessibility_label(format!("Reset {}", item.title))
+            .name(format!("Reset {}", item.title))
             .on_click(move |_, _, cx| field.reset(cx))
     });
     let icon = item.icon.map(named_icon);
@@ -98,16 +119,9 @@ pub(super) fn row_with(
         descriptions,
         advanced,
     };
-    frame(
-        field.id("setting"),
-        title,
-        reset,
-        control,
-        field.is_wide(),
-        cx,
-    )
-    .children(problem)
-    .into_any_element()
+    frame(field.id("setting"), title, reset, control, is_wide, cx)
+        .children(problem)
+        .into_any_element()
 }
 
 /// The row of something that isn't a setting.

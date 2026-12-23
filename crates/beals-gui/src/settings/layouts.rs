@@ -71,11 +71,15 @@ impl SettingsView {
         for (index, section) in shown.into_iter().enumerate() {
             let folds = folds && sections.iter().any(|top| top.id == section.id);
             let is_open = !folds || self.is_open(&section.id);
+            let is_list = page.is_list(section);
             let section = match folds {
                 true => collapsible::section(&page, section, is_open, window, cx),
                 false => page.section(section, false, window, cx),
             };
-            let section = div().w_full().max_w(width).mx_auto().child(section);
+            let section = div()
+                .w_full()
+                .when(!is_list, |section| section.max_w(width).mx_auto())
+                .child(section);
             let child = div().w_full().px_6().pt_6().child(section);
             // Room under the last one, so that it can come to the top as well.
             let needs_room = index == last && index > 0 && is_open;
@@ -99,12 +103,17 @@ impl SettingsView {
                 depth: Depth::Subsection
             }
         ) {
-            // One with nothing of its own opens its first.
+            // One with nothing of its own opens its first. If that is for a search or a switch, the user gets back
+            // afterwards.
+            let narrowed = self.is_narrowed();
             while let Some(section) = find(sections, &self.at)
                 && section.groups.is_empty()
                 && !self.has_rows(section)
                 && let Some(first) = section.sections.first()
             {
+                if narrowed {
+                    self.remember();
+                }
                 self.at.clone_from(&first.id);
             }
             return;
@@ -141,9 +150,9 @@ impl SettingsView {
         self.jumped = false;
         let page = self.page(sections.clone(), cx);
         let mut children = Vec::new();
-        for Found { titles, item } in self.results() {
-            let path = item.path.clone();
-            let place = Button::new(ElementId::Name(format!("place:{path}").into()))
+        for Found { titles, item } in self.results(cx) {
+            let path = self.target(&item, cx);
+            let place = Button::new(ElementId::Name(format!("place:{}", item.path).into()))
                 .label(titles.join(" › "))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     view.set_query("", window, cx);
@@ -153,12 +162,14 @@ impl SettingsView {
         }
         for section in flat(&sections) {
             for row in page.rows(section) {
-                let id = section.id.clone();
+                let (id, row_id) = (section.id.clone(), row.id);
                 let place = Button::new(ElementId::Name(format!("place:row:{}", row.id).into()))
                     .label(section.title.clone())
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.set_query("", window, cx);
                         view.go_to(&id, window, cx);
+                        // In a list still: to the row, not to where its section starts.
+                        view.scroll_in_list(|_, row| row == Some(row_id), cx);
                     }));
                 children.push((place, extra_row(&row, window, cx)));
             }

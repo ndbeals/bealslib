@@ -12,10 +12,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, Columns, DialogFooter, DialogHeader,
-    DialogLook, DotLook, InputLook, LineLook, MenuLook, NoticeLook, NoticeMark, PopoverLook,
-    RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook,
-    SwitchFace, SwitchLook, TagLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
+    DialogHeader, DialogLook, DotLook, Hsv, InputLook, LineLook, MenuLook, NoticeLook, NoticeMark,
+    PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw,
+    SpinnerLook, SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -284,6 +284,7 @@ pub struct Style {
     pub banner: Looks<BannerLook>,
     pub notice: Looks<NoticeLook>,
     pub dialog: DialogLook,
+    pub colour: ColourLook,
 }
 
 impl Style {
@@ -403,6 +404,7 @@ impl Style {
             banner: Looks::new(plain_banner(theme)),
             notice: plain_notices(theme),
             dialog: plain_dialog(theme),
+            colour: plain_colour(theme),
         }
     }
 }
@@ -907,6 +909,88 @@ fn plain_dialog(theme: &Theme) -> DialogLook {
         },
         cancel: Kind::DEFAULT,
         confirm: Kind::PRIMARY,
+    }
+}
+
+fn plain_colour(theme: &Theme) -> ColourLook {
+    let c = &theme.colors;
+    let boxed = |height: Option<f32>, radius: f32, border: Option<Hsla>| {
+        let mut look = Look::default();
+        look.shape.height = height.map(px);
+        look.shape.radius = px(radius);
+        look.shape.border = Edges::all(px(1.));
+        look.rest.border = border;
+        look
+    };
+    let ring = Some(FocusRing {
+        color: c.ring.opacity(0.5),
+        width: px(3.),
+        always: false,
+        edge: None,
+    });
+    let small = |size| Font {
+        family: Some(theme.mono_font_family.clone()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let edge = Some(c.border);
+    let mut swatch = boxed(Some(24.), 4., edge);
+    swatch.shape.width = Some(px(24.));
+    swatch.shape.focus = ring.clone();
+    swatch.disabled.opacity = Some(0.5);
+    let mut row = boxed(None, 6., edge);
+    row.shape.padding = sides(px(6.), px(10.));
+    row.shape.focus = ring.clone();
+    row.shape.font.size = Some(px(14.));
+    row.rest.text = Some(c.foreground);
+    row.hover = fill_of(c.accent);
+    row.disabled.opacity = Some(0.5);
+    let mut hex = boxed(Some(32.), 6., Some(c.input));
+    hex.shape.padding = sides(px(0.), px(8.));
+    hex.shape.focus = ring;
+    hex.shape.font = small(12.);
+    let mut channel = Look {
+        rest: fill_of(c.muted),
+        ..Look::default()
+    };
+    channel.shape.padding = sides(px(4.), px(0.));
+    channel.shape.radius = px(4.);
+    channel.shape.font = small(11.);
+    let mut preset = swatch.clone();
+    preset.shape.width = Some(px(20.));
+    preset.shape.height = Some(px(20.));
+    ColourLook {
+        row_swatch: swatch.clone(),
+        swatch,
+        row,
+        panel: Surface {
+            padding: Edges::all(px(14.)),
+            ..plain_surface(theme)
+        },
+        gap: px(4.),
+        width: px(320.),
+        fields_width: px(104.),
+        column_gap: px(14.),
+        parts_gap: px(10.),
+        fields_gap: px(8.),
+        square: boxed(Some(140.), 6., Some(theme.transparent)),
+        strip: boxed(Some(13.), 0., Some(theme.transparent)),
+        focus: c.ring,
+        hues: (0..=6u8)
+            .map(|ix| {
+                let h = f32::from(ix) * 60.;
+                Hsv { h, s: 1., v: 1. }.rgba(255).into()
+            })
+            .collect(),
+        checks: [c.border, c.muted_foreground],
+        preview: boxed(None, 6., edge),
+        hex,
+        hex_sign: None,
+        channel,
+        channel_gap: px(4.),
+        preset,
+        preset_columns: 4,
+        preset_gap: px(8.),
     }
 }
 

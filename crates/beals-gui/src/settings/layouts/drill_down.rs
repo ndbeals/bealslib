@@ -3,16 +3,17 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{ElementExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, Context, ElementId, Focusable, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Window, div,
 };
 
+use super::super::parts;
 use super::super::row::named_icon;
 use super::super::view::find;
-use super::super::{Page, Section, SettingsView};
+use super::super::{Controls, Page, Section, SettingsView};
 use super::collapsible::{changed_text, problem_icon, spoken};
 use super::{scrolled, with_pane};
 
@@ -44,7 +45,7 @@ impl SettingsView {
         let content = with_pane(&page, column, window, cx);
         v_flex()
             .size_full()
-            .children(current.map(|section| way(&page, section, cx)))
+            .children(current.map(|section| way(&page, section, self.controls(), cx)))
             .child(div().flex_1().min_h_0().w_full().child(content))
             .into_any_element()
     }
@@ -126,10 +127,13 @@ impl SettingsView {
 }
 
 /// The way to a section, with a button back. Each step before the last is a link.
-fn way(page: &Page, section: &Section, cx: &mut Context<SettingsView>) -> AnyElement {
-    let back = Button::new("settings:back")
-        .ghost()
-        .small()
+fn way(
+    page: &Page,
+    section: &Section,
+    controls: &Controls,
+    cx: &mut Context<SettingsView>,
+) -> AnyElement {
+    let back = parts::Button::new("settings:back", parts::Kind::Ghost, controls)
         .icon(IconName::ArrowLeft)
         .tooltip("Back")
         .on_click(cx.listener(|view, _, window, cx| {
@@ -145,9 +149,8 @@ fn way(page: &Page, section: &Section, cx: &mut Context<SettingsView>) -> AnyEle
             break;
         }
         let id = step.id.clone();
-        let link = Button::new(ElementId::Name(format!("way:{id}").into()))
-            .link()
-            .small()
+        let way = ElementId::Name(format!("way:{id}").into());
+        let link = parts::Button::new(way, parts::Kind::Link, controls)
             .label(step.title.clone())
             .on_click(cx.listener(move |view, _, window, cx| view.open_page(&id, window, cx)));
         steps.push(link.into_any_element());

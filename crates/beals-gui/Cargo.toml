@@ -11,12 +11,14 @@ description = "GUI code shared by apps on gpui-kit"
 # Each builds alone.
 icons = ["dep:beals-platform", "dep:image"]
 settings = ["dep:beals-config", "dep:beals-files"]
+widgets = ["settings", "dep:beals-widgets"]
 
 # Not on macOS, where the crate is empty (see lib.rs).
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 beals-config = { path = "../beals-config", features = ["files"], optional = true }
 beals-files = { path = "../beals-files", optional = true }
 beals-platform = { path = "../beals-platform", features = ["icons"], optional = true }
+beals-widgets = { path = "../beals-widgets", optional = true }
 gpui-kit = { workspace = true, features = ["assets", "component"] }
 image = { workspace = true, optional = true }
 rust-embed.workspace = true
@@ -37,6 +39,15 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # another machine.
 rust-embed = { workspace = true, features = ["debug-embed"] }
 tempfile.workspace = true
+
+# A window with every layout and control, to look at.
+[[example]]
+name = "gallery"
+required-features = ["settings"]
+
+[[test]]
+name = "gallery"
+required-features = ["settings"]
 
 [lints]
 workspace = true

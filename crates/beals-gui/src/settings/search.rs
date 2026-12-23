@@ -2,8 +2,8 @@
 
 use beals_config::{Seg, Shape};
 
-use super::Item;
 use super::values::resolved;
+use super::{Item, Tree};
 
 /// The words of a search. Each has to start a word of what is found, in any order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,17 +19,25 @@ impl Query {
     }
 
     /// `None`: not found. Lower is better: 0 in the title, 1 in the keywords or the key, 2 anywhere else. The word
-    /// that fits worst counts.
-    pub fn rank(&self, sections: &[&str], group: Option<&str>, item: &Item) -> Option<u8> {
+    /// that fits worst counts. `entries` are the names of what is in a list.
+    pub fn rank(
+        &self,
+        sections: &[&str],
+        group: Option<&str>,
+        item: &Item,
+        entries: &[String],
+    ) -> Option<u8> {
         let key = match item.path.0.last() {
             Some(Seg::Key(key)) => key.as_str(),
             _ => "",
         };
-        let title = words(&item.title);
+        let title = words_of([&*item.title]);
         let keywords = words_of(item.hints.keywords.iter().copied().chain([key]));
         let choices = choices(&item.shape);
         let rest = sections.iter().copied().chain(group).chain([&*item.doc]);
-        let rest = words_of(rest.chain(choices.iter().map(String::as_str)));
+        let inside = inside(&item.shape);
+        let more = choices.iter().chain(&inside).chain(entries);
+        let rest = words_of(rest.chain(more.map(String::as_str)));
         let places = [title, keywords, rest];
         let best = |word: &String| {
             let place = places.iter().position(|place| starts_any(word, place))?;
@@ -51,8 +59,18 @@ fn starts_any(start: &str, words: &[String]) -> bool {
     words.iter().any(|word| word.starts_with(start))
 }
 
+/// The words that a search can find in these texts: their words, and whole each one that capitals split, so that
+/// `GitHub` is found as "github" too.
 fn words_of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    texts.into_iter().flat_map(words).collect()
+    let found = texts.into_iter().flat_map(|text| {
+        let runs = text.split(|letter: char| !letter.is_alphanumeric());
+        let wholes = runs.filter_map(|run| {
+            let parts = words(run);
+            (parts.len() > 1).then(|| parts.concat())
+        });
+        words(text).into_iter().chain(wholes)
+    });
+    found.collect()
 }
 
 /// What a setting can be set to, or a list of them can have.
@@ -71,6 +89,29 @@ fn choices(shape: &Shape) -> Vec<String> {
         },
         _ => Vec::new(),
     }
+}
+
+/// The titles of the settings that each item of a list or map of tables has.
+fn inside(shape: &Shape) -> Vec<String> {
+    let each = match shape {
+        Shape::List { item, .. } => item,
+        Shape::Map { value, .. } => value,
+        _ => return Vec::new(),
+    };
+    let tables = match resolved(each).0 {
+        table @ Shape::Table(_) => vec![table],
+        Shape::Tagged { variants, .. } => {
+            let tables = variants.into_iter().map(|(_, table)| Shape::Table(table));
+            tables.collect()
+        }
+        _ => Vec::new(),
+    };
+    let trees = tables.iter().map(Tree::new);
+    let titles = trees.flat_map(|tree| {
+        let titles = tree.items().map(|(_, item)| item.title.clone());
+        titles.collect::<Vec<_>>()
+    });
+    titles.collect()
 }
 
 /// In lower case and without accents. A capital after a small letter starts a word: `themeMode` has two.
@@ -141,7 +182,12 @@ mod tests {
     }
 
     fn rank(query: &str) -> Option<u8> {
-        Query::new(query).rank(&["Look and feel"], Some("Colours"), &item())
+        Query::new(query).rank(
+            &["Look and feel"],
+            Some("Colours"),
+            &item(),
+            &["Kitchen lamp".to_owned()],
+        )
     }
 
     #[test]
@@ -155,6 +201,7 @@ mod tests {
             ("colours", 2),
             ("light", 2),
             ("bright", 2),
+            ("kitchen", 2),
         ] {
             assert_eq!(rank(query), Some(expected), "{query}");
         }
@@ -184,6 +231,25 @@ mod tests {
         assert_eq!(words("Élève"), ["eleve"]);
         assert_eq!(words("設定 Größe"), ["設定", "große"]);
         assert!(words(" _ ").is_empty());
+    }
+
+    #[test]
+    fn a_word_in_mixed_case_is_found_whole_and_by_its_parts() {
+        let found = |query, text| Query::new(query).matches([text]);
+        for query in ["github", "git", "hub", "GitHub"] {
+            assert!(found(query, "A GitHub token"), "{query}");
+        }
+        for query in ["theme", "mode", "thememode"] {
+            assert!(found(query, "themeMode"), "{query}");
+        }
+        assert!(found("wifi", "WiFi"));
+        assert!(found("openrgb", "(OpenRGB)"));
+        assert!(!found("atoken", "A token"), "only capitals are joined");
+        let item = Item {
+            title: "GitHub".to_owned(),
+            ..item()
+        };
+        assert_eq!(Query::new("github").rank(&[], None, &item, &[]), Some(0));
     }
 
     #[test]
