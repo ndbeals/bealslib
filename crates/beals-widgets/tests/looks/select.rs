@@ -333,3 +333,32 @@ fn a_disabled_select_stays_shut(cx: &mut TestAppContext) {
     picks.keys("tab tab down", cx);
     assert!(!picks.is_open(cx));
 }
+
+#[gpui_kit::test]
+fn tavos_divided_list_starts_with_a_blank(cx: &mut TestAppContext) {
+    let entries = || vec![Entry::new(1, "One"), Entry::Line, Entry::new(2, "Two")];
+    let build = move || {
+        let select = |id, entries| Select::new(id, entries, Some(1)).searchable(id == "found");
+        div()
+            .child(select("plain", vec![Entry::new(1, "One")]))
+            .child(select("divided", entries()))
+            .child(select("found", entries()))
+    };
+    let bench = open(tavo::style(), build, cx);
+    let above = |id: &'static str, label, cx: &mut TestAppContext| {
+        bench.update(cx, |window, _| {
+            let list = window.find(part(id, "options")).bounds();
+            (window.find(part(id, label)).bounds().top() - list.top()).as_f32()
+        })
+    };
+    click(&bench, "plain", cx);
+    assert_eq!(above("plain", "One", cx), 0.);
+    bench.press("escape", cx);
+    click(&bench, "divided", cx);
+    assert_eq!(above("divided", "One", cx), 7.);
+    bench.press("escape", cx);
+    // Also above the only part that a search leaves.
+    click(&bench, "found", cx);
+    bench.update(cx, |window, cx| window.input("two", cx));
+    assert_eq!(above("found", "Two", cx), 7.);
+}

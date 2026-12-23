@@ -30,8 +30,9 @@ Tests: looks of both; every key above; search with a line and a heading; an `off
 - One row is lit, by the pointer or the keys. `SelectLook::keys` is over its hover face when it was the keys: PCPanel-rs's lists have no keys, so there it is new, and the only colour that isn't the app's own (`line`).
 - With a search field, Home and End move in its text. Enter takes the lit row, else the first that can be chosen.
 - **Menu**: the kit's `PopupMenu` was no use, as its surface and rows come from its theme. `MenuLook` has the rows by kind (danger) and its own line, chevron and gaps; right-click menus have `Style::context_menu`, whose text in tavo is smaller.
-  Entries are made at opening for both. A menu that is taller than the window scrolls, but the keys don't scroll it.
+  Entries are made at opening for both. A menu that is taller than the window scrolls, also by the keys.
 - `Button::end_icon` is new, for tavo's chevron after the label.
-- Left out: tavo's blank of 7 above the first part of a divided list, which worked around the kit; submenus that open to the right in right-to-left layouts.
+- tavo's blank of 7 above the first part of a divided list is `SelectLook::divided_top`. It is there if the entries have an `Entry::Line` anywhere, so a divided list with one part starts with one.
+- Left out: submenus that open to the left in right-to-left layouts.
 - PCPanel-rs shows a text value that no option has as itself: the app passes it as the `placeholder`.
 - GPUI puts popovers on whole pixels, so tavo's gap of 3.5 is drawn as 4, as it is in the app.

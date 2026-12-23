@@ -449,6 +449,8 @@ fn selects(p: &Palette) -> Looks<SelectLook> {
                 ..Edges::default()
             },
         },
+        // The kit gives every part of a list a header as high as the line's.
+        divided_top: px(7.),
         empty: TextLook {
             color: Some(p.muted_text.opacity(0.6)),
             padding: Edges {

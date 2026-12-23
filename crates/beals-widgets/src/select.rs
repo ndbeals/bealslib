@@ -89,6 +89,8 @@ pub struct SelectLook {
     pub badge: Surface,
     pub heading: TextLook,
     pub line: LineLook,
+    /// Above the first row of a list with an [`Entry::Line`] in it, also at its start, where no line is drawn.
+    pub divided_top: Pixels,
     /// Shown instead of rows if a search finds none, with [`SelectLook::empty_icon`] in the text's place.
     pub empty: TextLook,
     pub empty_icon: Option<(SharedString, Pixels)>,
@@ -786,12 +788,16 @@ impl<V: Clone + PartialEq + 'static> List<V> {
 
         let rows = self.rows(&shown, custom, &actions, lit, by_keys);
         let is_empty = shown.is_empty();
+        let mut entries = self.entries.iter();
+        let has_line = entries.any(|entry| matches!(entry, Entry::Line));
         let options = div()
             .id(self.child("options"))
+            .test_support()
             .role(Role::ListBox)
             .when_some(self.name.clone(), |list, name| list.aria_label(name))
             .flex()
             .flex_col()
+            .when(!is_empty && has_line, |list| list.pt(self.look.divided_top))
             .max_h(self.look.max_height)
             .overflow_y_scroll()
             .track_scroll(&scroll)
