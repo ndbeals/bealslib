@@ -14,16 +14,21 @@ pub(super) struct Filter<'a> {
     pub advanced: bool,
     /// Which settings count as changed, to show only those.
     pub changed: Option<&'a dyn Fn(&KeyPath) -> bool>,
+    /// What the items of a list are called.
+    pub entries: &'a dyn Fn(&Item) -> Vec<String>,
 }
 
 impl Filter<'_> {
     fn rank(&self, titles: &[&str], group: Option<&str>, item: &Item) -> Option<u8> {
         let shown = self.advanced || !self.query.is_empty() || !item.hints.advanced;
         let changed = self.changed.is_none_or(|changed| changed(&item.path));
-        match shown && changed {
-            true => self.query.rank(titles, group, item),
-            false => None,
+        if !shown || !changed {
+            return None;
         }
+        if self.query.is_empty() {
+            return Some(0);
+        }
+        self.query.rank(titles, group, item, &(self.entries)(item))
     }
 }
 
@@ -158,6 +163,7 @@ mod tests {
                 query: &query,
                 advanced: self.advanced,
                 changed: self.changed.map(|_| &changed as _),
+                entries: &|_| Vec::new(),
             };
             run(&Tree::new(&Settings::shape()).sections, &filter)
         }

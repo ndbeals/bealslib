@@ -6,6 +6,7 @@ use beals_config::{
 };
 use gpui_kit::{Context, EventEmitter, SharedString};
 
+use super::items::plain;
 use super::values::{Child, at, child_at, put, tag_of};
 use super::{Failure, Store, Stored};
 
@@ -71,6 +72,8 @@ pub struct Form {
     /// With [`SaveMode::Each`]: what the store itself refused. It is sent as it was saved until it changes.
     rejected: Vec<Problem>,
     read_only: Option<String>,
+    /// A setting inside a list that a page is to open. The list's control takes it when it is drawn.
+    pub(super) asked: Option<KeyPath>,
 }
 
 impl EventEmitter<FormEvent> for Form {}
@@ -91,6 +94,7 @@ impl Form {
             again: false,
             discarded: false,
             rejected: Vec::new(),
+            asked: None,
         };
         form.check();
         form
@@ -190,7 +194,15 @@ impl Form {
     #[must_use]
     pub fn is_default(&self, path: &KeyPath) -> bool {
         let is_refused = |problem: &Problem| problem.text.is_some() && problem.path == *path;
-        self.get(path) == self.default_at(path) && !self.problems.iter().any(is_refused)
+        let (value, child) = (self.get(path), self.child(path));
+        let same = match child {
+            None => value.is_none(),
+            Some(Child { shape, default, .. }) => {
+                let plain = |value: Option<Value>| value.map(|value| plain(&shape, &value));
+                value == default || plain(value) == plain(default)
+            }
+        };
+        same && !self.problems.iter().any(is_refused)
     }
 
     /// Whether it isn't the default, and there is one to go back to: not for a required setting, a map's entry or

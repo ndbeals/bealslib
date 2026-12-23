@@ -1,6 +1,6 @@
 # beals-gui: overview
 
-2026-12-22. Final path: `docs/superpowers/specs/2026-12-22-beals-gui-design.md`. Status: decided without the owner,
+2026-12-22. Status: built on 2026-12-23, see [As built](#as-built) for what came out differently. Decided without the owner,
 who asked for no stops; what they may want to reverse is under Decisions. Candidate 9 in
 [candidates.md](../../candidates.md).
 
@@ -186,3 +186,16 @@ Slice 4 may move behind 5 to 9: the settings matter more.
 
 Tests are headless and run on Linux. They check structure, values and callbacks, never the looks. The Windows code is
 type-checked from Linux (only with the zig resource compiler of slice 2), and first linked and run by CI after a push.
+
+## As built
+
+The slices' own specs settle the details. Where they or the code differ from this page:
+
+- `Form::new(store)` takes any `Store`; there is no `Form::file`. The view is `SettingsView::new(&form, controls, options, window, cx)`,
+  where `options` is an `Options` or a `Preset`. A control writes with `SettingField::set`, `write` or `writer`.
+- A control is looked for by path, name, type, and then by the kind of shape (`Controls::for_kind`), which the owner added.
+- `Compact` shows descriptions as tooltips and has no switches. `Live` is a scroll that saves each change.
+- An item's title is a hint, `item_title`. Whether items can be added, removed or moved is `Controls::list`.
+- The number input doesn't change a number that is out of its range: it stays, with the problem under it.
+- A secret has no control: an app draws it with `Controls::row`.
+- Windows was not even type-checked after slice 2: the owner asked for no cross builds. CI does it after a push.

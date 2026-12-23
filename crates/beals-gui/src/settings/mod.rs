@@ -9,6 +9,7 @@ mod controls;
 mod filter;
 mod form;
 mod header;
+mod items;
 mod layouts;
 mod options;
 mod row;
@@ -21,7 +22,7 @@ mod tree;
 mod values;
 mod view;
 
-pub use controls::{Controls, SettingField, ShapeKind};
+pub use controls::{Controls, ItemTitle, ListOptions, SettingField, ShapeKind};
 pub use form::{Form, FormEvent, Problem, SaveMode, Status, key_path};
 pub use options::{Depth, DrawLayout, Layout, Open, Options, Preset, SearchStyle};
 pub use row::{Descriptions, row};

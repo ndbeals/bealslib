@@ -2,8 +2,8 @@
 
 use beals_config::{Seg, Shape};
 
-use super::Item;
 use super::values::resolved;
+use super::{Item, Tree};
 
 /// The words of a search. Each has to start a word of what is found, in any order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,8 +19,14 @@ impl Query {
     }
 
     /// `None`: not found. Lower is better: 0 in the title, 1 in the keywords or the key, 2 anywhere else. The word
-    /// that fits worst counts.
-    pub fn rank(&self, sections: &[&str], group: Option<&str>, item: &Item) -> Option<u8> {
+    /// that fits worst counts. `entries` are the names of what is in a list.
+    pub fn rank(
+        &self,
+        sections: &[&str],
+        group: Option<&str>,
+        item: &Item,
+        entries: &[String],
+    ) -> Option<u8> {
         let key = match item.path.0.last() {
             Some(Seg::Key(key)) => key.as_str(),
             _ => "",
@@ -29,7 +35,9 @@ impl Query {
         let keywords = words_of(item.hints.keywords.iter().copied().chain([key]));
         let choices = choices(&item.shape);
         let rest = sections.iter().copied().chain(group).chain([&*item.doc]);
-        let rest = words_of(rest.chain(choices.iter().map(String::as_str)));
+        let inside = inside(&item.shape);
+        let more = choices.iter().chain(&inside).chain(entries);
+        let rest = words_of(rest.chain(more.map(String::as_str)));
         let places = [title, keywords, rest];
         let best = |word: &String| {
             let place = places.iter().position(|place| starts_any(word, place))?;
@@ -71,6 +79,29 @@ fn choices(shape: &Shape) -> Vec<String> {
         },
         _ => Vec::new(),
     }
+}
+
+/// The titles of the settings that each item of a list or map of tables has.
+fn inside(shape: &Shape) -> Vec<String> {
+    let each = match shape {
+        Shape::List { item, .. } => item,
+        Shape::Map { value, .. } => value,
+        _ => return Vec::new(),
+    };
+    let tables = match resolved(each).0 {
+        table @ Shape::Table(_) => vec![table],
+        Shape::Tagged { variants, .. } => {
+            let tables = variants.into_iter().map(|(_, table)| Shape::Table(table));
+            tables.collect()
+        }
+        _ => Vec::new(),
+    };
+    let trees = tables.iter().map(Tree::new);
+    let titles = trees.flat_map(|tree| {
+        let titles = tree.items().map(|(_, item)| item.title.clone());
+        titles.collect::<Vec<_>>()
+    });
+    titles.collect()
 }
 
 /// In lower case and without accents. A capital after a small letter starts a word: `themeMode` has two.
@@ -141,7 +172,12 @@ mod tests {
     }
 
     fn rank(query: &str) -> Option<u8> {
-        Query::new(query).rank(&["Look and feel"], Some("Colours"), &item())
+        Query::new(query).rank(
+            &["Look and feel"],
+            Some("Colours"),
+            &item(),
+            &["Kitchen lamp".to_owned()],
+        )
     }
 
     #[test]
@@ -155,6 +191,7 @@ mod tests {
             ("colours", 2),
             ("light", 2),
             ("bright", 2),
+            ("kitchen", 2),
         ] {
             assert_eq!(rank(query), Some(expected), "{query}");
         }

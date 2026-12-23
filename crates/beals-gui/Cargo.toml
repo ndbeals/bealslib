@@ -38,5 +38,14 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 rust-embed = { workspace = true, features = ["debug-embed"] }
 tempfile.workspace = true
 
+# A window with every layout and control, to look at.
+[[example]]
+name = "gallery"
+required-features = ["settings"]
+
+[[test]]
+name = "gallery"
+required-features = ["settings"]
+
 [lints]
 workspace = true
