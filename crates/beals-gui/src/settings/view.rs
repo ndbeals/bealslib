@@ -1556,21 +1556,30 @@ pub(super) mod tests {
 
     #[gpui_kit::test]
     fn in_a_narrow_window_a_control_goes_under_its_title(cx: &mut TestAppContext) {
-        let size = (480., 2000.);
-        let options = Preset::Desktop;
-        let (bench, _) = open_view(&Settings::default(), size, Controls::new(), options, cx);
-        let bounds = |id: &str, cx: &mut TestAppContext| {
-            let id = ElementId::Name(id.to_owned().into());
-            bench.update(cx, |window, _| window.find(id).bounds())
-        };
-        let row = bounds("setting:look.colours.front", cx);
-        let control = bounds("control:look.colours.front", cx);
-        assert!(control.left() >= row.left() && control.right() <= row.right());
-        assert!(control.bottom() <= row.bottom());
-        let titles = bench.texts("Front", cx);
-        let mut titles = titles.iter().filter(|title| row.contains(&title.origin));
-        assert!(control.top() >= titles.next().expect("its title").bottom());
-        assert!(bounds("setting:look.colours.back", cx).top() >= row.bottom());
+        for controls in both() {
+            // One that is wider than the row, but can shrink.
+            let controls = controls.at("look.colours.front", |field, window, cx| {
+                let control = field.default_control(window, cx);
+                let more = Button::new("more").label("More");
+                div().flex().gap_2().child(control).child(more)
+            });
+            let size = (480., 2000.);
+            let options = Preset::Desktop;
+            let (bench, _) = open_view(&Settings::default(), size, controls, options, cx);
+            let bounds = |id: &str, cx: &mut TestAppContext| {
+                let id = ElementId::Name(id.to_owned().into());
+                bench.update(cx, |window, _| window.find(id).bounds())
+            };
+            let row = bounds("setting:look.colours.front", cx);
+            let control = bounds("control:look.colours.front", cx);
+            let more = bounds("more", cx);
+            assert!(control.left() >= row.left() && more.right() <= row.right());
+            assert!(control.right() <= more.left() && control.bottom() <= row.bottom());
+            let titles = bench.texts("Front", cx);
+            let mut titles = titles.iter().filter(|title| row.contains(&title.origin));
+            assert!(control.top() >= titles.next().expect("its title").bottom());
+            assert!(bounds("setting:look.colours.back", cx).top() >= row.bottom());
+        }
     }
 
     #[gpui_kit::test]

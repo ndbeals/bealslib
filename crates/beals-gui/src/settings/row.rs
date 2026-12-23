@@ -267,7 +267,8 @@ fn frame(
         let bare = padding.top + padding.bottom == gpui_kit::px(0.);
         let row = row.when(bare, |row| row.py(gpui_kit::px(7.)));
         if !wide {
-            return row.child(words.control(control));
+            // It can get narrower than what is in it, as in the kit's row.
+            return row.child(words.control(div().min_w_0().child(control)));
         }
         let control = div().w_full().child(control);
         let control = control.pl(padding.left).pr(padding.right);

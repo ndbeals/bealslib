@@ -5,7 +5,7 @@ use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Edges, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled,
-    Window, div, px,
+    Window, div, px, rems,
 };
 
 use crate::dimmed::is_dimmed;
@@ -14,9 +14,9 @@ use crate::{TextLook, style};
 /// How a row shares out its width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Columns {
-    /// The label's column, with the gap. The controls start after it, all at the top.
+    /// The label's column, with the gap. The controls start after it, all at the top, or under it in a narrow row.
     Fixed(Pixels),
-    /// The controls are at the right end, all in the middle.
+    /// The controls are at the right end, all in the middle, or under the label in a narrow row.
     Ends,
 }
 
@@ -123,21 +123,29 @@ impl RenderOnce for SettingRow {
                     .gap(px(6.))
                     .children(self.icon.map(|icon| icon.size(px(14.)).flex_none()))
                     .child(label)
-                    .children(self.beside)
+                    // It adds no height: rows with and without it are as high.
+                    .children(self.beside.into_iter().map(|element| {
+                        let beside = div().flex().flex_none().items_center();
+                        beside.h(px(0.)).child(element)
+                    }))
                     .into_any_element(),
             })
             .children(self.hint.map(|hint| {
                 let line = look.hint.around().child(hint.clone());
                 line.test_text(hint)
             }));
+        let has_controls = !self.controls.is_empty();
         let controls = div()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(look.controls_gap)
             .min_h(look.controls_height)
             .children(self.controls);
+        // The controls go under the text where both don't fit.
         let row = div()
             .flex()
+            .flex_wrap()
             .pt(look.padding.top)
             .pr(look.padding.right)
             .pb(look.padding.bottom)
@@ -145,13 +153,21 @@ impl RenderOnce for SettingRow {
         match look.columns {
             Columns::Fixed(width) => row
                 .items_start()
-                .child(text.w(width).flex_none().pr(look.gap))
-                .child(controls.flex_1().min_w_0()),
+                .gap_y_2()
+                .child(text.w(width).max_w_full().flex_none().pr(look.gap))
+                .child(controls.flex_auto()),
             Columns::Ends => row
                 .items_center()
                 .gap(look.gap)
-                .child(text.flex_1().min_w_0())
-                .child(controls.flex_none()),
+                .gap_y_2()
+                // A basis and not a minimum width, as the place for the row can be narrower.
+                .child(
+                    text.flex_grow_1()
+                        .flex_shrink_1()
+                        .flex_basis(rems(12.))
+                        .min_w_0(),
+                )
+                .children(has_controls.then(|| controls.max_w_full())),
         }
     }
 }
