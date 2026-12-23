@@ -1357,6 +1357,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn an_advanced_setting_in_an_item_can_be_reached(cx: &mut TestAppContext) {
+        let controls = || Controls::new().hint("profiles.*.level", |hints| hints.advanced = true);
+        let (page, view) = open_view(&settings(), WIDE, controls(), Preset::Desktop, cx);
+        let level = "setting:profiles[0].level";
+        assert!(page.has("settings:advanced", cx) && !page.has(level, cx));
+        let mut path = key_path("profiles");
+        path.0.extend([Seg::Index(0), Seg::Key("level".to_owned())]);
+        page.update(cx, |window, cx| {
+            view.update(cx, |view, cx| view.show(&path, window, cx));
+        });
+        page.settle(cx);
+        assert!(page.has(level, cx));
+        // Without one, there is nothing to switch.
+        let (page, _) = open(cx);
+        assert!(!page.has("settings:advanced", cx));
+    }
+
+    #[gpui_kit::test]
     fn a_path_to_an_item_that_is_gone_holds_nothing_up(cx: &mut TestAppContext) {
         let (page, view) = open(cx);
         let mut path = key_path("profiles");
