@@ -20,8 +20,8 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
 
 ### Left by that fix (`83b1c99`, `55af1f0`, `f62d5d6`)
 
-- **The last two commits are not pushed,** so CI has not run on them. `beals` on `PATH` has the checks only after
-  `mise run install`.
+- **They are pushed and in v0.3.11,** but nobody looked at the CI result in this session. The `beals` pinned in `mise.toml`
+  was 0.3.10 at the time, which doesn't have the checks.
 - **A template elsewhere can stop loading** if a variable has a key that did nothing: a typo, or a check for another type. In
   the folders next to this repo there was no other `template.toml` with `[vars]`; `template.pkl` files were not looked for.
 - **`Var` and `Items` in `Template.pkl` lack keywords that TOML takes:** `multipleOf`, `const`, `not`, `anyOf` ... So the two
