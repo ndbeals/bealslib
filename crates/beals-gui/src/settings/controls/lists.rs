@@ -1037,12 +1037,13 @@ mod tests {
         Presence, Seg, Shape, TableShape, Value,
     };
     use gpui_kit::component::button::Button;
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext};
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
+    use gpui_kit::{App, ElementId, Entity, Task, TestAppContext, VisualTestContext};
 
     use crate::settings::testing::{Memory, Page, both, open_store, open_view};
     use crate::settings::{
-        Controls, FileStore, ListOptions, Options, Preset, SettingsView, key_path,
+        Controls, Failure, FileStore, ListOptions, Options, Preset, SettingsView, Store, Stored,
+        key_path,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -1832,6 +1833,65 @@ mod tests {
                 page.form
                     .read_with(cx, |form, _| form.get(&KeyPath::default()))
             );
+        }
+    }
+
+    struct Locked(Memory);
+
+    impl Store for Locked {
+        fn value(&self) -> Value {
+            self.0.value()
+        }
+
+        fn shape(&self) -> Shape {
+            self.0.shape()
+        }
+
+        fn read_only(&self) -> Option<String> {
+            Some("locked".to_owned())
+        }
+
+        fn save(
+            &mut self,
+            saved: &Value,
+            draft: &Value,
+            cx: &mut App,
+        ) -> Task<Result<Stored, Failure>> {
+            self.0.save(saved, draft, cx)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_kind_that_cannot_change_opens_no_menu(cx: &mut TestAppContext) {
+        let action = || Action::OpenApp {
+            device: String::new(),
+            amount: String::new(),
+        };
+        let value = Actions {
+            all: vec![action()],
+            one: Some(action()),
+            ..Actions::default()
+        };
+        // Not only drawn as disabled.
+        for controls in both() {
+            for (button, locked) in [
+                ("kind:all", false),
+                ("kind:all", true),
+                ("control:one", false),
+                ("control:one", true),
+            ] {
+                let memory = Memory::new(&value);
+                let controls = controls.clone();
+                let (page, _) = match locked {
+                    true => open_store(Locked(memory), WIDE, controls, Preset::Desktop, cx),
+                    false => open_store(memory, WIDE, controls, Preset::Desktop, cx),
+                };
+                page.click(button, cx);
+                page.settle(cx);
+                let is_open =
+                    page.update(cx, |window, _| window.try_find_by_label("Volume").is_some());
+                assert_eq!(is_open, !locked, "{button}");
+            }
         }
     }
 
