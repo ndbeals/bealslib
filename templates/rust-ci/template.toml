@@ -18,9 +18,4 @@ default = true
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
 [[upgrade]]
 from = "mise"
-tools = ["uv", "sccache"]
-
-# The rust template pins the tool; this is CI's action for it.
-[upgrade.override.sccache]
-file = ".github/workflows/test.yml"
-find = "version: v{{ version }} # the same as in mise.toml"
+tools = ["uv"]

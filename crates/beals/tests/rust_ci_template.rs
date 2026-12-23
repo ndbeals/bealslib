@@ -151,8 +151,10 @@ fn tool_versions_match_the_other_templates() {
         let mise: toml::Table = render(template)["mise.toml"].parse().unwrap();
         mise["tools"][tool].as_str().unwrap().to_owned()
     };
-    let sccache = format!("version: v{} ", tool("rust", "sccache"));
-    assert!(render("rust-ci")[WORKFLOW].contains(&sccache), "{sccache}");
+    // A project can keep an older sccache in its mise.toml, so CI reads the version from there.
+    let workflow = &render("rust-ci")[WORKFLOW];
+    assert!(workflow.contains("$(mise current sccache)"));
+    assert!(!workflow.contains(&tool("rust", "sccache")));
     assert_eq!(tool("rust-ci", "uv"), tool("ai-coding", "uv"));
 }
 
@@ -172,7 +174,6 @@ fn upgrades_the_tools_it_shares() {
         };
         locate(&t.files[file], &place.find, tool).unwrap().1
     };
-    assert_eq!(pin("rust-ci", "sccache"), pin("rust", "sccache"));
     assert_eq!(pin("rust-ci", "uv"), pin("ai-coding", "uv"));
     assert_eq!(pin("rust", "hk"), pin("ai-coding", "hk"));
     assert_eq!(pin("rust", "hk"), pin("path-guard", "hk"));

@@ -70,10 +70,6 @@ tools = [
     "hk",
 ]
 
-# CI's sccache action pins it too.
-[upgrade.override.sccache]
-also = [{ repo_file = ".github/workflows/test.yml", find = "version: v{{ version }} # the same as in mise.toml" }]
-
 # Its version is on a line of its own, under its own table.
 [upgrade.override."github:Canop/bacon"]
 find = """
