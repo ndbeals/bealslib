@@ -27,7 +27,7 @@ jobs:
       TARGET: ${{ inputs.target }}
       # As in test.yml.
       SCCACHE_GHA_ENABLED: "true"
-      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') && 'READ_WRITE' || 'READ_ONLY' }}
       SCCACHE_CACHE_PROC_MACROS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +51,7 @@ jobs:
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
           # Only main saves. Other branches and pull requests restore main's caches, and their own
           # would only be visible to themselves.
-          cache_save: ${{ github.ref == 'refs/heads/main' }}
+          cache_save: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install && rustup target add "$TARGET"
       # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
@@ -65,9 +65,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ inputs.target }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
           # Built dependencies are still worth keeping when a test fails.
-          cache-on-failure: true
+          cache-on-failure: ${{ github.ref == 'refs/heads/main' }}
       # Microsoft's CRT and SDK, which cargo-xwin once took 15 minutes to download. The key is what decides
       # the content: cargo-xwin's version and the architecture that env.sh asks for.
       - id: xwin-version
@@ -123,7 +123,7 @@ jobs:
           mise run lint -- -- -D warnings
       # Before rust-cache saves: sccache has these already. target/debug holds what was built for Linux:
       # proc macros and build scripts.
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+      - if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
         run: uv run --no-project .github/drop-sccache-libs.py "target/$TARGET/debug"
 
   run:
@@ -141,7 +141,7 @@ jobs:
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{install_args_hash}}-${{ hashFiles('mise.toml') }}"
           # Only main saves. Other branches and pull requests restore main's caches, and their own
           # would only be visible to themselves.
-          cache_save: ${{ github.ref == 'refs/heads/main' }}
+          cache_save: ${{ (github.ref == 'refs/heads/main' || github.head_ref == 'ci-cross') }}
           # uv for the test of drop-sccache-libs.py.
           install_args: aqua:nextest-rs/nextest/cargo-nextest uv
           # The tests that call cargo use the runner's own Rust: without these, mise would ask rustup for
