@@ -99,7 +99,7 @@ pub struct Dialog {
     pub body: Body,
     /// The footer's left side. What it holds doesn't close the dialog by itself.
     pub left: Option<Body>,
-    /// Without one, Enter does nothing.
+    /// Without one, Enter does nothing, unless it [closes](Dialog::enter_closes) the dialog.
     pub confirm: Option<Confirm>,
     /// The Cancel button's label; `None` is no button.
     pub cancel: Option<SharedString>,
@@ -108,6 +108,9 @@ pub struct Dialog {
     /// Enter confirms only while the confirm button itself has the focus, for what shouldn't happen on a stray
     /// key: destroying something, writing flash.
     pub enter_needs_focus: bool,
+    /// Enter closes the dialog, answering `false`, unless a button has the focus. For a question where doing nothing
+    /// is the safe answer.
+    pub enter_closes: bool,
     pub width: Option<Pixels>,
     /// Changes the look of this one only.
     pub look: Option<Change>,
@@ -130,6 +133,7 @@ impl Dialog {
             cancel: Some("Cancel".into()),
             live: None,
             enter_needs_focus: false,
+            enter_closes: false,
             width: None,
             look: None,
             handle: DialogHandle::default(),
@@ -250,6 +254,10 @@ impl Shown {
     /// Enter reached the dialog itself. `true` makes the kit close the newest dialog.
     fn enter(&self, window: &mut Window, cx: &mut App) -> bool {
         let dialog = &self.dialog;
+        if dialog.enter_closes {
+            dialog.handle.finish(false, window, cx);
+            return false;
+        }
         if dialog.confirm.is_none() || dialog.enter_needs_focus || !self.press(window, cx) {
             return false;
         }
@@ -724,6 +732,24 @@ mod tests {
         let answers = show(window, ask(), cx);
         press(window, &["tab", "enter"], cx);
         assert_eq!(*answers.borrow(), [false], "on Cancel");
+    }
+
+    #[gpui_kit::test]
+    fn enter_can_close_without_confirming(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let ask = || {
+            let mut dialog = ask();
+            dialog.enter_closes = true;
+            dialog
+        };
+        let answers = show(window, ask(), cx);
+        press(window, &["enter"], cx);
+        assert_eq!(*answers.borrow(), [false]);
+        assert!(!up(window, cx));
+        // The confirm button still confirms.
+        let answers = show(window, ask(), cx);
+        press(window, &["tab", "tab", "enter"], cx);
+        assert_eq!(*answers.borrow(), [true]);
     }
 
     #[gpui_kit::test]

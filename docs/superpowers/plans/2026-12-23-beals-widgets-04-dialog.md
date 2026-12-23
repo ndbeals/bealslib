@@ -29,5 +29,5 @@ PCPanel-rs's `dialog.rs` for its look and what it can do beyond this: add it as 
 - **A held Enter doesn't press again**: the dialog leaves out a key's repeats, besides taking the focus off the button.
 - A confirm that opens another dialog no longer closes that one: dialogs are closed by their id.
 - Enter in an open select inside a dialog picks there and doesn't confirm. Not tried with a menu.
-- Left in the apps: the texts and the prompt of their `confirm` helpers, PCPanel-rs's `on_enter` and `on_dismiss` (await the answer instead) and its loading button. In its "Unsaved changes", Enter closed the dialog and now does nothing.
+- Left in the apps: the texts and the prompt of their `confirm` helpers, PCPanel-rs's `on_enter` and `on_dismiss` (await the answer instead) and its loading button. Its "Unsaved changes" and its introduction close on Enter, which the app's own comments say on purpose and which only stays on the page: `enter_closes`, also with a confirm.
 - Only the body scrolls, without a scrollbar, as in tavo. PCPanel-rs's scrolled as a whole, with one.
