@@ -276,12 +276,9 @@ fn a_tooltip_has_the_styles_surface(cx: &mut TestAppContext) {
                     .size(px(30.))
                     .tooltip(tooltip("Plain")),
             )
-            .child(
-                Button::new("off")
-                    .label("Off")
-                    .disabled(true)
-                    .tooltip("Why it is off"),
-            )
+            .child(Button::new("off").label("Off").disabled(true).tooltip(
+                "Why it is off, in a line much longer than the button and than what is around it",
+            ))
     };
     let bench = open(tavo::style(), build, cx);
     for id in ["plain", "off"] {

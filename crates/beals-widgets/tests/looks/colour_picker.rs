@@ -505,3 +505,51 @@ fn an_app_can_give_back_another_colour(cx: &mut TestAppContext) {
     picking.comes_back(Rgba8::rgb(0, 254, 0), cx);
     assert_eq!(picking.shown(cx), color(0x00fe00ff).into());
 }
+
+#[gpui_kit::test]
+fn a_colour_that_is_not_set(cx: &mut TestAppContext) {
+    for style in [tavo::style(), pcpanel::style(), plain()] {
+        let (log, value) = (Log::default(), Rc::new(Cell::new(None)));
+        let build = {
+            let (log, value) = (log.clone(), value.clone());
+            move || {
+                let (changed, picked, set) = (log.clone(), log.clone(), value.clone());
+                ColourPicker::new("pick", value.get())
+                    .on_change(move |color, window, _| {
+                        changed.borrow_mut().push(format!("~{}", color.hex(false)));
+                        set.set(Some(color));
+                        window.refresh();
+                    })
+                    .on_pick(move |color, _, _| {
+                        picked.borrow_mut().push(format!("={}", color.hex(false)));
+                    })
+            }
+        };
+        let bench = open(style, build, cx);
+        let looks = |cx: &mut TestAppContext| {
+            let fill = bench.boxed("pick", cx).0;
+            let name = bench.update(cx, |window, _| {
+                window.find("pick").label().map(str::to_owned)
+            });
+            (fill, name.unwrap())
+        };
+        assert_eq!(looks(cx), (0, "Colour not set".into()));
+        bench.update(cx, |window, cx| window.click("pick", cx));
+        // Opening it sets nothing.
+        assert_eq!(looks(cx), (0, "Colour not set".into()));
+        bench.press("escape", cx);
+        assert!(log.borrow().is_empty());
+        // The colour that the panel starts with can be chosen too.
+        bench.update(cx, |window, cx| window.click("pick", cx));
+        bench.update(cx, |window, cx| window.click(part("hex"), cx));
+        bench.press("ctrl-a", cx);
+        bench.update(cx, |window, cx| window.input("000000", cx));
+        bench.press("enter", cx);
+        assert_eq!(log.take(), ["~000000", "=000000"]);
+        assert_eq!(looks(cx), (0x0000_00ff, "Colour #000000".into()));
+        // Taken away again while it is open.
+        value.set(None);
+        bench.update(cx, |window, _| window.refresh());
+        assert_eq!(looks(cx), (0, "Colour not set".into()));
+    }
+}

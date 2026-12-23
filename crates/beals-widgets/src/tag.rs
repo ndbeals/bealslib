@@ -48,6 +48,7 @@ pub struct Tag {
     disabled: bool,
     on_click: Option<OnClick>,
     on_remove: Option<OnRemove>,
+    remove_id: Option<ElementId>,
 }
 
 impl Tag {
@@ -65,6 +66,7 @@ impl Tag {
             disabled: false,
             on_click: None,
             on_remove: None,
+            remove_id: None,
         }
     }
 
@@ -124,6 +126,13 @@ impl Tag {
         self.on_remove = Some(Rc::new(handler));
         self
     }
+
+    /// Of the button that removes it. Else a child of the tag's id, named "remove".
+    #[must_use]
+    pub fn remove_id(mut self, id: impl Into<ElementId>) -> Self {
+        self.remove_id = Some(id.into());
+        self
+    }
 }
 
 /// So that it can open a popover, which makes it a button.
@@ -152,7 +161,9 @@ impl RenderOnce for Tag {
         });
         let is_button = self.on_click.is_some() || self.open.is_some();
         let remove = self.on_remove.map(|on_remove| {
-            let id = ElementId::NamedChild(Arc::new(self.id.clone()), "remove".into());
+            let id = self.remove_id.unwrap_or_else(|| {
+                ElementId::NamedChild(Arc::new(self.id.clone()), "remove".into())
+            });
             let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
             let focus = focus.read(cx).clone();
             let (path, side, color) = look.remove.clone();

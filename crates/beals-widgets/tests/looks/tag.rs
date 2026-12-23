@@ -104,6 +104,7 @@ fn a_dragged_chips_grip_is_nearer(cx: &mut TestAppContext) {
             .child(chip("bare"))
             .child(chip("grip").icon(grip))
             .child(chip("x").on_remove(|_, _| {}))
+            .child(chip("own").on_remove(|_, _| {}).remove_id("own x"))
     };
     let bench = open(pcpanel::style(), build, cx);
     let [bare, grip, x] = ["bare", "grip", "x"].map(|id| bench.size(id, cx).0);
@@ -111,6 +112,7 @@ fn a_dragged_chips_grip_is_nearer(cx: &mut TestAppContext) {
     assert!((grip - bare - 16.).abs() < 0.6, "{grip} {bare}");
     assert!((x - bare - 16.).abs() < 0.6, "{x} {bare}");
     assert_eq!(bench.size(remove("x"), cx).0, 11.);
+    assert_eq!(bench.size("own x", cx).0, 11.);
 }
 
 #[gpui_kit::test]
