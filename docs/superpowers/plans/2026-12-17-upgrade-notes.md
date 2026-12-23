@@ -259,6 +259,12 @@ keys in a `{ }`, say). Since v0.3.0 that is `PatchError::Layout` again, and `pat
 
 ## Past v0.3.0
 
+**Stops compiling:** a `beals_telemetry::Options` literal that lists every field: `extra_targets: Vec::new()` is as
+before.
+
+**New:** `beals_telemetry::Options::extra_targets`: more target prefixes that telemetry takes, such as `beals_` for
+the shared crates' warnings.
+
 **New call:** `beals_files::refuse_read_only(path)`, the check `RealFs` makes before it replaces or deletes a file,
 for a program that checks several files before it writes the first.
 
