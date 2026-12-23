@@ -119,7 +119,8 @@ fn open(cx: &mut App) -> Result<Entity<Form>, OpenError> {
 ```
 
 A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
-itself, give it to `Form::reload`: the user's unsaved changes stay on top.
+itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
+`Store::edited`, which tells a table that was written as a whole from one with a changed field.
 
 ```rust
 use beals_config::{FileType, Shape, Value};

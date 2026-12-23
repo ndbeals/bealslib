@@ -11,6 +11,7 @@ mod form;
 mod header;
 mod items;
 mod layouts;
+mod merge;
 mod options;
 mod row;
 mod save_bar;
