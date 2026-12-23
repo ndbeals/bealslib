@@ -1,13 +1,15 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    ColourLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks, MenuLook, PopoverLook,
-    SearchLook, SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style, Surface,
-    SwitchFace, SwitchLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
+    DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook, Look,
+    Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook,
+    SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
+    SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    Background, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop,
+    Anchor, Background, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, linear_color_stop,
     linear_gradient, point, px, rgb, size, transparent_black,
 };
 
@@ -24,6 +26,19 @@ pub const LARGE: Kind = Kind("large");
 
 const UI_FONT: &str = "IBM Plex Sans";
 const MONO_FONT: &str = "IBM Plex Mono";
+
+const DISPLAY_FONT: &str = "Space Grotesk";
+
+/// A chip or a text field for paths, ports and numbers.
+pub const MONO: Kind = Kind("mono");
+/// A text field with its label inside the box.
+pub const FIELD: Kind = Kind("field");
+/// A chip that is dragged, with a grip for its icon.
+pub const DRAG: Kind = Kind("drag");
+/// A chip that adds one.
+pub const ADD: Kind = Kind("add");
+/// A chip that is on or off.
+pub const TOGGLE: Kind = Kind("toggle");
 
 pub struct Palette {
     pub input: Hsla,
@@ -47,6 +62,13 @@ pub struct Palette {
     pub err: Hsla,
     pub err_text: Hsla,
     pub danger_ink: Hsla,
+    pub canvas: Hsla,
+    pub accent_press: Hsla,
+    pub accent_border_2: Hsla,
+    pub accent_tint_soft: Hsla,
+    pub hint_text: Hsla,
+    pub ok: Hsla,
+    pub scrim: Hsla,
 }
 
 impl Palette {
@@ -75,6 +97,13 @@ impl Palette {
             err: color(0xf25268),
             err_text: color(0xff8a9a),
             danger_ink: color(0x1a0608),
+            canvas: color(0x0b0c0f),
+            accent_press: color(0xc77e12),
+            accent_border_2: accent.opacity(0.4),
+            accent_tint_soft: accent.opacity(0.06),
+            hint_text: color(0xc7a86b),
+            ok: color(0x43c08a),
+            scrim: gpui_kit::black().opacity(0.55),
         }
     }
 }
@@ -107,6 +136,15 @@ pub fn style() -> Style {
     style.menu = menu(p);
     style.colour = colour(p);
     style.context_menu = menu(p);
+    style.slider = slider(p);
+    style.checkbox = Looks::new(checkbox(p));
+    style.tag = tags(p);
+    style.row = row(p);
+    style.input = inputs(p);
+    style.card = Looks::new(card(p));
+    style.banner = Looks::new(hint(p));
+    style.notice = toasts(p);
+    style.dialog = dialog(p);
     style
 }
 
@@ -657,4 +695,342 @@ fn buttons(p: &Palette) -> Looks<Look> {
         .with(Kind::DANGER_GHOST, lined(none, p.err_text, p.err_text))
         .with(Kind::ICON, icon)
         .with(MORE, more)
+}
+
+fn slider(p: &Palette) -> SliderLook {
+    SliderLook {
+        track: p.canvas,
+        track_pressed: None,
+        fill: linear_gradient(
+            90.,
+            linear_color_stop(p.accent_press, 0.),
+            linear_color_stop(p.accent, 1.),
+        ),
+        glow: vec![shadow(p.accent_glow, 0., 10., 0.)],
+        height: px(6.),
+        hit: px(15.),
+        radius: px(4.),
+        thumb: gpui_kit::white(),
+        thumb_size: px(15.),
+        thumb_border: None,
+        thumb_shadow: vec![shadow(gpui_kit::black().opacity(0.5), 2., 6., 0.)],
+        cursor: Some(CursorStyle::PointingHand),
+        focus: focus(p),
+        ring_on_hover: false,
+        // The app shows none.
+        value: ui(12., p.text_2),
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+/// The app has none: its switch's colours.
+fn checkbox(p: &Palette) -> CheckboxLook {
+    let face = |fill: Hsla, mark| CheckboxFace {
+        fill: fill.into(),
+        border: fill,
+        mark,
+    };
+    CheckboxLook {
+        size: px(15.),
+        radius: px(4.),
+        mark: px(11.),
+        on: face(p.accent, p.accent_ink),
+        off: face(p.raised_line, p.text_3),
+        disabled_on: face(p.accent.opacity(0.5), p.accent_ink.opacity(0.5)),
+        disabled_off: face(p.raised_line.opacity(0.5), p.text_3.opacity(0.5)),
+        cursor: Some(CursorStyle::PointingHand),
+        label: ui(13., p.text_soft),
+        label_disabled: Some(p.text_soft.opacity(0.5)),
+        top: px(1.),
+        gap: px(10.),
+        focus: focus(p),
+        focus_radius: px(4.),
+    }
+}
+
+fn ui(size: f32, color: Hsla) -> TextLook {
+    TextLook {
+        font: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(size)),
+            ..Font::default()
+        },
+        color: Some(color),
+        ..TextLook::default()
+    }
+}
+
+fn row(p: &Palette) -> RowLook {
+    // The app's rows are in its own font.
+    let text = |size: f32, color| TextLook {
+        font: Font {
+            size: Some(px(size)),
+            ..Font::default()
+        },
+        color: Some(color),
+        ..TextLook::default()
+    };
+    let mut hint = text(11., p.text_3);
+    hint.padding.top = px(2.);
+    RowLook {
+        columns: Columns::Ends,
+        padding: Edges::default(),
+        gap: px(16.),
+        label: text(13.5, p.text_soft),
+        hint,
+        controls_height: px(0.),
+        controls_gap: px(8.),
+    }
+}
+
+fn tags(p: &Palette) -> Looks<TagLook> {
+    let chip = |size, border, ink| TagLook {
+        look: Look {
+            shape: Shape {
+                padding: Edges {
+                    top: px(6.),
+                    right: px(10.),
+                    bottom: px(6.),
+                    left: px(10.),
+                },
+                border: Edges::all(px(1.)),
+                radius: px(8.),
+                gap: px(7.),
+                font: ui(size, ink).font,
+                icon: px(12.),
+                focus: focus(p),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.input.into()),
+                text: Some(ink),
+                border: Some(border),
+                ..Face::default()
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                cursor: Some(CursorStyle::OperationNotAllowed),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        suffix: Some(p.text_3),
+        remove: ("icons/pc/x.svg".into(), px(11.), Some(p.text_3)),
+        ..TagLook::default()
+    };
+    let plain = chip(12.5, p.raised_line, p.text_1);
+    let mut mono = plain.clone();
+    mono.look.shape.font.family = Some(MONO_FONT.into());
+    let mut drag = plain.clone();
+    drag.look.shape.gap = px(5.);
+    drag.icon_margin = px(-1.);
+    drag.look.rest.icon = Some(p.text_3);
+    drag.look.rest.cursor = Some(CursorStyle::OpenHand);
+    let mut add = chip(12.5, p.line_2, p.text_2);
+    add.look.shape.dashed = true;
+    add.look.rest.cursor = Some(CursorStyle::PointingHand);
+    add.look.disabled.icon = Some(p.text_3);
+    let mut toggle = chip(12., p.line, p.text_2);
+    toggle.look.rest.cursor = Some(CursorStyle::PointingHand);
+    toggle.look.selected = Face {
+        fill: Some(p.accent_tint.into()),
+        text: Some(p.accent_text),
+        border: Some(p.accent_border_2),
+        ..Face::default()
+    };
+    Looks::new(plain)
+        .with(MONO, mono)
+        .with(DRAG, drag)
+        .with(ADD, add)
+        .with(TOGGLE, toggle)
+}
+
+fn toasts(p: &Palette) -> Looks<NoticeLook> {
+    let below = |top: f32, look: TextLook| TextLook {
+        padding: Edges {
+            top: px(top),
+            ..Edges::default()
+        },
+        ..look
+    };
+    let toast = |dot, fill: Hsla, border| {
+        let mut action = below(6., ui(12., p.accent_text));
+        action.font.weight = Some(FontWeight::SEMIBOLD);
+        NoticeLook {
+            surface: Surface {
+                fill: Some(fill.into()),
+                text: Some(p.text_1),
+                border: Some(border),
+                border_width: px(1.),
+                radius: px(12.),
+                padding: Edges {
+                    top: px(11.),
+                    right: px(14.),
+                    bottom: px(11.),
+                    left: px(14.),
+                },
+                font: ui(13.5, p.text_1).font,
+                ..Surface::default()
+            },
+            mark: NoticeMark::Dot(dot),
+            gap: px(11.),
+            centered: true,
+            detail: below(2., ui(11.5, p.text_2)),
+            action,
+            close: None,
+            place: Anchor::TopRight,
+            width: px(380.),
+        }
+    };
+    let tinted = |dot, tint: Hsla| toast(dot, tint.opacity(0.08), tint.opacity(0.3));
+    Looks::new(toast(p.text_3, p.popover, p.raised_line))
+        .with(Kind::SUCCESS, tinted(p.ok, rgb(0x3be06a).into()))
+        .with(Kind::DANGER, tinted(p.err, p.err))
+}
+
+fn inputs(p: &Palette) -> Looks<InputLook> {
+    let font = |family: &'static str, size: f32| Font {
+        family: Some(family.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let line = InputLook {
+        field: Look {
+            shape: Shape {
+                // The kit's 2rem at a font of 16, and the border.
+                height: Some(px(34.)),
+                padding: Edges {
+                    left: px(11.),
+                    right: px(11.),
+                    ..Edges::default()
+                },
+                border: Edges::all(px(1.)),
+                radius: px(6.),
+                font: font(UI_FONT, 13.),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.input.into()),
+                text: Some(p.text_1),
+                border: Some(p.raised_line),
+                ..Face::default()
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(p.accent_border_2),
+            ..Face::default()
+        },
+        ..InputLook::default()
+    };
+    let mut mono = line.clone();
+    mono.field.shape.font = font(MONO_FONT, 13.);
+    let mut field = line.clone();
+    field.field.shape.padding = Edges {
+        top: px(7.),
+        bottom: px(7.),
+        left: px(10.),
+        right: px(10.),
+    };
+    field.field.shape.radius = px(7.);
+    field.field.shape.font = font(MONO_FONT, 12.);
+    field.focus = Face::default();
+    field.label = font(UI_FONT, 9.);
+    field.label_color = Some(p.text_3);
+    field.label_gap = px(2.);
+    Looks::new(line).with(MONO, mono).with(FIELD, field)
+}
+
+fn card(p: &Palette) -> CardLook {
+    CardLook {
+        surface: Surface {
+            fill: Some(p.panel.into()),
+            border: Some(p.line),
+            border_width: px(1.),
+            radius: px(14.),
+            padding: Edges::all(px(18.)),
+            ..Surface::default()
+        },
+        ..CardLook::default()
+    }
+}
+
+/// `.pc-hint`.
+fn hint(p: &Palette) -> BannerLook {
+    BannerLook {
+        surface: Surface {
+            fill: Some(p.accent_tint_soft.into()),
+            text: Some(p.hint_text),
+            border: Some(p.accent.opacity(0.18)),
+            border_width: px(1.),
+            radius: px(9.),
+            padding: Edges {
+                top: px(12.),
+                right: px(14.),
+                bottom: px(12.),
+                left: px(14.),
+            },
+            font: Font {
+                size: Some(px(12.)),
+                line: Some(px(18.)),
+                ..Font::default()
+            },
+            ..Surface::default()
+        },
+        ..BannerLook::default()
+    }
+}
+
+/// The card's 18 of padding is shared out to the parts, so that the body's scroll box doesn't cut off focus rings
+/// and glows.
+fn dialog(p: &Palette) -> DialogLook {
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        right: px(18.),
+        bottom: px(bottom),
+        left: px(18.),
+    };
+    DialogLook {
+        card: Surface {
+            fill: Some(p.popover.into()),
+            text: Some(p.text_1),
+            border: Some(p.raised_line),
+            border_width: px(1.),
+            radius: px(12.),
+            shadow: vec![shadow(gpui_kit::black().opacity(0.7), 24., 60., 0.)],
+            padding: Edges {
+                bottom: px(14.),
+                ..Edges::default()
+            },
+            font: Font {
+                family: Some(UI_FONT.into()),
+                ..Font::default()
+            },
+        },
+        scrim: p.scrim,
+        width: px(360.),
+        title: Font {
+            family: Some(DISPLAY_FONT.into()),
+            size: Some(px(15.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(18., 2.),
+            body: room(4., 4.),
+        },
+        footer: DialogFooter {
+            padding: room(10., 4.),
+            line: None,
+            gap: px(8.),
+            confirm_size: Kind::DEFAULT,
+        },
+        cancel: Kind::GHOST,
+        confirm: Kind::PRIMARY,
+    }
 }

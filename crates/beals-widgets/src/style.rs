@@ -6,13 +6,16 @@ use std::collections::HashSet;
 use gpui_kit::ParentElement;
 use gpui_kit::component::{ActiveTheme, Theme};
 use gpui_kit::{
-    App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle, FontWeight,
-    Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px, size,
+    Anchor, App, Background, BorderStyle, BoxShadow, CursorStyle, Div, Edges, FocusHandle,
+    FontWeight, Global, Hsla, Pixels, SharedString, Styled, UnderlineStyle, Window, div, point, px,
+    size,
 };
 
 use crate::{
-    ColourLook, DotLook, Hsv, LineLook, MenuLook, PopoverLook, SearchLook, SegmentedLook,
-    SelectLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
+    DialogHeader, DialogLook, DotLook, Hsv, InputLook, LineLook, MenuLook, NoticeLook, NoticeMark,
+    PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw,
+    SpinnerLook, SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -26,6 +29,8 @@ impl Kind {
     pub const DANGER: Kind = Kind("danger");
     pub const DANGER_GHOST: Kind = Kind("danger-ghost");
     pub const LINK: Kind = Kind("link");
+    pub const SUCCESS: Kind = Kind("success");
+    pub const WARNING: Kind = Kind("warning");
     /// A button with only an icon.
     pub const ICON: Kind = Kind("icon");
 }
@@ -270,6 +275,15 @@ pub struct Style {
     pub menu: MenuLook,
     /// Of a right click.
     pub context_menu: MenuLook,
+    pub slider: SliderLook,
+    pub checkbox: Looks<CheckboxLook>,
+    pub tag: Looks<TagLook>,
+    pub row: RowLook,
+    pub input: Looks<InputLook>,
+    pub card: Looks<CardLook>,
+    pub banner: Looks<BannerLook>,
+    pub notice: Looks<NoticeLook>,
+    pub dialog: DialogLook,
     pub colour: ColourLook,
 }
 
@@ -381,6 +395,15 @@ impl Style {
             select: Looks::new(plain_select(theme)),
             menu: plain_menu(theme),
             context_menu: plain_menu(theme),
+            slider: plain_slider(theme),
+            checkbox: Looks::new(plain_checkbox(theme)),
+            tag: Looks::new(plain_tag(theme)),
+            row: plain_row(theme),
+            input: Looks::new(plain_input(theme)).with(Kind::NUMBER, plain_input(theme)),
+            card: Looks::new(plain_card(theme)),
+            banner: Looks::new(plain_banner(theme)),
+            notice: plain_notices(theme),
+            dialog: plain_dialog(theme),
             colour: plain_colour(theme),
         }
     }
@@ -601,6 +624,291 @@ fn plain_menu(theme: &Theme) -> MenuLook {
             Some(c.muted_foreground),
         ),
         sub_gap: px(4.),
+    }
+}
+
+/// The kit's ring.
+fn plain_focus(theme: &Theme, always: bool) -> Option<FocusRing> {
+    Some(FocusRing {
+        color: theme.colors.ring.opacity(0.5),
+        width: px(3.),
+        always,
+        edge: None,
+    })
+}
+
+fn plain_slider(theme: &Theme) -> SliderLook {
+    let c = &theme.colors;
+    SliderLook {
+        track: c.slider_bar.opacity(0.2),
+        track_pressed: Some(c.slider_bar.opacity(0.4)),
+        fill: c.slider_bar.into(),
+        glow: Vec::new(),
+        height: px(6.),
+        hit: px(24.),
+        radius: theme.radius_full(),
+        thumb: c.slider_thumb,
+        thumb_size: px(16.),
+        thumb_border: Some((px(1.), c.slider_bar.opacity(0.5))),
+        thumb_shadow: Vec::new(),
+        cursor: None,
+        focus: plain_focus(theme, true),
+        ring_on_hover: true,
+        value: sized(14.),
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+fn plain_checkbox(theme: &Theme) -> CheckboxLook {
+    let c = &theme.colors;
+    let face = |fill: Hsla, border, mark| CheckboxFace {
+        fill: fill.into(),
+        border,
+        mark,
+    };
+    let (mark, half) = (c.primary_foreground, c.primary.opacity(0.5));
+    let field = theme.input_background();
+    CheckboxLook {
+        size: px(16.),
+        radius: theme.radius.min(px(4.)),
+        mark: px(12.),
+        on: face(c.primary, c.primary, mark),
+        off: face(field, c.muted_foreground, mark),
+        disabled_on: face(half, half, mark.opacity(0.5)),
+        disabled_off: face(field, c.muted_foreground.opacity(0.5), mark.opacity(0.5)),
+        cursor: None,
+        label: TextLook {
+            color: Some(c.foreground),
+            ..sized(14.)
+        },
+        label_disabled: Some(c.muted_foreground),
+        top: px(0.75),
+        gap: px(8.),
+        focus: plain_focus(theme, false),
+        focus_radius: theme.radius * 0.5,
+    }
+}
+
+fn plain_tag(theme: &Theme) -> TagLook {
+    let c = &theme.colors;
+    let mut look = Look {
+        rest: face(c.secondary, c.secondary_foreground),
+        selected: face(c.primary, c.primary_foreground),
+        ..Look::default()
+    };
+    look.shape = Shape {
+        padding: sides(px(4.), px(10.)),
+        border: Edges::all(px(1.)),
+        radius: theme.radius,
+        gap: px(4.),
+        font: Font {
+            size: Some(px(12.)),
+            line: Some(px(15.)),
+            ..Font::default()
+        },
+        icon: px(12.),
+        focus: plain_focus(theme, false),
+        ..Shape::default()
+    };
+    look.rest.border = Some(c.border);
+    look.selected.border = Some(c.primary);
+    look.disabled.opacity = Some(0.5);
+    TagLook {
+        look,
+        icon_margin: px(0.),
+        dot: px(6.),
+        suffix: Some(c.muted_foreground),
+        remove: ("icons/close.svg".into(), px(12.), Some(c.muted_foreground)),
+    }
+}
+
+/// As in the kit's settings.
+fn plain_row(theme: &Theme) -> RowLook {
+    RowLook {
+        columns: Columns::Ends,
+        padding: Edges::default(),
+        gap: px(12.),
+        label: sized(14.),
+        hint: TextLook {
+            color: Some(theme.colors.muted_foreground),
+            ..sized(14.)
+        },
+        controls_height: px(0.),
+        controls_gap: px(8.),
+    }
+}
+
+/// Text at a size, with the kit's line height.
+fn sized(size: f32) -> TextLook {
+    TextLook {
+        font: Font {
+            size: Some(px(size)),
+            line: Some(px(size * 1.25)),
+            ..Font::default()
+        },
+        ..TextLook::default()
+    }
+}
+
+/// The kit's medium input.
+fn plain_input(theme: &Theme) -> InputLook {
+    let c = &theme.colors;
+    InputLook {
+        field: Look {
+            shape: Shape {
+                height: Some(px(32.)),
+                padding: sides(px(8.), px(10.)),
+                border: Edges::all(px(1.)),
+                radius: theme.radius,
+                gap: px(6.),
+                icon: px(16.),
+                focus: Some(FocusRing {
+                    color: c.ring.opacity(0.5),
+                    width: px(3.),
+                    always: true,
+                    edge: None,
+                }),
+                ..Shape::default()
+            },
+            rest: Face {
+                border: Some(c.input),
+                icon: Some(c.muted_foreground),
+                ..face(theme.input_background(), c.foreground)
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(c.ring),
+            ..Face::default()
+        },
+        ..InputLook::default()
+    }
+}
+
+fn plain_card(theme: &Theme) -> CardLook {
+    CardLook {
+        surface: Surface {
+            border: Some(theme.colors.border),
+            border_width: px(1.),
+            radius: theme.radius,
+            padding: Edges::all(px(16.)),
+            ..Surface::default()
+        },
+        gap: Some(px(16.)),
+        title: Font {
+            size: Some(px(14.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        title_gap: px(8.),
+    }
+}
+
+fn plain_banner(theme: &Theme) -> BannerLook {
+    let c = &theme.colors;
+    let font = |size| Font {
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    BannerLook {
+        surface: Surface {
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius,
+            padding: sides(px(10.), px(16.)),
+            font: font(14.),
+            ..Surface::default()
+        },
+        gap: px(12.),
+        icon_size: px(16.),
+        icon_color: None,
+        detail: font(12.),
+        detail_color: Some(c.muted_foreground),
+    }
+}
+
+fn plain_notices(theme: &Theme) -> Looks<NoticeLook> {
+    let c = &theme.colors;
+    let look = |path: &'static str, color| NoticeLook {
+        surface: Surface {
+            fill: Some(c.popover.into()),
+            text: Some(c.popover_foreground),
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius_lg,
+            padding: sides(px(14.), px(16.)),
+            font: Font {
+                weight: Some(FontWeight::SEMIBOLD),
+                ..sized(14.).font
+            },
+            ..Surface::default()
+        },
+        mark: NoticeMark::Icon(path.into(), color),
+        gap: px(12.),
+        centered: false,
+        detail: sized(14.),
+        action: TextLook {
+            color: Some(c.link),
+            ..sized(14.)
+        },
+        close: None,
+        place: Anchor::TopRight,
+        width: px(382.),
+    };
+    Looks::new(look("icons/info.svg", c.info))
+        .with(Kind::SUCCESS, look("icons/circle-check.svg", c.success))
+        .with(Kind::WARNING, look("icons/triangle-alert.svg", c.warning))
+        .with(Kind::DANGER, look("icons/circle-x.svg", c.danger))
+}
+
+fn plain_dialog(theme: &Theme) -> DialogLook {
+    let c = &theme.colors;
+    let shadow = |y, blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        bottom: px(bottom),
+        ..sides(px(0.), px(16.))
+    };
+    DialogLook {
+        card: Surface {
+            fill: Some(c.background.into()),
+            text: Some(c.foreground),
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius_lg,
+            shadow: vec![shadow(20., 25., -5.), shadow(8., 10., -6.)],
+            ..Surface::default()
+        },
+        scrim: c.overlay,
+        width: px(448.),
+        title: Font {
+            size: Some(px(16.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(16., 0.),
+            body: room(8., 16.),
+        },
+        footer: DialogFooter {
+            padding: room(0., 16.),
+            line: None,
+            gap: px(8.),
+            confirm_size: Kind::DEFAULT,
+        },
+        cancel: Kind::DEFAULT,
+        confirm: Kind::PRIMARY,
     }
 }
 

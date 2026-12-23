@@ -1,13 +1,15 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    ColourLook, DotLook, Face, FocusRing, Font, Hsv, Kind, LineLook, Look, Looks, MenuLook,
-    PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SpinnerDraw, SpinnerLook, Style,
-    Surface, SwitchFace, SwitchLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
+    DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, Hsv, InputLook, Kind, LineLook, Look,
+    Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook,
+    SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
+    SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
-    BoxShadow, CursorStyle, Edges, FontWeight, Hsla, Pixels, point, px, rgba, size,
+    Anchor, BoxShadow, CursorStyle, Edges, FontWeight, Hsla, Pixels, point, px, rgba, size,
     transparent_black,
 };
 
@@ -34,12 +36,26 @@ pub const VALUES: Kind = Kind("values");
 /// A segmented control with small labels.
 pub const SMALL: Kind = Kind("small");
 
-/// A select on a panel of the background's colour.
+/// A select or a text field on a panel of the background's colour.
 pub const SUNKEN: Kind = Kind("sunken");
 /// A select in the title or status bar.
 pub const FLAT: Kind = Kind("flat");
 /// A select in a list row.
 pub const MINI: Kind = Kind("mini");
+
+pub const TAG_MONO: Kind = Kind("tag-mono");
+pub const ACCENT: Kind = Kind("accent");
+pub const WARNING_MONO: Kind = Kind("warning-mono");
+pub const SET_HERE: Kind = Kind("set-here");
+/// With a dot in the accent colour.
+pub const SET_IN: Kind = Kind("set-in");
+pub const INHERITED_FROM: Kind = Kind("inherited-from");
+pub const ACTIVE_NOW: Kind = Kind("active-now");
+pub const LIST_KIND: Kind = Kind("list-kind");
+pub const LIST_KIND_SELECTED: Kind = Kind("list-kind-selected");
+pub const ON_MOUSE: Kind = Kind("on-mouse");
+pub const IN_SOFTWARE: Kind = Kind("in-software");
+pub const USED_BY: Kind = Kind("used-by");
 
 pub struct Palette {
     pub background: Hsla,
@@ -59,6 +75,16 @@ pub struct Palette {
     pub red: Hsla,
     pub red_hover: Hsla,
     pub red_pressed: Hsla,
+    pub green: Hsla,
+    pub yellow: Hsla,
+    pub list_text: Hsla,
+    pub accent_tint: Hsla,
+    pub success_tint: Hsla,
+    pub warning_tint: Hsla,
+    pub danger_tint: Hsla,
+    pub banner_background: Hsla,
+    pub banner_border: Hsla,
+    pub overlay: Hsla,
 }
 
 impl Palette {
@@ -82,6 +108,16 @@ impl Palette {
             red: color(0xf7768eff),
             red_hover: color(0xf7768ee6),
             red_pressed: color(0xf7768ecc),
+            green: color(0x9ece6aff),
+            yellow: color(0xe0af68ff),
+            list_text: color(0xa9b1d6ff),
+            accent_tint: color(0x7aa2f722),
+            success_tint: color(0x9ece6a22),
+            warning_tint: color(0xe0af6822),
+            danger_tint: color(0xf7768e22),
+            banner_background: color(0xf7768e14),
+            banner_border: color(0xf7768e55),
+            overlay: color(0x00000080),
         }
     }
 }
@@ -121,6 +157,15 @@ pub fn style() -> Style {
     style.colour = colour(p);
     style.menu = menu(p, 13.);
     style.context_menu = menu(p, 12.25);
+    style.slider = slider(p);
+    style.checkbox = Looks::new(checkbox(p));
+    style.tag = tags(p);
+    style.row = row(p);
+    style.input = inputs(p);
+    style.card = Looks::new(card(p));
+    style.banner = Looks::new(banner(p));
+    style.notice = notices(p);
+    style.dialog = dialog(p);
     style
 }
 
@@ -780,4 +825,374 @@ fn buttons(p: &Palette) -> Looks<Look> {
         .with(LIGHTS, lights)
         .with(COMPACT, compact)
         .with(MARKED, marked)
+}
+
+/// The kit's ring.
+fn focus(p: &Palette, always: bool) -> Option<FocusRing> {
+    Some(FocusRing {
+        color: p.accent.opacity(0.5),
+        width: px(3.),
+        always,
+        edge: None,
+    })
+}
+
+/// The kit's, whose sizes are in parts of the app's font size, 14.
+fn slider(p: &Palette) -> SliderLook {
+    SliderLook {
+        track: p.accent.opacity(0.2),
+        track_pressed: Some(p.accent.opacity(0.4)),
+        fill: p.accent.into(),
+        glow: Vec::new(),
+        height: px(5.25),
+        hit: px(21.),
+        radius: px(9999.),
+        thumb: p.accent,
+        thumb_size: px(14.),
+        thumb_border: Some((px(1.), p.accent.opacity(0.5))),
+        thumb_shadow: Vec::new(),
+        cursor: None,
+        focus: focus(p, true),
+        ring_on_hover: true,
+        value: TextLook {
+            font: Font {
+                family: Some(MONO_FONT.into()),
+                size: Some(px(12.)),
+                ..Font::default()
+            },
+            color: Some(p.text),
+            ..TextLook::default()
+        },
+        value_gap: px(12.),
+        value_width: px(40.),
+    }
+}
+
+/// The kit's, too.
+fn checkbox(p: &Palette) -> CheckboxLook {
+    let face = |fill: Hsla, border, mark| CheckboxFace {
+        fill: fill.into(),
+        border,
+        mark,
+    };
+    let (half, field) = (p.accent.opacity(0.5), p.border.opacity(0.3));
+    CheckboxLook {
+        size: px(14.),
+        radius: px(4.),
+        mark: px(10.5),
+        on: face(p.accent, p.accent, p.on_accent),
+        off: face(field, p.muted_text, p.on_accent),
+        disabled_on: face(half, half, p.on_accent.opacity(0.5)),
+        disabled_off: face(field, p.muted_text.opacity(0.5), p.on_accent.opacity(0.5)),
+        cursor: None,
+        label: TextLook {
+            color: Some(p.text),
+            ..line(13., 18.)
+        },
+        label_disabled: Some(p.muted_text),
+        top: px(0.65625),
+        gap: px(7.),
+        focus: focus(p, false).map(|ring| FocusRing {
+            edge: Some(p.accent),
+            ..ring
+        }),
+        focus_radius: px(3.),
+    }
+}
+
+fn line(size: f32, line: f32) -> TextLook {
+    TextLook {
+        font: Font {
+            size: Some(px(size)),
+            line: Some(px(line)),
+            ..Font::default()
+        },
+        ..TextLook::default()
+    }
+}
+
+fn row(p: &Palette) -> RowLook {
+    let above = |top: f32| Edges {
+        top: px(top),
+        ..Edges::default()
+    };
+    RowLook {
+        columns: Columns::Fixed(px(260.)),
+        padding: Edges {
+            top: px(4.),
+            bottom: px(4.),
+            ..Edges::default()
+        },
+        gap: px(16.),
+        label: TextLook {
+            padding: above(5.),
+            ..line(13., 18.)
+        },
+        hint: TextLook {
+            padding: above(1.),
+            color: Some(p.muted_text),
+            ..line(12., 16.)
+        },
+        controls_height: px(28.),
+        controls_gap: px(8.),
+    }
+}
+
+fn tags(p: &Palette) -> Looks<TagLook> {
+    // Its height, the room at its sides, its corners, its fill and its text.
+    let tag = |height: f32, side: f32, radius: f32, back: Hsla, ink: Hsla, font: Font| {
+        let mut look = Look::default();
+        look.shape.height = Some(px(height));
+        look.shape.padding = across(side);
+        look.shape.radius = px(radius);
+        look.shape.font = font;
+        look.rest.fill = Some(back.into());
+        look.rest.text = Some(ink);
+        TagLook {
+            look,
+            dot: px(6.),
+            ..TagLook::default()
+        }
+    };
+    let bordered = |mut tag: TagLook, color| {
+        tag.look.shape.border = Edges::all(px(1.));
+        tag.look.rest.border = Some(color);
+        tag
+    };
+    let font = |size: f32, height: f32, weight| Font {
+        weight: Some(weight),
+        ..line(size, height).font
+    };
+    // The kit's tag, which has a border that isn't seen.
+    let pill = |height, side, back, ink, font| {
+        let mut tag = tag(height, side, 9999., back, ink, font);
+        tag.look.shape.gap = px(4.);
+        tag.look.shape.icon = px(12.);
+        bordered(tag, transparent_black())
+    };
+    let normal = |back, ink| pill(20., 8., back, ink, font(12., 15., FontWeight::MEDIUM));
+    let small_mono = |back, ink| {
+        let family = Some(MONO_FONT.into());
+        let font = line(11., 13.75).font;
+        pill(16., 4., back, ink, Font { family, ..font })
+    };
+    let strong = |height| font(11., height, FontWeight::SEMIBOLD);
+    let boxed = |height, side, radius, back, ink| {
+        let mut tag = tag(height, side, radius, back, ink, mono());
+        tag.look.shape.gap = px(6.);
+        tag
+    };
+    let from = |ink| bordered(boxed(22., 8., 4., p.frame, ink), p.panel);
+    let in_list = |back, ink| tag(18., 6., 2., back, ink, strong(14.));
+    let runs = |back, ink: Hsla| {
+        let tag = tag(20., 8., 2., back, ink, strong(14.));
+        bordered(tag, ink.opacity(0.3))
+    };
+    let used_by = bordered(boxed(22., 8., 2., p.frame, p.accent), p.panel);
+    Looks::new(normal(p.panel, p.muted_text))
+        .with(TAG_MONO, small_mono(p.panel, p.muted_text))
+        .with(ACCENT, normal(p.accent_tint, p.accent))
+        .with(Kind::SUCCESS, normal(p.success_tint, p.green))
+        .with(Kind::WARNING, normal(p.warning_tint, p.yellow))
+        .with(WARNING_MONO, small_mono(p.warning_tint, p.yellow))
+        .with(Kind::DANGER, normal(p.danger_tint, p.red))
+        .with(SET_HERE, pill(18., 8., p.selected, p.accent, strong(13.75)))
+        .with(SET_IN, from(p.text))
+        .with(INHERITED_FROM, from(p.muted_text))
+        .with(ACTIVE_NOW, boxed(20., 6., 4., p.success_tint, p.green))
+        .with(LIST_KIND, in_list(p.panel.opacity(0.6), p.muted_text))
+        .with(
+            LIST_KIND_SELECTED,
+            in_list(p.accent.opacity(0.15), p.accent),
+        )
+        .with(ON_MOUSE, runs(p.success_tint, p.green))
+        .with(IN_SOFTWARE, runs(p.panel, p.list_text))
+        .with(USED_BY, used_by)
+}
+
+fn notices(p: &Palette) -> Looks<NoticeLook> {
+    let look = |path: &'static str, color| NoticeLook {
+        surface: Surface {
+            shadow: Vec::new(),
+            padding: Edges {
+                top: px(10.),
+                bottom: px(10.),
+                ..across(12.)
+            },
+            font: line(13., 18.).font,
+            ..surface(p)
+        },
+        mark: NoticeMark::Icon(path.into(), color),
+        gap: px(8.),
+        centered: false,
+        detail: TextLook {
+            color: Some(p.muted_text),
+            ..line(12., 16.)
+        },
+        // The app has none.
+        action: TextLook {
+            color: Some(p.accent),
+            ..line(12., 16.)
+        },
+        close: Some(p.muted_text),
+        place: Anchor::BottomRight,
+        width: px(380.),
+    };
+    let mut info = look("icons/info.svg", p.accent);
+    // It names a program or a file.
+    info.detail.font.family = Some(MONO_FONT.into());
+    Looks::new(info)
+        .with(Kind::WARNING, look("icons/triangle-alert.svg", p.yellow))
+        .with(Kind::DANGER, look("icons/circle-alert.svg", p.red))
+}
+
+fn inputs(p: &Palette) -> Looks<InputLook> {
+    let text = InputLook {
+        field: Look {
+            shape: Shape {
+                height: Some(px(28.)),
+                padding: Edges {
+                    top: px(8.),
+                    bottom: px(8.),
+                    ..across(10.)
+                },
+                border: Edges::all(px(1.)),
+                radius: px(6.),
+                gap: px(6.),
+                font: Font {
+                    size: Some(px(13.)),
+                    ..Font::default()
+                },
+                icon: px(14.),
+                focus: Some(FocusRing {
+                    color: p.accent.opacity(0.5),
+                    width: px(3.),
+                    always: true,
+                    edge: None,
+                }),
+                ..Shape::default()
+            },
+            rest: Face {
+                text: Some(p.text),
+                icon: Some(p.muted_text),
+                border: Some(p.border),
+                ..fill(p.background)
+            },
+            ..Look::default()
+        },
+        focus: Face {
+            border: Some(p.accent),
+            ..Face::default()
+        },
+        ..InputLook::default()
+    };
+    let mut sunken = text.clone();
+    sunken.field.rest.fill = Some(p.frame.into());
+    let mut number = text.clone();
+    number.field.shape.font = Font {
+        family: Some(MONO_FONT.into()),
+        size: Some(px(12.)),
+        ..Font::default()
+    };
+    number.unit_gap = px(14.);
+    Looks::new(text)
+        .with(SUNKEN, sunken)
+        .with(Kind::NUMBER, number)
+}
+
+fn card(p: &Palette) -> CardLook {
+    CardLook {
+        surface: Surface {
+            border: Some(p.border),
+            border_width: px(1.),
+            radius: px(6.),
+            padding: Edges::all(px(16.)),
+            ..Surface::default()
+        },
+        gap: Some(px(16.)),
+        title: Font {
+            family: None,
+            size: Some(px(15.)),
+            line: Some(px(20.)),
+            weight: Some(FontWeight::SEMIBOLD),
+        },
+        title_gap: px(8.),
+    }
+}
+
+fn banner(p: &Palette) -> BannerLook {
+    BannerLook {
+        surface: Surface {
+            fill: Some(p.banner_background.into()),
+            border: Some(p.banner_border),
+            border_width: px(1.),
+            radius: px(6.),
+            padding: Edges::all(px(8.)),
+            font: Font {
+                size: Some(px(13.)),
+                line: Some(px(18.)),
+                ..Font::default()
+            },
+            ..Surface::default()
+        },
+        gap: px(8.),
+        icon_size: px(16.),
+        icon_color: Some(p.red),
+        detail: Font {
+            weight: None,
+            ..mono()
+        },
+        detail_color: Some(p.muted_text),
+    }
+}
+
+fn dialog(p: &Palette) -> DialogLook {
+    let room = |top: f32, bottom: f32| Edges {
+        top: px(top),
+        bottom: px(bottom),
+        ..across(16.)
+    };
+    // The kit's own faint shadow shows under ours in the app.
+    let faint = |y, blur, spread| BoxShadow {
+        color: gpui_kit::black().opacity(0.1),
+        offset: point(px(0.), px(y)),
+        blur_radius: px(blur),
+        spread_radius: px(spread),
+        inset: false,
+    };
+    let mut card = surface(p);
+    card.shadow
+        .splice(0..0, [faint(20., 25., -5.), faint(8., 10., -6.)]);
+    card.font = Font {
+        size: Some(px(13.)),
+        line: Some(px(18.)),
+        ..Font::default()
+    };
+    DialogLook {
+        card,
+        scrim: p.overlay,
+        width: px(460.),
+        title: Font {
+            size: Some(px(15.)),
+            line: Some(px(20.)),
+            weight: Some(FontWeight::SEMIBOLD),
+            ..Font::default()
+        },
+        header: DialogHeader {
+            title: room(14., 0.),
+            body: room(8., 16.),
+        },
+        footer: DialogFooter {
+            padding: Edges {
+                top: px(12.),
+                bottom: px(12.),
+                ..across(16.)
+            },
+            line: Some(p.border),
+            gap: px(8.),
+            confirm_size: WIDE,
+        },
+        cancel: Kind::DEFAULT,
+        confirm: Kind::PRIMARY,
+    }
 }

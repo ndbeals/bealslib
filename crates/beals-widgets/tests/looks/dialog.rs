@@ -1,0 +1,81 @@
+//! Dialogs.
+
+use beals_widgets::{Confirm, Dialog, Entry, Select, open_dialog};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{Styled, TestAppContext, div, px};
+
+use crate::{Log, hex, open, pcpanel, tavo};
+
+#[gpui_kit::test]
+fn dialogs_have_the_apps_cards(cx: &mut TestAppContext) {
+    // How wide, how high with a body of 20 besides its button, the fill, the border and the scrim.
+    let cases = [
+        // 14, a title of 20, 8, the body, 16, then a line, 12, the button, 12, and the border.
+        (
+            tavo::style(),
+            460.,
+            105.,
+            0x1a1b26ff,
+            0x3d4462ff,
+            0x00000080,
+        ),
+        (
+            pcpanel::style(),
+            360.,
+            97.5,
+            0x16181dff,
+            0x2a2e37ff,
+            0x0000008c,
+        ),
+    ];
+    for (style, width, height, fill, border, scrim) in cases {
+        let bench = open(style, div, cx);
+        let mut dialog = Dialog::new("Delete?", |_, _| div().h(px(20.)));
+        dialog.confirm = Some(Confirm::new("Delete"));
+        bench.update(cx, |window, cx| {
+            open_dialog(dialog, window, cx).detach();
+        });
+        bench.settle(cx);
+        let card = bench.size("dialog-card", cx);
+        assert_eq!(card.0, width);
+        let button = bench.size("dialog-confirm", cx).1;
+        assert_eq!(bench.size("dialog-cancel", cx).1, button);
+        assert!((card.1 - height - button).abs() < 0.6, "{card:?} {button}");
+        assert_eq!(bench.boxed("dialog-card", cx), (fill, border));
+        let quads = bench.update(cx, |window, _| window.painted_quads());
+        let mut fills = quads.iter().filter_map(|quad| quad.background.as_solid());
+        assert!(fills.any(|is| hex(is) == scrim));
+    }
+}
+
+#[gpui_kit::test]
+fn enter_in_an_open_select_is_not_the_dialogs(cx: &mut TestAppContext) {
+    let log = Log::default();
+    let (picked, answered) = (log.clone(), log.clone());
+    let bench = open(tavo::style(), div, cx);
+    let mut dialog = Dialog::new("New profile", move |_, _| {
+        let to = picked.clone();
+        let entries = [Entry::new("a", "A"), Entry::new("b", "B")];
+        let select = Select::new("pick", entries, Some("a"));
+        select.on_change(move |value, _, _| to.borrow_mut().push(value.to_owned()))
+    });
+    dialog.confirm = Some(Confirm::new("Create"));
+    bench.update(cx, |window, cx| {
+        let answer = open_dialog(dialog, window, cx);
+        cx.spawn(async move |_| {
+            let answer = answer.await;
+            answered.borrow_mut().push(answer.to_string());
+        })
+        .detach();
+    });
+    bench.settle(cx);
+    bench.update(cx, |window, cx| window.click("pick", cx));
+    bench.settle(cx);
+    bench.press("down", cx);
+    bench.press("enter", cx);
+    assert_eq!(*log.borrow(), ["b"]);
+    bench.settle(cx);
+    // Closed, it is a button again: Enter opens it.
+    bench.press("enter", cx);
+    assert_eq!(*log.borrow(), ["b"]);
+}
