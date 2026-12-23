@@ -8,6 +8,9 @@ min_version = "2026.12.8"
 # rustup and IDEs). Without this, a global `rust` entry would override that file, because
 # mise sets RUSTUP_TOOLCHAIN.
 idiomatic_version_file_enable_tools = ["rust"]
+# Tasks don't install missing tools first (run `mise install` yourself): a pinned beals whose release
+# is missing or broken would otherwise stop every task, `mise run install` too.
+task.run_auto_install = false
 
 [tools]
 "aqua:nextest-rs/nextest/cargo-nextest" = "0.9.154"
@@ -145,8 +148,13 @@ description = "Watch and re-check on save (bacon)"
 run = "bacon"
 
 [tasks.install]
-description = "Install the beals binary to the cargo bin dir"
-run = "cargo install --path crates/beals"
+description = "Install beals from this checkout to the cargo bin dir, and use it instead of any release mise has"
+run = [
+    "cargo install --path crates/beals",
+    # In every project on this machine, whatever it pins. The override file, as dotfiles may manage config.toml.
+    # Undo: mise settings unset --override disable_tools
+    "mise settings add --override disable_tools github:ndbeals/bealslib",
+]
 
 # The release tasks use the installed beals (not `cargo run`, and no dependency on install, so
 # a release never rebuilds or replaces the binary). They commit and tag locally, then push main
