@@ -14,7 +14,8 @@ tavo and PCPanel-rs (alt-tab has its own JSON Schema with `x-` keys, and must mo
 - **Goal:** a settings window in a few lines from a config struct, where any field's control can be extended or replaced,
   and the layout changed, without touching the rest.
 - **Goal:** one copy of what at least two apps have, or one has in a clearly generic form that another needs.
-- **Not a goal:** a widget library. gpui-kit has the widgets, and the apps' styled ones differ on purpose.
+- **Not a goal here:** a widget library. The owner has since asked for one: it is a crate of its own, `beals-widgets`, on a branch of its
+  own, and these pages are to be able to use it.
 - **Failure would be:** a second description of the settings beside the config structs, or a page that must be
   rewritten by hand as soon as one field is special.
 
@@ -139,7 +140,7 @@ Checked in the source. LOC is what the app could delete, roughly.
 
 **Left out, and why**
 
-- Buttons, toggles, popovers, dialogs, toasts, title bars: each app's look is its own, and what is under it is gpui-kit.
+- Buttons, toggles, popovers, dialogs, toasts: left to `beals-widgets` (see the goals). Title bars stay in the apps.
 - The daemon session (`session/client.rs`, `session/ipc` in tavo and PCPanel-rs): same idea, but the request types, the
   retry rules and what a lost daemon may offer have all diverged. Nothing in it is GUI.
 - The tray's message loop (`../tavo/crates/tavo-tray/src/msg_loop.rs`, `../PCPanel-rs/crates/pcpanel-tray/src/ui_win.rs`):
@@ -198,4 +199,8 @@ The slices' own specs settle the details. Where they or the code differ from thi
 - An item's title is a hint, `item_title`. Whether items can be added, removed or moved is `Controls::list`.
 - The number input doesn't change a number that is out of its range: it stays, with the problem under it.
 - A secret has no control: an app draws it with `Controls::row`.
+- A save merges by what was changed, not only by the values: a `Store` is told with `edited`, so in a table whose fields are all optional a
+  hand edit of another field stays. `beals-config` itself takes such a table as one value.
+- Clearing a search goes back to the page from before it, unless the user went elsewhere meanwhile.
+- A wrong field name in a theme's `Keys` fails a debug build, and is a warning in the log otherwise.
 - Windows was not even type-checked after slice 2: the owner asked for no cross builds. CI does it after a push.

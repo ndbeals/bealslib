@@ -44,7 +44,8 @@
 - A table whose fields are all optional is merged by field where the user changed only fields of it, but not inside a list:
   there one side's whole table wins, as in beals-config. The items may have moved.
 - An optional table that a change made goes again when a reset leaves nothing set in it. It stays if the setting is put back
-  by hand (a switch on and off), if it is in a list's item, and once the form was opened anew.
+  by hand (a switch on and off), if it is in a list's item, and once the form was opened anew. No page has a button to take one out; an
+  app can with `Form::clear`, from a `Controls::row`. tavo, the app that would save each change, has no optional table in its settings.
 - With "Advanced" off, a top section with only advanced settings has no heading or tab, so nothing marks a problem in it. The
   save bar says it.
 - A theme without a `mode` rejects its whole file, as in the apps today. The kit takes it as light.
