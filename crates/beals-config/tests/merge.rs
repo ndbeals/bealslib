@@ -207,6 +207,7 @@ fn a_map_with_exactly_one_entry_is_one_value() {
         let rules = |conflicts| MergeRules {
             conflicts,
             deletions,
+            by_field: false,
         };
         // Both changed it: the rule picks one side, whole.
         for (conflicts, expected) in [(Conflicts::DraftWins, &cel), (Conflicts::KeepCurrent, &lua)]

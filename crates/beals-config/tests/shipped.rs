@@ -159,6 +159,7 @@ const fn rules(conflicts: Conflicts, deletions: Deletions) -> MergeRules {
     MergeRules {
         conflicts,
         deletions,
+        by_field: false,
     }
 }
 
