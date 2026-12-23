@@ -55,19 +55,26 @@ The types an app only reads (`App`, `Window`, `Focused`, `Backends`, and the eve
 
 ## Wayland
 
-Compositors with `wlr-foreign-toplevel-management` (Sway, Hyprland, labwc, niri, river, Wayfire). On others,
-such as KDE and GNOME, the calls return `Unsupported`, which names what is missing. No X11.
+| | Compositors with `wlr-foreign-toplevel-management` (Sway, Hyprland, labwc, niri, river, Wayfire) | KDE Plasma 6 |
+|---|---|---|
+| `App::pid`, `App::exe` | `None`: an app is known by its `app_id` only | yes |
+| order of `app_windows` | the most recently focused first, as far as known since the first call | z-order |
+| panels and launchers in front | no window (`None`) | their window, or none |
 
-- An app is known by its `app_id` only: `App::pid` and `App::exe` are `None`.
-- `app_windows` gives the most recently focused window first: Wayland has no z-order to read. Before the first
-  call nothing is known of the order.
-- This process's own windows are listed too: nothing tells them apart.
+On others, such as GNOME, the calls return `Unsupported`, which names what is missing. No X11.
+
+- KDE before 6.8 shows its windows only to a program whose `.desktop` file, installed with the program's path in
+  `Exec`, has `X-KDE-Wayland-Interfaces=org_kde_plasma_window_management`. Since 6.8 every program sees them,
+  except in a sandbox (Flatpak, snap), where there is nothing to ask for.
+- KDE calls that protocol an implementation detail that regular programs must not use, and may change it.
+- This process's own windows are listed too.
 - The process keeps one connection of its own, so a `WindowId` is the same window in every call and watch. The
   first call makes it, and waits at most 1 s for the compositor. If the compositor ends, so do the watches; the
   next call connects again, and windows get new ids.
 
-To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add its probe in
-`choose` (`src/platform/wayland/mod.rs`). `mise run test-sway` tests against a headless Sway in Docker.
+To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add it to
+`BACKENDS` (`src/platform/wayland/mod.rs`). `mise run test-wayland` runs the same tests on a headless Sway and
+KWin in Docker.
 
 ## lghub-rs: focus into a channel, lights off on lock and sleep
 

@@ -1,6 +1,8 @@
 //! The windows a Wayland compositor tells of, whichever protocol it does it with. A backend feeds it
 //! each change; the change counts once the compositor says the window's details are complete.
 
+use std::path::PathBuf;
+
 use crate::{App, Window, WindowEvent, WindowId};
 
 /// What the compositor says about a window.
@@ -12,13 +14,20 @@ pub(super) struct Details {
     pub minimized: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    pub pid: Option<u32>,
+    pub exe: Option<PathBuf>,
+    /// Not for a task switcher: a panel or the desktop, say.
+    pub hidden: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Model {
-    /// The most recently focused first; one that never was goes last.
+    /// The front one first. Without a stacking order that is the most recently focused; one that never was
+    /// goes last.
     windows: Vec<Toplevel>,
     focused: Option<WindowId>,
+    /// The compositor tells the stacking order.
+    stacked: bool,
     changes: Vec<WindowEvent>,
 }
 
@@ -63,7 +72,7 @@ impl Model {
         let before = window.now.replace(window.next.clone());
         let next = &window.next;
         let was_activated = before.as_ref().is_some_and(|b| b.activated);
-        let to_front = next.activated && !was_activated;
+        let to_front = next.activated && !was_activated && !self.stacked;
         match before {
             None => self.changes.push(WindowEvent::Appeared(id)),
             Some(before) => {
@@ -94,6 +103,14 @@ impl Model {
         }
     }
 
+    /// Puts the windows in this order, front first. From then on only this orders them.
+    pub(super) fn restack(&mut self, order: &[WindowId]) {
+        self.stacked = true;
+        let place = |w: &Toplevel| order.iter().position(|id| *id == w.id);
+        self.windows
+            .sort_by_cached_key(|w| place(w).unwrap_or(order.len()));
+    }
+
     /// What changed since the last call. Call it once everything the compositor sent has been read: it
     /// takes the focus from one window before it gives it to the next.
     pub(super) fn settle(&mut self) -> Changes {
@@ -114,6 +131,7 @@ impl Model {
         self.windows
             .iter()
             .filter_map(|w| Some((w.id, w.now.as_ref()?)))
+            .filter(|(_, now)| !now.hidden)
             .map(|(id, now)| Window {
                 id,
                 app: app(now),
@@ -123,6 +141,13 @@ impl Model {
                 started: None,
             })
             .collect()
+    }
+
+    /// Whether a task switcher would show the window in front.
+    #[cfg(feature = "focus")]
+    pub(super) fn focused_is_listed(&self) -> bool {
+        let front = self.windows.iter().find(|w| Some(w.id) == self.focused);
+        front.is_some_and(|w| w.now.as_ref().is_some_and(|now| !now.hidden))
     }
 
     /// The window in front as of the last `settle`.
@@ -138,10 +163,14 @@ impl Model {
 }
 
 fn app(details: &Details) -> App {
+    let file_name = details.exe.as_ref().and_then(|exe| exe.file_name());
     App {
-        pid: None,
-        exe: None,
-        name: details.app_id.clone(),
+        pid: details.pid,
+        exe: details.exe.clone(),
+        name: file_name.map_or_else(
+            || details.app_id.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
         id: (!details.app_id.is_empty()).then(|| details.app_id.clone()),
     }
 }
@@ -188,6 +217,45 @@ mod tests {
         assert_eq!(ids(&model), [C, B, A]);
         focus(&mut model, C, B);
         assert_eq!(ids(&model), [B, C, A]);
+    }
+
+    #[test]
+    fn a_compositor_that_tells_the_stacking_order_decides_it() {
+        let mut model = Model::default();
+        for id in [A, B, C] {
+            open(&mut model, id, false);
+        }
+        model.restack(&[C, A, B]);
+        assert_eq!(ids(&model), [C, A, B]);
+        change(&mut model, B, |w| w.activated = true);
+        assert_eq!(ids(&model), [C, A, B]);
+        // One it doesn't name goes last.
+        model.restack(&[B, WindowId(9), C]);
+        assert_eq!(ids(&model), [B, C, A]);
+    }
+
+    #[test]
+    fn a_hidden_window_is_not_listed() {
+        let mut model = Model::default();
+        open(&mut model, A, false);
+        change(&mut model, A, |w| w.hidden = true);
+        assert_eq!(ids(&model), []);
+    }
+
+    #[test]
+    fn an_app_is_named_by_its_program_if_that_is_known() {
+        let mut model = Model::default();
+        open(&mut model, A, true);
+        change(&mut model, A, |w| {
+            w.pid = Some(7);
+            w.exe = Some("/usr/bin/game".into());
+        });
+        let app = model.windows().remove(0).app;
+        assert_eq!(
+            (app.name.as_str(), app.id.as_deref()),
+            ("game", Some("app1"))
+        );
+        assert_eq!((app.pid, app.exe), (Some(7), Some("/usr/bin/game".into())));
     }
 
     #[test]

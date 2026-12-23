@@ -4,30 +4,39 @@
 //! connection, so this is what makes a `WindowId` mean the same window in every call and watch. It is made
 //! at the first call and stays, so a call only reads what is known by then.
 //!
-//! Another compositor (KDE, GNOME) needs a module like `wlr` that feeds `Model`, and its probe after wlr's
-//! in `choose`.
+//! Another compositor (GNOME, say) needs a module like `wlr` that feeds `Model`, and a line in `BACKENDS`.
 
 mod mailbox;
 mod model;
+mod plasma;
 mod wlr;
 
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wayland_client::EventQueue;
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry::{self, WlRegistry};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
 
 use self::mailbox::Mailbox;
 use self::model::Model;
-use crate::backend::{Choice, Failed, WINDOWS};
+use crate::backend::{Choice, Failed, Probe, WINDOWS};
 use crate::watch::guarded;
 #[cfg(feature = "focus")]
 use crate::{FocusFilter, Focused, backend::FOCUS};
-use crate::{Unsupported, Watch, Window, WindowEvent};
+use crate::{Unsupported, Watch, Window, WindowEvent, WindowId};
+
+/// Asks for the windows on a new connection, or says why it can't.
+type Bind = fn(&GlobalList, &QueueHandle<Open>) -> Result<(), String>;
+
+/// The first that the compositor has is used.
+const BACKENDS: [(&str, Bind); 2] = [(wlr::NAME, wlr::bind), (plasma::NAME, plasma::bind)];
 
 /// How long a call waits for a compositor that doesn't answer.
 const ANSWER_LIMIT: Duration = Duration::from_secs(1);
@@ -35,10 +44,12 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(1);
 /// What a working connection knows, and who listens.
 #[derive(Default)]
 struct Open {
+    backend: &'static str,
     model: Model,
+    plasma: plasma::Plasma,
     windows: Vec<Arc<Mailbox<WindowEvent>>>,
     #[cfg(feature = "focus")]
-    focus: Vec<Arc<Mailbox<Option<Focused>>>>,
+    focus: Vec<(FocusFilter, Arc<Mailbox<Option<Focused>>>)>,
     /// The compositor sends no more.
     finished: bool,
 }
@@ -52,8 +63,11 @@ impl Open {
         }
         #[cfg(feature = "focus")]
         if changes.focus.is_some() {
-            let focused = self.model.focused();
-            self.focus.retain(|watch| watch.send(focused.clone()));
+            let (focused, listed) = (self.model.focused(), self.model.focused_is_listed());
+            self.focus.retain(|(filter, watch)| {
+                let skip = *filter == FocusFilter::AppWindows && !listed;
+                skip || watch.send(focused.clone())
+            });
         }
     }
 }
@@ -62,14 +76,60 @@ impl Drop for Open {
     fn drop(&mut self) {
         self.windows.iter().for_each(|watch| watch.end());
         #[cfg(feature = "focus")]
-        self.focus.iter().for_each(|watch| watch.end());
+        self.focus.iter().for_each(|(_, watch)| watch.end());
     }
 }
 
 enum Phase {
     Starting,
-    Ready(Open),
-    Failed(Failed),
+    Ready(Box<Open>),
+    /// It may work the next time.
+    Failed(String),
+    /// The compositor has none of the `BACKENDS`: why, for each.
+    Refused(Vec<(&'static str, String)>),
+}
+
+/// Connects and reads the windows there are.
+fn connect(socket: &Path) -> Result<(EventQueue<Open>, Open), Phase> {
+    let failed = |e: &dyn std::fmt::Display| Phase::Failed(e.to_string());
+    let stream = UnixStream::connect(socket)
+        .map_err(|e| failed(&format!("can't connect to the compositor: {e}")))?;
+    let connection = Connection::from_socket(stream).map_err(|e| failed(&e))?;
+    let (globals, mut queue) = registry_queue_init(&connection).map_err(|e| failed(&e))?;
+    let mut refused = vec![];
+    let bound = BACKENDS.iter().find(|(name, bind)| {
+        let bound = bind(&globals, &queue.handle());
+        bound.map_err(|why| refused.push((*name, why))).is_ok()
+    });
+    let Some((backend, _)) = bound else {
+        return Err(Phase::Refused(refused));
+    };
+    let mut open = Open::default();
+    open.backend = backend;
+    // The second is for what a backend asks about each window that the first one brings.
+    for _ in 0..2 {
+        queue.roundtrip(&mut open).map_err(|e| failed(&e))?;
+    }
+    open.deliver();
+    Ok((queue, open))
+}
+
+/// Never the compositor's own number, which it uses again.
+fn new_id() -> WindowId {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    WindowId(LAST.fetch_add(1, Ordering::Relaxed) + 1)
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for Open {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 struct Session {
@@ -91,11 +151,11 @@ impl Session {
             .name("beals-wayland".into())
             .spawn(move || {
                 let session = &ending.0;
-                let why = session.run(&socket);
-                session.set(Phase::Failed(why));
+                let end = session.run(&socket);
+                session.set(end);
             });
         if let Err(e) = spawned {
-            session.set(Phase::Failed(Failed::Now(e.to_string())));
+            session.set(Phase::Failed(e.to_string()));
         }
         session
     }
@@ -109,50 +169,55 @@ impl Session {
         self.changed.notify_all();
     }
 
-    /// Reads the compositor's events until the connection ends, and returns why it did.
-    fn run(&self, socket: &Path) -> Failed {
-        let connected = UnixStream::connect(socket)
-            .map_err(|e| Failed::Now(format!("can't connect to the compositor: {e}")))
-            .and_then(wlr::connect);
-        let mut queue = match connected {
+    /// Reads the compositor's events until the connection ends, and returns how it did.
+    fn run(&self, socket: &Path) -> Phase {
+        let mut queue = match connect(socket) {
             Ok((queue, open)) => {
-                self.set(Phase::Ready(open));
+                self.set(Phase::Ready(Box::new(open)));
                 queue
             }
-            Err(failed) => return failed,
+            Err(end) => return end,
         };
         loop {
             // In one go under the lock, so that a call never sees half a focus change.
             if let Phase::Ready(open) = &mut *self.lock() {
                 if let Err(e) = queue.dispatch_pending(open) {
-                    return Failed::Now(e.to_string());
+                    return Phase::Failed(e.to_string());
                 }
                 open.deliver();
                 if open.finished {
-                    return Failed::Now("the compositor stopped telling of windows".into());
+                    return Phase::Failed("the compositor stopped telling of windows".into());
                 }
             }
             if let Err(e) = read(&queue) {
-                return Failed::Now(format!("lost the compositor: {e}"));
+                return Phase::Failed(format!("lost the compositor: {e}"));
             }
         }
     }
 
     /// Whether a new connection may do better.
     fn is_over(&self) -> bool {
-        matches!(*self.lock(), Phase::Failed(Failed::Now(_)))
+        matches!(*self.lock(), Phase::Failed(_))
     }
 
-    /// Runs `f` once connected, waiting for that until `ANSWER_LIMIT` after the start.
-    fn with<T>(&self, f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
+    /// Runs `f` if the compositor has `backend`. Waits for the connection until `ANSWER_LIMIT` after the
+    /// start.
+    fn with<T>(&self, backend: &str, f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
         let left = ANSWER_LIMIT.saturating_sub(self.started.elapsed());
         let (mut phase, _) = self
             .changed
             .wait_timeout_while(self.lock(), left, |phase| matches!(phase, Phase::Starting))
             .unwrap_or_else(PoisonError::into_inner);
         match &mut *phase {
-            Phase::Ready(open) => Ok(f(open)),
-            Phase::Failed(failed) => Err(failed.clone()),
+            Phase::Ready(open) if open.backend == backend => Ok(f(open)),
+            Phase::Ready(open) => Err(Failed::ForGood(format!("{} is used", open.backend))),
+            Phase::Failed(why) => Err(Failed::Now(why.clone())),
+            Phase::Refused(all) => {
+                let why = all.iter().find(|(name, _)| *name == backend);
+                Err(Failed::ForGood(
+                    why.map(|(_, why)| why.clone()).unwrap_or_default(),
+                ))
+            }
             Phase::Starting => Err(Failed::Now("the compositor doesn't answer".into())),
         }
     }
@@ -164,7 +229,7 @@ struct Ending(Arc<Session>);
 impl Drop for Ending {
     fn drop(&mut self) {
         if thread::panicking() {
-            let why = Failed::Now("the connection's thread panicked".into());
+            let why = "the connection's thread panicked".into();
             self.0.set(Phase::Failed(why));
         }
     }
@@ -208,7 +273,7 @@ fn socket(display: Option<OsString>, runtime_dir: Option<OsString>) -> Result<Pa
 }
 
 /// Runs `f` on the process's connection, making one if there is none or it was lost.
-fn with<T>(f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
+fn with<T>(backend: &str, f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
     static CURRENT: Mutex<Option<Arc<Session>>> = Mutex::new(None);
     let session = {
         let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -222,7 +287,7 @@ fn with<T>(f: impl FnOnce(&mut Open) -> T) -> Result<T, Failed> {
             }
         }
     };
-    session.with(f)
+    session.with(backend, f)
 }
 
 /// Runs `f` on the backend chosen for `kind`, and gives that one's name too.
@@ -230,8 +295,13 @@ fn choose<T>(
     kind: &Choice,
     f: impl FnOnce(&mut Open) -> T,
 ) -> Result<(&'static str, T), Unsupported> {
-    let backend = kind.get_or_probe(&[(wlr::NAME, &|| with(|_| ()))])?;
-    let done = with(f).map_err(|failed| Unsupported {
+    let probes = BACKENDS.map(|(name, _)| (name, move || with(name, |_| ())));
+    let probes: Vec<Probe<'_>> = probes
+        .iter()
+        .map(|(name, probe)| (*name, probe as _))
+        .collect();
+    let backend = kind.get_or_probe(&probes)?;
+    let done = with(backend, f).map_err(|failed| Unsupported {
         tried: vec![(backend, failed.why())],
     })?;
     Ok((backend, done))
@@ -283,16 +353,13 @@ pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
 #[cfg(feature = "focus")]
 pub(crate) fn watch_focus(
     filter: FocusFilter,
-    mut on: impl FnMut(Option<Focused>) + Send + 'static,
+    on: impl FnMut(Option<Focused>) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     let mailbox = Arc::new(Mailbox::default());
-    let (backend, ()) = choose(&FOCUS, |open| open.focus.push(Arc::clone(&mailbox)))?;
-    watch("beals-focus", backend, mailbox, move |focused| {
-        // Panels and launchers aren't in the compositor's list: they show as no window.
-        if filter == FocusFilter::All || focused.is_some() {
-            on(focused);
-        }
-    })
+    let (backend, ()) = choose(&FOCUS, |open| {
+        open.focus.push((filter, Arc::clone(&mailbox)));
+    })?;
+    watch("beals-focus", backend, mailbox, on)
 }
 
 #[cfg(test)]
@@ -330,11 +397,11 @@ mod tests {
             drop(stream);
         });
         let hangs = Err(Failed::Now("the compositor doesn't answer".into()));
-        assert_eq!(session.with(|_| ()), hangs);
+        assert_eq!(session.with(wlr::NAME, |_| ()), hangs);
         let took = session.started.elapsed();
         assert!(took >= ANSWER_LIMIT && took < ANSWER_LIMIT * 3, "{took:?}");
         let again = Instant::now();
-        assert_eq!(session.with(|_| ()), hangs);
+        assert_eq!(session.with(wlr::NAME, |_| ()), hangs);
         assert!(again.elapsed() < ANSWER_LIMIT / 2);
         // It isn't replaced: each new one would leave a thread behind.
         assert!(!session.is_over());
@@ -350,20 +417,27 @@ mod tests {
             stream.write_all(answer.as_flattened()).unwrap();
             let _ = stream.read(&mut [0; 64]);
         });
-        let Err(Failed::ForGood(why)) = session.with(|_| ()) else {
+        let Err(Failed::ForGood(why)) = session.with(wlr::NAME, |_| ()) else {
             panic!("not refused for good");
         };
         assert!(why.contains("zwlr_foreign_toplevel_manager_v1"), "{why}");
+        let Err(Failed::ForGood(why)) = session.with(plasma::NAME, |_| ()) else {
+            panic!("not refused for good");
+        };
+        assert!(why.contains("org_kde_plasma_window_management"), "{why}");
         assert!(!session.is_over());
     }
 
     #[test]
     fn a_lost_or_missing_compositor_may_come_back() {
         let (_folder, lost) = compositor(drop);
-        assert!(matches!(lost.with(|_| ()), Err(Failed::Now(_))));
+        assert!(matches!(lost.with(wlr::NAME, |_| ()), Err(Failed::Now(_))));
         assert!(lost.is_over());
         let missing = Session::start("no such socket".into());
-        assert!(matches!(missing.with(|_| ()), Err(Failed::Now(_))));
+        assert!(matches!(
+            missing.with(wlr::NAME, |_| ()),
+            Err(Failed::Now(_))
+        ));
         assert!(missing.is_over());
     }
 

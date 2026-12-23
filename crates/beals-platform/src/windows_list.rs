@@ -5,8 +5,8 @@ use std::time::SystemTime;
 
 use crate::{App, Unsupported, Watch, WindowId, platform};
 
-/// What happened to a window. Only top-level windows, and on Windows never this process's own (Wayland
-/// doesn't tell whose a window is); read the window again for its details.
+/// What happened to a window. Only top-level windows, and on Windows never this process's own; read the
+/// window again for its details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WindowEvent {
@@ -53,12 +53,12 @@ impl fmt::Debug for Window {
     }
 }
 
-/// The windows a task switcher would show, front first: in z-order on Windows; on Wayland, which has no
-/// z-order to read, the most recently focused first, since the process's first call here. A window that
-/// closes while it is read is left out.
+/// The windows a task switcher would show, front first: in z-order on Windows and KDE; on other Wayland
+/// compositors, which have no z-order to read, the most recently focused first, since the process's
+/// first call here. A window that closes while it is read is left out.
 ///
-/// On Wayland `App::pid`, `App::exe`, `on_current_desktop` and `started` are `None`. The first call
-/// connects to the compositor and waits for it, at most 1 s; the connection then stays open.
+/// On Wayland `on_current_desktop` and `started` are `None`, and except on KDE `App::pid` and `App::exe`
+/// too. The first call connects to the compositor and waits for it, at most 1 s; the connection then stays open.
 ///
 /// On Windows, `App::id` and `on_current_desktop` are read only if the calling thread initialised
 /// COM itself (any apartment): sharing another thread's multithreaded apartment isn't enough.

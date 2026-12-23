@@ -48,7 +48,8 @@ pub fn focused() -> Result<Option<Focused>, Unsupported> {
 /// While the watch runs, a thread that never initialised COM can use COM too, but only until the
 /// `Watch` is dropped: a thread that keeps an interface pointer must initialise COM itself.
 ///
-/// On Wayland the taskbar, panels and launchers aren't windows: they show as no window (`None`).
+/// On Wayland, except on KDE, the taskbar, panels and launchers aren't windows: they show as no window
+/// (`None`).
 ///
 /// # Errors
 /// `Unsupported` off Windows and Wayland, or without a backend for this compositor.

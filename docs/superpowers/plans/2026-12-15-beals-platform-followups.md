@@ -9,13 +9,16 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
   The owner won't build GNOME, but others may add it or another compositor, so the interface must leave room for that.
   - A compositor is one more backend inside this crate: a module, a probe and its place in the order. No public backend
     trait or plugins: a trait would freeze the internals before a second backend has shown what they need.
-  - Done (2026-12-23): focus and window lists for wlroots compositors (`src/platform/wayland/`), tested by
-    `mise run test-sway`: one connection per process, most recently focused first, and `#[non_exhaustive]` types. `Choice`
-    keeps a fallback when the earlier backends can never work, so KDE can go after wlroots.
-  - Next: KDE (`org_kde_plasma_window_management`, which gives a pid). Check first whether KWin lets an ordinary app use
-    it. `with` and `Session` know only wlroots so far: the choice between the two belongs where `run` connects.
-  - Not done: session events (logind), idle time, icons from `.desktop` files, attention.
-  - Not tried: a compositor other than sway 1.10, several seats, or a real desktop. `test-sway` isn't in CI.
+  - Done (2026-12-23): focus and window lists for wlroots compositors and KDE (`src/platform/wayland/`), tested by
+    `mise run test-wayland`: one connection per process, and `#[non_exhaustive]` types. `Choice` keeps a fallback when the
+    earlier backends can never work, as for KDE after wlroots.
+  - KWin's rule for who sees its windows changed in 6.8 (read in its source, `src/wayland_server.cpp`): before, a
+    `.desktop` file with `X-KDE-Wayland-Interfaces`; since, everyone but Flatpaks and snaps.
+  - KDE could also give `on_current_desktop` (with `org_kde_plasma_virtual_desktop_management`) and `watch_attention`
+    (the state `demands_attention`). Not done.
+  - Not done: session events (logind), idle time (`ext_idle_notifier_v1`), icons from `.desktop` files.
+  - Not tried: other wlroots compositors than sway 1.10, several seats, a real desktop, or a real Flatpak or snap.
+    `test-wayland` isn't in CI.
 - **Process checks on Linux and macOS**: `beals-daemon`'s `force_stop` uses `beals_platform::Process` on Windows; its Linux and macOS `Proof` should move into this crate.
 - **PCPanel-rs "end program" can end Explorer (M2)**: belongs to the app's end-program action, which stays in the app.
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).

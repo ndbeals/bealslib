@@ -116,9 +116,9 @@ run = [
 ]
 
 # The focus and window list tests that need a compositor. Never the one you are using.
-[tasks.test-sway]
-description = "Test beals-platform's Wayland backend on a headless sway in Docker"
-run = "sh crates/beals-platform/tests/sway/run.sh"
+[tasks.test-wayland]
+description = "Test beals-platform's Wayland backends on a headless sway and KWin in Docker"
+run = "sh crates/beals-platform/tests/compositors/run.sh"
 
 [tasks.hooks]
 description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"

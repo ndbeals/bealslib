@@ -1,11 +1,7 @@
 //! `wlr-foreign-toplevel-management`: Sway, Hyprland, labwc, niri, river, Wayfire.
 
-use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-use wayland_client::globals::{BindError, GlobalListContents, registry_queue_init};
-use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child};
+use wayland_client::globals::GlobalList;
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::{
     self as handle, ZwlrForeignToplevelHandleV1 as Handle,
 };
@@ -13,48 +9,18 @@ use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_m
     self as manager, ZwlrForeignToplevelManagerV1 as Manager,
 };
 
-use super::Open;
+use super::{Open, new_id};
 use crate::WindowId;
-use crate::backend::Failed;
 
 pub(super) const NAME: &str = "wlr-foreign-toplevel";
 
-/// Connects and reads the windows there are.
-pub(super) fn connect(stream: UnixStream) -> Result<(EventQueue<Open>, Open), Failed> {
-    let now = |e: &dyn std::fmt::Display| Failed::Now(e.to_string());
-    let connection = Connection::from_socket(stream).map_err(|e| now(&e))?;
-    let (globals, mut queue) = registry_queue_init::<Open>(&connection).map_err(|e| now(&e))?;
+/// Asks for the windows, or says why it can't.
+pub(super) fn bind(globals: &GlobalList, queue: &QueueHandle<Open>) -> Result<(), String> {
     // Version 3 only adds a window's parent.
-    globals
-        .bind::<Manager, _, _>(&queue.handle(), 1..=2, ())
-        .map_err(|e| match e {
-            BindError::NotPresent | BindError::UnsupportedVersion => Failed::ForGood(format!(
-                "the compositor lacks {}",
-                Manager::interface().name
-            )),
-        })?;
-    let mut open = Open::default();
-    queue.roundtrip(&mut open).map_err(|e| now(&e))?;
-    open.deliver();
-    Ok((queue, open))
-}
-
-/// Never the protocol's own number, which the compositor uses again.
-fn new_id() -> WindowId {
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    WindowId(LAST.fetch_add(1, Ordering::Relaxed) + 1)
-}
-
-impl Dispatch<WlRegistry, GlobalListContents> for Open {
-    fn event(
-        _: &mut Self,
-        _: &WlRegistry,
-        _: wl_registry::Event,
-        _: &GlobalListContents,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-    }
+    let bound = globals.bind::<Manager, _, _>(queue, 1..=2, ());
+    bound
+        .map(drop)
+        .map_err(|_| format!("the compositor lacks {}", Manager::interface().name))
 }
 
 impl Dispatch<Manager, ()> for Open {
