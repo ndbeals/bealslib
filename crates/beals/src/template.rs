@@ -38,7 +38,7 @@ pub struct Template {
 }
 
 impl Template {
-    /// Builds a template from its `template.toml` text and its `.jinja` sources (path, text).
+    /// Builds a template from its manifest as TOML (see [`crate::manifest`]) and its `.jinja` sources (path, text).
     ///
     /// # Errors
     ///
@@ -296,9 +296,7 @@ pub fn builtin() -> Result<Vec<Template>> {
 pub fn from_dir(root: &Path) -> Result<Vec<Template>> {
     let mut templates = Vec::new();
     for (name, dir) in entries(root)? {
-        let manifest = dir.join("template.toml");
-        let manifest = std::fs::read_to_string(&manifest)
-            .with_context(|| format!("reading {}", manifest.display()))?;
+        let manifest = crate::manifest::read(&dir)?;
         let mut files = Vec::new();
         read_files(&dir.join("files"), "", &mut files)?;
         let sources: Vec<(&str, &str)> = files

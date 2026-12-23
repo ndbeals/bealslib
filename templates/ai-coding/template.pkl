@@ -1,0 +1,9 @@
+amends "beals:/Template.pkl"
+
+description = "Claude Code setup: rules, hooks, graphify"
+
+// Given once, then the project's own: `beals update` and `beals diff --mine` leave them alone.
+once { ["CLAUDE.md"] = true }
+
+// What `beals template upgrade-deps` moves.
+tools { ["uv"] {}; ["pipx:graphifyy"] {}; ["hk"] {} }

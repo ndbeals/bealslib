@@ -1,6 +1,8 @@
 //! Embeds `templates/` into the binary as `$OUT_DIR/builtin.rs`, and writes the template table for
 //! `apply --help` to `$OUT_DIR/apply-help.txt` (the derive only takes a constant there).
 
+#[path = "src/manifest.rs"]
+mod manifest;
 #[path = "src/table.rs"]
 mod table;
 
@@ -18,22 +20,17 @@ fn main() -> io::Result<()> {
         "#[allow(clippy::type_complexity)]\nconst BUILTIN: &[(&str, &str, &[(&str, &str)])] = &[\n",
     );
     for dir in sorted(&templates)? {
-        let manifest = dir.join("template.toml");
-        let parsed: toml::Table = fs::read_to_string(&manifest)?
+        let manifest = manifest::read(&dir)?;
+        let parsed: toml::Table = manifest
             .parse()
-            .unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
         let description = parsed
             .get("description")
             .and_then(toml::Value::as_str)
             .unwrap_or_default()
             .to_owned();
         rows.push((name(&dir).to_owned(), description));
-        let _ = writeln!(
-            out,
-            "({:?}, include_str!({}), &[",
-            name(&dir),
-            literal(&manifest)
-        );
+        let _ = writeln!(out, "({:?}, {manifest:?}, &[", name(&dir));
         embed(&dir.join("files"), "", &mut out)?;
         out += "]),\n";
     }

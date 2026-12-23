@@ -76,6 +76,7 @@ run = [
     "cargo check -q -p beals-config --features files --all-targets",
     "cargo check -q -p beals-config --features regex --all-targets",
     "cargo check -q -p beals-config --features regress --all-targets",
+    "cargo check -q -p beals-config --features pkl --all-targets",
     "cargo check -q -p beals-config-derive --all-targets",
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
     "cargo check -q -p beals-instance --lib",

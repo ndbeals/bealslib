@@ -42,6 +42,8 @@ pub enum SaveError {
     Unmergeable,
     /// The file was still changing after [`ATTEMPTS`] attempts.
     Busy,
+    /// It's a `.pkl` file, which only people edit.
+    ReadOnly,
 }
 
 impl From<io::Error> for SaveError {
@@ -52,6 +54,9 @@ impl From<io::Error> for SaveError {
 
 /// Reads the file at `path`. A missing one reads as an empty file (just its `version`, if it has
 /// one), so the type's own defaults apply; if it has required keys, `read` is an error.
+///
+/// With the feature `pkl`, a `.pkl` file is read with `read_pkl`, from the real disk whatever `fs` is.
+/// A change to a file it imports doesn't change [`Loaded::bytes`].
 ///
 /// # Errors
 ///
@@ -64,6 +69,8 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
                 T::VERSION.map_or_else(String::new, |version| format!("version = {version}\n"));
             T::read_with(&empty, mode)
         }
+        #[cfg(feature = "pkl")]
+        Some(_) if is_pkl(path) => crate::read_pkl(path, mode),
         Some(bytes) => text_of(bytes).and_then(|text| T::read_with(text, mode)),
     };
     Ok(Loaded { read, bytes })
@@ -84,7 +91,7 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
 /// # Errors
 ///
 /// [`SaveError`]: the file can't be read or written, the draft can't be patched into it, the
-/// changes can't be merged, or the file kept changing.
+/// changes can't be merged, the file kept changing, or it's a `.pkl` file.
 pub fn save<T: ConfigFile>(
     fs: &impl Fs,
     path: &Path,
@@ -94,6 +101,9 @@ pub fn save<T: ConfigFile>(
     mode: &Mode,
     private: bool,
 ) -> Result<SavedFile<T>, SaveError> {
+    if is_pkl(path) {
+        return Err(SaveError::ReadOnly);
+    }
     let mut expected = seen.map(<[u8]>::to_vec);
     let (mut value, mut notes) = (draft.clone(), Vec::new());
     for attempt in 1..=ATTEMPTS {
@@ -125,6 +135,11 @@ pub fn save<T: ConfigFile>(
         };
     }
     Err(SaveError::Busy)
+}
+
+fn is_pkl(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pkl"))
 }
 
 /// The bytes that make `current` hold `value`: `current` itself if it already does.

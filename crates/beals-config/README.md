@@ -5,7 +5,7 @@ then reads the file with line-numbered problems, patches it without touching any
 change, merges hand edits with the program's own, and can describe the shape as a JSON Schema.
 
 Features, all off by default: `json-schema` (`schema_for`), `files` (`load` and `save`),
-`regex` and `regress` (the two pattern dialects). The examples here need `json-schema` and
+`regex` and `regress` (the two pattern dialects), `pkl` (reading `.pkl` files). The examples here need `json-schema` and
 `files`, so they are only compiled as doc tests with those on.
 
 ## Declaring a settings type
@@ -519,6 +519,19 @@ let schema = beals_config::schema_for_file::<Settings>();
 let json = serde_json::to_value(&schema).unwrap();
 assert_eq!(json["properties"]["delay_ms"]["maximum"], 5000);
 ```
+
+## Reading Pkl
+
+With the feature `pkl`, `read_pkl` reads a file written in [Pkl](https://pkl-lang.org) as the same type,
+with the same keys, checks and `version`, and `load` does so for a path that ends in `.pkl`. What the file
+inherits, imports or works out is done by then: the type sees plain values.
+
+- **Such a file is read-only.** `save` gives `SaveError::ReadOnly`: a value can come from a loop or another
+  file, so there may be no one place to change. An app's settings window has to say so.
+- **Only a syntax error has a line.** Go by the `path` of any other diagnostic.
+- **Never name a key `default` in a Pkl class.** pklr 7.1 takes it for Pkl's own `default` and drops it
+  without an error.
+- A failed evaluation's message can hold what the file passes to `throw`.
 
 ## Loading and saving files
 
