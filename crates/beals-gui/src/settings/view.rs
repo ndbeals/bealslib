@@ -409,6 +409,15 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// Whether a top section that folds is open. While a search or "Only changed" leaves only some settings, all are.
+    pub(super) fn is_open(&self, id: &str) -> bool {
+        self.is_narrowed() || self.open.iter().any(|open| open == id)
+    }
+
+    pub(super) fn is_narrowed(&self) -> bool {
+        self.only_changed || !self.query.is_empty()
+    }
+
     /// Opens the top section that the current one is in, and brings its tab into view.
     pub(super) fn unfold(&mut self) {
         let Some(index) = top_index(&self.sections, &self.at) else {

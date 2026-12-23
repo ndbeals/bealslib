@@ -21,7 +21,7 @@ mod tree;
 mod values;
 mod view;
 
-pub use controls::{Controls, SettingField};
+pub use controls::{Controls, SettingField, ShapeKind};
 pub use form::{Form, FormEvent, Problem, SaveMode, Status, key_path};
 pub use options::{Depth, DrawLayout, Layout, Open, Options, Preset, SearchStyle};
 pub use row::{Descriptions, row};
