@@ -22,3 +22,28 @@
 - The overlay's `remove_frame` and `click_through` were neither compiled nor run on Windows: the code comes from
   PCPanel-rs, adapted by reading from `windows` 0.62 to 0.101. To see by eye: no border or shadow around the overlay,
   clicks reach what is under it, and the window or game under it keeps the focus.
+- **The looks.** All tests are headless: they check what is on a page, its values and callbacks. Nobody has looked at a
+  page yet. Start with `cargo run -p beals-gui --example gallery --all-features`: spacing, colours in light and dark, narrow windows,
+  long titles, the marks in the list while scrolling, the pane beside a section, a list with its detail pane.
+- With a screen reader, and by keyboard only.
+- How a page with several hundred settings scrolls and types.
+
+## Known limits
+
+- With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
+- In a list without an `id_key`, an item is known by its place. If the file changes while something is typed there and not
+  entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
+- `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
+- Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
+
+## Left out on purpose
+
+- **Undo.** alt-tab's settings window has it, so it would lose it (see the [migration notes](2026-12-22-beals-gui-migration.md)).
+  `beals-files` has a history for files, which `Form` doesn't use.
+- **Settings that depend on others**, such as one that is off while another is.
+- **Renaming an id that other settings refer to.** The shape doesn't say which do. An app that has such a setting checks it in
+  its type, so that it shows as a problem.
+- **Translations** of the crate's own texts. An app's titles and descriptions come from its struct.
+- **Virtualized lists.** Every row of a page is drawn.
+- **The tray's message loop**, about 60 lines in tavo and PCPanel-rs. It has nothing to do with GPUI and belongs in
+  `beals-platform`.
