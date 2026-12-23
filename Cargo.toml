@@ -8,6 +8,10 @@ directories = "6"
 futures-executor = "0.3"
 futures-lite = "2.6"
 gix-imara-diff = "0.3.4"
+# Without the defaults: they also build the stock GPUI beside gpui-fast, and X11 support.
+gpui-kit = { version = "1.1", default-features = false, features = ["assets", "component", "gpui-fast"] }
+# GPUI's images are made of this crate's frames, so it has to be the version GPUI uses.
+image = { version = "0.25", default-features = false }
 interprocess = "2.4.11"
 jiff = "1"
 jsonrpsee = { version = "0.26", default-features = false }
@@ -27,6 +31,7 @@ regex = "1.13"
 regex-syntax = "0.8"
 regress = "0.12"
 resvg = { version = "0.51", default-features = false, features = ["svgz"] }
+rust-embed = "8.14"
 rustix = "1"
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }

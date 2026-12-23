@@ -25,6 +25,8 @@ have a README):
 - `beals-timer`: high-resolution async timers for Tokio (Windows, Linux, macOS)
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-golden`: golden-file checks for tests
+- `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, icons; empty on
+  macOS. Building it on Linux needs `libfontconfig-dev` (Debian's name)
 
 ## Tasks
 
@@ -33,7 +35,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `mise run …` | does |
 |---|---|
 | `test` | `features` check and the path-guard test, then nextest with all features (passes with zero tests), then doc tests |
-| `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc` and `beals-telemetry` builds alone; library crates build without dev-dependencies |
+| `features` | each feature of `beals-files`, `beals-config`, `beals-platform`, `beals-ipc`, `beals-telemetry` and `beals-gui` builds alone; library crates build without dev-dependencies |
 | `test-wayland` | `beals-platform`'s Wayland tests on a headless sway and KWin, and its session events on a mock of logind, in Docker (Linux only; not part of `test`) |
 | `install` | build `beals` from this checkout into cargo's bin dir, and turn off mise's `github:ndbeals/bealslib` in every project on this machine, so this build is the one that runs (undo: `mise settings unset --override disable_tools`) |
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`); run `mise run install` once first so `beals` has `semver` |
