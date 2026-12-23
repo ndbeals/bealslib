@@ -10,12 +10,12 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 - Copy `style()` and what it needs from `examples/looks/tavo.rs` into `src/theme/`, custom `Kind` constants included. Take the app's `Palette` instead of `Palette::dark()`, and use `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `apply` in `src/theme/controller.rs`. `init` calls `apply`, so one call is enough.
 - Keep `bare` (`src/widgets/button.rs:21`) for good: widgets that stay in the app use it (`device.rs`, `radio.rs`, `rail.rs` and more).
-- `src/widgets/dimmed.rs` goes: `radio.rs`, which stays, asks `beals_widgets::is_dimmed()` in `self_dim`'s place. `undim` can go with `select.rs` and `checkbox.rs`.
+- `src/widgets/dimmed.rs` goes last, after `Slider`: `button`, `switch`, `segmented`, `menu`, `select`, `checkbox`, `slider` and `radio` in `src/widgets/` import its `self_dim`/`undim`. `radio.rs`, which stays, then asks `beals_widgets::is_dimmed()`. Until then a part with both moved and unmoved widgets is wrapped in both `Dimmed` types (`src/pages/header.rs:117`), or the unmoved ones are faded twice.
 - "Save to mouse" stays in the app as a function: `Button::new(id).label("Save to mouse").icon(IconName::Cpu).icon_color(p.yellow)` (`src/pages/header.rs:203`, `src/fake/gallery.rs:144`, `src/widgets/tests.rs:127,238`).
 - `SwitchFace::knob` is a `Background` (`.into()` on a colour). A look written out in full needs the new fields: `FocusRing::inside`, `SwitchLook::radius` (0 for a square theme) and `label_disabled`, `Look::open_selects`, `MenuLook::max_height`, `scrollbar`, `long` and `chevron_gap`, `CardLook::title_color`.
 
 ## Order
-Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then `Card`, `SettingRow`, `Banner`, `Checkbox`, `Tag`, `Slider`, `TextInput` and `NumberField`, `notice`, `Dialog`. One step per commit.
+Setup, `tooltip`, `Spinner`, `beals_widgets::Dimmed` (beside the app's), `Button`, `Switch`, `Segmented`, `Popover`, `Menu` and `context_menu`, `Select`, `ColourPicker`. Then `Card`, `SettingRow`, `Banner`, `Checkbox`, `Tag`, `Slider` (then `dimmed.rs` goes), `TextInput` and `NumberField`, `notice`, `Dialog`. One step per commit.
 
 ## tooltip
 
@@ -91,7 +91,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 - 2 calls: `src/fake/gallery.rs:245`, `src/pages/lighting.rs:855`.
 - Swap: `ColourPicker::new(&state, &PRESETS)` -> `beals_widgets::ColourPicker::new(id, Rgba8::rgb(r, g, b)).presets(PRESETS.map(|[r, g, b]| Rgba8::rgb(r, g, b))).on_pick(..)`. The `ColourPicked` subscription becomes `on_pick`; `set_value` goes (pass the value each render). Delete `ColourPickerState`, `ColourPicked` and the app's `Hsv`.
 - Keep `parse_rgb` and `hex_text` (the card's hex field, `src/pages/profiles_vm.rs:313`). Do not swap `parse_rgb` for `Rgba8::parse_hex`: that also takes 3, 4 and 8 digits.
-- Differs: no `is_editing`. `typing()` in `lighting.rs` uses it so a sync does not move the card during a drag: keep a flag of your own from `on_open_change`: the card then stays as it is while the panel is open, also with half-typed text. Handlers run deferred; keep in mind `set_colour`'s rule that the colour goes out before the card moves to a newly active profile. There is now `.disabled(bool)`, so `lighting.rs` need not show a preview instead. An incoming value is ignored during an edit and until the last one given out has come back.
+- Differs: no `is_editing`. `typing()` in `lighting.rs` uses it so a sync does not move the card during a drag: keep a flag of your own from `on_open_change`: the card then stays as it is while the panel is open, also with half-typed text. `on_pick` comes only for a colour that changed, while today every drag ends in `ColourPicked`, whose handler (`set_colour`, `src/pages/lighting.rs:431-434`) calls `sync` when the colour is the same: so call `sync` from `on_open_change(false)` too, after clearing the flag, or the card keeps what it passed by while the panel was open (`lighting.rs:242-247`). Handlers run deferred; keep in mind `set_colour`'s rule that the colour goes out before the card moves to a newly active profile. There is now `.disabled(bool)`, so `lighting.rs` need not show a preview instead. An incoming value is ignored during an edit and until the last one given out has come back.
 - Typed hex: `on_change` at the 6th digit, `on_pick` at Enter or on leaving the field; closing mid-drag gives `on_pick`. With `on_pick` alone nothing is sent per keystroke.
 - Tests: in `src/pages/lighting.rs`, `colour-square` -> `NamedChild(id, "square")`, `colour-hex` -> `"hex"`, `("colour-preset", 1)` -> `"preset-7AA2F7"`. In `src/widgets/colour_picker.rs`, drop `colours_survive_hsv` and `hues_are_true` (the library has its own); keep `hex_field_parses`.
 
@@ -122,7 +122,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 ## notice
 
 - 6 calls.
-- Swap: the app keeps `notice()` and `NoticeKind`, and its body becomes `beals_widgets::notice(Notice { icon: Some(Icon::new(icon)), detail, ..Notice::new(kind, title) }, window, cx)`. `Info`, `Warning`, `Error` -> `Kind::DEFAULT`, `WARNING`, `DANGER`.
+- Swap: the app keeps `notice()` and `NoticeKind`, and its body becomes `beals_widgets::notice(Notice { icon: Some(Icon::new(icon)), detail, ..Notice::new(kind, title) }, window, cx)`. `Info`, `Warning`, `Error` -> `Kind::DEFAULT`, `WARNING`, `DANGER`. `Icon::new` there is the kit's `gpui_kit::component::Icon`; `src/widgets/notice.rs:9` imports the app's own `Icon`.
 - Tests: ours has no `notice-close` id: cut that end of `src/widgets/tests.rs:962`. `notice` stays.
 
 ## Dialog

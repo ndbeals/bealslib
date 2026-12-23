@@ -63,14 +63,23 @@
 - A theme without a `mode` rejects its whole file, as in the apps today. The kit takes it as light.
 - `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
 - Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
+- A `Controls::row` is at the end of its section, has no description and is found only by its title and its section's.
+- `Form::save` gives nothing to wait for: ask `is_dirty`, then listen for `FormEvent::Saved` or `SaveFailed`.
+- A secret is no part of `Form::is_dirty` or the save bar, so its row saves it itself.
+- A setting that is a number or a table has no control ("Edited in the file").
+- `SettingField::read` and `write` are only for types without a context.
+- With `FileStore::lenient`, a problem in a list's item is said on the list, with its line in the file, as an item that can't
+  be read isn't in the form and the others have other places there.
+- The colour control takes `#rrggbb` only with the kit's picker, and also 3, 4 and 8 digits and no `#` with
+  `Controls::with_widgets`. A pick writes `#rrggbb`, without an alpha.
 - With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
   the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
   than an icon and a label. An app can draw its own with `Layout::Custom`.
 
 ## Left out on purpose
 
-- **Undo.** alt-tab's settings window has it, so it would lose it (see the [migration notes](2026-12-22-beals-gui-migration.md)).
-  `beals-files` has a history for files, which `Form` doesn't use.
+- **Undo.** alt-tab's settings window has none over its settings; only its rule editors have one, and they stay in the app (see
+  the [migration notes](2026-12-22-beals-gui-migration.md)). `beals-files` has a history for files, which `Form` doesn't use.
 - **Settings that depend on others**, such as one that is off while another is.
 - **Renaming an id that other settings refer to.** The shape doesn't say which do. An app that has such a setting checks it in
   its type, so that it shows as a problem.

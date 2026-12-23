@@ -60,7 +60,8 @@ the colours of texts and icons, nor shadows: those were only read in the kit's c
 - The value's segment doesn't slide to its new place, and a wholly disabled control fades as one: the kit has only
   disabled tabs.
 - Its number field has no buttons to step. `SettingRow` has no stacked layout, and its label can take more than three
-  fifths of the row. alt-tab uses all three, the last two through the kit's settings page.
+  fifths of the row. alt-tab uses all three (the step buttons too) through the kit's settings page
+  (`../alt-tab/crates/alt-tab-ui/src/settings/options.rs:99,255`).
 - The colour picker is another widget than the kit's; only its parts have the kit's sizes.
 - Banners don't have a bolder title or their icon at the first line, a notice's action is a link and not a button, and a
   dialog opens in the middle, not near the top. alt-tab has none of these.
