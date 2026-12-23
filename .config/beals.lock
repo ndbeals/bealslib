@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.9"
+beals = "0.3.10"
 skipped = []
 
 [template.ai-coding.vars]
@@ -212,7 +212,7 @@ min_version = "2026.12.8"
 [tools]
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
-uv = "0.9.30"
+uv = "0.14.0"
 "pipx:graphifyy" = "0.9.132"
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
@@ -258,7 +258,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.9"
+beals = "0.3.10"
 skipped = []
 
 [template.path-guard.vars]
@@ -643,7 +643,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.9"
+beals = "0.3.10"
 skipped = []
 
 [template.rust.vars]
@@ -1076,7 +1076,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.9", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.3.10", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -1146,7 +1146,7 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.9"
+beals = "0.3.10"
 skipped = []
 
 [template.rust-ci.vars]
@@ -1303,5 +1303,5 @@ jobs:
 "mise.toml" = """
 [tools]
 # Runs .github/drop-sccache-libs.py in CI.
-uv = "0.9.30"
+uv = "0.14.0"
 """
