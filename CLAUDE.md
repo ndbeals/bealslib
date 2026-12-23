@@ -4,10 +4,11 @@ Guidance for Claude Code (and humans) working in this repo. This file is the sha
 truth: update it when conventions change or emerge, and prefer it over private memory.
 General rules for agents (git, testing, worktrees and docs, safety, graphify, plugins) and the
 Rust toolchain notes are in `.claude/rules/`; this file holds what is specific to bealslib.
+Those rules files are copies from `templates/*/files/.claude/rules/`: change the template's `.md.jinja` as well.
 
 ## What this is
 
-bealslib holds the code the owner's own apps (alt-tab, PCPanel-rs, lghub-rs) share. A personal dev
+bealslib holds the code the owner's own apps (alt-tab, tavo, PCPanel-rs, lghub-rs) share. A personal dev
 tool, used by those apps through git tags. Crates (each `Cargo.toml` `description` says more; most
 have a README):
 
@@ -77,17 +78,8 @@ pipes and sockets (`beals-ipc`), spawn and force-stop processes and register aut
 stay inside temp folders and their own processes; on Windows `beals-daemon`'s also make and remove a
 registry key of their own, and ask Task Scheduler for a task that isn't there.
 
-General rules for agents are in `.claude/rules/agent-safety.md`; here, in addition:
-
-- **Only relative paths in committed files** (docs, plans, comments, scripts, examples). Point at
-  another repo from this repo's root (`../other-repo/src/x.rs`), never with a drive letter or an
-  absolute path (`H:/…`, `C:\Users\…`, `/home/…`, `/mnt/…`). <!-- path-ok -->
-  Before committing, check
-  `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` (a hit in a
-  Windows-path regex or an `https://` URL is fine). The path guard in `.githooks/` enforces it
-  (and checks that commit emails are noreply addresses): run `mise run hooks` once per clone to
-  turn on its pre-commit and pre-push hooks (`.config/hk/path-guard.pkl`); CI runs it too. A deliberate path goes in
-  `.githooks/allow-paths`, or on a line that carries `path-ok`.
+General rules for agents are in `.claude/rules/agent-safety.md`, and what may not be in a committed file (absolute paths,
+personal details) in `.claude/rules/path-guard.md`.
 
 ## Testing
 
@@ -102,8 +94,9 @@ CI builds the Windows tests on Linux and runs them on Windows from a nextest arc
 (`.github/workflows/cross-test.yml`). macOS is best effort: CI builds and lints it on Linux, and runs no tests on a
 Mac. So tests read `CARGO_BIN_EXE_*` and `CARGO_MANIFEST_DIR` with
 `std::env::var`, never `env!`, and a test that needs the compiler is left out of the archive, or of the run,
-there. To build for another OS on a Linux PC, source `.github/cross/env.sh` with `TARGET` set, then use the usual
-`mise` tasks; for Windows that downloads Microsoft's SDK and accepts its licence, so agents ask first.
+there. **Agents build, lint and test for the OS they run on only.** They don't cross-compile, or plan steps that do, unless the user
+asks: CI covers the other systems after a push. By hand on a Linux PC, source `.github/cross/env.sh` with `TARGET` set, then use
+the usual `mise` tasks; for Windows that downloads Microsoft's SDK and accepts its licence.
 
 Golden files and snapshots: rerun the failing test with its update variable set
 (`BEALS_CONFIG_UPDATE_SCHEMA=1`, `BEALS_UPDATE_GOLDEN=1`, or `TRYBUILD=overwrite` for
