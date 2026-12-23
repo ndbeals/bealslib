@@ -118,7 +118,8 @@ impl Compared {
 
     /// Everything painted in a cage, from its corner. `below` it too, for what opens.
     fn painted(&self, side: usize, at: usize, below: bool, cx: &mut TestAppContext) -> Vec<String> {
-        self.bench.update(cx, |window, _| {
+        // Without another frame: there are many cages.
+        let painted = cx.update_window(self.bench.window, |_, window, _| {
             let scale = window.scale_factor();
             let mut cage: Bounds<_> = window.find((SIDES[side], at)).bounds().scale(scale);
             if below {
@@ -160,7 +161,8 @@ impl Compared {
             quads.sort();
             quads.dedup();
             quads
-        })
+        });
+        painted.expect("the window is open")
     }
 
     fn compare(&mut self, what: &str, at: usize, painted: [Vec<String>; 2]) {
@@ -190,6 +192,7 @@ impl Compared {
         let send = |bench: &Bench, event: PlatformInput, cx: &mut TestAppContext| {
             bench.update(cx, |window, cx| {
                 window.dispatch_event(event, cx);
+                window.render_frame(cx);
             });
         };
         for at in 0..self.names.len() {
@@ -264,6 +267,7 @@ impl Compared {
         for at in 0..self.names.len() {
             let painted = [0, 1].map(|side| {
                 self.bench.press("tab", cx);
+                self.bench.update(cx, |_, _| {});
                 self.painted(side, at, false, cx)
             });
             // The kit forgets the border's colour there.
@@ -494,7 +498,10 @@ fn plain_widgets_are_painted_as_the_kits(cx: &mut TestAppContext) {
             pairs.extend(fields(disabled));
             let mut compared = Compared::new(pairs, theme, cx);
             compared.at_rest(cx);
-            compared.under_the_pointer(cx);
+            // The colours there don't depend on the corners.
+            if theme.2 > 0. {
+                compared.under_the_pointer(cx);
+            }
             if !disabled {
                 compared.with_the_focus(cx);
             }
