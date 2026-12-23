@@ -70,3 +70,51 @@ fn renders_both_ways() {
         }
     }
 }
+
+#[test]
+fn listed_crates_build() {
+    let p = common::Proj::new();
+    let templates = builtin().unwrap();
+    let engine = beals::engine::Engine {
+        templates: &templates,
+        version: "0.1.0",
+    };
+    let set = [
+        "project_name=app",
+        "holder=Test",
+        "license=true",
+        "programs=app,cli",
+        "libraries=core,app",
+    ];
+    let plan = engine
+        .plan_apply(p.path(), "rust", &set.map(str::to_owned))
+        .unwrap();
+    let crates: Vec<&str> = plan
+        .writes
+        .keys()
+        .filter_map(|path| path.strip_prefix("crates/"))
+        .collect();
+    assert_eq!(
+        crates,
+        [
+            "app-cli/Cargo.toml",
+            "app-cli/src/main.rs",
+            "app-core/Cargo.toml",
+            "app-core/src/lib.rs",
+            "app/Cargo.toml",
+            "app/src/lib.rs",
+            "app/src/main.rs",
+        ]
+    );
+    p.put(&plan);
+    // The template's compile cache need not be installed here.
+    let out = std::process::Command::new(env!("CARGO"))
+        .args(["check", "--workspace", "--offline"])
+        .env("RUSTC_WRAPPER", "")
+        .env("CARGO_TARGET_DIR", p.path().join("target"))
+        .current_dir(p.path())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && !err.contains("warning"), "{err}");
+}

@@ -1,1 +1,3 @@
+{% if not programs and not libraries %}
 Keeps crates/ in git, so that `cargo new --lib crates/x` finds a repository and does not start a nested one. Delete it once a crate is here.
+{% endif %}

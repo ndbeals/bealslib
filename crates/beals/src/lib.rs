@@ -7,6 +7,7 @@ pub mod list;
 pub mod lock;
 pub mod merge;
 pub mod project;
+pub mod repeat;
 pub mod semver;
 mod table;
 pub mod template;

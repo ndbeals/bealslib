@@ -14,8 +14,7 @@ What was left on 2026-12-22, after [the plan](2026-12-22-beals-project-name.md) 
     template's own default.
   - In a subfolder of a project, `apply` offers a new folder there. It does not look at parents.
   - Without a terminal, a folder name that does not fit leaves the name unset.
-- **Crate lists (piece 3):** confirm the "Proposed, not objected to" list in
-  [the notes](../specs/2026-12-22-project-name-and-crate-lists-notes.md).
+- **Crate lists (piece 3):** done, see [their follow-ups](2026-12-22-beals-crate-lists-followups.md).
 
 ## Not verified
 

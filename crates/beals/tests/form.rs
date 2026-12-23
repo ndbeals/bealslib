@@ -422,3 +422,27 @@ fn a_condition_that_fails_shows_the_variable_and_why() {
         screen(&f)
     );
 }
+
+#[test]
+fn a_list_is_edited_as_text_and_shows_what_depends_on_it() {
+    let t = template(
+        "[vars.names]\ntype = \"array\"\ndefault = []\nitems.pattern = \"^[a-z]+$\"\n[vars.how]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"names\"\n",
+    );
+    let mut f = form(&t, "");
+    assert!(!screen(&f).contains("how = d"), "{}", screen(&f));
+    type_text(&mut f, "ab, c");
+    assert!(screen(&f).contains("names = ab, c"), "{}", screen(&f));
+    assert!(screen(&f).contains("how = d"), "{}", screen(&f));
+    let Some(FormOutcome::Done(values)) = press(&mut f, KeyCode::Enter) else {
+        panic!("done")
+    };
+    assert_eq!(values["names"], toml::Value::from(vec!["ab", "c"]));
+
+    // An invalid stored value that is left out neither shows nor blocks.
+    let mut f = form(&t, "names = [\"1\"]").without(vec!["names".into()]);
+    assert!(!screen(&f).contains("names"), "{}", screen(&f));
+    let Some(FormOutcome::Done(values)) = press(&mut f, KeyCode::Enter) else {
+        panic!("done")
+    };
+    assert_eq!(values["names"], toml::Value::from(vec!["1"]));
+}

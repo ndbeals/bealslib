@@ -635,7 +635,7 @@ fn plan_update(
                 }
                 tui::check_clash(&answered, &needs.template, &needs.problems)?;
                 let t = find(templates, &needs.template)?;
-                let filled = tui::fill(t, needs.vars.clone(), dir)?;
+                let filled = tui::fill_update(t, needs.vars.clone(), dir)?;
                 let given = tui::answers(&needs.vars, &needs.problems, filled);
                 answered.extend(
                     given

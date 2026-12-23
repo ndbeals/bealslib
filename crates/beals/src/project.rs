@@ -120,7 +120,7 @@ pub fn new_folder(parent: &Path, name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn is_empty(dir: &Path) -> Result<bool> {
+pub(crate) fn is_empty(dir: &Path) -> Result<bool> {
     let mut entries =
         std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
     Ok(entries.next().is_none())

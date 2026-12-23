@@ -11,6 +11,7 @@ use toml::Value;
 
 use crate::deps::{Dep, parse_deps};
 use crate::project::NAME_VAR;
+use crate::repeat::{Repeat, parse_repeats};
 use crate::vars::{Var, parse_vars};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -21,7 +22,7 @@ pub struct Template {
     pub description: String,
     /// The variables, in manifest order.
     pub vars: Vec<Var>,
-    /// Output path ('/' separated, no `.jinja`) to source.
+    /// Output path ('/' separated, no `.jinja`, can hold variables) to source.
     pub files: BTreeMap<String, String>,
     /// The key that identifies array items in JSON files (default `_tag`).
     pub json_tag: String,
@@ -29,6 +30,8 @@ pub struct Template {
     pub json_tags: BTreeMap<String, String>,
     /// The versions it pins that `beals template upgrade-deps` moves, from `[[upgrade]]`.
     pub deps: Vec<Dep>,
+    /// The folders that `apply` renders once for each name in a list, from `[[repeat]]`.
+    pub repeats: Vec<Repeat>,
 }
 
 impl Template {
@@ -38,7 +41,7 @@ impl Template {
     ///
     /// Fails if the manifest is not valid TOML, has no `[vars]` table or an invalid variable, or the
     /// template is named `list` (reserved by `apply list`), a source path does not end in `.jinja`, or
-    /// an `[[upgrade]]` entry is invalid.
+    /// an `[[upgrade]]` or `[[repeat]]` entry is invalid.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
@@ -62,7 +65,8 @@ impl Template {
         let vars = parse_vars(name, vars)?;
         let (json_tag, json_tags) = json_config(name, manifest.remove("json"))?;
         let deps = parse_deps(name, manifest.remove("upgrade"))?;
-        let files = sources
+        let repeats = parse_repeats(name, manifest.remove("repeat"), &vars)?;
+        let files: BTreeMap<String, String> = sources
             .iter()
             .map(|(path, source)| {
                 let output = path
@@ -71,6 +75,13 @@ impl Template {
                 Ok((output.to_owned(), source.replace("\r\n", "\n")))
             })
             .collect::<Result<_>>()?;
+        for repeat in &repeats {
+            ensure!(
+                files.keys().any(|path| below(path, &repeat.folder)),
+                "{name}: [[repeat]]: no file is in {}",
+                repeat.folder
+            );
+        }
         Ok(Template {
             name: name.to_owned(),
             description,
@@ -79,7 +90,23 @@ impl Template {
             json_tag,
             json_tags,
             deps,
+            repeats,
         })
+    }
+
+    /// Whether only `apply` uses the variable `name`: a list or pattern of a repeated folder.
+    #[must_use]
+    pub fn apply_only(&self, name: &str) -> bool {
+        self.repeats
+            .iter()
+            .any(|r| r.pattern == name || r.lists.iter().any(|list| list == name))
+    }
+
+    /// The files that are not in a repeated folder.
+    fn ordinary(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.files
+            .iter()
+            .filter(|(path, _)| !self.repeats.iter().any(|r| below(path, &r.folder)))
     }
 
     /// The key that identifies array items when merging the JSON file `path`.
@@ -88,43 +115,108 @@ impl Template {
         self.json_tags.get(path).unwrap_or(&self.json_tag)
     }
 
-    /// Whether a file reads the project's name, also in a branch that is not taken.
+    /// Whether a file or its path reads the project's name, also in a branch that is not taken.
+    /// Files in repeated folders don't count.
     ///
     /// # Errors
     ///
     /// Fails if a file has a syntax error.
     pub fn reads_name(&self) -> Result<bool> {
         let env = environment()?;
-        for (path, source) in &self.files {
-            let read = env
-                .template_from_named_str(path, source)
-                .with_context(|| format!("{}: reading {path}", self.name))?
-                .undeclared_variables(false);
-            if read.contains(NAME_VAR) {
-                return Ok(true);
+        for (path, source) in self.ordinary() {
+            for text in [path, source] {
+                let read = env
+                    .template_from_named_str(path, text)
+                    .with_context(|| format!("{}: reading {path}", self.name))?
+                    .undeclared_variables(false);
+                if read.contains(NAME_VAR) {
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
     }
 
-    /// Renders every file with `vars`, leaving out those that come out blank.
+    /// Renders every file with `vars`, leaving out those that come out blank and those in
+    /// repeated folders.
     ///
     /// # Errors
     ///
-    /// Fails if a file does not render: a syntax error, or a variable `vars` does not define.
+    /// Fails if a file or its path does not render (a syntax error, or a variable `vars` does not
+    /// define), or two files get the same path.
     pub fn render(&self, vars: &toml::Table) -> Result<BTreeMap<String, String>> {
+        self.render_files(&environment()?, self.ordinary(), vars)
+    }
+
+    /// Renders the repeated folders with `vars`: each folder's path with its files, whose paths
+    /// include the folder's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Template::render`], and if a full name is invalid or there twice.
+    pub fn render_repeated(
+        &self,
+        vars: &toml::Table,
+    ) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
         let env = environment()?;
-        let mut rendered = BTreeMap::new();
-        for (path, source) in &self.files {
-            let text = env
-                .render_named_str(path, source, Serde(vars))
-                .with_context(|| format!("{}: rendering {path}", self.name))?;
-            if !text.trim().is_empty() {
-                rendered.insert(path.clone(), text);
+        let mut folders = BTreeMap::new();
+        for repeat in &self.repeats {
+            let names = repeat
+                .names(&env, vars)
+                .with_context(|| self.name.clone())?;
+            for (typed, full) in names {
+                let mut vars = vars.clone();
+                vars.insert(repeat.item.clone(), typed.into());
+                vars.insert(repeat.name.clone(), full.into());
+                let files = self.files.iter().filter(|(p, _)| below(p, &repeat.folder));
+                let files = self.render_files(&env, files, &vars)?;
+                let folder = env
+                    .render_str(&repeat.folder, Serde(&vars))
+                    .with_context(|| format!("{}: rendering {}", self.name, repeat.folder))?;
+                ensure!(
+                    folders.insert(folder.clone(), files).is_none(),
+                    "{}: two repeated folders are called {folder}",
+                    self.name
+                );
             }
+        }
+        Ok(folders)
+    }
+
+    fn render_files<'a>(
+        &self,
+        env: &Environment,
+        files: impl Iterator<Item = (&'a String, &'a String)>,
+        vars: &toml::Table,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut rendered = BTreeMap::new();
+        for (path, source) in files {
+            let render = |text: &str| {
+                env.render_named_str(path, text, Serde(vars))
+                    .with_context(|| format!("{}: rendering {path}", self.name))
+            };
+            let text = render(source)?;
+            if text.trim().is_empty() {
+                continue;
+            }
+            let output = render(path)?;
+            ensure!(
+                !rendered
+                    .keys()
+                    .any(|p: &String| p.eq_ignore_ascii_case(&output)),
+                "{}: two files get the path {output}",
+                self.name
+            );
+            rendered.insert(output, text);
         }
         Ok(rendered)
     }
+}
+
+/// Whether `path` is in `folder`, at any depth.
+fn below(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn environment() -> Result<Environment<'static>> {

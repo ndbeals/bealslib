@@ -23,6 +23,35 @@ description = "Rust edition"
 enum = ["2021", "2024"]
 default = "2024"
 
+[vars.programs]
+type = "array"
+description = "Crates to create with a main.rs. A name in both lists gets both files"
+default = []
+uniqueItems = true
+items.pattern = "^[A-Za-z][A-Za-z0-9_-]*$"
+
+[vars.libraries]
+type = "array"
+description = "Crates to create with a lib.rs"
+default = []
+uniqueItems = true
+items.pattern = "^[A-Za-z][A-Za-z0-9_-]*$"
+
+[vars.crate_pattern]
+type = "string"
+description = "How a crate's full name is made. The project's own name stays as it is"
+default = "{{ project_name }}-{{ crate }}"
+minLength = 1
+when = "programs or libraries"
+
+# Only `beals apply` writes these; `beals update` never touches a crate.
+[[repeat]]
+folder = "crates/{{ crate_name }}"
+lists = ["programs", "libraries"]
+item = "crate"
+name = "crate_name"
+pattern = "crate_pattern"
+
 # What `beals template upgrade-deps` moves. Rules default to "^{{ current }}".
 [[upgrade]]
 from = "mise"
