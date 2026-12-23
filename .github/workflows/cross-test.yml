@@ -152,13 +152,15 @@ jobs:
         with:
           name: tests-${{ inputs.target }}
           path: archives
-      # The second archive runs even if the first fails, so one run shows every failure.
+      # The second archive runs even if the first fails, so one run shows every failure. The test left out
+      # compiles a project: that needs the pinned Rust, and Linux runs it.
       - name: Tests
         shell: bash
         run: |
           failed=0
           for archive in archives/*; do
-            cargo-nextest nextest run --archive-file "$archive" --workspace-remap . || failed=1
+            cargo-nextest nextest run --archive-file "$archive" --workspace-remap . \
+              -E 'not test(=listed_crates_build)' || failed=1
           done
           exit "$failed"
       # As in test.yml: needs passwordless sudo, which the macOS runner has.
