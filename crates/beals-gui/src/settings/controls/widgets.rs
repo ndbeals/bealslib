@@ -80,6 +80,7 @@ fn segmented(field: &SettingField, cx: &App) -> AnyElement {
     let optional = field.item().presence == Presence::Optional;
     let (writer, chosen) = (field.clone(), value.clone());
     Segmented::new(field.id("control"), segments, value)
+        .name(field.item().title.clone())
         .disabled(field.read_only(cx))
         .on_change(move |value, _, cx| match chosen.as_ref() == Some(&value) {
             true if optional => writer.clear(cx),
@@ -109,7 +110,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         let text = format!("#{}", color.hex(false).to_lowercase());
         field.set(Value::Str(text), cx);
     };
-    let (dragged, picked) = (field.clone(), field.clone());
+    let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
     let picker = ColourPicker::new(field.id("picker"), value.unwrap_or(Rgba8::rgb(0, 0, 0)))
         .disabled(field.read_only(cx))
         .on_change(move |color, _, cx| {
@@ -121,7 +122,9 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
             if !picked.writes_at_once(cx) {
                 write(&picked, color, cx);
             }
-        });
+        })
+        // Also in a draft, which can outlive the window.
+        .on_pick_at_close(move |color, cx| write(&last, color, cx));
     h_flex()
         .gap_2()
         .child(div().id(per_form(field)).child(picker))

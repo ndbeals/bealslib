@@ -742,6 +742,42 @@ mod tests {
         assert_eq!(page.saves(), before + 1);
     }
 
+    /// There is no release then, and no window for a handler.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_is_kept_when_the_window_closes(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for typed in [false, true] {
+                let controls = Controls::new().with_widgets();
+                let value = Colours {
+                    accent: "#ff0000".to_owned(),
+                };
+                let page = Page::open(&value, mode, controls, cx);
+                page.click("picker:accent", cx);
+                let id = |name: &str| {
+                    let picker = ElementId::Name("picker:accent".into());
+                    ElementId::NamedChild(picker.into(), name.to_owned().into())
+                };
+                page.update(cx, |window, cx| {
+                    let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
+                    window.pointer_down(part.center(), MouseButton::Left, cx);
+                });
+                if typed {
+                    page.press("ctrl-a", cx);
+                    // Short, so it isn't one until it is done.
+                    page.update(cx, |window, cx| window.input("#0f0", cx));
+                    assert_eq!(page.get("accent", cx), text("#ff0000"));
+                }
+                page.update(cx, |window, _| window.remove_window());
+                cx.run_until_parked();
+                let wanted = if typed { "#00ff00" } else { "#00ffff" };
+                let case = format!("{mode:?} typed: {typed}");
+                assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                assert_eq!(page.saves(), usize::from(mode == SaveMode::Each), "{case}");
+            }
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, FileType)]
     struct Writing {
         name: String,
