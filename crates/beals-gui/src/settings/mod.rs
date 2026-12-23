@@ -23,8 +23,8 @@ mod view;
 
 pub use controls::{Controls, SettingField};
 pub use form::{Form, FormEvent, Problem, SaveMode, Status, key_path};
-pub use options::{Depth, DrawLayout, Layout, Options, Preset, SearchStyle};
+pub use options::{Depth, DrawLayout, Layout, Open, Options, Preset, SearchStyle};
 pub use row::{Descriptions, row};
 pub use store::{Failure, FileStore, OpenError, Store, Stored};
 pub use tree::{Group, Item, Section, Tree, TreeOptions};
-pub use view::{ClearSearch, Find, FirstMatch, Page, Save, SettingsView, init};
+pub use view::{ClearSearch, Find, FirstMatch, Mark, Page, Save, SettingsView, init};

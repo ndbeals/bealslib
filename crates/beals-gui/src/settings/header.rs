@@ -117,12 +117,13 @@ mod tests {
         }
     }
 
-    fn layouts() -> [Layout; 3] {
+    fn layouts() -> [Layout; 4] {
         let pages = |depth| Layout::Pages { depth };
         [
             Layout::Scroll,
             pages(Depth::Section),
             pages(Depth::Subsection),
+            Layout::Tabs,
         ]
     }
 

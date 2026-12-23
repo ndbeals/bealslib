@@ -1,4 +1,7 @@
-//! The crate's own layouts: a column of sections beside the list of them.
+//! The crate's own layouts: a column of sections, and the list or tabs of them around it.
+
+mod collapsible;
+mod tabs;
 
 use std::rc::Rc;
 
@@ -15,7 +18,7 @@ use gpui_kit::{
 
 use super::filter::Found;
 use super::row::extra_row;
-use super::view::find;
+use super::view::{find, top_index};
 use super::{Depth, Layout, Page, Section, SettingsView};
 
 impl SettingsView {
@@ -23,12 +26,21 @@ impl SettingsView {
     pub(super) fn on_page<'a>(&self, sections: &'a [Section]) -> Vec<&'a Section> {
         let depth = match self.options().layout {
             Layout::Pages { depth } => depth,
-            _ => return flat(sections),
+            Layout::Tabs => Depth::Section,
+            Layout::Collapsible { .. } => {
+                let mut all = Vec::new();
+                for top in sections {
+                    match self.open.contains(&top.id) {
+                        true => all.extend(flat(std::slice::from_ref(top))),
+                        false => all.push(top),
+                    }
+                }
+                return all;
+            }
+            Layout::Scroll | Layout::Custom(_) => return flat(sections),
         };
-        let top = sections
-            .iter()
-            .find(|top| find(std::slice::from_ref(top), &self.at).is_some());
-        let Some(top) = top.or(sections.first()) else {
+        let top = top_index(sections, &self.at).unwrap_or_default();
+        let Some(top) = sections.get(top) else {
             return Vec::new();
         };
         match depth {
@@ -49,13 +61,20 @@ impl SettingsView {
         let page = self.page(sections.clone(), cx);
         let last = shown.len().saturating_sub(1);
         let width = page.options.content_width;
+        let folds = matches!(page.options.layout, Layout::Collapsible { .. });
         let mut children = Vec::new();
         for (index, section) in shown.into_iter().enumerate() {
-            let section = page.section(section, false, window, cx);
+            let folds = folds && sections.iter().any(|top| top.id == section.id);
+            let is_open = !folds || self.open.contains(&section.id);
+            let section = match folds {
+                true => collapsible::section(&page, section, is_open, window, cx),
+                false => page.section(section, false, window, cx),
+            };
             let section = div().w_full().max_w(width).mx_auto().child(section);
             let child = div().w_full().px_6().pt_6().child(section);
             // Room under the last one, so that it can come to the top as well.
-            let child = child.when(index == last && index > 0, |child| child.min_h_full());
+            let needs_room = index == last && index > 0 && is_open;
+            let child = child.when(needs_room, |child| child.min_h_full());
             children.push(child.flex_none());
         }
         let column = scrolled(&page, children);
@@ -77,7 +96,11 @@ impl SettingsView {
             })
             .into_any_element(),
         };
-        beside_nav(&page, content, window, cx)
+        match page.options.layout {
+            Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
+            Layout::Collapsible { .. } => content,
+            _ => beside_nav(&page, content, window, cx),
+        }
     }
 
     /// Makes the section at the top of the page the current one.
@@ -96,6 +119,10 @@ impl SettingsView {
             {
                 self.at.clone_from(&first.id);
             }
+            return;
+        }
+        // There it is the one that was opened last.
+        if matches!(self.options().layout, Layout::Collapsible { .. }) {
             return;
         }
         // Asked for in any case: reading the offset is what draws the view again when it is scrolled.

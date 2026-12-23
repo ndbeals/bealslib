@@ -19,6 +19,12 @@ pub enum Layout {
     Pages {
         depth: Depth,
     },
+    /// A tab for each top section, across the top. For up to about seven of them in a small window.
+    Tabs,
+    /// Top sections that fold, one below the other.
+    Collapsible {
+        open: Open,
+    },
     Custom(DrawLayout),
 }
 
@@ -31,6 +37,20 @@ pub enum Depth {
     Subsection,
 }
 
+/// Which sections of [`Layout::Collapsible`] are open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Open {
+    /// At the start, the first one.
+    #[default]
+    First,
+    /// At the start, all of them.
+    All,
+    /// At the start, none.
+    None,
+    /// Never more than one: opening another closes it. At the start, the first one.
+    One,
+}
+
 /// Where to start from: `Options { sidebar: Side::Right, ..Preset::Desktop.into() }`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preset {
@@ -39,7 +59,7 @@ pub enum Preset {
     Desktop,
     /// As [`Preset::Desktop`], with a page for each section.
     Pages,
-    /// For a small window: a page for each section, descriptions as tooltips, no switches.
+    /// For a small window: a tab for each section, descriptions as tooltips, no switches.
     Compact,
     /// As [`Preset::Desktop`], saving each change.
     Live,
@@ -104,7 +124,7 @@ impl From<Preset> for Options {
                 ..desktop
             },
             Preset::Compact => Options {
-                layout: pages,
+                layout: Layout::Tabs,
                 descriptions: Descriptions::Tooltip,
                 advanced_switch: false,
                 changed_switch: false,

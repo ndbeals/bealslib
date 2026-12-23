@@ -23,7 +23,7 @@ use super::layouts::flat;
 use super::row::{extra_row, named_icon, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
-use super::{Controls, Form, Item, Layout, Options, SearchStyle, Section, SettingField};
+use super::{Controls, Form, Item, Layout, Open, Options, SearchStyle, Section, SettingField};
 
 gpui_kit::actions!(settings, [Save, Find, ClearSearch, FirstMatch]);
 
@@ -62,6 +62,10 @@ pub struct SettingsView {
     /// Set by a jump, until it is drawn: what is at the top until then doesn't count.
     pub(super) jumped: bool,
     pub(super) scroll: ScrollHandle,
+    /// The top sections that are unfolded, the last opened last.
+    pub(super) open: Vec<String>,
+    /// Of the bar of tabs.
+    pub(super) tabs: ScrollHandle,
     focus: FocusHandle,
     reveal: Option<Reveal>,
     _subscriptions: [Subscription; 2],
@@ -102,6 +106,8 @@ impl SettingsView {
             }),
         ];
         let mut view = SettingsView {
+            open: Vec::new(),
+            tabs: ScrollHandle::new(),
             form: form.clone(),
             controls,
             sections: Rc::new(sections),
@@ -120,11 +126,20 @@ impl SettingsView {
             _subscriptions: subscriptions,
         };
         view.refilter(cx);
+        view.open = opened(&view.options.layout, &view.sections, &view.at);
         view
     }
 
     pub fn set_options(&mut self, options: impl Into<Options>, cx: &mut Context<Self>) {
+        let folding = |layout: &Layout| match layout {
+            Layout::Collapsible { open } => Some(*open),
+            _ => None,
+        };
+        let before = folding(&self.options.layout);
         self.options = options.into();
+        if folding(&self.options.layout) != before {
+            self.open = opened(&self.options.layout, &self.sections, &self.at);
+        }
         let mode = self.options.save;
         self.form.update(cx, |form, _| form.set_save_mode(mode));
         self.refilter(cx);
@@ -149,7 +164,7 @@ impl SettingsView {
             return;
         }
         self.uncover(|shown| find(shown, section).is_some(), window, cx);
-        self.open(section, cx);
+        self.enter(section, cx);
         self.jump(cx);
     }
 
@@ -161,7 +176,7 @@ impl SettingsView {
             return;
         };
         self.uncover(|shown| find_item(shown, path).is_some(), window, cx);
-        self.open(&section.id, cx);
+        self.enter(&section.id, cx);
         self.reveal = Some(Reveal {
             path: item.path.clone(),
             focus: cx.focus_handle(),
@@ -295,7 +310,7 @@ impl SettingsView {
     }
 
     /// Makes a section the current one. On another page, what was reset on the last one is no longer kept.
-    fn open(&mut self, section: &str, cx: &App) {
+    fn enter(&mut self, section: &str, cx: &App) {
         let page = |view: &Self| view.on_page(&view.shown).first().map(|top| top.id.clone());
         let before = page(self);
         section.clone_into(&mut self.at);
@@ -303,6 +318,7 @@ impl SettingsView {
             self.kept.clear();
             self.refilter(cx);
         }
+        self.unfold();
     }
 
     /// Scrolls to the current section.
@@ -391,6 +407,23 @@ impl SettingsView {
             .child(div().child(text).test_text(text))
             .children(clear)
             .into_any_element()
+    }
+
+    /// Opens the top section that the current one is in, and brings its tab into view.
+    pub(super) fn unfold(&mut self) {
+        let Some(index) = top_index(&self.sections, &self.at) else {
+            return;
+        };
+        if let Some(tab) = top_index(&self.shown, &self.at) {
+            self.tabs.scroll_to_item(tab);
+        }
+        let id = &self.sections[index].id;
+        if !self.open.contains(id) {
+            if matches!(self.options.layout, Layout::Collapsible { open: Open::One }) {
+                self.open.clear();
+            }
+            self.open.push(id.clone());
+        }
     }
 
     /// Scrolls to a row that was asked for, and focuses its control.
@@ -495,7 +528,33 @@ impl SettingsView {
     }
 }
 
+/// What a heading or tab says about the settings behind it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// How many of them aren't at their default.
+    pub changed: usize,
+    /// Whether something is wrong with one.
+    pub problem: bool,
+}
+
 impl Page {
+    /// About the settings in a section and in those inside it.
+    #[must_use]
+    pub fn mark(&self, section: &Section, cx: &App) -> Mark {
+        let form = self.form.read(cx);
+        let mut mark = Mark::default();
+        for item in section.groups.iter().flat_map(|group| &group.items) {
+            mark.changed += usize::from(!form.is_default(&item.path));
+            mark.problem |= form.problem(&item.path).is_some();
+        }
+        for section in &section.sections {
+            let inside = self.mark(section, cx);
+            mark.changed += inside.changed;
+            mark.problem |= inside.problem;
+        }
+        mark
+    }
+
     /// The current section.
     #[must_use]
     pub fn current(&self) -> Option<&Section> {
@@ -519,8 +578,6 @@ impl Page {
     ) -> AnyElement {
         let is_top = self.sections.iter().any(|top| top.id == section.id);
         let title = SharedString::from(section.title.clone());
-        let muted = cx.theme().muted_foreground;
-        let border = cx.theme().border;
         let heading = h_flex()
             .id(ElementId::Name(format!("section:{}", section.id).into()))
             .role(Role::Heading)
@@ -538,6 +595,24 @@ impl Page {
             .children(section.icon.map(|name| named_icon(name).flex_none()))
             .child(div().child(title.clone()).test_text(title))
             .children(self.badge(section, window, cx));
+        let body = self.body(section, nested, window, cx);
+        v_flex()
+            .w_full()
+            .child(heading)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// [`Page::section`] without its heading.
+    pub(super) fn body(
+        &self,
+        section: &Section,
+        nested: bool,
+        window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
         let doc = (!section.doc.is_empty()).then(|| {
             let doc = SharedString::from(super::row::paragraphs(&section.doc));
             let line = div().text_sm().text_color(muted).child(doc.clone());
@@ -583,7 +658,6 @@ impl Page {
         }
         v_flex()
             .w_full()
-            .child(heading)
             .children(doc)
             .children(parts)
             .into_any_element()
@@ -624,7 +698,12 @@ impl Page {
         Some(draw(&self.form, window, cx))
     }
 
-    fn badge(&self, section: &Section, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    pub(super) fn badge(
+        &self,
+        section: &Section,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let draw = self.controls.badge_of(&section.id)?;
         Some(draw(&self.form, window, cx))
     }
@@ -694,6 +773,29 @@ pub(super) fn find<'a>(sections: &'a [Section], id: &str) -> Option<&'a Section>
     })
 }
 
+/// Which of the top sections `id` is, or is in.
+pub(super) fn top_index(sections: &[Section], id: &str) -> Option<usize> {
+    sections
+        .iter()
+        .position(|top| find(std::slice::from_ref(top), id).is_some())
+}
+
+/// The top sections that are unfolded at the start.
+fn opened(layout: &Layout, sections: &[Section], at: &str) -> Vec<String> {
+    let Layout::Collapsible { open } = layout else {
+        return Vec::new();
+    };
+    let open = match open {
+        Open::First | Open::One => match top_index(sections, at) {
+            Some(index) => &sections[index..=index],
+            None => &[],
+        },
+        Open::All => sections,
+        Open::None => &[],
+    };
+    open.iter().map(|section| section.id.clone()).collect()
+}
+
 /// The ids from the top down to `id`.
 fn path_to(sections: &[Section], id: &str, path: &mut Vec<String>) -> bool {
     sections.iter().any(|section| {
@@ -718,7 +820,7 @@ fn find_item<'a>(sections: &'a [Section], path: &KeyPath) -> Option<(&'a Section
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::rc::Rc;
 
     use beals_config::{FileType, Seg, Value};
@@ -732,7 +834,9 @@ mod tests {
 
     use super::SettingsView;
     use crate::settings::testing::{Page as Bench, open_view};
-    use crate::settings::{Controls, Depth, Layout, Options, Preset, SaveMode, Status, key_path};
+    use crate::settings::{
+        Controls, Depth, Layout, Open, Options, Preset, SaveMode, Status, key_path,
+    };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     struct Colours {
@@ -754,7 +858,7 @@ mod tests {
     }
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
-    struct Settings {
+    pub struct Settings {
         start: bool,
         #[file(range = 0..=50)]
         delay: i64,
@@ -766,9 +870,9 @@ mod tests {
 
     const SECTIONS: [&str; 5] = ["group:", "look", "look.colours", "shell", "shell.inner"];
 
-    type View = Entity<SettingsView>;
+    pub type View = Entity<SettingsView>;
 
-    fn open(
+    pub fn open(
         controls: Controls,
         options: impl Into<Options> + 'static,
         cx: &mut TestAppContext,
@@ -783,7 +887,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) -> (Bench, View) {
         // Low, so that there is something to scroll.
-        open_view(&Settings::default(), (width, 300.), controls, options, cx)
+        open_view(&Settings::default(), (width, 350.), controls, options, cx)
     }
 
     fn pages(depth: Depth) -> Options {
@@ -794,24 +898,24 @@ mod tests {
     }
 
     /// The sections whose headings are on the page.
-    fn shown(bench: &Bench, cx: &mut TestAppContext) -> Vec<&'static str> {
+    pub fn shown(bench: &Bench, cx: &mut TestAppContext) -> Vec<&'static str> {
         let mut sections = SECTIONS.to_vec();
         sections.retain(|id| bench.has(&format!("section:{id}"), cx));
         sections
     }
 
-    fn current(view: &View, cx: &mut TestAppContext) -> String {
+    pub fn current(view: &View, cx: &mut TestAppContext) -> String {
         view.read_with(cx, |view, _| view.current().to_owned())
     }
 
-    fn go_to(bench: &Bench, view: &View, section: &str, cx: &mut TestAppContext) {
+    pub fn go_to(bench: &Bench, view: &View, section: &str, cx: &mut TestAppContext) {
         bench.update(cx, |window, cx| {
             view.update(cx, |view, cx| view.go_to(section, window, cx));
         });
         bench.settle(cx);
     }
 
-    fn show(bench: &Bench, view: &View, path: &beals_config::KeyPath, cx: &mut TestAppContext) {
+    pub fn show(bench: &Bench, view: &View, path: &beals_config::KeyPath, cx: &mut TestAppContext) {
         bench.update(cx, |window, cx| {
             view.update(cx, |view, cx| view.show(path, window, cx));
         });
@@ -825,7 +929,7 @@ mod tests {
     }
 
     /// Whether an element is inside the part that scrolls, as it is scrolled now.
-    fn in_sight(bench: &Bench, view: &View, id: &str, cx: &mut TestAppContext) -> bool {
+    pub fn in_sight(bench: &Bench, view: &View, id: &str, cx: &mut TestAppContext) -> bool {
         let page = view.read_with(cx, |view, _| view.scroll.bounds());
         let name = ElementId::Name(id.to_owned().into());
         let bounds = bench.update(cx, |window, _| window.find(name).bounds());
@@ -902,6 +1006,8 @@ mod tests {
             Layout::Pages {
                 depth: Depth::Subsection,
             },
+            Layout::Tabs,
+            Layout::Collapsible { open: Open::None },
         ] {
             let options = Options {
                 layout,
