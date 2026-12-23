@@ -27,12 +27,8 @@ fn renders_the_scripts_this_repo_uses() {
             include_str!("../../../.githooks/check-paths.sh"),
         ),
         (
-            ".githooks/pre-commit",
-            include_str!("../../../.githooks/pre-commit"),
-        ),
-        (
-            ".githooks/pre-push",
-            include_str!("../../../.githooks/pre-push"),
+            ".githooks/check-push.sh",
+            include_str!("../../../.githooks/check-push.sh"),
         ),
         (
             ".githooks/test.sh",

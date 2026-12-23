@@ -175,9 +175,11 @@ fn upgrades_the_tools_it_shares() {
     assert_eq!(pin("rust-ci", "sccache"), pin("rust", "sccache"));
     assert_eq!(pin("rust-ci", "uv"), pin("ai-coding", "uv"));
     assert_eq!(pin("rust", "hk"), pin("ai-coding", "hk"));
+    assert_eq!(pin("rust", "hk"), pin("path-guard", "hk"));
     // Each template with hooks ships the same loader, so any of them works alone.
     let loader = |template| &find(&templates, template).files["hk.pkl"];
     assert_eq!(loader("rust"), loader("ai-coding"));
+    assert_eq!(loader("rust"), loader("path-guard"));
 }
 
 #[test]

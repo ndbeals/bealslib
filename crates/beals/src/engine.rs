@@ -537,6 +537,12 @@ impl Engine<'_> {
                 files.insert(path.clone(), new.clone());
                 continue;
             }
+            // Templates can ship the same file: whichever comes first writes or merges it for all.
+            let written = |a: &Applied| a.files.get(path) == Some(new);
+            if kind == Kind::Owned && plan.lock.templates.values().any(written) {
+                files.insert(path.clone(), new.clone());
+                continue;
+            }
             if old.is_none() && kind == Kind::Owned {
                 // Owned by one template: never written or merged by a second, whatever the disk holds.
                 let owner = plan

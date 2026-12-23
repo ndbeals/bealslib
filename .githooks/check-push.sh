@@ -1,11 +1,13 @@
 #!/bin/sh
-# git runs: pre-push <remote> <url>, and sends "<local ref> <local sha> <remote ref> <remote sha>"
-# lines on stdin. Checks every commit that is about to reach the remote.
+# Checks every commit that is about to reach the remote (hk's pre-push hook, .config/hk/path-guard.pkl).
+# PATH_GUARD_REMOTE is git's "<remote> <url>"; stdin has its "<local ref> <local sha> <remote ref>
+# <remote sha>" lines.
 here=$(cd "$(dirname "$0")" && pwd)
-remote=$1
+remote=${PATH_GUARD_REMOTE%% *}
 zero=0000000000000000000000000000000000000000
 status=0
-while read -r _ local_sha _ remote_sha; do
+# The last line may come without its line end.
+while read -r _ local_sha _ remote_sha || [ -n "$local_sha" ]; do
     [ "$local_sha" = "$zero" ] && continue # a deletion sends nothing
     if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         sh "$here/check-paths.sh" commits "$remote_sha..$local_sha" || status=1

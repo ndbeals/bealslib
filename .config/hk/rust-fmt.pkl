@@ -1,0 +1,4 @@
+import "hk:/Builtins.pkl"
+
+// Only checks: `mise run fmt` fixes.
+hooks = Map("pre-commit", Map("cargo-fmt", Builtins.cargo_fmt))

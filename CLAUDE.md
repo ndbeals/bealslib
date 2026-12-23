@@ -36,7 +36,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `test-sway` | `beals-platform`'s Wayland tests on a headless sway in Docker (Linux only; not part of `test`) |
 | `install` | install the `beals` binary to cargo's bin dir |
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`); run `mise run install` once first so `beals` has `semver` |
-| `hooks` | turn on the path-guard git hooks (once per clone) |
+| `hooks` | turn on the git hooks in `.config/hk/`, run by hk: path guard, commit subjects, formatting (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 
 ## Upgrading what the templates pin
@@ -64,7 +64,7 @@ General rules for agents are in `.claude/rules/agent-safety.md`; here, in additi
   `git grep -nIE '[A-Za-z]:[\\/][A-Za-z]|/mnt/|/home/|/Users/' -- . ':!CLAUDE.md'` (a hit in a
   Windows-path regex or an `https://` URL is fine). The path guard in `.githooks/` enforces it
   (and checks that commit emails are noreply addresses): run `mise run hooks` once per clone to
-  turn on its pre-commit and pre-push hooks; CI runs it too. A deliberate path goes in
+  turn on its pre-commit and pre-push hooks (`.config/hk/path-guard.pkl`); CI runs it too. A deliberate path goes in
   `.githooks/allow-paths`, or on a line that carries `path-ok`.
 
 ## Testing

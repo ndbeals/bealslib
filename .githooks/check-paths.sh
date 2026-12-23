@@ -3,7 +3,7 @@
 # commits and out of the remote. Looks only at what a change ADDS. Allowed: a file listed in
 # allow-paths, or a line that carries `path-ok`.
 #   check-paths.sh staged           what is staged            (pre-commit)
-#   check-paths.sh commits <args>   the commits `git log <args>` lists   (pre-push, CI)
+#   check-paths.sh commits <args>   the commits `git log <args>` lists   (check-push.sh, CI)
 # Set up once per clone: `mise run hooks`.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
