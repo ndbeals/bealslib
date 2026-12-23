@@ -103,7 +103,7 @@ impl SettingsView {
                             .children(doc),
                     )
                     .children(changed_text(mark.changed, cx))
-                    .children(mark.problem.then(|| problem_icon(section, cx)))
+                    .children(mark.problem.then(|| problem_icon(&section.id, cx)))
                     .children(page.badge(section, window, cx))
                     .child(Icon::new(IconName::ChevronRight).small()),
             )

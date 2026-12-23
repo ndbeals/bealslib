@@ -104,6 +104,18 @@ The crate has no palette or font of its own: an app's theme decides. Everything 
 
 31. Its pane pads what the page already pads, and a sentence there and in "Access token" is 16 px. Fixed in the sample, as apps copy from it.
 
+## The second look
+
+After the review, from the new pictures:
+
+32. A title was still as far from its description as from the row's edge. Nothing between the two beyond their line height, and 12 px above and
+    under a row.
+33. The slider's number has room for "0.95" without a unit, and for "100 ms" with one.
+34. A tab's icon is 8 px from its title: the kit pads the title at both sides.
+35. Where a list and its item are shown one at a time, no name is marked as open.
+36. The list of sections marks one with a problem, as the tabs, folds and drill-down rows do.
+37. The sample's group "Actions" is "Automation", as it has a setting "Actions", and its badge is muted.
+
 ## Left as it is
 
 - The kit's own geometry: the sidebar's gaps, switches, number inputs, segmented buttons.

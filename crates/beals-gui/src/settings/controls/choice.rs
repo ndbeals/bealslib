@@ -204,8 +204,12 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .accessibility_label(field.item().title.clone());
     let value = div()
         .flex_none()
-        // Fits "100 ms", so that the slider keeps its length.
-        .min_w(rems(3.5))
+        // Fits "0.95" or "100 ms", so that the slider keeps its length.
+        .min_w(rems(if field.item().hints.unit.is_some() {
+            3.5
+        } else {
+            2.
+        }))
         .text_right()
         .whitespace_nowrap()
         .text_sm()

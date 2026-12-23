@@ -8,7 +8,7 @@ use beals_config::{
 use beals_gui::settings::{Controls, key_path};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::rating::Rating;
-use gpui_kit::component::{ActiveTheme, Selectable, h_flex};
+use gpui_kit::component::{ActiveTheme, Selectable, StyledExt, h_flex};
 use gpui_kit::{ParentElement, SharedString, Styled, div};
 
 /// The file that the gallery starts with.
@@ -84,7 +84,7 @@ pub struct Sample {
     #[file(group = "Profiles", item_title = "purpose")]
     profiles: Vec<Profile>,
     /// What to do, one after the other.
-    #[file(group = "Actions")]
+    #[file(group = "Automation")]
     actions: Vec<Action>,
     /// One action, or none.
     on_start: Option<Action>,
@@ -360,7 +360,9 @@ pub fn controls() -> Controls {
                 Some(Value::List(profiles)) => profiles.len(),
                 _ => 0,
             };
-            div().text_xs().child(count.to_string())
+            let muted = cx.theme().muted_foreground;
+            let count = div().text_xs().font_normal().child(count.to_string());
+            count.text_color(muted)
         })
         .row("account", "token", "Access token", |_, cx| {
             let text = "Kept in the system's keyring, not in the file";

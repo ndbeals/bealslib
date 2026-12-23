@@ -304,13 +304,8 @@ fn frame(
             line.child(mark.test_text("Advanced"))
         })
         .children(reset);
-    let words = v_flex()
-        .min_w_0()
-        .gap_1()
-        .text_sm()
-        .child(line)
-        .children(second);
-    let row = row.py_2().gap_1();
+    let words = v_flex().min_w_0().text_sm().child(line).children(second);
+    let row = row.py_3().gap_1();
     // As near to the heading as a section's own description.
     let row = row.when(is_only_doc, |row| row.pt_0());
     if wide {

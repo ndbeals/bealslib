@@ -20,7 +20,7 @@ use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
-use super::layouts::flat;
+use super::layouts::{flat, problem_icon};
 use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
@@ -943,17 +943,17 @@ impl Page {
     }
 
     /// The list of sections. The current one is marked, and a click opens one.
-    pub fn nav(&self, _: &mut Window, _: &mut Context<SettingsView>) -> AnyElement {
-        self.sidebar().into_any_element()
+    pub fn nav(&self, _: &mut Window, cx: &mut Context<SettingsView>) -> AnyElement {
+        self.sidebar(cx).into_any_element()
     }
 
     /// [`Page::nav`], to change its look.
-    pub(super) fn sidebar(&self) -> Sidebar<SidebarMenu> {
+    pub(super) fn sidebar(&self, cx: &App) -> Sidebar<SidebarMenu> {
         Sidebar::new("settings:nav")
             .side(self.options.sidebar)
             .collapsible(SidebarCollapsible::None)
             .w_full()
-            .child(SidebarMenu::new().children(self.entries(&self.sections)))
+            .child(SidebarMenu::new().children(self.entries(&self.sections, cx)))
     }
 
     /// What the app docks beside a section ([`Controls::beside`]), or beside the one that it is in.
@@ -1023,26 +1023,31 @@ impl Page {
             .into_any_element()
     }
 
-    fn entries(&self, sections: &[Section]) -> Vec<SidebarMenuItem> {
+    fn entries(&self, sections: &[Section], cx: &App) -> Vec<SidebarMenuItem> {
         let entries = sections.iter();
-        let entries = entries.map(|section| self.entry(section, icon_slot(section, sections)));
+        let entries = entries.map(|section| self.entry(section, icon_slot(section, sections), cx));
         entries.collect()
     }
 
-    fn entry(&self, section: &Section, icon: Option<Icon>) -> SidebarMenuItem {
+    fn entry(&self, section: &Section, icon: Option<Icon>, cx: &App) -> SidebarMenuItem {
         let id = section.id.clone();
         let view = self.view.clone();
         let badge = self.controls.badge_of(&section.id).cloned();
+        let problem = self.mark(section, cx).problem.then(|| section.id.clone());
         SidebarMenuItem::new(section.title.clone())
             .id(ElementId::Name(format!("nav:{id}").into()))
             .active(self.at == id)
             .default_open(true)
             .when_some(icon, SidebarMenuItem::icon)
-            .when_some(badge, |entry, draw| {
+            .when(badge.is_some() || problem.is_some(), |entry| {
                 let form = self.form.clone();
-                entry.suffix(move |window, cx| draw(&form, window, cx))
+                entry.suffix(move |window, cx| {
+                    let badge = badge.as_ref().map(|draw| draw(&form, window, cx));
+                    let problem = problem.as_ref().map(|id| problem_icon(id, cx));
+                    h_flex().gap_2().children(badge).children(problem)
+                })
             })
-            .children(self.entries(&section.sections))
+            .children(self.entries(&section.sections, cx))
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
             })
@@ -1266,6 +1271,17 @@ pub(super) mod tests {
         bench.update(cx, |window, cx| window.click(colours, cx));
         bench.settle(cx);
         assert_eq!(current(&view, cx), "look.colours");
+    }
+
+    #[gpui_kit::test]
+    fn a_problem_marks_its_section_in_the_list(cx: &mut TestAppContext) {
+        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
+        assert!(!bench.has("mark:group:", cx));
+        bench.form.update(cx, |form, cx| {
+            form.set(&key_path("delay"), Value::Int(99), cx)
+        });
+        bench.settle(cx);
+        assert!(bench.has("mark:group:", cx) && !bench.has("mark:look", cx));
     }
 
     #[gpui_kit::test]

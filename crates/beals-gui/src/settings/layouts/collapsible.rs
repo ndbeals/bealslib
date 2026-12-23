@@ -74,7 +74,7 @@ pub(super) fn section(
                         .test_text(title.clone()),
                 )
                 .children(count)
-                .children(problem.then(|| problem_icon(section, cx))),
+                .children(problem.then(|| problem_icon(&section.id, cx))),
         )
         .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
             // A click leaves the focus where it was, maybe on what now goes, and then no key would do anything.
@@ -108,9 +108,9 @@ pub(super) fn changed_text(changed: usize, cx: &App) -> Option<AnyElement> {
 }
 
 /// The mark of a section that has a problem in it.
-pub(super) fn problem_icon(section: &Section, cx: &App) -> AnyElement {
+pub(in crate::settings) fn problem_icon(section: &str, cx: &App) -> AnyElement {
     div()
-        .id(ElementId::Name(format!("mark:{}", section.id).into()))
+        .id(ElementId::Name(format!("mark:{section}").into()))
         .test_support()
         .text_color(cx.theme().danger)
         .child(Icon::new(IconName::TriangleAlert).small())

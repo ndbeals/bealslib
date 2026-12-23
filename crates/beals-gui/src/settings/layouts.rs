@@ -13,11 +13,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, container_query, div, px,
 };
 
-pub(super) use self::collapsible::spoken;
+pub(super) use self::collapsible::{problem_icon, spoken};
 use super::filter::Found;
 use super::row::{extra_row, next_row};
 use super::view::{find, top_index};
@@ -93,7 +93,7 @@ impl SettingsView {
         match page.options.layout {
             Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
             Layout::Collapsible { .. } => content,
-            _ => beside_nav(&page, content),
+            _ => beside_nav(&page, content, cx),
         }
     }
 
@@ -252,13 +252,13 @@ fn with_pane(
 }
 
 /// The content with the list of sections beside it. The user can drag its width.
-fn beside_nav(page: &Page, content: AnyElement) -> AnyElement {
+fn beside_nav(page: &Page, content: AnyElement, cx: &App) -> AnyElement {
     let nav = resizable_panel()
         .size(px(220.))
         .size_range(px(160.)..px(360.))
         .fixed()
         // The handle beside it draws the line.
-        .child(page.sidebar().border_0());
+        .child(page.sidebar(cx).border_0());
     let content = resizable_panel().child(content);
     let panes = h_resizable("settings:panes");
     let panes = match page.options.sidebar {

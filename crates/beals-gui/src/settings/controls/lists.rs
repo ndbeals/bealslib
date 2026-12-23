@@ -220,7 +220,8 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         .then(|| shown.entries.get(index))
         .flatten()
         .map(|entry| shown.detail(entry, asked.as_ref(), !is_wide, window, cx));
-    let list = (is_wide || detail.is_none()).then(|| shown.list(index, window, cx));
+    let list =
+        (is_wide || detail.is_none()).then(|| shown.list(is_wide.then_some(index), window, cx));
     let reorder = shown.rules.reorder && !shown.read_only;
     let moved = shown.mover();
     let measured = state.clone();
@@ -263,7 +264,8 @@ impl Shown<'_> {
     }
 
     /// The items' names, Add, and Undo after one was removed.
-    fn list(&self, chosen: usize, window: &mut Window, cx: &mut App) -> AnyElement {
+    /// `chosen`: the one that is open beside them.
+    fn list(&self, chosen: Option<usize>, window: &mut Window, cx: &mut App) -> AnyElement {
         let form = self.field.form().read(cx);
         let muted = cx.theme().muted_foreground;
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
@@ -276,7 +278,7 @@ impl Shown<'_> {
             Button::new(id, Part::Ghost, &self.field.controls)
                 .label(title.clone())
                 .name(spoken(&title, 0, has_problem))
-                .row(index == chosen, (!entry.is_titled).then_some(muted))
+                .row(Some(index) == chosen, (!entry.is_titled).then_some(muted))
                 .when_some(mark, Button::icon)
                 .on_click(move |_, _, cx| {
                     state.update(cx, |list, cx| {
