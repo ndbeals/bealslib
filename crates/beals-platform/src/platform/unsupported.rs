@@ -128,7 +128,7 @@ pub(crate) fn exe_icon(_exe: &Path, _side: u16) -> Result<Option<Icon>, Unsuppor
 }
 
 #[cfg(feature = "icons")]
-pub(crate) fn default_icon() -> Result<Option<Icon>, Unsupported> {
+pub(crate) fn default_icon(_side: u16) -> Result<Option<Icon>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
