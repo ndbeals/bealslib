@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::{env, fs, io};
 
 use beals_widgets::{Style, set_style};
-use gpui_kit::assets::Assets;
+use gpui_kit::assets::AllAssets;
 use gpui_kit::base::{Root, RootPlugin};
 use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
 use gpui_kit::{
@@ -49,14 +49,14 @@ impl AssetSource for Icons {
             folders.find_map(|folder| fs::read(folder.join(path)).ok())
         };
         // The kit's gives an error for one that it hasn't.
-        match Assets.load(path) {
+        match AllAssets.load(path) {
             Ok(Some(icon)) => Ok(Some(icon)),
             other => own().map_or(other, |icon| Ok(Some(icon.into()))),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Assets.list(path)
+        AllAssets.list(path)
     }
 }
 
