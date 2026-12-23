@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.7"
+beals = "0.3.9"
 skipped = []
 
 [template.ai-coding.vars]
@@ -258,7 +258,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.7"
+beals = "0.3.9"
 skipped = []
 
 [template.path-guard.vars]
@@ -643,7 +643,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.7"
+beals = "0.3.9"
 skipped = []
 
 [template.rust.vars]
@@ -1076,7 +1076,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.7", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.3.9", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -1146,7 +1146,7 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.7"
+beals = "0.3.9"
 skipped = []
 
 [template.rust-ci.vars]
@@ -1276,10 +1276,14 @@ jobs:
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install
+      # The project's own sccache version, so that CI never runs two different ones.
+      - id: sccache
+        shell: bash
+        run: echo "version=$(mise current sccache)" >> "$GITHUB_OUTPUT"
       # Hands sccache the cache service's token, and prints its hit rate when the job ends.
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
-          version: v0.22.0 # the same as in mise.toml
+          version: v${{ steps.sccache.outputs.version }}
       # The cargo registry and target/, without the libraries the last step drops.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
