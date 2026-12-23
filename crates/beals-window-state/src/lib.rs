@@ -192,11 +192,15 @@ impl Placement {
     /// may only be on its way to being minimized (see `Kept::note`).
     fn update(&mut self, now: Placement) {
         let maximized = self.maximized || now.maximized;
-        let bounds = now.bounds.or(self.bounds);
+        // Without a place the monitor says nothing either: it is the one that Windows parks a minimized window on.
+        let (bounds, display) = match now.bounds {
+            Some(_) => (now.bounds, now.display),
+            None => (self.bounds, self.display.take()),
+        };
         *self = Placement {
             bounds,
             maximized,
-            ..now
+            display,
         };
     }
 
@@ -339,6 +343,25 @@ mod tests {
         let read = load::<Extra>(&path);
         assert!(read.placement.maximized);
         assert_eq!(read.app, Extra::default());
+    }
+
+    /// Windows parks it at a place that no monitor has.
+    #[test]
+    fn a_minimized_window_keeps_its_monitor() {
+        let on = |bounds, display: Option<&str>| Placement {
+            bounds,
+            maximized: false,
+            display: display.map(Into::into),
+        };
+        let bounds = Some([10., 20., 1100., 700.]);
+        for parked in [None, Some("main")] {
+            let mut placement = on(bounds, Some("second"));
+            placement.update(on(None, parked));
+            assert_eq!(placement, on(bounds, Some("second")));
+        }
+        let mut placement = on(bounds, Some("second"));
+        placement.update(on(bounds, Some("main")));
+        assert_eq!(placement, on(bounds, Some("main")));
     }
 
     #[gpui_kit::test]
