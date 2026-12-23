@@ -118,12 +118,12 @@ Every setting has a control without a line of code, by its shape:
 | anything else | "Edited in the file", with a button if the app gives `on_open_file` |
 
 `custom = ".."` in the derive picks another by name: `slider` (a number with a range), `password`, `multiline`, `colour`
-(texts) or `segmented` (a choice). An app adds to a control or replaces it with `Controls`, by path, name or type. The row
-around it, with the problem, the reset and the saving, stays the same:
+(texts) or `segmented` (a choice). An app adds to a control or replaces it with `Controls`, by path, name, type or kind of
+shape, in that order. The row around it, with the problem, the reset and the saving, stays the same:
 
 ```rust
 use beals_config::Value;
-use beals_gui::settings::Controls;
+use beals_gui::settings::{Controls, ShapeKind};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::h_flex;
 use gpui_kit::{ParentElement, Styled};
@@ -139,6 +139,13 @@ let controls = Controls::new()
         let field = field.clone();
         Button::new(field.id("control")).label("Loud").on_click(move |_, _, cx| {
             field.set(Value::Int(100), cx);
+        })
+    })
+    // Replaces every switch, but for those with a path, name or type of their own.
+    .for_kind(ShapeKind::Bool, |field, _, cx| {
+        let (field, on) = (field.clone(), field.read::<bool>(cx).unwrap_or_default());
+        Button::new(field.id("control")).label(if on { "On" } else { "Off" }).on_click(move |_, _, cx| {
+            field.write(&!on, cx);
         })
     })
     // Hints for a type that the derive isn't on. `*` is any one key or index.

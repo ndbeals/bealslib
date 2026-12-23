@@ -21,8 +21,9 @@ type OpenFile = Rc<dyn Fn(&KeyPath, &mut Window, &mut App)>;
 /// An app's own controls, hints and rows. Cheap to clone. Without any, each setting has the control of its shape.
 ///
 /// A control is looked for by path ([`Controls::at`]), then by name ([`Controls::named`], for `custom = ".."` in
-/// the derive), then by type ([`Controls::for_type`]), and then by the shape. In a path, `*` stands for one key or
-/// index: `profiles.*.name`. Of two for the same thing, the later one counts.
+/// the derive), then by type ([`Controls::for_type`]), then by the kind of shape ([`Controls::for_kind`]), and then
+/// the crate's own for the shape. In a path, `*` stands for one key or index: `profiles.*.name`. Of two for the same
+/// thing, the later one counts.
 ///
 /// The crate has some by name: `slider` (a number with a range), `password`, `multiline` and `colour` (texts) and
 /// `segmented` (a choice). An app's own of the same name wins.
@@ -34,6 +35,7 @@ struct Inner {
     at: Vec<(Pattern, Draw)>,
     named: Vec<(&'static str, Draw)>,
     types: Vec<(&'static str, Draw)>,
+    kinds: Vec<(ShapeKind, Draw)>,
     hints: Vec<(Pattern, ChangeHints)>,
     wide: Vec<Pattern>,
     rows: Vec<Row>,
@@ -87,6 +89,18 @@ impl Controls {
         draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static,
     ) -> Self {
         self.inner().types.push((type_name, any(draw)));
+        self
+    }
+
+    /// The control of every setting of this kind, such as each switch. One with `custom = ".."` keeps the control of
+    /// that name.
+    #[must_use]
+    pub fn for_kind<E: IntoElement>(
+        mut self,
+        kind: ShapeKind,
+        draw: impl Fn(&SettingField, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.inner().kinds.push((kind, any(draw)));
         self
     }
 
@@ -221,6 +235,13 @@ impl Controls {
             }
             Level::Name => by_name(&self.0.named, item.custom),
             Level::Type => by_name(&self.0.types, item.type_name),
+            Level::Kind => {
+                let kind = ShapeKind::of(&item.shape)?;
+                let mut kinds = self.0.kinds.iter().rev();
+                kinds
+                    .find(|(other, _)| *other == kind)
+                    .map(|(_, draw)| draw)
+            }
             Level::Shape => None,
         }
     }
@@ -263,7 +284,52 @@ enum Level {
     Path,
     Name,
     Type,
+    Kind,
     Shape,
+}
+
+/// A kind of setting, for [`Controls::for_kind`]. An optional one is of the same kind: its
+/// [`Item::presence`](super::Item) tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    Bool,
+    Int,
+    Float,
+    Str,
+    /// An enum without data.
+    Choice,
+    /// A list of such enums.
+    Choices,
+    /// A list of texts or numbers.
+    Values,
+    /// Any other list, and one whose items each mean something by their place.
+    Items,
+    /// A table whose keys aren't fixed.
+    Map,
+    /// An enum with data.
+    Tagged,
+}
+
+impl ShapeKind {
+    /// `None` for a table with a control of its own, and for what can hold anything.
+    fn of(shape: &Shape) -> Option<ShapeKind> {
+        Some(match shape {
+            Shape::Bool => ShapeKind::Bool,
+            Shape::Int(_) => ShapeKind::Int,
+            Shape::Float(_) => ShapeKind::Float,
+            Shape::Str(_) => ShapeKind::Str,
+            Shape::Choice { .. } => ShapeKind::Choice,
+            Shape::List { fixed: true, .. } => ShapeKind::Items,
+            Shape::List { item, .. } => match resolved(item).0 {
+                Shape::Choice { .. } => ShapeKind::Choices,
+                Shape::Str(_) | Shape::Int(_) | Shape::Float(_) => ShapeKind::Values,
+                _ => ShapeKind::Items,
+            },
+            Shape::Map { .. } => ShapeKind::Map,
+            Shape::Tagged { .. } => ShapeKind::Tagged,
+            Shape::Table(_) | Shape::OneOf(_) | Shape::Named(..) | Shape::Any => return None,
+        })
+    }
 }
 
 /// The controls that the crate has.
@@ -466,7 +532,8 @@ impl SettingField {
         for (level, next) in [
             (Level::Path, Level::Name),
             (Level::Name, Level::Type),
-            (Level::Type, Level::Shape),
+            (Level::Type, Level::Kind),
+            (Level::Kind, Level::Shape),
         ] {
             if level < self.level {
                 continue;
@@ -522,11 +589,15 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use beals_config::{FileType, KeyPath, Presence, Seg, Shape};
+    use beals_config::{
+        FileType, KeyPath, KeyRule, MapOptions, Presence, Seg, Shape, StrRule, Value,
+    };
+    use gpui_kit::component::button::Button;
     use gpui_kit::{IntoElement, ParentElement, TestAppContext, div};
 
-    use super::{Controls, Kind, Pattern};
+    use super::{Controls, Kind, Pattern, ShapeKind};
     use crate::settings::testing::Page;
+    use crate::settings::values::resolved;
     use crate::settings::{Item, SaveMode, Tree, key_path};
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -618,6 +689,83 @@ mod tests {
     }
 
     #[test]
+    fn each_shape_has_its_kind() {
+        #[derive(Clone, Debug, PartialEq, FileType)]
+        #[file(tag = "kind")]
+        enum Data {
+            A { a: i64 },
+        }
+        let list = |item: Shape, fixed| Shape::List {
+            item: Box::new(item),
+            id_key: None,
+            kind_key: None,
+            fixed,
+            shipped: None,
+            variants: None,
+        };
+        let text = || Shape::Str(StrRule::default());
+        let map = Shape::Map {
+            keys: KeyRule::ANY,
+            value: Box::new(text()),
+            options: MapOptions::default(),
+        };
+        for (shape, kind) in [
+            (Shape::Bool, Some(ShapeKind::Bool)),
+            (Shape::Int(0..=9), Some(ShapeKind::Int)),
+            (Shape::Float(0.0..=1.0), Some(ShapeKind::Float)),
+            (text(), Some(ShapeKind::Str)),
+            (resolved(&Mode::shape()).0, Some(ShapeKind::Choice)),
+            (list(Mode::shape(), false), Some(ShapeKind::Choices)),
+            (list(text(), false), Some(ShapeKind::Values)),
+            (list(text(), true), Some(ShapeKind::Items)),
+            (list(Point::shape(), false), Some(ShapeKind::Items)),
+            (map, Some(ShapeKind::Map)),
+            (resolved(&Data::shape()).0, Some(ShapeKind::Tagged)),
+            (resolved(&Point::shape()).0, None),
+            (Shape::Any, None),
+        ] {
+            assert_eq!(ShapeKind::of(&shape), kind, "{shape:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_control_for_a_kind_replaces_all_but_those_with_their_own(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Host {
+            a: bool,
+            b: Option<bool>,
+            at_path: bool,
+            #[file(custom = "mine")]
+            by_name: bool,
+            count: i64,
+        }
+        let button = |label: &'static str| {
+            move |field: &super::SettingField, _: &mut _, _: &mut _| {
+                let writes = field.clone();
+                Button::new(field.id("control"))
+                    .label(format!("{label} {}", field.item().path))
+                    .on_click(move |_, _, cx| writes.write(&true, cx))
+            }
+        };
+        let controls = Controls::new()
+            .at("at_path", button("path"))
+            .named("mine", button("name"))
+            .for_kind(ShapeKind::Bool, button("kind"));
+        let page = Page::open(&Host::default(), SaveMode::Draft, controls, cx);
+        for label in ["kind a", "kind b", "path at_path", "name by_name"] {
+            page.click_label(label, cx);
+        }
+        for path in ["a", "b", "at_path", "by_name"] {
+            assert_eq!(page.get(path, cx), Some(Value::Bool(true)), "{path}");
+        }
+        // The row around it is as ever, and other kinds keep the crate's control.
+        page.click("reset:a", cx);
+        assert_eq!(page.get("a", cx), Some(Value::Bool(false)));
+        page.type_into("Count", "5", cx);
+        assert_eq!(page.get("count", cx), Some(Value::Int(5)));
+    }
+
+    #[test]
     fn a_star_is_one_key_or_index() {
         let pattern = Pattern::new("profiles.*.name");
         let path = |middle: Vec<Seg>| {
@@ -656,7 +804,7 @@ mod tests {
         assert_eq!(paths(hidden), ["a.y", "b.y"]);
     }
 
-    /// Path beats name beats type beats shape, and each can draw the next one inside it.
+    /// Path beats name beats type beats kind beats shape, and each can draw the next one inside it.
     #[gpui_kit::test]
     fn a_control_can_add_to_the_next_one_down(cx: &mut TestAppContext) {
         #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -675,6 +823,7 @@ mod tests {
             }
         };
         let controls = Controls::new()
+            .for_kind(ShapeKind::Choice, draw("kind"))
             .for_type("Mode", draw("type"))
             .named("mine", draw("first of two"))
             .named("mine", draw("name"))
@@ -682,7 +831,7 @@ mod tests {
         let page = Page::open(&Host::default(), SaveMode::Draft, controls, cx);
         drawn.borrow_mut().clear();
         page.draw(cx);
-        assert_eq!(drawn.borrow()[..3], ["path", "name", "type"]);
+        assert_eq!(drawn.borrow()[..4], ["path", "name", "type", "kind"]);
         assert!(page.has("control:mode", cx), "the shape's own is inside");
     }
 }
