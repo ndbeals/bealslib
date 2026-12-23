@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gpui_kit::base::{ElementExt, TestTextExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, Context, ElementId, Focusable, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, Window, div,
@@ -165,14 +166,23 @@ fn way(
             .on_click(cx.listener(move |view, _, window, cx| view.open_page(&id, window, cx)));
         steps.push(button.into_any_element());
     }
+    // A button without a border has its icon in line with the page, else its border.
+    #[cfg(feature = "widgets")]
+    let is_bordered = controls.draws_widgets() && {
+        let look = beals_widgets::style(cx)
+            .button
+            .get(beals_widgets::Kind::GHOST);
+        look.shape.border.left > gpui_kit::px(0.)
+    };
+    #[cfg(not(feature = "widgets"))]
+    let is_bordered = false;
     let line = h_flex()
         .w_full()
         .max_w(page.options.content_width)
         .mx_auto()
         .flex_wrap()
         .gap_1()
-        // Its icon is in line with the page.
-        .child(div().ml_neg_2().child(back))
+        .child(div().when(!is_bordered, Styled::ml_neg_2).child(back))
         .children(steps);
     let line = div().flex_none().w_full().px_6().pt_2().child(line);
     line.into_any_element()
@@ -245,6 +255,34 @@ mod tests {
         go_to(&bench, &view, "look.colours", cx);
         go_to(&bench, &view, "", cx);
         assert_eq!(rows(&bench, cx), ["group:", "look", "shell"]);
+    }
+
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_button_with_a_border_starts_in_line_with_the_page(cx: &mut TestAppContext) {
+        use beals_widgets::{Kind, set_style, style};
+        let options = Options {
+            layout: Layout::DrillDown,
+            ..Options::default()
+        };
+        let (bench, view) = open(Controls::new().with_widgets(), options, cx);
+        go_to(&bench, &view, "look", cx);
+        let left = |cx: &mut TestAppContext| {
+            bench.update(cx, |window, _| {
+                let heading = window.find("section:look").bounds();
+                window.find("settings:back").bounds().left() - heading.left()
+            })
+        };
+        assert_eq!(left(cx), px(-8.));
+        bench.update(cx, |window, cx| {
+            let mut style = style(cx).clone();
+            let mut ghost = style.button.get(Kind::GHOST).clone();
+            ghost.shape.border = gpui_kit::Edges::all(px(1.));
+            style.button = style.button.with(Kind::GHOST, ghost);
+            set_style(style, cx);
+            window.refresh();
+        });
+        assert_eq!(left(cx), px(0.));
     }
 
     /// It has nothing of its own, but skipping its page would make "back" surprising.

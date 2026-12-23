@@ -1213,23 +1213,30 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_names_of_items_are_in_line(cx: &mut TestAppContext) {
-        let (page, _) = open(cx);
-        let mut level = key_path("profiles");
-        level
-            .0
-            .extend([Seg::Index(1), Seg::Key("level".to_owned())]);
-        page.form
-            .update(cx, |form, cx| form.set(&level, Value::Int(99), cx));
-        page.update(cx, |window, _| {
-            window.find_by_label("Second, needs attention");
-            let texts = gpui_kit::base::test_support::texts(window);
-            let left = |index: usize| {
-                let id = ElementId::Name(format!("entry:{index}:profiles").into());
-                let name = texts.iter().find(|text| text.path().contains(&id));
-                name.expect("the name of an item").bounds().left()
-            };
-            assert_eq!(left(0), left(1));
-        });
+        for controls in both() {
+            let mut settings = settings();
+            settings.profiles[0].name = "A name that is longer than its place ".repeat(4);
+            let (page, _) = open_view(&settings, WIDE, controls, Preset::Desktop, cx);
+            let mut level = key_path("profiles");
+            level
+                .0
+                .extend([Seg::Index(1), Seg::Key("level".to_owned())]);
+            page.form
+                .update(cx, |form, cx| form.set(&level, Value::Int(99), cx));
+            page.update(cx, |window, _| {
+                window.find_by_label("Second, needs attention");
+                let texts = gpui_kit::base::test_support::texts(window);
+                let [first, second] = [0, 1].map(|index| {
+                    let id = ElementId::Name(format!("entry:{index}:profiles").into());
+                    let name = texts.iter().find(|text| text.path().contains(&id));
+                    let name = name.expect("the name of an item").bounds();
+                    // A long one is cut off.
+                    assert!(name.right() < window.find(id).bounds().right());
+                    name.left()
+                });
+                assert_eq!(first, second);
+            });
+        }
     }
 
     #[gpui_kit::test]

@@ -53,7 +53,10 @@ pub(super) fn header(view: &SettingsView, cx: &mut Context<SettingsView>) -> Opt
         .px_4()
         .py_2()
         .flex_wrap()
-        .justify_between()
+        .map(|bar| match search {
+            Some(_) => bar.justify_between(),
+            None => bar.justify_end(),
+        })
         .gap_x_4()
         .gap_y_2()
         .border_b_1()
@@ -274,6 +277,21 @@ mod tests {
             let [changed, advanced] = switches.map(|id| window.find(id).bounds());
             assert!(changed.top() >= input.bottom() && changed.top() == advanced.top());
         });
+    }
+
+    #[gpui_kit::test]
+    fn the_switches_are_at_the_right_without_a_search_too(cx: &mut TestAppContext) {
+        let right = |search, cx: &mut TestAppContext| {
+            let options = Options {
+                search,
+                ..Options::from(Preset::Desktop)
+            };
+            let (page, _) = open(options, cx);
+            page.update(cx, |window, _| {
+                window.find("settings:advanced").bounds().right()
+            })
+        };
+        assert_eq!(right(None, cx), right(Some(SearchStyle::Filter), cx));
     }
 
     #[gpui_kit::test]

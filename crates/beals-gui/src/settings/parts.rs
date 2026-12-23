@@ -219,13 +219,18 @@ impl Button {
                 let button = button.size(Looks::SMALL).size_5();
                 button.border_color(gpui_kit::transparent_black())
             })
-            .when_some(self.icon, Button::icon)
+            // A row's is after its name, so that the names are in line.
+            .when_some(self.icon, |button, icon| match self.row {
+                Some(_) => button.end_icon(icon),
+                None => button.icon(icon),
+            })
             .when_some(self.label, Button::label)
             .when_some(self.tooltip, Button::tooltip)
             .when_some(self.name, Button::name)
             .disabled(self.disabled)
             .when_some(self.row, |button, chosen| {
-                button.toggled(chosen).w_full().justify_start()
+                let button = button.toggled(chosen).w_full().justify_start();
+                button.look(|look| look.shape.shrinks = true)
             })
             // The chosen one of a list is not muted, as the kit's.
             .when_some(

@@ -125,9 +125,10 @@ reached is changed.
 ### `beals-widgets`
 
 38. A settings row stacks when it is narrow, as the kit's does (1): the controls go under the label, also after tavo's fixed column.
+    There they stay beside it while they have 10rem, a number field's width, as controls that wrap or shrink fit in that.
 39. What is beside a label adds no height, so a row with a reset arrow is as high as one without.
-40. A select's list grows with its rows, in plain and tavo too, and a search hint is cut at its field. A long text under a label takes more
-    lines, so that it doesn't make the list wider than the window.
+40. A select's list grows with its rows, in plain and tavo too, but not over the window's width. A label or a search hint without room is
+    shortened with "…", and a long text under a label takes more lines.
 41. One row of a list is lit. While the pointer is on another row, the value gives up its fill and keeps its check, as it did for the keys.
 42. The plain card is the kit's outlined box. A plain row's title is medium (2), and a select's prefix is muted.
 
@@ -147,6 +148,8 @@ reached is changed.
     the kit has no yellow that reads on white.
 48. The reset arrow is bare in every look (3), and its box is 20 px, as the kit's: under the pointer it covers no text. With a look's own
     small size it reached over the description. The keyboard's ring goes 2 or 3 px further, into the space above the letters.
+49. With widgets, a long name in a list is cut off and a problem's mark is after the name, so that the names are in line (16). "Back" is
+    only moved out to the left (20) where its look has no border. Without a search, the switches stay at the right (27).
 
 ### Left on purpose
 
