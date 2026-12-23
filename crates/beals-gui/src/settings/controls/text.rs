@@ -289,7 +289,10 @@ impl<M: InputModeKind> Editor<M> {
         // Whether even a focused input is overwritten.
         let forced = match event {
             FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
-            FormEvent::Edited(at) if self.field.is_in(at, cx) => false,
+            // With a text that isn't written yet, it is another control's: the newer one counts.
+            FormEvent::Edited(at) if self.field.is_in(at, cx) => {
+                self.typed && self.field.path(cx).as_ref() == Some(at)
+            }
             FormEvent::Reloaded(_) => false,
             _ => return,
         };
@@ -549,6 +552,29 @@ mod tests {
             let (_, item) = tree.items().next().unwrap();
             let field = SettingField::new(&form, item, &Controls::new());
             row(&field, Descriptions::Below, window, cx)
+        }
+    }
+
+    /// An app's control can add a button that writes to the same setting.
+    #[gpui_kit::test]
+    fn a_button_beside_an_input_wins_over_what_was_typed_before(cx: &mut TestAppContext) {
+        use gpui_kit::ParentElement;
+        use gpui_kit::component::button::Button;
+        for controls in crate::settings::testing::both() {
+            let controls = controls.at("name", |field, window, cx| {
+                let control = field.default_control(window, cx);
+                let field = field.clone();
+                let button = Button::new("suggest");
+                let button = button.on_click(move |_, _, cx| field.write(&"Desk".to_owned(), cx));
+                gpui_kit::div().child(button).child(control)
+            });
+            let page = Page::open(&Settings::default(), SaveMode::Each, controls, cx);
+            page.type_into("Name", "typed", cx);
+            page.click("suggest", cx);
+            assert_eq!(page.get("name", cx), name("Desk"));
+            assert_eq!(page.text("Name", cx), "Desk");
+            page.blur(cx);
+            assert_eq!(page.get("name", cx), name("Desk"));
         }
     }
 

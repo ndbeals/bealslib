@@ -740,6 +740,97 @@ mod tests {
         assert_eq!(page.saves(), before + 1);
     }
 
+    #[derive(Clone, Debug, PartialEq, FileType)]
+    struct Writing {
+        name: String,
+        on: bool,
+        maybe: Option<bool>,
+        #[file(custom = "segmented")]
+        segmented: Mode,
+        modes: Vec<Mode>,
+        #[file(custom = "slider", range = 0..=10)]
+        level: i64,
+        #[file(custom = "colour")]
+        accent: String,
+        words: Vec<String>,
+        count: i64,
+    }
+
+    impl Default for Writing {
+        fn default() -> Self {
+            Writing {
+                name: String::new(),
+                on: false,
+                maybe: None,
+                segmented: Mode::Fast,
+                modes: Vec::new(),
+                level: 0,
+                accent: "#ff0000".to_owned(),
+                words: Vec::new(),
+                count: 0,
+            }
+        }
+    }
+
+    /// A press on a control need not take the focus from an input, so the input would keep its text to itself.
+    #[gpui_kit::test]
+    fn what_is_typed_is_saved_with_the_next_change(cx: &mut TestAppContext) {
+        type Act = fn(&Page, &mut TestAppContext);
+        let acts: [(&str, Act); 7] = [
+            ("on", |page, cx| page.click("control:on", cx)),
+            ("maybe", |page, cx| {
+                page.click("control:maybe", cx);
+                page.press("down", cx);
+                page.press("enter", cx);
+            }),
+            ("segmented", |page, cx| segment(page, "segmented", cx)),
+            ("modes", |page, cx| page.click("control:modes:slow", cx)),
+            ("level", |page, cx| {
+                let end = press_at_the_end(page, cx);
+                release(page, end, cx);
+            }),
+            ("words", |page, cx| page.click("remove:words:0", cx)),
+            ("count", |page, cx| page.click("reset:count", cx)),
+        ];
+        let value = Writing {
+            words: vec!["a".to_owned()],
+            count: 5,
+            ..Writing::default()
+        };
+        for (index, controls) in both().into_iter().enumerate() {
+            for (path, act) in acts {
+                let page = Page::open(&value, SaveMode::Each, controls.clone(), cx);
+                let before = page.get(path, cx);
+                page.type_into("Name", "typed", cx);
+                assert_eq!(page.get("name", cx), text(""));
+                act(&page, cx);
+                let case = format!("{path}, set {index}");
+                assert_ne!(page.get(path, cx), before, "{case}");
+                assert_eq!(page.get("name", cx), text("typed"), "{case}");
+                let sent = page.sent.borrow().last().cloned();
+                let draft = page
+                    .form
+                    .read_with(cx, |form, _| form.get(&beals_config::KeyPath::default()));
+                assert_eq!(sent, draft, "{case}");
+            }
+        }
+    }
+
+    /// The reset is about what is typed too.
+    #[gpui_kit::test]
+    fn a_reset_does_not_bring_back_what_is_typed(cx: &mut TestAppContext) {
+        for controls in both() {
+            let value = Writing {
+                count: 5,
+                ..Writing::default()
+            };
+            let page = Page::open(&value, SaveMode::Each, controls, cx);
+            page.type_into("Count", "7", cx);
+            page.click("reset:count", cx);
+            assert_eq!(page.get("count", cx), Some(Value::Int(0)));
+        }
+    }
+
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
     fn an_apps_control_wins_over_the_widgets(cx: &mut TestAppContext) {

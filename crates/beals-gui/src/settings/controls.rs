@@ -13,6 +13,7 @@ use std::rc::Rc;
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
+use super::form::WriteTyped;
 use super::items::{Entry, entries, id_of};
 use super::values::{at, resolved};
 use super::view::find;
@@ -676,6 +677,14 @@ impl SettingField {
         }
     }
 
+    /// A press on a control need not take the focus, so another input can still have a text that it writes when it is
+    /// left. The user has gone on, so it is saved with this change.
+    fn write_typed(&self, cx: &mut App) {
+        if !self.writes_at_once(cx) {
+            self.form.update(cx, |_, cx| cx.emit(WriteTyped));
+        }
+    }
+
     /// After a change to the id of the item that this is in, the item is known by the new one.
     fn follow_id(&self, path: &KeyPath, cx: &App) {
         if let Some(anchor) = self.inside.last()
@@ -708,11 +717,13 @@ impl SettingField {
 
     pub fn set(&self, value: Value, cx: &mut App) {
         self.change(cx, |form, path, cx| form.set(path, value, cx));
+        self.write_typed(cx);
     }
 
     /// Takes an optional setting out: "Not set".
     pub fn clear(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.clear(path, cx));
+        self.write_typed(cx);
     }
 
     /// The value as a `V`. `None` if there is none, or it isn't one.
@@ -749,6 +760,7 @@ impl SettingField {
 
     pub fn reset(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.reset(path, cx));
+        self.write_typed(cx);
     }
 
     /// Whether it can't be changed. A control then only shows it.
