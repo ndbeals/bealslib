@@ -39,6 +39,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - `Default`, `Primary`, `Ghost`, `Danger`, `GhostDanger` -> `Kind::DEFAULT`, `PRIMARY`, `GHOST`, `DANGER`, `DANGER_GHOST`; `ConfirmSpec::confirm_variant` (`dialog.rs`) becomes a `Kind`.
 - `PcButton::icon_only(true)` (`gallery.rs:378`, `home/top_bar.rs:105`) -> `.size(pcpanel::SQUARE)` without a label (ours would draw it) and with `.name(..)`.
 - `icon_color`, `icon_size`, `disabled`, `loading`, `on_click` stay. `loading` still leaves the click on.
+- `style()` sets `press_moves_focus`: a press on a button takes the focus from a text field, which saves its text at that. Without it, Save would leave out the last typed value.
 - Differs: keyboard focus with a ring (the spec's one visible change). A disabled icon button now shows its tooltip (undo, redo). A button without label, tooltip or name warns in debug builds.
 - Tests: ids still work (`control/tests.rs:1212`, the `bar` module of `widgets/tests.rs`).
 
@@ -69,7 +70,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Missing: content cannot close it. Where it does (`activation.rs`, `overlay_icon.rs`, `fields/apps.rs`, `assignments/picker.rs`), keep a flag, pass `.open(flag)` with `.on_open_change`, and clear it.
 - Pages also close popovers from outside, on navigation and profile change (`close_popovers`, `close_all`). Only `Popover` can be closed so; `Select`, `Menu` and `ColourPicker` cannot. Put the profile id into their ids, which drops the kept state [suspected]. Leaving a page drops it with the elements; covering the page does not [suspected].
 - `PopoversEvent::Closed` makes an undo checkpoint (`lighting/mod.rs`, `lighting/control_lighting.rs`) or emits `EditEnded` (`assignments/editor.rs`). Do that in a select's `on_change`, a menu item's action, a colour picker's `on_pick`, or `on_open_change(false)` (not called when the app clears the flag itself). That is one undo step per pick, not per visit.
-- A press outside: the app's backdrop eats it; with ours it also reaches what is under it.
+- A press outside only closes it, as now: the look has `PopoverLook::blocks`.
 - `app_picker.rs` stays in the app and takes its query from `Popovers`, as does `assignments/picker.rs`. Give them an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for them. Until then `Popovers` and `search_field` stay.
 - In a kit dialog, Escape and Enter behave as now: Escape closes only the popover, and Enter does not confirm the dialog.
 - Tests: all that ask `Popovers` (`is_open`, `any_open`, `open`, `toggle`), in `widgets`, `advanced`, `assignments`, `control`, `home`, `lighting`, `settings` and `shell`. Also `widgets/tests.rs:858` (the dialog case). The id `popover-panel` goes.
@@ -99,7 +100,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Swap: `ColorPicker::new(id, &popovers, c).label(l).alpha(true).on_change(f)` -> `ColourPicker::new(id, Rgba8 { r, g, b, a }).label(l).alpha(true).presets(LED_PALETTE.map(|c| Rgba8::rgb(c.r, c.g, c.b))).on_change(f)`.
 - `LED_PALETTE` moves to the app; without `presets` none show. Convert between `ColorA` and `Rgba8`. `to_hex`, `parse_hex` -> `Rgba8::hex`, `Rgba8::parse_hex`.
 - `swatch_size(px(n))` (`gallery.rs:971`, `settings/looks/inspector.rs:378`) -> `.look(move |l| { l.swatch.shape.width = Some(px(n)); l.swatch.shape.height = Some(px(n)); })`.
-- `on_change` means the same: every new colour, also while dragging; pass it back as the value. `on_pick` is new: the end of a drag or key press, Enter or leaving the hex field, a preset, closing mid-edit. Use it for the checkpoint only, never to set the value: after an undo during a typed edit it carries the typed colour.
+- `on_change` means the same: every new colour, also while dragging; pass it back as the value. `on_pick` is new: the end of a drag or key press, Enter or leaving the hex field, a preset, closing mid-edit. Never set the value with it: after an undo during a typed edit it carries the typed colour. For one checkpoint per visit, as now, use `on_open_change(false)`, which comes after the last `on_pick`.
 - Differs: the state is inside the widget; a value that comes in during a typed edit waits until Enter or leaving the field. Arrows move the square and the strips.
 - Tests: part `sv` is now `square` (`widgets/tests.rs:663`); `hue`, `alpha`, `preset-RRGGBB` stay. `:707` and `:755` read the hex field through `Popovers`: click `hex` and check `on_change`, or drop them for the library's own. `color_picker.rs`'s unit tests go.
 
@@ -116,3 +117,5 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 | `Notice` | `toast::show`, `Toast::new` | 45 in 18 |
 | `Banner` | `hint`, `hint_box` | 7 in 5 |
 | `Checkbox` | none | 0 |
+
+`Dialog`: the app's dialogs without an `on_enter` ("Unsaved changes", the introduction) close on Enter: set `enter_closes`.

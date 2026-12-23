@@ -7,10 +7,10 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 ## Setup
 
 - No release tag tavo pins has the crate yet (`../tavo/Cargo.toml:17-23` pins `v0.3.11`). After a release that has it, add `beals-widgets` there, move all `beals-*` to that tag, and use `.workspace = true` in `tavo-gui`.
-- Copy `style()` and what it needs from `examples/looks/tavo.rs` into `src/theme/`, custom `Kind` constants included. Take the app's `Palette` instead of `Palette::dark()`, use `Style::plain(cx.theme())`, and replace the literal `rgba(0xfafafaff)` with the theme's `accent_foreground`.
+- Copy `style()` and what it needs from `examples/looks/tavo.rs` into `src/theme/`, custom `Kind` constants included. Take the app's `Palette` instead of `Palette::dark()`, and use `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `apply` in `src/theme/controller.rs`. `init` calls `apply`, so one call is enough.
 - Keep `bare` (`src/widgets/button.rs:21`) for good: widgets that stay in the app use it (`device.rs`, `radio.rs`, `rail.rs` and more).
-- Keep `src/widgets/dimmed.rs` for good too: `radio.rs` stays, reads `self_dim` and cannot read the library's flag. `src/pages/header.rs:117` becomes `beals_widgets::Dimmed::new(widgets::Dimmed::new(body))`. `undim` can go with `select.rs` and `checkbox.rs`.
+- `src/widgets/dimmed.rs` goes: `radio.rs`, which stays, asks `beals_widgets::is_dimmed()` in `self_dim`'s place. `undim` can go with `select.rs` and `checkbox.rs`.
 - "Save to mouse" stays in the app as a function: `Button::new(id).label("Save to mouse").icon(IconName::Cpu).icon_color(p.yellow)` (`src/pages/header.rs:203`, `src/fake/gallery.rs:144`, `src/widgets/tests.rs:127,238`).
 
 ## Order
@@ -20,7 +20,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 
 - 12 `mono_tooltip(` calls and 1 `open_tooltip(` (`src/widgets/device.rs:299`).
 - Swap: `mono_tooltip(text)` -> `beals_widgets::tooltip(text)`.
-- Differs: keep `open_tooltip` (dev screens) in the app, calling `beals_widgets::tooltip`; in it, subtract `px(12.)` instead of `rem_size() * 0.75` and set `whitespace_nowrap`, which ours does not. The margin goes from 10.5 to 12 px at a 14 px rem [suspected].
+- Differs: keep `open_tooltip` (dev screens) in the app, calling `beals_widgets::tooltip`; in it, set `whitespace_nowrap`, which ours does not. The margin is 0.75 rem, as now.
 - Tests: ours is not in the test registry, so `window.find("tooltip")` fails. Rewrite `disabled_button_still_shows_its_tooltip` (`src/widgets/tests.rs:325`) and the `tooltip()` helper in `src/pages/macros.rs:1146`.
 
 ## Spinner
@@ -89,7 +89,7 @@ Setup, `tooltip`, `Spinner`, `Dimmed`, `Button`, `Switch`, `Segmented`, `Popover
 - 2 calls: `src/fake/gallery.rs:245`, `src/pages/lighting.rs:855`.
 - Swap: `ColourPicker::new(&state, &PRESETS)` -> `beals_widgets::ColourPicker::new(id, Rgba8::rgb(r, g, b)).presets(PRESETS.map(|[r, g, b]| Rgba8::rgb(r, g, b))).on_pick(..)`. The `ColourPicked` subscription becomes `on_pick`; `set_value` goes (pass the value each render). Delete `ColourPickerState`, `ColourPicked` and the app's `Hsv`.
 - Keep `parse_rgb` and `hex_text` (the card's hex field, `src/pages/profiles_vm.rs:313`). Do not swap `parse_rgb` for `Rgba8::parse_hex`: that also takes 3, 4 and 8 digits.
-- Differs: no `is_editing`. `typing()` in `lighting.rs` uses it so a sync does not move the card during a drag: set a flag of your own in `on_change`, clear it in `on_pick` (half-typed text is not covered). Handlers run deferred; keep in mind `set_colour`'s rule that the colour goes out before the card moves to a newly active profile. There is now `.disabled(bool)`, so `lighting.rs` need not show a preview instead. An incoming value is ignored during an edit and until the last one given out has come back.
+- Differs: no `is_editing`. `typing()` in `lighting.rs` uses it so a sync does not move the card during a drag: keep a flag of your own from `on_open_change`: the card then stays as it is while the panel is open, also with half-typed text. Handlers run deferred; keep in mind `set_colour`'s rule that the colour goes out before the card moves to a newly active profile. There is now `.disabled(bool)`, so `lighting.rs` need not show a preview instead. An incoming value is ignored during an edit and until the last one given out has come back.
 - Typed hex: `on_change` at the 6th digit, `on_pick` at Enter or on leaving the field; closing mid-drag gives `on_pick`. With `on_pick` alone nothing is sent per keystroke.
 - Tests: in `src/pages/lighting.rs`, `colour-square` -> `NamedChild(id, "square")`, `colour-hex` -> `"hex"`, `("colour-preset", 1)` -> `"preset-7AA2F7"`. In `src/widgets/colour_picker.rs`, drop `colours_survive_hsv` and `hues_are_true` (the library has its own); keep `hex_field_parses`.
 
