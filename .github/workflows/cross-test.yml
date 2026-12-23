@@ -65,6 +65,28 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
+      # Microsoft's CRT and SDK, which cargo-xwin once took 15 minutes to download. The key is what decides
+      # the content: cargo-xwin's version and the architecture that env.sh asks for.
+      - id: xwin-version
+        if: contains(inputs.target, 'windows')
+        run: echo "version=$(cargo-xwin --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - id: xwin
+        if: contains(inputs.target, 'windows')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin/xwin
+          key: xwin-${{ steps.xwin-version.outputs.version }}-x86_64
+      # A step of its own, because cargo-xwin's downloads never time out.
+      - name: Set up the target
+        timeout-minutes: 25
+        shell: bash
+        run: . .github/cross/env.sh
+      # Now, not at the job's end, so that a failed build keeps the download.
+      - if: contains(inputs.target, 'windows') && steps.xwin.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/cargo-xwin/xwin
+          key: ${{ steps.xwin.outputs.cache-primary-key }}
       # From here on cargo builds for the target, so the mise tasks do too.
       - name: Features check
         shell: bash

@@ -92,6 +92,7 @@ jobs:
           - target: aarch64-apple-darwin
             runner: macos-latest
             run: ${{ github.event_name != 'pull_request' || github.head_ref == 'ci-cross' }}
+    name: ${{ matrix.target }}
     uses: ./.github/workflows/cross-test.yml
     with:
       target: ${{ matrix.target }}
