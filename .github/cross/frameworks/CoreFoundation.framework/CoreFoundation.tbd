@@ -14,8 +14,12 @@ exports:
       - _CFArrayInsertValueAtIndex
       - _CFRelease
       - _CFRetain
+      - _CFRunLoopAddSource
       - _CFRunLoopGetCurrent
       - _CFRunLoopRunInMode
+      - _CFRunLoopSourceCreate
+      - _CFRunLoopSourceInvalidate
+      - _CFRunLoopSourceSignal
       - _CFRunLoopStop
       - _CFRunLoopWakeUp
       - _CFURLCopyAbsoluteURL
