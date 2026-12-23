@@ -13,16 +13,17 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SIIGBF_ICONONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SHGSI_ICONLOCATION,
+    SHGetStockIconInfo, SHSTOCKICONINFO, SIID_APPLICATION, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL2, IDI_APPLICATION,
-    LoadIconW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETICON,
+    GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETICON,
 };
 use windows::core::{HSTRING, Owned, PCWSTR, Result};
 
 use super::com::Com;
-use super::raw;
+use super::{raw, size_u32};
 use crate::{Icon, Unsupported, WindowId};
 
 /// How long to wait for one window to answer.
@@ -94,17 +95,21 @@ fn packaged_icon(id: &str, side: u16) -> Option<Icon> {
 }
 
 pub(crate) fn exe_icon(exe: &Path, side: u16) -> std::result::Result<Option<Icon>, Unsupported> {
-    Ok(extracted(exe, side))
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    Ok(extracted(&path, 0, side))
 }
 
-fn extracted(exe: &Path, side: u16) -> Option<Icon> {
-    let name: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+/// An icon inside the file at `path`, which must end in a NUL.
+fn extracted(path: &[u16], index: i32, side: u16) -> Option<Icon> {
+    if path.last() != Some(&0) {
+        return None;
+    }
     let mut icon = HICON::default();
-    // SAFETY: `name` ends in a NUL and `icon` is a live local.
+    // SAFETY: `path` ends in a NUL and `icon` is a live local.
     let done = unsafe {
         SHDefExtractIconW(
-            PCWSTR(name.as_ptr()),
-            0,
+            PCWSTR(path.as_ptr()),
+            index,
             0,
             Some(&raw mut icon),
             None,
@@ -119,10 +124,16 @@ fn extracted(exe: &Path, side: u16) -> Option<Icon> {
     to_icon(*icon)
 }
 
-pub(crate) fn default_icon() -> std::result::Result<Option<Icon>, Unsupported> {
-    // SAFETY: a shared system icon, which is never destroyed.
-    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.ok();
-    Ok(icon.and_then(to_icon))
+pub(crate) fn default_icon(side: u16) -> std::result::Result<Option<Icon>, Unsupported> {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_u32::<SHSTOCKICONINFO>(),
+        ..Default::default()
+    };
+    // SAFETY: `info` is a live local that says its size.
+    let found = unsafe { SHGetStockIconInfo(SIID_APPLICATION, SHGSI_ICONLOCATION, &raw mut info) };
+    Ok(found
+        .ok()
+        .and_then(|()| extracted(&info.szPath, info.iIcon, side)))
 }
 
 fn to_icon(icon: HICON) -> Option<Icon> {
