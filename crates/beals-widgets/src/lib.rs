@@ -11,6 +11,7 @@ mod popover;
 mod rows;
 mod segmented;
 mod select;
+mod setting_row;
 mod slider;
 mod spinner;
 mod style;
@@ -26,6 +27,7 @@ pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use popover::{Popover, PopoverLook, Side};
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
+pub use setting_row::{Columns, RowLook, SettingRow};
 pub use slider::{Slider, SliderLook};
 pub use spinner::{Spinner, SpinnerDraw, SpinnerLook};
 pub use style::{

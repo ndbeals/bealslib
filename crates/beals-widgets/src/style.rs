@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    CheckboxFace, CheckboxLook, DotLook, LineLook, MenuLook, PopoverLook, SearchLook,
-    SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
-    TagLook,
+    CheckboxFace, CheckboxLook, Columns, DotLook, LineLook, MenuLook, PopoverLook, RowLook,
+    SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace,
+    SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -276,6 +276,7 @@ pub struct Style {
     pub slider: SliderLook,
     pub checkbox: Looks<CheckboxLook>,
     pub tag: Looks<TagLook>,
+    pub row: RowLook,
 }
 
 impl Style {
@@ -389,6 +390,7 @@ impl Style {
             slider: plain_slider(theme),
             checkbox: Looks::new(plain_checkbox(theme)),
             tag: Looks::new(plain_tag(theme)),
+            row: plain_row(theme),
         }
     }
 }
@@ -704,6 +706,22 @@ fn plain_tag(theme: &Theme) -> TagLook {
         dot: px(6.),
         suffix: Some(c.muted_foreground),
         remove: ("icons/close.svg".into(), px(12.), Some(c.muted_foreground)),
+    }
+}
+
+/// As in the kit's settings.
+fn plain_row(theme: &Theme) -> RowLook {
+    RowLook {
+        columns: Columns::Ends,
+        padding: Edges::default(),
+        gap: px(12.),
+        label: sized(14.),
+        hint: TextLook {
+            color: Some(theme.colors.muted_foreground),
+            ..sized(14.)
+        },
+        controls_height: px(0.),
+        controls_gap: px(8.),
     }
 }
 

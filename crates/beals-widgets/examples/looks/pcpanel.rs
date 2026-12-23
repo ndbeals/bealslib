@@ -1,9 +1,10 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
-    MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, Kind, LineLook, Look,
+    Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
+    TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -134,6 +135,7 @@ pub fn style() -> Style {
     style.slider = slider(p);
     style.checkbox = Looks::new(checkbox(p));
     style.tag = tags(p);
+    style.row = row(p);
     style
 }
 
@@ -645,6 +647,29 @@ fn ui(size: f32, color: Hsla) -> TextLook {
         },
         color: Some(color),
         ..TextLook::default()
+    }
+}
+
+fn row(p: &Palette) -> RowLook {
+    // The app's rows are in its own font.
+    let text = |size: f32, color| TextLook {
+        font: Font {
+            size: Some(px(size)),
+            ..Font::default()
+        },
+        color: Some(color),
+        ..TextLook::default()
+    };
+    let mut hint = text(11., p.text_3);
+    hint.padding.top = px(2.);
+    RowLook {
+        columns: Columns::Ends,
+        padding: Edges::default(),
+        gap: px(16.),
+        label: text(13.5, p.text_soft),
+        hint,
+        controls_height: px(0.),
+        controls_gap: px(8.),
     }
 }
 

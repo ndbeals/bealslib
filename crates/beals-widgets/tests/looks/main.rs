@@ -17,6 +17,7 @@ mod button;
 mod checkbox;
 mod menu;
 mod popover;
+mod row;
 mod select;
 mod slider;
 mod switch_segmented;

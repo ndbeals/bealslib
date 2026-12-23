@@ -1,9 +1,10 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    CheckboxFace, CheckboxLook, DotLook, Face, FocusRing, Font, Kind, LineLook, Look, Looks,
-    MenuLook, PopoverLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw,
-    SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    CheckboxFace, CheckboxLook, Columns, DotLook, Face, FocusRing, Font, Kind, LineLook, Look,
+    Looks, MenuLook, PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, Shape,
+    SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace, SwitchLook, TagLook,
+    TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -157,6 +158,7 @@ pub fn style() -> Style {
     style.slider = slider(p);
     style.checkbox = Looks::new(checkbox(p));
     style.tag = tags(p);
+    style.row = row(p);
     style
 }
 
@@ -804,6 +806,33 @@ fn line(size: f32, line: f32) -> TextLook {
             ..Font::default()
         },
         ..TextLook::default()
+    }
+}
+
+fn row(p: &Palette) -> RowLook {
+    let above = |top: f32| Edges {
+        top: px(top),
+        ..Edges::default()
+    };
+    RowLook {
+        columns: Columns::Fixed(px(260.)),
+        padding: Edges {
+            top: px(4.),
+            bottom: px(4.),
+            ..Edges::default()
+        },
+        gap: px(16.),
+        label: TextLook {
+            padding: above(5.),
+            ..line(13., 18.)
+        },
+        hint: TextLook {
+            padding: above(1.),
+            color: Some(p.muted_text),
+            ..line(12., 16.)
+        },
+        controls_height: px(28.),
+        controls_gap: px(8.),
     }
 }
 
