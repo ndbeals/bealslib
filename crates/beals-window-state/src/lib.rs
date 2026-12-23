@@ -169,19 +169,29 @@ impl Placement {
     /// may only be on its way to being minimized (see `Kept::note`).
     fn update(&mut self, now: Placement) {
         let maximized = self.maximized || now.maximized;
-        *self = Placement { maximized, ..now };
+        let bounds = now.bounds.or(self.bounds);
+        *self = Placement {
+            bounds,
+            maximized,
+            ..now
+        };
     }
 
     fn of(window: &Window, cx: &App) -> Self {
         // Without the shadow that the window draws around itself on Wayland: it is added again after opening,
         // so the window would grow by it each time.
         let (bounds, maximized) = match window.inner_window_bounds() {
-            WindowBounds::Maximized(b) => (b, true),
-            WindowBounds::Windowed(b) | WindowBounds::Fullscreen(b) => (b, false),
+            WindowBounds::Maximized(b) => (Some(b), true),
+            WindowBounds::Windowed(b) => {
+                let (shown, scale) = (window.bounds(), window.scale_factor());
+                (windowed(cfg!(windows), b, shown, scale), false)
+            }
+            WindowBounds::Fullscreen(b) => (Some(b), false),
         };
-        let Bounds { origin, size } = bounds;
         Placement {
-            bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
+            bounds: bounds.map(|Bounds { origin, size }| {
+                [origin.x, origin.y, size.width, size.height].map(f32::from)
+            }),
             maximized,
             display: window
                 .display(cx)
@@ -189,6 +199,22 @@ impl Placement {
                 .map(|uuid| uuid.to_string()),
         }
     }
+}
+
+/// Where a window that is neither maximized nor fullscreen is: `reported` by `inner_window_bounds`, but on
+/// Windows `shown`, by `Window::bounds`. GPUI reports workspace coordinates there and opens a window at screen
+/// ones, so it would move by a taskbar at the top or left each time. `None` while Windows has it minimized,
+/// parked at -32000.
+fn windowed(
+    on_windows: bool,
+    reported: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+    scale: f32,
+) -> Option<Bounds<Pixels>> {
+    if !on_windows {
+        return Some(reported);
+    }
+    (f32::from(shown.origin.x) * scale > -30000.).then_some(shown)
 }
 
 /// Everything in one JSON object.
@@ -203,7 +229,8 @@ struct Written<'a, T> {
 fn save(path: &Path, placement: &Placement, app: &impl Serialize) -> io::Result<()> {
     let new = serde_json::to_vec(&Written { placement, app })?;
     let fs = RealFs::new("window-state");
-    if let Some(folder) = path.parent() {
+    // A bare file name has an empty parent, which can't be made.
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs.create_dir(folder, false)?;
     }
     let seen = fs.read(path)?;
@@ -222,11 +249,11 @@ mod tests {
 
     use gpui_kit::{
         Bounds, Pixels, Size, TestAppContext, VisualTestContext, WindowBounds, WindowVisibility,
-        px, size,
+        point, px, size,
     };
     use serde::{Deserialize, Serialize};
 
-    use super::{Placement, Saved, keep, load};
+    use super::{Placement, Saved, keep, load, save, windowed};
 
     #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(default)]
@@ -408,6 +435,34 @@ mod tests {
         // Minimized, or restored: not known yet.
         placement.update(at(30., false));
         assert_eq!(placement, at(30., true));
+    }
+
+    #[test]
+    fn on_windows_a_window_is_noted_where_it_shows() {
+        let at = |x: f32| Bounds::new(point(px(x), px(20.)), sized(1100., 700.));
+        // A taskbar of 60 on the left: what's reported is that much off.
+        assert_eq!(windowed(true, at(40.), at(100.), 1.), Some(at(100.)));
+        assert_eq!(windowed(false, at(40.), at(100.), 1.), Some(at(40.)));
+        // Minimized, which leaves the last place.
+        assert_eq!(windowed(true, at(40.), at(-32000. / 1.5), 1.5), None);
+        let mut placement = Placement {
+            bounds: Some([100., 20., 1100., 700.]),
+            ..Placement::default()
+        };
+        placement.update(Placement::default());
+        assert_eq!(placement.bounds, Some([100., 20., 1100., 700.]));
+    }
+
+    #[test]
+    fn a_bare_file_name_is_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let before = std::env::current_dir().unwrap();
+        // No other test here uses a relative path.
+        std::env::set_current_dir(folder.path()).unwrap();
+        let saved = save(Path::new("window.json"), &Placement::default(), &EXTRA);
+        std::env::set_current_dir(before).unwrap();
+        saved.unwrap();
+        assert!(folder.path().join("window.json").exists());
     }
 
     #[gpui_kit::test]
