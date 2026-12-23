@@ -838,14 +838,6 @@ impl SettingField {
         Kind::of_shape(&self.item).draw(self, window, cx)
     }
 
-    /// One of the crate's named controls (see [`Controls`]), whatever the setting's own is. If it can't draw this
-    /// setting, that of the shape.
-    pub fn named_control(&self, name: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-        let kind = Kind::named(name, &self.item.shape);
-        let kind = kind.unwrap_or_else(|| Kind::of_shape(&self.item));
-        kind.draw(self, window, cx)
-    }
-
     /// Whether the control goes below the title, over the whole width.
     pub(super) fn is_wide(&self) -> bool {
         let Item {
