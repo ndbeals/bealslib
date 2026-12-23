@@ -13,7 +13,7 @@ use crate::deps::{Dep, parse_deps};
 use crate::once::{Once, parse_once};
 use crate::project::{BEALS_VAR, NAME_VAR};
 use crate::repeat::{Repeat, parse_repeats};
-use crate::vars::{Var, parse_vars};
+use crate::vars::{Var, check_keys, parse_vars};
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
 
@@ -42,7 +42,7 @@ impl Template {
     ///
     /// # Errors
     ///
-    /// Fails if the manifest is not valid TOML, has no `[vars]` table or an invalid variable, or the
+    /// Fails if the manifest is not valid TOML, has an unknown key, no `[vars]` table or an invalid variable, or the
     /// template is named `list` (reserved by `apply list`), a source path does not end in `.jinja`, or
     /// an `[[upgrade]]`, `[[repeat]]` or `[once]` entry is invalid.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
@@ -53,6 +53,8 @@ impl Template {
             name != "list",
             "{name}: this name is reserved by `apply list`"
         );
+        let known = ["description", "vars", "upgrade", "repeat", "once", "json"];
+        check_keys(&manifest, "", &known).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
         let description = match manifest.remove("description") {
             None => String::new(),
             Some(Value::String(s)) => s,

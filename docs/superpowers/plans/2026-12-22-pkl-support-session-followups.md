@@ -10,10 +10,11 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
 
 ## Bug
 
-- **A mistyped key in a `template.toml` is still ignored,** at the top level (`[[upgrad]]`) and in a variable
+- [x] **A mistyped key in a `template.toml` is still ignored,** at the top level (`[[upgrad]]`) and in a variable
   (`minLenght`). `upgrade-deps --dry-run` then said "nothing to upgrade" and exited 0. A `template.pkl` refuses both.
   `Template::new` never looks at the keys left over, as `json_config` does, and `parse_var` hands unknown ones to
-  `jsonschema`, which skips them.
+  `jsonschema`, which skips them. Done (2026-12-22): both are errors that list the known keys, also in `items`, and a test
+  compares the lists for variables with `Template.pkl`. Not checked: keys inside a variable's `not` and `$defs`.
 
 ## Shortcuts
 

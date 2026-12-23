@@ -52,7 +52,7 @@ pub struct Var {
 ///
 /// Fails, naming the variable, if an entry has an unknown or missing `type`, both `default` and
 /// `default_expr`, a default that fails its own schema, or a schema that does not compile (a bad
-/// `pattern`, say).
+/// `pattern`, say), or it or its `items` has an unknown key.
 pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
     let names: Vec<String> = vars.keys().cloned().collect();
     vars.into_iter()
@@ -65,11 +65,60 @@ pub fn parse_vars(template: &str, vars: toml::Table) -> Result<Vec<Var>> {
 /// The functions expressions can call.
 const FUNCTIONS: [&str; 3] = ["current_year", "git_user_name", "exists"];
 
+/// The keys of a variable: those of `Var` in `Template.pkl`, then those only TOML can have.
+const VAR_KEYS: [&str; 19] = [
+    "type",
+    "description",
+    "default",
+    "default_expr",
+    "when",
+    "enum",
+    "pattern",
+    "format",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "items",
+    "not",
+    "$ref",
+    "$defs",
+];
+
+/// The keys of a variable's `items`: `type`, then those of `Items` in `Template.pkl`.
+const ITEMS_KEYS: [&str; 6] = [
+    "type",
+    "enum",
+    "pattern",
+    "format",
+    "minLength",
+    "maxLength",
+];
+
+/// Fails on a key of `table` that is not in `known`, naming it after `prefix`.
+pub(crate) fn check_keys(table: &toml::Table, prefix: &str, known: &[&str]) -> Result<()> {
+    if let Some(unknown) = table.keys().find(|key| !known.contains(&key.as_str())) {
+        bail!(
+            "unknown key {prefix}{unknown} (known: {})",
+            known.join(", ")
+        );
+    }
+    Ok(())
+}
+
 fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
     let mut table = match entry {
         Value::Table(table) => table,
         bare => toml::Table::from_iter([("default".to_owned(), bare)]),
     };
+    // `jsonschema` skips a keyword it doesn't know, so a mistyped check would do nothing.
+    check_keys(&table, "", &VAR_KEYS)?;
+    if let Some(Value::Table(items)) = table.get("items") {
+        check_keys(items, "items.", &ITEMS_KEYS)?;
+    }
     let default_expr = take_string(&mut table, "default_expr")?;
     let when = take_string(&mut table, "when")?;
     // A default is worked out before any value exists, so it may call functions but read no variable.

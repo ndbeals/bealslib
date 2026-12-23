@@ -44,7 +44,8 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 A template has one manifest: `template.pkl`, which starts with `amends "beals:/Template.pkl"` (the schema,
 `crates/beals/src/Template.pkl`), or `template.toml`. Both give the same thing; use Pkl for one that pins tools,
 since each tool inherits what it doesn't set. In Pkl, `[[upgrade]]` is `tools`, `[[repeat]]` is `repeats`, a
-variable's `default` is `initial`, and `when` needs backticks. A new manifest key goes in the schema too.
+variable's `default` is `initial`, and `when` needs backticks. A new manifest key goes in the schema too, and in the known keys in
+`template.rs` or `vars.rs` (`crates/beals/src/`).
 
 ## Upgrading what the templates pin
 

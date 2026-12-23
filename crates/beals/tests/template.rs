@@ -67,6 +67,20 @@ fn load_error(manifest: &str) -> String {
 }
 
 #[test]
+fn an_unknown_top_level_key_is_an_error() {
+    for (manifest, key) in [
+        ("[vars]\n[[upgrad]]\nfrom = \"mise\"\n", "upgrad"),
+        // Not only "no [vars] table", which doesn't show the typo.
+        ("[var]\ngui = false\n", "var"),
+    ] {
+        assert_eq!(
+            load_error(manifest),
+            format!("t: unknown key {key} (known: description, vars, upgrade, repeat, once, json)")
+        );
+    }
+}
+
+#[test]
 fn an_unknown_function_in_default_expr_fails_at_load() {
     let e = load_error("[vars.bad]\ntype = \"string\"\ndefault_expr = \"no_such_function()\"\n");
     assert!(

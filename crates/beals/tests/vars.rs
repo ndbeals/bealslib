@@ -317,3 +317,65 @@ fn a_list_is_typed_with_commas_and_checked() {
     let e = error("t", "[vars]\nn = [1]\n");
     assert!(e.contains("variable n"), "{e}");
 }
+
+#[test]
+fn an_unknown_key_in_a_variable_is_an_error() {
+    for (manifest, expected) in [
+        (
+            "[vars.x]\ntype = \"string\"\nminLenght = 1\n",
+            "t: variable x: unknown key minLenght (known: type, ",
+        ),
+        (
+            "[vars.x]\ntype = \"array\"\nitems.patern = \"^a$\"\n",
+            "t: variable x: unknown key items.patern (known: type, ",
+        ),
+    ] {
+        let e = error("t", manifest);
+        assert!(e.starts_with(expected), "{manifest:?}: {e}");
+    }
+}
+
+/// The keys the error for a mistyped one lists, sorted.
+fn known_keys(manifest: &str) -> Vec<String> {
+    let e = error("t", manifest);
+    let (_, known) = e.split_once("(known: ").expect("a list of known keys");
+    let mut keys: Vec<String> = known
+        .trim_end_matches(')')
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn the_known_keys_are_those_of_the_pkl_schema() {
+    let root = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let schema = std::fs::read_to_string(format!("{root}/src/Template.pkl")).unwrap();
+    // The properties of a class, and the keys only a `template.toml` can have.
+    let keys = |class: &str, toml_only: &[&str]| {
+        let mut keys: Vec<String> = schema
+            .lines()
+            .skip_while(|line| *line != format!("class {class} {{"))
+            .skip(1)
+            .take_while(|line| *line != "}")
+            .filter(|line| !line.trim_start().starts_with("///"))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(key, _)| match key.trim().trim_matches('`') {
+                "initial" => "default".to_owned(),
+                key => key.to_owned(),
+            })
+            .chain(toml_only.iter().map(|&key| key.to_owned()))
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(
+        known_keys("[vars.x]\ntype = \"string\"\nnope = 1\n"),
+        keys("Var", &["not", "$ref", "$defs"])
+    );
+    assert_eq!(
+        known_keys("[vars.x]\ntype = \"array\"\nitems.nope = 1\n"),
+        keys("Items", &["type"])
+    );
+}
