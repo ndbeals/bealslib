@@ -43,6 +43,8 @@ tracing-subscriber = { version = "0.3", default-features = false }
 trybuild = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 uuid = { version = "1", features = ["v4"] }
+wayland-client = "0.31"
+wayland-protocols-wlr = "0.3"
 widestring = "1.2"
 windows = "0.101"
 windows-registry = "0.101"

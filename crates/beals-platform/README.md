@@ -1,8 +1,8 @@
 # beals-platform
 
 OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
-PCPanel-rs and alt-tab. Windows has the implementations. On other OSes each neutral call returns
-`Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
+PCPanel-rs and alt-tab. Windows has the implementations, and Linux has `focus` and `windows-list` on
+[Wayland](#wayland). Otherwise each neutral call off Windows returns `Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere, and
 `process_stats` on Linux too; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
@@ -40,7 +40,7 @@ drop waits for it, at most 5 s. Past that (a callback that waits for the thread 
 or on Windows a focus watch with `FocusFilter::AppWindows` waiting for a hung Explorer) the drop
 returns, and the thread is left to finish the call, drop the callback and end. A callback must
 return; an app that exits meanwhile skips that cleanup.
-A watch ends by itself if the callback panics: `watch.is_running()` is false then, and a new
+A watch ends by itself if the callback panics, or if the Wayland compositor ends: `watch.is_running()` is false then, and a new
 watch takes its place. `watch.missing()` names the events it can't deliver; log it. A `Hold` in a session event
 keeps the OS waiting until the app drops it, or until the limit: `SLEEP_HOLD_LIMIT` (1.5 s) for
 sleep, `ENDING_HOLD_LIMIT` (4.5 s) for log-off and shutdown. Never hold longer than that. A `Hold` can
@@ -49,6 +49,25 @@ wait: `tokio::spawn(async move { lights_off().await; drop(hold) })`.
 
 **Rule:** keep `ENDING_HOLD_LIMIT` equal to `beals-daemon`'s `LOGOFF_LIMIT` (4.5 s), so a stop plan
 that fits the daemon's limit also fits the hold.
+
+The types an app only reads (`App`, `Window`, `Focused`, `Backends`, and the events) are
+`#[non_exhaustive]`, so a new field or event doesn't stop it from compiling: a `match` needs a `_` arm.
+
+## Wayland
+
+Compositors with `wlr-foreign-toplevel-management` (Sway, Hyprland, labwc, niri, river, Wayfire). On others,
+such as KDE and GNOME, the calls return `Unsupported`, which names what is missing. No X11.
+
+- An app is known by its `app_id` only: `App::pid` and `App::exe` are `None`.
+- `app_windows` gives the most recently focused window first: Wayland has no z-order to read. Before the first
+  call nothing is known of the order.
+- This process's own windows are listed too: nothing tells them apart.
+- The process keeps one connection of its own, so a `WindowId` is the same window in every call and watch. The
+  first call makes it, and waits at most 1 s for the compositor. If the compositor ends, so do the watches; the
+  next call connects again, and windows get new ids.
+
+To add a compositor, write a module like `src/platform/wayland/wlr.rs` that feeds `Model`, and add its probe in
+`choose` (`src/platform/wayland/mod.rs`). `mise run test-sway` tests against a headless Sway in Docker.
 
 ## lghub-rs: focus into a channel, lights off on lock and sleep
 

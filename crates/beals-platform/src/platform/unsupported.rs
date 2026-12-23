@@ -12,15 +12,18 @@ use crate::ProcessEntry;
 use crate::ProcessStats;
 #[cfg(any(feature = "icons", feature = "processes"))]
 use crate::Unsupported;
-#[cfg(any(feature = "session", feature = "windows-list"))]
+#[cfg(any(
+    feature = "session",
+    all(feature = "windows-list", not(target_os = "linux"))
+))]
 use crate::Watch;
 #[cfg(feature = "session")]
 use crate::{App, SessionEvent};
-#[cfg(feature = "focus")]
+#[cfg(all(feature = "focus", not(target_os = "linux")))]
 use crate::{FocusFilter, Focused};
 #[cfg(feature = "icons")]
 use crate::{Icon, WindowId};
-#[cfg(feature = "windows-list")]
+#[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 use crate::{Window, WindowEvent};
 
 /// No process can be opened here, so there is no value to call the methods on.
@@ -87,24 +90,24 @@ pub(crate) fn idle_time() -> Result<Duration, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "windows-list")]
+#[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 pub(crate) fn app_windows() -> Result<Vec<Window>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "windows-list")]
+#[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 pub(crate) fn watch_windows(
     _on: impl FnMut(WindowEvent) + Send + 'static,
 ) -> Result<Watch, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "focus")]
+#[cfg(all(feature = "focus", not(target_os = "linux")))]
 pub(crate) fn focused() -> Result<Option<Focused>, Unsupported> {
     Err(Unsupported { tried: vec![] })
 }
 
-#[cfg(feature = "focus")]
+#[cfg(all(feature = "focus", not(target_os = "linux")))]
 pub(crate) fn watch_focus(
     _filter: FocusFilter,
     _on: impl FnMut(Option<Focused>) + Send + 'static,
@@ -135,25 +138,21 @@ pub(crate) fn default_icon() -> Result<Option<Icon>, Unsupported> {
 #[cfg(all(test, feature = "focus", feature = "session"))]
 mod tests {
     #[test]
-    fn every_neutral_call_is_unsupported_here() {
+    fn calls_without_a_backend_are_unsupported_here() {
         const HERE: &str = "not supported on this OS";
-        assert_eq!(crate::focused().unwrap_err().to_string(), HERE);
-        assert_eq!(
-            crate::watch_focus(crate::FocusFilter::All, |_| {})
-                .err()
-                .unwrap()
-                .to_string(),
-            HERE
-        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(crate::focused().unwrap_err().to_string(), HERE);
+            let watch = crate::watch_focus(crate::FocusFilter::All, |_| {});
+            assert_eq!(watch.err().unwrap().to_string(), HERE);
+            let watch = crate::watch_windows(|_| {});
+            assert_eq!(watch.err().unwrap().to_string(), HERE);
+            assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
+        }
         assert_eq!(
             crate::watch_session(|_| {}).err().unwrap().to_string(),
             HERE
         );
-        assert_eq!(
-            crate::watch_windows(|_| {}).err().unwrap().to_string(),
-            HERE
-        );
-        assert_eq!(crate::app_windows().unwrap_err().to_string(), HERE);
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
         assert_eq!(
             crate::watch_attention(|_| {}).err().unwrap().to_string(),

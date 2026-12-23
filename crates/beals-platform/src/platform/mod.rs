@@ -6,6 +6,8 @@ mod linux_stats;
 mod unix;
 #[cfg(not(windows))]
 mod unsupported;
+#[cfg(all(target_os = "linux", feature = "windows-list"))]
+mod wayland;
 #[cfg(windows)]
 pub mod windows;
 
@@ -21,12 +23,16 @@ pub(crate) use unsupported::process_stats;
 pub(crate) use unsupported::{Process, attach_parent_console, turn_on_colour};
 #[cfg(all(not(windows), feature = "icons"))]
 pub(crate) use unsupported::{app_icon, default_icon, exe_icon, window_icon};
-#[cfg(all(not(windows), feature = "windows-list"))]
+#[cfg(all(not(any(windows, target_os = "linux")), feature = "windows-list"))]
 pub(crate) use unsupported::{app_windows, watch_windows};
-#[cfg(all(not(windows), feature = "focus"))]
+#[cfg(all(not(any(windows, target_os = "linux")), feature = "focus"))]
 pub(crate) use unsupported::{focused, watch_focus};
 #[cfg(all(not(windows), feature = "session"))]
 pub(crate) use unsupported::{idle_time, watch_attention, watch_session};
+#[cfg(all(target_os = "linux", feature = "windows-list"))]
+pub(crate) use wayland::{app_windows, watch_windows};
+#[cfg(all(target_os = "linux", feature = "focus"))]
+pub(crate) use wayland::{focused, watch_focus};
 #[cfg(windows)]
 pub(crate) use windows::{Process, attach_parent_console, is_elevated, turn_on_colour, user_id};
 #[cfg(all(windows, feature = "icons"))]
