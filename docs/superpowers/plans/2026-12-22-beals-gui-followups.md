@@ -75,6 +75,8 @@
 - With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
   the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
   than an icon and a label. An app can draw its own with `Layout::Custom`.
+- `SettingsView::show` keeps the path it was asked for in the form, so of two views of one form, either can open the item that
+  was meant for the other. And a double click on Remove takes two items, of which Undo brings back the last.
 
 ## Left out on purpose
 
