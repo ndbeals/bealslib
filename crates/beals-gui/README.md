@@ -125,8 +125,9 @@ fn open(file: PathBuf, cx: &mut App) -> Result<Entity<Form>, OpenError> {
 ```
 
 A store for a daemon sends what changed, and answers with what the daemon then has. When the daemon has something new by
-itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself also gets
-`Store::edited`, which tells a table that was written as a whole from one with a changed field.
+itself, give it to `Form::reload`: the user's unsaved changes stay on top. A store that merges by itself,
+as `FileStore` does, uses `beals_config::merge` with `MergeRules::by_field`: what the user didn't change is then always as
+the daemon has it.
 
 `Form::clear` takes an optional setting out, also a whole table, such as for a button of the app's in a `Controls::row`.
 

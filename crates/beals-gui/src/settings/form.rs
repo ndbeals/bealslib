@@ -1,15 +1,25 @@
 //! One place that holds, checks, resets and saves the settings, for every control and layout.
 
+use std::pin::pin;
+use std::task::{Poll, Waker};
+
 use beals_config::{
-    KeyPath, MergeNote, MergeRules, Merged, NoteKind, Presence, Seg, Shape, Value, changed_paths,
-    check_field, merge,
+    Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Merged, NoteKind, Presence, Seg, Shape,
+    Value, changed_paths, check_field, merge,
 };
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::items::plain;
-use super::merge::by_field;
 use super::values::{Child, at, child_at, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
+
+/// How the draft and what something else changed meanwhile are merged, by the form and by a store: a setting that the
+/// user didn't change is as it is there.
+pub(super) const RULES: MergeRules = MergeRules {
+    conflicts: Conflicts::DraftWins,
+    deletions: Deletions::Apply,
+    by_field: true,
+};
 
 /// What is wrong with a setting.
 #[derive(Clone, Debug, PartialEq)]
@@ -64,14 +74,15 @@ pub struct Form {
     draft: Value,
     problems: Vec<Problem>,
     unsaved: Vec<KeyPath>,
-    /// What was changed and isn't saved: a table here was written as a whole.
-    edited: Vec<KeyPath>,
-    /// Optional tables that are only there because something in them was changed.
+    /// Optional tables that are only there because something in them was changed. The merge can't tell one that is empty
+    /// again from one that the user added, so the form takes it out.
     made: Vec<KeyPath>,
     mode: SaveMode,
     status: Status,
-    /// What is being saved.
+    /// What is being saved, with what a reload brought meanwhile.
     sent: Option<Value>,
+    /// What the store was given, if a reload changed `sent`.
+    given: Option<Value>,
     /// Another save was asked for while one runs.
     again: bool,
     /// The draft was discarded while a save runs, so it is based on `saved`, not on what is being saved.
@@ -113,11 +124,11 @@ impl Form {
             saved,
             problems: Vec::new(),
             unsaved: Vec::new(),
-            edited: Vec::new(),
             made: Vec::new(),
             mode: SaveMode::default(),
             status: Status::default(),
             sent: None,
+            given: None,
             again: false,
             discarded: false,
             rejected: Vec::new(),
@@ -267,7 +278,6 @@ impl Form {
         self.draft = self.saved.clone();
         self.problems.clear();
         self.rejected.clear();
-        self.edited.clear();
         if self.status == Status::Saving {
             self.again = false;
             self.discarded = true;
@@ -312,9 +322,16 @@ impl Form {
             return;
         }
         self.status = Status::Saving;
-        self.store.edited(&self.edited);
-        let task = self.store.save(&self.saved, &sent, cx);
+        let mut task = self.store.save(&self.saved, &sent, cx);
         self.sent = Some(sent);
+        // Right now if it can be, as for a file: then nothing can change before the answer is here.
+        if task.is_ready() {
+            let mut now = std::task::Context::from_waker(Waker::noop());
+            if let Poll::Ready(result) = pin!(&mut task).poll(&mut now) {
+                self.finish_save(result, cx);
+                return;
+            }
+        }
         // Strong, or a remembered save is lost when the window closes.
         let form = cx.entity();
         cx.spawn(async move |_, cx| {
@@ -337,11 +354,31 @@ impl Form {
         }
         self.rejected.clear();
         let base = std::mem::replace(&mut self.saved, value);
-        // In what is being saved too, or it would look like the user's when that is done.
-        self.sent = self.sent.take().map(|sent| self.merged(&base, &sent).value);
-        let notes = self.merge_saved(&base);
+        let notes = match self.sent.take() {
+            // The draft is based on what is being saved. That gets the new value too, or it would look like the user's
+            // when the save is done.
+            Some(sent) if !self.discarded => {
+                let new = self.merged(&base, &sent).value;
+                let merged = merge(&sent, &self.draft, &new, &self.shape, &RULES);
+                self.sent = Some(new);
+                self.given.get_or_insert(sent);
+                self.take(merged)
+            }
+            sent => {
+                if let Some(sent) = sent {
+                    self.sent = Some(self.merged(&base, &sent).value);
+                    self.given.get_or_insert(sent);
+                }
+                self.merge_saved(&base)
+            }
+        };
         cx.emit(FormEvent::Reloaded(notes));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn saved(&self) -> &Value {
+        &self.saved
     }
 
     #[must_use]
@@ -402,11 +439,9 @@ impl Form {
         });
         let new: Vec<_> = new.map(|table| KeyPath(table.to_vec())).collect();
         self.made.extend(new);
+        let is_cleared = value.is_none();
         put(&mut self.draft, &self.shape, &path.0, value);
-        if !self.edited.contains(path) {
-            self.edited.push(path.clone());
-        }
-        if !is_reset {
+        if !is_reset && !is_cleared {
             return;
         }
         // A table that was made for a setting goes when nothing is set in it any more, the inner one first.
@@ -423,11 +458,6 @@ impl Form {
     /// Finds the draft's problems and unsaved changes. Refused texts stay.
     fn check(&mut self) {
         self.made.retain(|path| at(&self.draft, &path.0).is_some());
-        // While a save runs, `saved` is not yet what it is compared with after it.
-        if self.status != Status::Saving {
-            self.edited
-                .retain(|path| at(&self.draft, &path.0) != at(&self.saved, &path.0));
-        }
         self.problems.retain(|problem| problem.text.is_some());
         self.add_problems(self.rejected.clone());
         self.add_problems(self.found());
@@ -520,16 +550,28 @@ impl Form {
         self.status = Status::Idle;
         let sent = self.sent.take().unwrap_or_else(|| self.saved.clone());
         let discarded = std::mem::take(&mut self.discarded);
+        let given = self.given.take();
         match result {
             Ok(stored) => {
                 let before = self.draft.clone();
-                let old = std::mem::replace(&mut self.saved, stored.value);
+                // What a reload brought meanwhile can be newer than the answer. Where both have something new, the
+                // answer counts.
+                let rules = MergeRules {
+                    conflicts: Conflicts::KeepCurrent,
+                    ..RULES
+                };
+                let value = match given {
+                    Some(given) => merge(&given, &sent, &stored.value, &self.shape, &rules).value,
+                    None => stored.value,
+                };
+                let old = std::mem::replace(&mut self.saved, value);
                 // What was edited meanwhile stays.
-                self.merge_saved(if discarded { &old } else { &sent });
+                let mut notes = stored.notes;
+                notes.extend(self.merge_saved(if discarded { &old } else { &sent }));
                 if self.draft != before {
                     cx.emit(FormEvent::Reloaded(Vec::new()));
                 }
-                cx.emit(FormEvent::Saved(stored.notes));
+                cx.emit(FormEvent::Saved(notes));
                 cx.notify();
             }
             Err(Failure { message, problems }) => {
@@ -560,7 +602,10 @@ impl Form {
 
     /// Puts what the draft changed since `base` on top of what is saved now.
     fn merge_saved(&mut self, base: &Value) -> Vec<String> {
-        let merged = self.merged(base, &self.draft);
+        self.take(self.merged(base, &self.draft))
+    }
+
+    fn take(&mut self, merged: Merged) -> Vec<String> {
         self.draft = merged.value;
         self.check();
         merged.notes.iter().map(note_text).collect()
@@ -568,18 +613,7 @@ impl Form {
 
     /// What changed from `base` to `draft`, on top of what is saved now.
     fn merged(&self, base: &Value, draft: &Value) -> Merged {
-        let (mut base, mut draft) = (base.clone(), draft.clone());
-        let notes = by_field(
-            &mut base,
-            &mut draft,
-            &self.saved,
-            &self.shape,
-            &self.edited,
-        );
-        let rules = MergeRules::default();
-        let mut merged = merge(&base, &draft, &self.saved, &self.shape, &rules);
-        merged.notes.extend(notes);
-        merged
+        merge(base, draft, &self.saved, &self.shape, &RULES)
     }
 }
 
