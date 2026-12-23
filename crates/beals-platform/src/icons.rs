@@ -40,8 +40,8 @@ pub fn window_icon(window: WindowId, budget: &mut Duration) -> Result<Option<Ico
 /// such size. `None` if the OS has none for the id: try `exe_icon` next. It can be slow (on Windows a
 /// few hundred ms for a process's first call, then tens), so cache what it gives.
 ///
-/// On Windows only packaged (Store) apps have one, at most 48 pixels, often on a tile of the app's
-/// colour. Other apps' icons are in their exes.
+/// On Windows only packaged (Store) apps have one, at most 48 pixels, without the tile Windows can put
+/// behind it: a white one (Settings) needs a dark background. Other apps' icons are in their exes.
 ///
 /// # Errors
 /// `Unsupported` off Windows.
@@ -85,8 +85,11 @@ mod tests {
     fn live_packaged_apps_have_icons() {
         let id =
             "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
-        has_picture(&app_icon(id, 32).unwrap().unwrap(), 32);
-        has_picture(&app_icon(id, 256).unwrap().unwrap(), 48);
+        for (asked, side) in [(32, 32), (256, 48)] {
+            let icon = app_icon(id, asked).unwrap().unwrap();
+            has_picture(&icon, side);
+            assert_eq!(icon.bgra[3], 0, "the corner is clear, so there is no tile");
+        }
     }
 
     #[test]

@@ -9,12 +9,12 @@ use windows::Win32::Foundation::{LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::HPALETTE;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap, IWICImagingFactory,
-    WICBitmapUsePremultipliedAlpha, WICConvertBitmapSource,
+    WICBitmapUseAlpha, WICConvertBitmapSource,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SHDefExtractIconW, SHGSI_ICONLOCATION,
-    SHGetStockIconInfo, SHSTOCKICONINFO, SIID_APPLICATION, SIIGBF_ICONONLY,
+    SHGetStockIconInfo, SHSTOCKICONINFO, SIID_APPLICATION, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, HICON, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG,
@@ -30,8 +30,10 @@ use crate::{Icon, Unsupported, WindowId};
 const CALL_LIMIT: Duration = Duration::from_millis(20);
 /// Larger icons are left out, so a strange icon can't use lots of memory.
 const MAX_SIDE: u32 = 1024;
-/// Above this, Windows 10 draws a small icon in the middle of a large tile.
+/// The largest Windows 10 has: a 48 pixel picture in the middle of 66 clear ones.
 const MAX_APP_SIDE: u16 = 48;
+/// Alpha up to this can't be seen.
+const FAINT: u8 = 16;
 
 /// Asks the window, then its class.
 pub(crate) fn window_icon(
@@ -80,17 +82,52 @@ pub(crate) fn app_icon(id: &str, side: u16) -> std::result::Result<Option<Icon>,
 fn packaged_icon(id: &str, side: u16) -> Option<Icon> {
     // First, so that it's dropped last.
     let _com = Com::any().ok()?;
-    let side = i32::from(side.min(MAX_APP_SIDE));
+    let side = side.min(MAX_APP_SIDE);
     let name = HSTRING::from(format!(r"shell:AppsFolder\{id}"));
     // SAFETY: `_com` keeps COM on this thread, and `name` is a live string.
     let item: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(&name, None) }.ok()?;
-    // SAFETY: `item` is a live interface.
-    let bitmap = unsafe { item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_ICONONLY) }.ok()?;
-    // SAFETY: the call made the bitmap for us to delete, and nothing else does.
-    let bitmap = unsafe { Owned::new(bitmap) };
-    // SAFETY: the bitmap is live, and WIC copies it.
-    pixels(|wic| unsafe {
-        wic.CreateBitmapFromHBITMAP(*bitmap, HPALETTE::default(), WICBitmapUsePremultipliedAlpha)
+    // The clear margin is up to 3/11 of what the shell gives: ask for the largest that fits without it.
+    (side..=side * 11 / 8).rev().find_map(|ask| {
+        let size = SIZE {
+            cx: ask.into(),
+            cy: ask.into(),
+        };
+        // `SIIGBF_ICONONLY` would put the picture on a tile of the accent colour.
+        // SAFETY: `item` is a live interface.
+        let bitmap = unsafe { item.GetImage(size, SIIGBF_RESIZETOFIT) }.ok()?;
+        // SAFETY: the call made the bitmap for us to delete, and nothing else does.
+        let bitmap = unsafe { Owned::new(bitmap) };
+        // The docs say premultiplied alpha, but without the tile it is straight.
+        // SAFETY: the bitmap is live, and WIC copies it.
+        let icon = pixels(|wic| unsafe {
+            wic.CreateBitmapFromHBITMAP(*bitmap, HPALETTE::default(), WICBitmapUseAlpha)
+        })?;
+        without_margin(&icon).filter(|icon| icon.width.max(icon.height) <= side.into())
+    })
+}
+
+/// Cuts the same clear margin off every side, so the picture stays centred. `None` if all is clear.
+/// Scaling leaves faint pixels around the picture, which count as clear.
+fn without_margin(icon: &Icon) -> Option<Icon> {
+    let (width, height) = (icon.width as usize, icon.height as usize);
+    let visible = icon.bgra.as_chunks::<4>().0.iter().enumerate();
+    let margin = visible
+        .filter(|(_, pixel)| pixel[3] > FAINT)
+        .map(|(i, _)| {
+            let (x, y) = (i % width, i / width);
+            x.min(y).min(width - 1 - x).min(height - 1 - y)
+        })
+        .min()?;
+    let rows = icon.bgra.chunks_exact(width * 4);
+    Some(Icon {
+        width: icon.width - 2 * margin as u32,
+        height: icon.height - 2 * margin as u32,
+        bgra: rows
+            .skip(margin)
+            .take(height - 2 * margin)
+            .flat_map(|row| &row[margin * 4..(width - margin) * 4])
+            .copied()
+            .collect(),
     })
 }
 
@@ -176,6 +213,26 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, ICONINFO};
 
     use super::*;
+
+    #[test]
+    fn margins_are_cut_evenly() {
+        // 5x5, with pixels at (1, 2) and (2, 2), and one at (0, 0) too faint to count.
+        let mut bgra = vec![0; 5 * 5 * 4];
+        bgra[(2 * 5 + 1) * 4 + 3] = 255;
+        bgra[(2 * 5 + 2) * 4 + 3] = FAINT + 1;
+        bgra[3] = FAINT;
+        let icon = |side, bgra| Icon {
+            width: side,
+            height: side,
+            bgra,
+        };
+        let cut = without_margin(&icon(5, bgra)).unwrap();
+        assert_eq!((cut.width, cut.height), (3, 3));
+        let alphas: Vec<u8> = cut.bgra.iter().skip(3).step_by(4).copied().collect();
+        assert_eq!(alphas, [0, 0, 0, 255, FAINT + 1, 0, 0, 0, 0]);
+        assert_eq!(without_margin(&cut), Some(cut));
+        assert_eq!(without_margin(&icon(2, vec![0; 16])), None);
+    }
 
     /// A half-transparent red pixel and a clear one.
     #[test]
