@@ -47,7 +47,7 @@ impl NewEntry {
             window,
             move |entry: &mut Self, _, event: &FormEvent, window, cx| {
                 if let FormEvent::Restored(path) = event
-                    && own.item().path.0.starts_with(&path.0)
+                    && own.is_in(path, cx)
                 {
                     let input = &entry.input;
                     input.update(cx, |input, cx| input.set_value("", window, cx));

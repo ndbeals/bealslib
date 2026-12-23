@@ -286,11 +286,10 @@ impl<M: InputModeKind> Editor<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = &self.field.item().path;
         // Whether even a focused input is overwritten.
         let forced = match event {
-            FormEvent::Restored(at) if path.0.starts_with(&at.0) => true,
-            FormEvent::Edited(at) if path.0.starts_with(&at.0) => false,
+            FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
+            FormEvent::Edited(at) if self.field.is_in(at, cx) => false,
             FormEvent::Reloaded(_) => false,
             _ => return,
         };

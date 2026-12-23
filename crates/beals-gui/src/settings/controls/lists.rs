@@ -137,12 +137,23 @@ pub fn items(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     let asked = field.form().read(cx).asked.clone();
     let asked = asked.filter(|asked| asked.0.len() > depth && asked.0.starts_with(&item.path.0));
     let state = window.use_keyed_state(field.state_id("items"), cx, |_, cx| List {
-        // Another id in the same place is then another item, and not a new id of the chosen one.
-        _form: Some(cx.subscribe(field.form(), |list: &mut List, _, event, _| {
-            if matches!(event, FormEvent::Reloaded(_)) {
-                list.names.clear();
-            }
-        })),
+        _form: Some({
+            let (own, id_key) = (field.clone(), rules.id_key);
+            cx.subscribe(
+                field.form(),
+                move |list: &mut List, _, event, cx| match event {
+                    // Another id in the same place is then another item, and not a new id of the chosen one.
+                    FormEvent::Reloaded(_) => list.names.clear(),
+                    // Before the item's inputs ask for its values, under an id that it no longer has.
+                    FormEvent::Restored(at) | FormEvent::Edited(at) if own.is_in(at, cx) => {
+                        if let Some(value) = own.value(cx) {
+                            list.settle(&value, depth, id_key);
+                        }
+                    }
+                    _ => {}
+                },
+            )
+        }),
         ..List::default()
     });
     let is_asked = |entry: &Entry| {
@@ -884,7 +895,7 @@ fn key_input(
     let is_new = name.is_none();
     let placeholder = if is_new { "Add" } else { "" };
     let state = window.use_keyed_state(field.state_id(part), cx, |window, cx| {
-        let path = field.item().path.clone();
+        let own = field.clone();
         let commit = Rc::new(commit);
         let last = commit.clone();
         // The page changed under it, so there is no blur.
@@ -898,7 +909,7 @@ fn key_input(
             window,
             move |this: &mut KeyInput, _, event: &FormEvent, window, cx| {
                 if let FormEvent::Restored(at) = event
-                    && path.0.starts_with(&at.0)
+                    && own.is_in(at, cx)
                 {
                     this.is_typed = false;
                     this.refused = None;
@@ -1158,6 +1169,7 @@ mod tests {
         page.form
             .update(cx, |form, cx| form.reload(without.to_value(), cx));
         page.settle(cx);
+        page.press("enter", cx);
         assert_eq!(all(&page, "id", cx), ["b"]);
         assert_eq!(all(&page, "name", cx), ["Typed"]);
     }
@@ -1259,6 +1271,96 @@ mod tests {
         page.settle(cx);
         page.type_into("Name", "Still", cx);
         assert_eq!(all(&page, "name", cx), ["", "First", "Still"]);
+    }
+
+    /// The settings with the first profile after the second one.
+    fn swapped() -> Value {
+        let mut settings = settings();
+        settings.profiles.swap(0, 1);
+        settings.to_value()
+    }
+
+    fn in_profile(index: usize, key: &str) -> KeyPath {
+        let mut path = key_path("profiles");
+        path.0.extend([Seg::Index(index), Seg::Key(key.to_owned())]);
+        path
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_that_moves_an_item_leaves_the_user_typing(cx: &mut TestAppContext) {
+        for controls in both() {
+            for preset in [Preset::Desktop, Preset::Live] {
+                let (page, _) = open_view(&settings(), WIDE, controls.clone(), preset, cx);
+                page.type_into("Name", "wi", cx);
+                page.form.update(cx, |form, cx| form.reload(swapped(), cx));
+                page.settle(cx);
+                page.draw(cx);
+                assert_eq!(page.saves(), 0, "it isn't done yet");
+                assert_eq!(page.text("Name", cx), "wi");
+                page.update(cx, |window, cx| window.input("p", cx));
+                page.press("enter", cx);
+                assert_eq!(all(&page, "name", cx), ["Second", "wip"], "{preset:?}");
+            }
+        }
+    }
+
+    /// Before the page is drawn again.
+    #[gpui_kit::test]
+    fn a_reset_after_a_reload_reaches_the_item_that_moved(cx: &mut TestAppContext) {
+        for controls in both() {
+            for (reset, left) in [(1, ""), (0, "wip")] {
+                let (page, _) = open_view(&settings(), WIDE, controls.clone(), Preset::Live, cx);
+                page.type_into("Name", "wip", cx);
+                page.form.update(cx, |form, cx| {
+                    form.reload(swapped(), cx);
+                    form.reset(&in_profile(reset, "name"), cx);
+                });
+                page.settle(cx);
+                assert_eq!(page.text("Name", cx), left);
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_refused_text_stays_with_its_item(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Level", "abc", cx);
+            page.blur(cx);
+            page.form.update(cx, |form, cx| form.reload(swapped(), cx));
+            page.settle(cx);
+            let refused = |cx: &mut TestAppContext| {
+                page.form.read_with(cx, |form, _| {
+                    let paths = form.problems().iter().map(|problem| problem.path.clone());
+                    paths.collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(refused(cx), [in_profile(1, "level")]);
+            assert!(page.shows("not a whole number", cx));
+            // And goes with it.
+            let mut left = settings();
+            left.profiles.remove(0);
+            page.form
+                .update(cx, |form, cx| form.reload(left.to_value(), cx));
+            page.settle(cx);
+            assert_eq!(refused(cx), []);
+            assert!(!page.shows("not a whole number", cx));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_discard_shows_an_item_with_its_old_id(cx: &mut TestAppContext) {
+        for controls in both() {
+            let (page, _) = open_view(&settings(), WIDE, controls, Preset::Desktop, cx);
+            page.type_into("Id", "other", cx);
+            page.press("enter", cx);
+            page.type_into("Name", "New", cx);
+            page.blur(cx);
+            page.form.update(cx, |form, cx| form.discard(cx));
+            page.settle(cx);
+            assert_eq!(page.text("Id", cx), "a");
+            assert_eq!(page.text("Name", cx), "First");
+        }
     }
 
     #[gpui_kit::test]

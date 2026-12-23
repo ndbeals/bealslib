@@ -6,7 +6,7 @@ use beals_config::{
 };
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString};
 
-use super::items::plain;
+use super::items::{id_of, plain};
 use super::merge::by_field;
 use super::values::{Child, at, child_at, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
@@ -561,7 +561,12 @@ impl Form {
     /// Puts what the draft changed since `base` on top of what is saved now.
     fn merge_saved(&mut self, base: &Value) -> Vec<String> {
         let merged = self.merged(base, &self.draft);
-        self.draft = merged.value;
+        let before = std::mem::replace(&mut self.draft, merged.value);
+        // A refused text goes where its item went.
+        self.problems.retain_mut(|problem| {
+            let path = moved(&self.shape, &before, &self.draft, &problem.path);
+            path.map(|path| problem.path = path).is_some()
+        });
         self.check();
         merged.notes.iter().map(note_text).collect()
     }
@@ -591,6 +596,37 @@ pub(super) fn note_text(note: &MergeNote) -> String {
         NoteKind::StaysDeleted => format!("{path} was deleted elsewhere, so your change is gone"),
         NoteKind::Removed => format!("{path} was left in place"),
     }
+}
+
+/// Where what was at `path` in `before` is in `now`: a list's item is found by its id, if it has one. `None` if the
+/// item or map entry that it was in is gone.
+fn moved(shape: &Shape, before: &Value, now: &Value, path: &KeyPath) -> Option<KeyPath> {
+    let mut path = path.clone();
+    let mut old = Some(before);
+    for index in 0..path.0.len() {
+        let list = old;
+        old = list.and_then(|list| at(list, &path.0[index..=index]));
+        let (Some(list), Some(item)) = (list, old) else {
+            // Nothing was there yet, so nothing in it could move.
+            break;
+        };
+        let (outer, inner) = path.0.split_at_mut(index);
+        let shape = child_at(shape, now, outer).map(|child| child.shape.for_value(list));
+        let id_key = match shape {
+            Some(Shape::List { id_key, .. }) => id_key,
+            Some(Shape::Map { .. }) => None,
+            _ => continue,
+        };
+        let new = at(now, outer)?;
+        if let (Some(id_key), Value::List(items)) = (id_key, new)
+            && let Some(id) = id_of(item, id_key)
+        {
+            let is_it = |item: &Value| id_of(item, id_key).as_ref() == Some(&id);
+            inner[0] = Seg::Index(items.iter().position(is_it)?);
+        }
+        at(new, &inner[..1])?;
+    }
+    Some(path)
 }
 
 /// Whether `path` is `outer` or inside it.

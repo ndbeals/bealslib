@@ -661,6 +661,13 @@ impl SettingField {
         Some(path)
     }
 
+    /// Whether a change at `at` is one of this setting.
+    fn is_in(&self, at: &KeyPath, cx: &App) -> bool {
+        let path = self.path(cx);
+        let path = path.as_ref().unwrap_or(&self.item.path);
+        path.0.starts_with(&at.0)
+    }
+
     /// Changes the form at this setting, unless the item that it was in is gone.
     fn change(&self, cx: &mut App, change: impl FnOnce(&mut Form, &KeyPath, &mut Context<Form>)) {
         if let Some(path) = self.path(cx) {
@@ -765,7 +772,12 @@ impl SettingField {
 
     /// Where a control's own state is kept. Per form too: an app can draw the same setting of another one in its place.
     pub(super) fn state_id(&self, part: &str) -> ElementId {
-        let name = format!("{part}:{}", self.item.path);
+        let mut path = self.item.path.clone();
+        for anchor in self.inside.iter().filter(|anchor| anchor.id_key.is_some()) {
+            // The item can move while the user types in it. Its detail pane keeps it apart from the others.
+            path.0[anchor.depth] = Seg::Key("*".to_owned());
+        }
+        let name = format!("{part}:{path}");
         ElementId::NamedInteger(name.into(), self.form.entity_id().as_u64())
     }
 
