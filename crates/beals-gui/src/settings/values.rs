@@ -175,9 +175,15 @@ fn is_same_variant(shape: &Shape, default: &Value, value: Option<&Value>, seg: &
     let (Some(value), Shape::Tagged { tag, .. }) = (value, shape.for_value(default)) else {
         return true;
     };
-    let tag = Seg::Key(tag.to_owned());
-    let of = |value| at(value, std::slice::from_ref(&tag)).cloned();
-    tag == *seg || of(default) == of(value)
+    Seg::Key(tag.to_owned()) == *seg || tag_of(shape, default) == tag_of(shape, value)
+}
+
+/// Which variant of a tagged table `value` is. `None` for another shape.
+pub fn tag_of(shape: &Shape, value: &Value) -> Option<Value> {
+    let Shape::Tagged { tag, .. } = shape.for_value(value) else {
+        return None;
+    };
+    at(value, &[Seg::Key(tag.to_owned())]).cloned()
 }
 
 /// The shape without its names, and the first of them.

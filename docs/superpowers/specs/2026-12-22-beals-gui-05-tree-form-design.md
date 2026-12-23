@@ -40,12 +40,12 @@ An entity with the saved value and the draft, both `beals_config::Value` in the 
 | reset | to that default; an optional field without one is removed; a required one has none |
 | changed from default | compares what get gives with the default |
 | unsaved | `changed_paths(saved, draft)` |
-| discard | the draft is the saved value again, and refused texts go |
+| discard | the draft is the saved value again, and refused texts go. During a save: what that save stores |
 | save | through the `Store`; what was edited meanwhile stays in the draft (`beals_config::merge`) |
 | reload | the app says the file or the daemon has a new value: the user's own unsaved changes are kept on top (`merge`) |
 
 **When it saves:** `SaveMode::Draft` (default) on `save()`, and only without problems. `SaveMode::Each` after every change that is
-fine; a field with a problem is sent as it was saved, so one bad field doesn't hold up the others. Inside a list that is the whole list (its
+fine; a field with a problem is sent as it was saved, so one bad field doesn't hold up the others. So is one that the store refused, until it changes or `save()` is called. Inside a list that is the whole list (its
 indexes may have moved), and in a table that wasn't saved yet, the whole table.
 
 One save runs at a time; one more is remembered. Both finish even if the window closes.

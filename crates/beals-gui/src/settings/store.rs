@@ -307,7 +307,7 @@ mod tests {
     use gpui_kit::{AppContext, Entity, TestAppContext};
 
     use super::{BY_HAND, FileStore, OpenError, PKL, RAW_ITEM};
-    use crate::settings::{Form, Status, key_path};
+    use crate::settings::{Form, SaveMode, Status, key_path};
 
     #[derive(Clone, Debug, PartialEq, FileType)]
     struct Config {
@@ -530,6 +530,28 @@ mod tests {
         fs::write(&path, saved.replace("\"soon\"", "7")).unwrap();
         assert_eq!(save(&form, cx), Status::Idle);
         assert_eq!(read(&path), saved.replace("\"soon\"", "9"));
+    }
+
+    #[gpui_kit::test]
+    fn a_bad_field_does_not_hold_up_the_others(cx: &mut TestAppContext) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, "version = 1\ndelay = \"soon\"\n").unwrap();
+        let store = FileStore::<Config>::lenient("test", &path).unwrap();
+        let form = cx.new(|_| Form::new(store).save_mode(SaveMode::Each));
+        set(&form, "delay", Value::Int(9), cx);
+        cx.run_until_parked();
+        form.read_with(cx, |form, _| {
+            assert_eq!(*form.status(), Status::Failed(BY_HAND.into()));
+            assert_eq!(form.problem(&key_path("delay")).unwrap().message, BY_HAND);
+        });
+        set(&form, "title", text("x"), cx);
+        cx.run_until_parked();
+        let saved = read(&path);
+        assert!(
+            saved.contains("delay = \"soon\"") && saved.contains("title = \"x\""),
+            "{saved}"
+        );
     }
 
     #[gpui_kit::test]
