@@ -24,8 +24,7 @@ One run each, so differences of a few seconds mean nothing.
   for `live_root` in `cross-test.yml` (removed in "run no tests on macOS").
 - [ ] **The `rust-ci` template** still has the native workflow. When it follows, bring back the comparison of the two
   workflows in `crates/beals/tests/rust_ci_template.rs`.
-- [ ] **`upgrade-deps` doesn't know** the sccache version in `cross-test.yml` (a test fails when it differs from
-  `test.yml`), nor cargo-zigbuild, zig and cargo-xwin in `mise.toml`.
+- [ ] **`upgrade-deps` doesn't know** cargo-zigbuild, zig and cargo-xwin in `mise.toml`.
 - [ ] **Cache storage is over GitHub's 10 GB** (10.8 GB). The old Windows and macOS caches go unused after the merge.
 - **The macOS framework stubs** in `.github/cross/frameworks` list only what `notify` uses now. A new `notify` can need
   more; the link error names the symbol.

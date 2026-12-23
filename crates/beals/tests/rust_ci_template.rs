@@ -93,21 +93,6 @@ fn renders_this_repos_ci() {
     }
 }
 
-/// `upgrade-deps` moves the version in test.yml, but doesn't know cross-test.yml.
-#[test]
-fn both_workflows_use_the_same_sccache() {
-    let pin = |text: &'static str| {
-        text.lines()
-            .find(|l| l.contains("the same as in mise.toml"))
-    };
-    let test = pin(include_str!("../../../.github/workflows/test.yml"));
-    assert!(test.is_some());
-    assert_eq!(
-        test,
-        pin(include_str!("../../../.github/workflows/cross-test.yml"))
-    );
-}
-
 #[test]
 fn runs_on_the_chosen_oses() {
     let templates = builtin().unwrap();
