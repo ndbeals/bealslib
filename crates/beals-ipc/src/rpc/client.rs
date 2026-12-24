@@ -1,18 +1,19 @@
 //! The client side: a jsonrpsee [Client] over the line-framed local socket.
 
-use super::client_line_codec;
+use super::{MAX_MESSAGE_BYTES, client_line_codec};
 use crate::{AsyncStream, ConnectError, Endpoint, connect_async};
 use futures_lite::StreamExt;
 use jsonrpsee::core::client::async_client::RpcService;
 use jsonrpsee::core::client::{
-    ClientBuilder, ReceivedMessage, TransportReceiverT, TransportSenderT,
+    ClientBuilder, Error as ClientError, ReceivedMessage, TransportReceiverT, TransportSenderT,
 };
 use jsonrpsee::core::middleware::layer::RpcLogger;
 use jsonrpsee::core::middleware::{
     Batch, BatchEntry, Notification, RpcServiceBuilder, RpcServiceT,
 };
-use jsonrpsee::types::{Id, Request};
-use serde::Deserialize;
+use jsonrpsee::types::error::OVERSIZED_REQUEST_CODE;
+use jsonrpsee::types::{ErrorObject, Id, Request};
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::error::Error;
@@ -44,12 +45,15 @@ pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 type Noted = Arc<Mutex<HashMap<Id<'static>, Vec<(&'static str, String)>>>>;
 
 /// Client middleware that asks [`MembersFn`] in the caller's future and notes the answer
-/// against each request's ID. Public only because it appears in [`Client`].
+/// against each request's ID, and refuses what the server wouldn't take. Public only because it
+/// appears in [`Client`].
 #[derive(Clone)]
 pub struct Members {
     inner: RpcService,
     ask: Option<MembersFn>,
     noted: Noted,
+    /// The longest line that the server takes, if there is a limit.
+    max_line: Option<usize>,
 }
 
 impl fmt::Debug for Members {
@@ -66,6 +70,45 @@ impl Members {
             noted.insert(id.clone().into_owned(), members);
         }
     }
+
+    /// An error if `message` is longer than the server takes: it would close the connection, and every
+    /// other call on it would fail too. The members aren't counted here, but the room for them is.
+    fn check_size(&self, message: &impl Serialize) -> Result<(), ClientError> {
+        let Some(max) = self.max_line else {
+            return Ok(());
+        };
+        let room = self.ask.as_ref().map_or(0, |_| ROOM_FOR_MEMBERS);
+        let max = max - room;
+        let mut size = Size(0);
+        serde_json::to_writer(&mut size, message)?;
+        if size.0 <= max {
+            return Ok(());
+        }
+        let message = format!(
+            "the request is too big: {} bytes, and the limit is {max}",
+            size.0
+        );
+        let error = ErrorObject::owned(OVERSIZED_REQUEST_CODE, message, None::<()>);
+        Err(ClientError::Call(error))
+    }
+}
+
+/// How much shorter than the server's limit a request has to be: its [members](MembersFn) are only known
+/// when they are added.
+const ROOM_FOR_MEMBERS: usize = 4 << 10;
+
+/// Counts what is written to it.
+struct Size(usize);
+
+impl io::Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl RpcServiceT for Members {
@@ -77,24 +120,34 @@ impl RpcServiceT for Members {
         &self,
         request: Request<'a>,
     ) -> impl Future<Output = Self::MethodResponse> + Send + 'a {
-        self.note(&request.id);
-        self.inner.call(request)
+        let checked = self.check_size(&request);
+        let call = checked.map(|()| {
+            self.note(&request.id);
+            self.inner.call(request)
+        });
+        async move { call?.await }
     }
 
     fn batch<'a>(&self, batch: Batch<'a>) -> impl Future<Output = Self::BatchResponse> + Send + 'a {
-        for entry in batch.iter() {
-            if let Ok(BatchEntry::Call(request)) = entry {
-                self.note(&request.id);
+        let checked = self.check_size(&batch);
+        let call = checked.map(|()| {
+            for entry in batch.iter() {
+                if let Ok(BatchEntry::Call(request)) = entry {
+                    self.note(&request.id);
+                }
             }
-        }
-        self.inner.batch(batch)
+            self.inner.batch(batch)
+        });
+        async move { call?.await }
     }
 
     fn notification<'a>(
         &self,
         notification: Notification<'a>,
     ) -> impl Future<Output = Self::NotificationResponse> + Send + 'a {
-        self.inner.notification(notification)
+        let checked = self.check_size(&notification);
+        let call = checked.map(|()| self.inner.notification(notification));
+        async move { call?.await }
     }
 }
 
@@ -245,6 +298,10 @@ impl TransportReceiverT for LineReceiver {
 /// Connects to the server at `endpoint`; `timeout` is [`connect_async`]'s. `members`, if given, is
 /// called for each request to add string members to it. Must be called inside a tokio runtime.
 ///
+/// A request, batch or notification that is too long for the server ([`MAX_MESSAGE_BYTES`], less 4 KiB with
+/// `members`) isn't sent: it fails with an error object of code [`OVERSIZED_REQUEST_CODE`], and the
+/// connection stays.
+///
 /// # Errors
 ///
 /// As [`connect_async`].
@@ -262,7 +319,8 @@ pub async fn connect(
         ask: members.clone(),
     };
     let receiver = LineReceiver(FramedRead::new(reader, client_line_codec()));
-    Ok(build(sender, receiver, members, noted))
+    let max_line = Some(MAX_MESSAGE_BYTES);
+    Ok(build(sender, receiver, members, noted, max_line))
 }
 
 /// A [`Client`] over another transport, such as a test's stand-in server. `members` are asked
@@ -273,7 +331,7 @@ pub fn client_over(
     receiver: impl TransportReceiverT + Send,
     members: Option<MembersFn>,
 ) -> Client {
-    build(sender, receiver, members, Noted::default())
+    build(sender, receiver, members, Noted::default(), None)
 }
 
 /// Must be called inside a tokio runtime.
@@ -282,6 +340,7 @@ fn build(
     receiver: impl TransportReceiverT + Send,
     members: Option<MembersFn>,
     noted: Noted,
+    max_line: Option<usize>,
 ) -> Client {
     // The default's logger, kept, around ours.
     let middleware = RpcServiceBuilder::new()
@@ -290,6 +349,7 @@ fn build(
             inner,
             ask: members.clone(),
             noted: noted.clone(),
+            max_line,
         });
     ClientBuilder::default()
         .set_rpc_middleware(middleware)
@@ -566,6 +626,38 @@ mod tests {
                 "{wanted}: {lines:#?}"
             );
         }
+    }
+
+    /// A request that the server would close the connection for fails by itself, and the largest that is
+    /// sent, with members, arrives.
+    #[tokio::test]
+    async fn a_request_over_the_server_limit_is_refused_and_the_connection_stays() {
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let members: MembersFn = Arc::new(|| vec![("client", "cli".repeat(1000))]);
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        let error = client.echo("x".repeat(MAX_MESSAGE_BYTES)).await;
+        let Err(ClientError::Call(error)) = error else {
+            panic!("the request was sent");
+        };
+        assert_eq!(error.code(), OVERSIZED_REQUEST_CODE);
+        assert!(error.message().contains("too big"), "{error}");
+        let long = "x".repeat(MAX_MESSAGE_BYTES);
+        let sent = client.notification("echo", jsonrpsee::core::rpc_params![&long]);
+        assert!(sent.await.is_err());
+        let mut batch = jsonrpsee::core::params::BatchRequestBuilder::new();
+        for _ in 0..2 {
+            let half = &long[..MAX_MESSAGE_BYTES / 2];
+            batch
+                .insert("echo", jsonrpsee::core::rpc_params![half])
+                .unwrap();
+        }
+        assert!(client.batch_request::<String>(batch).await.is_err());
+
+        // `{"jsonrpc":"2.0","id":…,"method":"echo","params":[""]}` around it.
+        let fits = "x".repeat(MAX_MESSAGE_BYTES - ROOM_FOR_MEMBERS - 100);
+        assert_eq!(client.echo(fits.clone()).await.unwrap(), fits);
     }
 
     /// A response line over the server's own limit reaches the client whole, and the connection

@@ -76,7 +76,7 @@ A method declared `with_extensions` can read who is calling: `ext.get::<rpc::Pee
 
 For no span, return `tracing::Span::none()` from `Hooks::span`.
 
-The server takes lines up to 1 MiB, runs 16 calls at once per connection and queues 256 lines per
+The server takes lines up to 1 MiB (the client refuses to send a longer one, with an error that says so), runs 16 calls at once per connection and queues 256 lines per
 connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
 calls are answered one at a time, in the order they were sent.
 
