@@ -1,0 +1,18 @@
+[tools]
+# Builds the MSI (the package:msi task). Its releases have no binaries, so mise builds it from source, which takes
+# minutes once. It downloads WiX 3.11 itself on the first MSI build, so that one tool is not pinned here.
+"cargo:cargo-packager" = "0.11.8"
+
+[tasks.dist]
+description = "Build the optimized programs the installer packs"
+# Static C runtime: users then don't need the Visual C++ redistributable.
+env = { CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static" }
+run = "cargo build --release --locked{% for program in [main] + other_programs %} --bin {{ program }}{% endfor %}"
+
+[tasks."package:msi"]
+description = "Build the unsigned per-machine MSI into dist/ (Windows only; the first run downloads WiX 3.11)"
+run = "cargo packager --release --formats wix"
+
+[tasks."package:check"]
+description = "Print an MSI's version, upgrade code, files and custom actions (read-only): -- <msi>, default the newest in dist/"
+run = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/msi-info.ps1"

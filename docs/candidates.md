@@ -4,7 +4,7 @@ Source reports: [alt-tab](research/alt-tab.md), [PCPanel-rs](research/PCPanel-rs
 Ranked by how many of the 3 apps have the pattern and how close the copies are.
 Times are rough estimates for agent work, including review. "Canonical" = the copy to start from.
 
-**Status (2026-12-24):** 1 to 10 are built; the crates are named in the tables. The rest of this page is the research as it was written.
+**Status (2026-12-24):** 1 to 12 are built; the crates and templates are named in the tables. The rest of this page is the research as it was written.
 
 ## Decide before copying code
 
@@ -38,7 +38,7 @@ Template fixes: SCCACHE_CLIENT_SIDE differs (alt-tab "1", PCPanel-rs "0", lghub-
 | 9 | GUI kit: theming, settings shell, overlay window, screenshot/fake harness (**built:** `beals-gui`, `beals-widgets`; window placement: `beals-window-state`; without a fake harness) | three gpui-kit versions: alt-tab 0.12.0, PCPanel-rs 0.11.0, lghub-rs 1.1.0; all are to be on 1.1 | 1 week |
 | 10 | Elevated autostart (Task Scheduler) (**built:** `beals-daemon`'s `Autostart`, `beals-platform`'s `run_elevated`) | alt-tab and lghub-rs only; for plain autostart use auto-launch | half day |
 | 11 | Tray with supervision (give up after 3 crashes in 60 s; also alt-tab restart.rs) (**built:** `beals-daemon`'s `Supervisor` and `run_restarting`, `beals-platform`'s `MessageLoop`) | tray-icon covers the icon | 1 day |
-| 12 | MSI template | alt-tab and PCPanel-rs only | half day |
+| 12 | MSI template (**built:** `templates/msi`) | alt-tab and PCPanel-rs only | half day |
 
 ## Skip
 

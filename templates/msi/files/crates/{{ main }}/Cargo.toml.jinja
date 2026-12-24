@@ -1,0 +1,18 @@
+# For `mise run package:msi`. An icon: icons = ["windows/app-icon.ico"], from this folder.
+[package.metadata.packager]
+product-name = "{{ product_name }}"
+identifier = "{{ project_name }}"
+publisher = "{{ product_name }}"
+formats = ["wix"]
+out-dir = "../../dist"
+before-packaging-command = "mise run dist"
+binaries-dir = "../../target/release"
+binaries = [
+    { path = "{{ main }}", main = true },
+{% for program in other_programs %}
+    { path = "{{ program }}" },
+{% endfor %}
+]
+
+[package.metadata.packager.wix]
+template = "../../packaging/windows/main.wxs"

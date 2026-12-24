@@ -1,0 +1,42 @@
+amends "beals:/Template.pkl"
+
+description = "Windows installer (MSI) for a project on the rust template, built by cargo-packager"
+
+local program = "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+
+vars {
+  ["product_name"] {
+    type = "string"
+    description = "The app's name in the Start menu, in Program Files and in the list of installed apps"
+    // A folder's name on Windows, and text in XML.
+    pattern = #"^[^\\/:*?"<>|&\[\]{}]+$"#
+  }
+  ["main"] {
+    type = "string"
+    description = "The crate, in crates/, of the program that the Start menu opens. The program has the same name. Never change it later: an MSI would no longer replace older ones"
+    pattern = program
+  }
+  ["other_programs"] {
+    type = "array"
+    description = "The other programs to install, without .exe, in the order to stop them: a tray before the daemon that it restarts"
+    initial = new Listing {}
+    uniqueItems = true
+    items { pattern = program }
+  }
+  ["stop_command"] {
+    type = "string"
+    description = "Stops the app cleanly before an update or uninstall, such as `myapp.exe daemon stop`. Whatever still runs is ended after that"
+    initial = ""
+    pattern = #"^$|^[A-Za-z0-9_-]+\.exe( [A-Za-z0-9_./=:-]+)*$"#
+  }
+  ["autostart"] {
+    type = "string"
+    description = "The name of the app's autostart entry (beals_daemon::Autostart), which an uninstall removes. For a name with the user in it, only the part before `-<user id>`"
+    initial = ""
+    pattern = "^$|^[A-Za-z0-9_. -]+$"
+  }
+}
+
+// What `beals template upgrade-deps` moves. packaging/windows/main.wxs is a changed copy of a file in packager, so
+// compare the two after a move.
+tools { ["cargo:cargo-packager"] {} }

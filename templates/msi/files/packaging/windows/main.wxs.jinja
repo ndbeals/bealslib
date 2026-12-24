@@ -1,0 +1,175 @@
+<!--
+  Our copy of cargo-packager 0.11.8's WiX 3 template (src/package/wix/main.wxs in that crate).
+{% raw %}
+  The names in double braces are packager's handlebars data; keep them. What we changed: no wizard, desktop or
+  uninstall shortcut, launch checkbox, PATH feature, file associations or webview; the other programs' components
+  use Guid="*" (packager's is random on every build); the folder of the last install is remembered for the whole
+  PC; and the custom actions at the end.
+  UpgradeCode comes from the main program's name. With another code, an MSI installs beside the old one instead of
+  replacing it: before you rename that program, write the code of a released MSI here (mise run package:check).
+  Not a typo: a double backslash before double braces is one backslash, as a single one would keep
+  handlebars from filling them in.
+-->
+<?if $(sys.BUILDARCH)="x86"?>
+    <?define Win64 = "no" ?>
+    <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
+<?elseif $(sys.BUILDARCH)="x64"?>
+    <?define Win64 = "yes" ?>
+    <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
+<?else?>
+    <?error Unsupported value of sys.BUILDARCH=$(sys.BUILDARCH)?>
+<?endif?>
+
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+    <Product
+            Id="*"
+            Name="{{product_name}}"
+            UpgradeCode="{{upgrade_code}}"
+            Language="!(loc.CargoPackagerLanguage)"
+            Manufacturer="{{manufacturer}}"
+            Version="{{version}}">
+
+        <Package Id="*"
+                 Keywords="Installer"
+                 InstallerVersion="450"
+                 Languages="0"
+                 Compressed="yes"
+                 InstallScope="perMachine"
+                 SummaryCodepage="!(loc.CargoPackagerCodepage)"/>
+
+        <!-- https://docs.microsoft.com/en-us/windows/win32/msi/reinstallmode -->
+        <!-- reinstall all files; rewrite all registry entries; reinstall all shortcuts -->
+        <Property Id="REINSTALLMODE" Value="amus" />
+
+        <!-- The old version is removed before the new files go in. An older MSI is refused; the
+             same version reinstalls. -->
+        <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="!(loc.DowngradeErrorMessage)" />
+
+        <InstallExecuteSequence>
+            <RemoveShortcuts>Installed AND NOT UPGRADINGPRODUCTCODE</RemoveShortcuts>
+        </InstallExecuteSequence>
+
+        <Media Id="1" Cabinet="app.cab" EmbedCab="yes" CompressionLevel="high" />
+
+        {{#if icon_path}}
+        <Icon Id="ProductIcon" SourceFile="{{icon_path}}"/>
+        <Property Id="ARPPRODUCTICON" Value="ProductIcon" />
+        {{/if}}
+        <Property Id="ARPNOREPAIR" Value="yes" Secure="yes" />      <!-- Remove repair -->
+        <SetProperty Id="ARPNOMODIFY" Value="1" After="InstallValidate" Sequence="execute"/>
+
+        <!-- Where the last install went, so that an upgrade goes there too, and stops the app that runs
+             from there. An INSTALLDIR given on the command line goes before it. -->
+        <Property Id="PREVINSTALLDIR" Secure="yes">
+            <RegistrySearch Id="PrevInstallDir" Root="HKLM" Key="Software\\{{manufacturer}}\\{{product_name}}" Name="InstallDir" Type="raw" Win64="$(var.Win64)" />
+        </Property>
+        <SetProperty Id="INSTALLDIR" Value="[PREVINSTALLDIR]" After="AppSearch" Sequence="both">PREVINSTALLDIR AND NOT INSTALLDIR</SetProperty>
+
+        <Directory Id="TARGETDIR" Name="SourceDir">
+            <Directory Id="$(var.PlatformProgramFilesFolder)" Name="PFiles">
+                <Directory Id="INSTALLDIR" Name="{{product_name}}"/>
+            </Directory>
+            <Directory Id="ProgramMenuFolder">
+                <Directory Id="ApplicationProgramsFolder" Name="{{product_name}}"/>
+            </Directory>
+        </Directory>
+
+        <DirectoryRef Id="INSTALLDIR">
+            <Component Id="Path" Guid="{{path_component_guid}}" Win64="$(var.Win64)">
+                <File Id="Path" Source="{{app_exe_source}}" KeyPath="yes" Checksum="yes"/>
+            </Component>
+            {{#each binaries as |bin| ~}}
+            <Component Id="{{ bin.id }}" Guid="*" Win64="$(var.Win64)">
+                <File Id="Bin_{{ bin.id }}" Source="{{bin.path}}" KeyPath="yes"/>
+            </Component>
+            {{/each~}}
+            <Component Id="InstallDirValue" Guid="*" Win64="$(var.Win64)">
+                <RegistryValue Root="HKLM" Key="Software\\{{manufacturer}}\\{{product_name}}" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes"/>
+            </Component>
+        </DirectoryRef>
+
+        <DirectoryRef Id="ApplicationProgramsFolder">
+            <Component Id="ApplicationShortcut" Guid="*" Win64="$(var.Win64)">
+                <Shortcut Id="ApplicationStartMenuShortcut"
+                    Name="{{product_name}}"
+                    Description="Runs {{product_name}}"
+                    Target="[!Path]"
+                    {{#if icon_path}}
+                    Icon="ProductIcon"
+                    {{/if}}
+                    WorkingDirectory="INSTALLDIR">
+                    <ShortcutProperty Key="System.AppUserModel.ID" Value="{{identifier}}"/>
+                </Shortcut>
+                <RemoveFolder Id="ApplicationProgramsFolder" On="uninstall"/>
+                <RegistryValue Root="HKCU" Key="Software\\{{manufacturer}}\\{{product_name}}" Name="Start Menu Shortcut" Type="integer" Value="1" KeyPath="yes"/>
+            </Component>
+        </DirectoryRef>
+
+        <Feature
+                Id="MainProgram"
+                Title="Application"
+                Description="!(loc.InstallAppFeature)"
+                Level="1"
+                ConfigurableDirectory="INSTALLDIR"
+                AllowAdvertise="no"
+                Display="hidden"
+                Absent="disallow">
+            <ComponentRef Id="Path"/>
+            {{#each binaries as |bin| ~}}
+            <ComponentRef Id="{{ bin.id }}"/>
+            {{/each~}}
+            <ComponentRef Id="InstallDirValue"/>
+            <ComponentRef Id="ApplicationShortcut"/>
+        </Feature>
+{% endraw %}
+
+        <!-- Custom actions. None can fail the install, and none starts the app: from an elevated msiexec it, and
+             everything it starts, would run as administrator.
+             WixQuietExec runs a command without a console window. The *Cmd action before it sets the command line: in
+             WixQuietExec64CmdLine for an immediate action (it is emptied once read), in a property named like the
+             action for a deferred one. No square brackets or braces in a command: Windows Installer reads those as
+             its own. -->
+
+        <!-- Before InstallValidate, so that no file is "in use". No /T: that would also end programs that the user
+             started from the app. -->
+{% if stop_command %}
+{% set stop = stop_command | split(" ", 1) | list %}
+{% set stop_args = " " ~ stop[1] if stop | length > 1 else "" %}
+        <CustomAction Id="StopAppCmd" Property="WixQuietExec64CmdLine" Value="&quot;[INSTALLDIR]{{ stop[0] }}&quot;{{ stop_args }}" />
+        <CustomAction Id="StopApp" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+{% endif %}
+        <CustomAction Id="KillAppCmd" Property="WixQuietExec64CmdLine" Value="&quot;[System64Folder]taskkill.exe&quot; /F{% for program in other_programs + [main] %} /IM {{ program }}.exe{% endfor %}" />
+        <CustomAction Id="KillApp" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+        <!-- Again as the system: the first one can't end what runs as administrator. -->
+        <CustomAction Id="KillElevatedCmd" Property="KillElevated" Value="&quot;[System64Folder]taskkill.exe&quot; /F{% for program in other_programs + [main] %} /IM {{ program }}.exe{% endfor %}" />
+        <CustomAction Id="KillElevated" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+{% if autostart %}
+        <!-- Uninstall only: an entry that starts at sign-in would point at a deleted program. Scheduled tasks go for every
+             user, and as the system, as an elevated entry needs that; a value of the Run key only for the user who
+             uninstalls. The second name is that of entries with the user in it. -->
+        <CustomAction Id="RemoveTasksCmd" Property="RemoveTasks" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Get-ScheduledTask -TaskPath '\' -TaskName '{{ autostart }}', '{{ autostart }}-S-1-*' -ErrorAction SilentlyContinue | Unregister-ScheduledTask -Confirm:$false&quot;" />
+        <CustomAction Id="RemoveTasks" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
+        <CustomAction Id="RemoveRunValueCmd" Property="RemoveRunValue" Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -Command &quot;Remove-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name '{{ autostart }}', '{{ autostart }}-S-1-*' -ErrorAction SilentlyContinue&quot;" />
+        <CustomAction Id="RemoveRunValue" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="yes" Return="ignore" />
+{% endif %}
+
+        <InstallExecuteSequence>
+{% if stop_command %}
+            <Custom Action="StopAppCmd" Before="StopApp">WIX_UPGRADE_DETECTED OR (Installed AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action="StopApp" Before="KillAppCmd">WIX_UPGRADE_DETECTED OR (Installed AND NOT UPGRADINGPRODUCTCODE)</Custom>
+{% endif %}
+            <Custom Action="KillAppCmd" Before="KillApp">WIX_UPGRADE_DETECTED OR (Installed AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action="KillApp" Before="InstallValidate">WIX_UPGRADE_DETECTED OR (Installed AND NOT UPGRADINGPRODUCTCODE)</Custom>
+            <Custom Action="KillElevatedCmd" Before="KillElevated">REMOVE="ALL"</Custom>
+            <Custom Action="KillElevated" Before="RemoveFiles">REMOVE="ALL"</Custom>
+{% if autostart %}
+            <Custom Action="RemoveTasksCmd" Before="RemoveTasks">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action="RemoveTasks" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action="RemoveRunValueCmd" Before="RemoveRunValue">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+            <Custom Action="RemoveRunValue" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+{% endif %}
+        </InstallExecuteSequence>
+
+        <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLDIR]" After="CostFinalize"/>
+    </Product>
+</Wix>
