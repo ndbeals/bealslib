@@ -60,7 +60,7 @@ Four parts. Each knows only the one before it.
    subsection, and `group` makes headings inside one. Plain data without GPUI types, so its tests need no window.
 3. **`Form`** (an entity): the saved value, the draft and the problems, all as `beals_config::Value` with `KeyPath`s. It
    does get, set, check (`check_field`), reset, changed (`changed_paths`) and save. The type comes back only when it
-   saves, through a `Store`: `FileStore<T>` is `beals_config::save`, which keeps comments and merges hand edits, and an
+   saves, through a `Store`: `FileStore<T>` is a `beals_config::OpenFile`, which keeps comments and merges hand edits, and an
    app with a daemon gives its own. A `secret` field isn't in the value: the struct that comes back has its default
    there, so a `Store` must never write that over the real secret (slice 5 settles how it is told).
 4. **`Controls` and `SettingsView`**: a control for each item, and a layout around them.

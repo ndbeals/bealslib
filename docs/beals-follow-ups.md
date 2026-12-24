@@ -14,7 +14,7 @@ Loose ends from building beals and the `rust` template (December 2026). Nothing 
 - [x] Engine refusals: template already applied, unknown template, unknown variable, older binary, apply without a lock.
 - [x] Two templates sharing `mise.toml` and `.gitignore`; a second template never merging into another's owned file.
 - [x] Built-in template list matches `templates/` on disk, dotfiles included (`d0de7b7`).
-- [x] Template rendering: undefined variable names the file, empty render omitted, CRLF source renders LF (`d0de7b7`). `parse_set` is now `read_set`, with a test for its types and the schema check.
+- [x] Template rendering: undefined variable names the file, empty render omitted, CRLF source renders LF (`d0de7b7`). `parse_set` is now `set_pairs` in `engine.rs`, tested through `apply` and `update`.
 - [x] Lock file: missing file is None, unknown format version refused.
 - [x] Execute: new files written without git, an uncommitted lock does not block.
 - [x] CLI: `repeated_set_flags_apply`, `diff_shows_project_edit`, `update_conflict_exits_1`, `unknown_template_exits_2`.

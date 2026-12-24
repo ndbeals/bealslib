@@ -1,6 +1,7 @@
 pub mod deps;
 pub mod dry_run;
 pub mod engine;
+pub mod flow;
 pub mod git;
 pub mod hooks;
 pub mod list;

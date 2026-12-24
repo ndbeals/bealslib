@@ -60,7 +60,7 @@ wayland-protocols-plasma = { workspace = true, features = ["client"], optional =
 wayland-protocols-wlr = { workspace = true, features = ["client"], optional = true }
 zbus = { workspace = true, features = ["default-rt", "proxy"], optional = true }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 tempfile = { workspace = true }
 
 # Only session.rs's tests use it. beals-daemon depends on this crate: cargo allows that for tests.
