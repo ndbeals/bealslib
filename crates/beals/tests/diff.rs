@@ -192,7 +192,6 @@ fn before_and_after_an_update(
 }
 
 #[test]
-#[ignore = "known bug: docs/superpowers/plans/2026-12-23-beals-template-file-followups.md"]
 fn diff_leaves_out_a_newly_shipped_file_that_another_template_owns() {
     let said = before_and_after_an_update(
         [&[("x.txt", "from a\n")], &[("b.txt", "b\n")]],
@@ -207,7 +206,6 @@ fn diff_leaves_out_a_newly_shipped_file_that_another_template_owns() {
 
 /// The first one writes it and owns it, so the second one's is no difference of the project's.
 #[test]
-#[ignore = "known bug: docs/superpowers/plans/2026-12-23-beals-template-file-followups.md"]
 fn diff_shows_a_file_that_two_templates_newly_ship_only_for_the_one_that_will_own_it() {
     let said = before_and_after_an_update(
         [&[("a.txt", "a\n")], &[("b.txt", "b\n")]],
@@ -245,7 +243,6 @@ fn diff_and_update_agree_on_a_file_that_moves_to_another_template() {
 
 /// The same the other way round: `b`, which is updated last, stops shipping it.
 #[test]
-#[ignore = "known bug: docs/superpowers/plans/2026-12-23-beals-template-file-followups.md"]
 fn diff_and_update_agree_on_a_file_that_moves_to_an_earlier_template() {
     let said = before_and_after_an_update(
         [

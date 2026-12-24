@@ -6,7 +6,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use toml::Value;
 use toml_edit::{DocumentMut, Item, TableLike};
 
-use crate::engine::Kind;
+use crate::merge::Kind;
 
 type Json = serde_json::Map<String, serde_json::Value>;
 

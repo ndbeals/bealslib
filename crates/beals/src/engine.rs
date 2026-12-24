@@ -7,21 +7,16 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 use semver::Version;
 
-use beals_config::keep_endings;
 use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
 use crate::deps::locate;
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock, Project};
-use crate::merge::{
-    Choice, Conflict, Decisions, Note, NoteKind, merge_json, merge_lines, merge_text, merge_toml,
-};
-use crate::once::{Once, without_given};
+use crate::merge::{Conflict, Decisions, Note, NoteKind, Text};
 use crate::project::{self, BEALS_VAR, NAME_VAR};
 use crate::template::{Template, read_set};
+use crate::template_file::{TemplateFile, Update};
 use crate::vars::{self, Problem};
-
-const BOM: char = '\u{feff}';
 
 /// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
 pub const DISK: RealFs = RealFs::new("beals");
@@ -81,6 +76,16 @@ fn ensure_unchanged(changed: &[&str]) -> Result<()> {
 pub struct TemplateConflict {
     pub template: String,
     pub conflict: Conflict,
+}
+
+/// A template's render, with what the lock keeps of it besides the files.
+struct Render<'a> {
+    t: &'a Template,
+    /// The values the lock keeps.
+    vars: toml::Table,
+    files: BTreeMap<String, String>,
+    /// What the last render had that this one does not.
+    gone: Vec<String>,
 }
 
 /// Templates to apply, by name and in order, with the values for each.
@@ -238,7 +243,8 @@ impl Engine<'_> {
             let problems = vars::problems(&t.vars, &vars, dir)?;
             ensure_valid(t, &vars, problems)?;
             let repeated = self.repeated(t, &vars, &plan.lock)?;
-            self.plan_template(dir, t, vars, &BTreeMap::new(), &[], &none, &mut plan)?;
+            let render = self.render(dir, t, &vars, &plan.lock, &BTreeMap::new())?;
+            self.plan_template(dir, render, &none, &mut plan)?;
             plan_repeated(dir, repeated, &mut plan)?;
         }
         Ok(plan)
@@ -326,12 +332,9 @@ impl Engine<'_> {
         };
         self.raise_pin(dir, &mut plan)?;
         // Each template sees the writes planned by those before it.
-        for name in names {
-            let t = self.find(&name)?;
-            let old = plan.lock.templates.remove(&name).expect("listed above");
-            let vars = stored_vars(t, old.vars, set, dir, &plan.lock)?;
-            let own = decisions.get(&name).cloned().unwrap_or_default();
-            self.plan_template(dir, t, vars, &old.files, &old.skipped, &own, &mut plan)?;
+        for render in self.renders(dir, &names, set, &mut plan.lock)? {
+            let own = decisions.get(&render.t.name).cloned().unwrap_or_default();
+            self.plan_template(dir, render, &own, &mut plan)?;
         }
         Ok(plan)
     }
@@ -410,50 +413,32 @@ impl Engine<'_> {
     ///
     /// Fails if `dir` has no lock, `only` is unknown or not applied, a file cannot be rendered or
     /// read, or `git diff` fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a name `applied` listed is missing from the lock, which it rules out.
     pub fn diff(&self, dir: &Path, only: Option<&str>) -> Result<String> {
-        let (lock, names) = self.applied(dir, only)?;
+        let (mut lock, names) = self.applied(dir, only)?;
+        let renders = self.renders(dir, &names, &toml::Table::new(), &mut lock);
         let mut out = String::new();
-        for name in names {
-            let t = self.find(&name)?;
-            let applied = &lock.templates[&name];
-            let vars = stored_vars(t, applied.vars.clone(), &toml::Table::new(), dir, &lock)
-                .map_err(for_diff)?;
-            for (path, new) in self.rendered(t, &vars, &lock).map_err(for_diff)? {
-                if applied.skipped.contains(&path) {
+        for Render { t, files, .. } in renders.map_err(for_diff)? {
+            let mut old = lock.templates.remove(&t.name).expect("listed above");
+            let mut owned = BTreeMap::new();
+            for (path, new) in files {
+                check_path(&path)?;
+                let file = TemplateFile::of(t, &lock, &old.files, &old.skipped, &path, &new);
+                if file.skipped().is_some() {
                     continue;
                 }
-                check_path(&path)?;
-                // Compared as update compares: without BOM or CRLF.
-                let ours = current(dir, &BTreeMap::new(), &path)?.map(|bytes| {
-                    Text::decode(bytes.clone()).map_or(bytes, |text| text.body.into_bytes())
-                });
-                let base = applied.files.get(&path);
-                let new = match t.once.get(&path) {
-                    Some(Once::File) if ours.is_some() || base.is_some() => continue,
-                    Some(Once::Keys(keys)) => {
-                        let base = base.map_or("", String::as_str);
-                        let ours = ours
-                            .as_deref()
-                            .and_then(|ours| std::str::from_utf8(ours).ok());
-                        without_given(&path, keys, base, ours.unwrap_or_default(), &new).1
-                    }
-                    _ => new,
-                };
-                // A file other templates also write holds more than this template's render, so
-                // compare with what this template would make of the project's own file.
-                let expected = match ours.as_deref().map(std::str::from_utf8) {
-                    Some(Ok(ours)) => completed(&path, t.tag_key(&path), ours, &new),
-                    _ => new,
-                };
-                if ours.as_deref() != Some(expected.as_bytes()) {
-                    out += &git::diff(
-                        &path,
-                        (&name, "project"),
-                        Some(expected.as_bytes()),
-                        ours.as_deref(),
-                    )?;
+                if let Some((wanted, ours)) = file.difference(on_disk(dir, &path)?) {
+                    let sides = (t.name.as_str(), "project");
+                    out += &git::diff(&path, sides, Some(wanted.as_bytes()), ours.as_deref())?;
                 }
+                owned.insert(path, new);
             }
+            // As an update leaves it, so that the next template skips what this one owns.
+            old.files = owned;
+            lock.templates.insert(t.name.clone(), old);
         }
         Ok(out)
     }
@@ -541,14 +526,47 @@ impl Engine<'_> {
     }
 
     /// Renders `t` with `vars` and what [`Engine::with_builtins`] adds; [`NeedsVars`] if it reads the
-    /// project's name and there is none.
-    fn rendered(
+    /// project's name and there is none. `last` is its last render, if the lock has one.
+    fn render<'t>(
         &self,
-        t: &Template,
+        dir: &Path,
+        t: &'t Template,
         vars: &toml::Table,
         lock: &Lock,
-    ) -> Result<BTreeMap<String, String>> {
-        t.render(&self.with_builtins(t, vars, lock, t.reads_name()?)?)
+        last: &BTreeMap<String, String>,
+    ) -> Result<Render<'t>> {
+        let files = t.render(&self.with_builtins(t, vars, lock, t.reads_name()?)?)?;
+        let gone = last.keys().filter(|path| !files.contains_key(*path));
+        Ok(Render {
+            t,
+            vars: recorded(t, vars, dir)?,
+            gone: gone.cloned().collect(),
+            files,
+        })
+    }
+
+    /// Renders the applied templates `names`, in that order: each with its stored values, `set` and
+    /// the values of those before it as an update leaves them. In `lock` each one gets its new values
+    /// and lets go of the files it no longer ships, so that a template before it can take one over.
+    fn renders(
+        &self,
+        dir: &Path,
+        names: &[String],
+        set: &toml::Table,
+        lock: &mut Lock,
+    ) -> Result<Vec<Render<'_>>> {
+        let mut renders = Vec::new();
+        for name in names {
+            let t = self.find(name)?;
+            let mut old = lock.templates.remove(name).expect("listed above");
+            let vars = stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
+            let render = self.render(dir, t, &vars, lock, &old.files)?;
+            old.files.retain(|path, _| render.files.contains_key(path));
+            old.vars = render.vars.clone();
+            lock.templates.insert(name.clone(), old);
+            renders.push(render);
+        }
+        Ok(renders)
     }
 
     /// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
@@ -593,184 +611,78 @@ impl Engine<'_> {
         Ok(all)
     }
 
-    /// Plans one template against `base`, its last render, and records it in `plan.lock`.
-    #[allow(
-        clippy::too_many_lines,
-        clippy::too_many_arguments,
-        reason = "one pass over a template's files; splitting would only pass the same locals around"
-    )]
+    /// Plans the files of one template against what the lock has of its last render, and records it
+    /// in `plan.lock`.
     fn plan_template(
         &self,
         dir: &Path,
-        t: &Template,
-        vars: toml::Table,
-        base: &BTreeMap<String, String>,
-        old_skipped: &[String],
+        render: Render<'_>,
         decisions: &Decisions,
         plan: &mut Plan,
     ) -> Result<()> {
-        let rendered = self.rendered(t, &vars, &plan.lock)?;
+        let Render {
+            t,
+            vars,
+            files: rendered,
+            gone,
+        } = render;
+        let last = plan.lock.templates.remove(&t.name);
+        let (base, old_skipped) = last.map(|a| (a.files, a.skipped)).unwrap_or_default();
         let mut files = BTreeMap::new();
         let mut skipped = Vec::new();
-        let note = |plan: &mut Plan, kind, path: &str, detail: String| {
-            plan.notes.push(Note {
-                kind,
-                path: path.to_owned(),
-                detail,
-            });
-        };
 
-        let paths: BTreeSet<&String> = rendered.keys().chain(base.keys()).collect();
+        let paths: BTreeSet<&String> = rendered.keys().chain(&gone).collect();
         for path in paths {
             check_path(path)?;
             let Some(new) = rendered.get(path) else {
-                note(
-                    plan,
-                    NoteKind::Removed,
-                    path,
-                    "removed from the template, left in place".into(),
-                );
+                plan.notes.push(Note {
+                    kind: NoteKind::Removed,
+                    path: path.clone(),
+                    detail: "removed from the template, left in place".into(),
+                });
                 continue;
             };
-            if old_skipped.contains(path) {
-                note(
-                    plan,
-                    NoteKind::Skipped,
-                    path,
-                    "skipped: another template owns it".into(),
-                );
-                skipped.push(path.clone());
-                continue;
-            }
-            let kind = Kind::of(path);
-            let old = base.get(path);
-            if old == Some(new) {
-                files.insert(path.clone(), new.clone());
-                continue;
-            }
-            // Templates can ship the same file: whichever comes first writes or merges it for all.
-            let written = |a: &Applied| a.files.get(path) == Some(new);
-            if kind == Kind::Owned && plan.lock.templates.values().any(written) {
-                files.insert(path.clone(), new.clone());
-                continue;
-            }
-            if old.is_none() && kind == Kind::Owned {
-                // Owned by one template: never written or merged by a second, whatever the disk holds.
-                let owner = plan
-                    .lock
-                    .templates
-                    .iter()
-                    .find(|(name, a)| **name != t.name && a.files.contains_key(path));
-                if let Some((owner, _)) = owner {
-                    note(
-                        plan,
-                        NoteKind::Skipped,
-                        path,
-                        format!("skipped: template {owner} owns it"),
-                    );
+            let file = TemplateFile::of(t, &plan.lock, &base, &old_skipped, path, new);
+            let ours = || {
+                let bytes = current(dir, &plan.writes, path)?;
+                if !plan.writes.contains_key(path) {
+                    // The first look wins, so a change made while planning shows up in `execute`.
+                    plan.seen
+                        .entry(path.clone())
+                        .or_insert_with(|| bytes.clone());
+                }
+                Ok(bytes)
+            };
+            match file.update(decisions, ours)? {
+                Update::Skip(note) => {
+                    plan.notes.push(note);
                     skipped.push(path.clone());
                     continue;
                 }
+                Update::Leave(note) => plan.notes.extend(note),
+                Update::Write => write(dir, &mut plan.writes, path, new.clone())?,
+                Update::Merge(merged, out) => {
+                    plan.notes.extend(merged.notes);
+                    let conflicts = merged.conflicts.into_iter();
+                    plan.conflicts
+                        .extend(conflicts.map(|conflict| TemplateConflict {
+                            template: t.name.clone(),
+                            conflict,
+                        }));
+                    if let Some(out) = out {
+                        write(dir, &mut plan.writes, path, out)?;
+                    }
+                }
             }
             files.insert(path.clone(), new.clone());
-            let once = t.once.get(path);
-            if old.is_some() && once == Some(&Once::File) {
-                continue;
-            }
-
-            let bytes = current(dir, &plan.writes, path)?;
-            if !plan.writes.contains_key(path) {
-                // The first look wins, so a change made while planning shows up in `execute`.
-                plan.seen
-                    .entry(path.clone())
-                    .or_insert_with(|| bytes.clone());
-            }
-            let Some(bytes) = bytes else {
-                if old.is_none() {
-                    write(dir, &mut plan.writes, path, new.clone())?;
-                } else {
-                    note(
-                        plan,
-                        NoteKind::Deleted,
-                        path,
-                        "the template changed it; stays deleted".into(),
-                    );
-                }
-                continue;
-            };
-            let text = Text::decode(bytes);
-            if text.as_ref().is_some_and(|text| text.body == *new) {
-                continue;
-            }
-            if old.is_none() && (kind == Kind::Owned || once == Some(&Once::File)) {
-                note(plan, NoteKind::Kept, path, "exists; left as it is".into());
-                continue;
-            }
-            let text =
-                text.with_context(|| format!("{path}: not UTF-8 text, so it cannot be merged"))?;
-            let mut old = old.map_or("", String::as_str);
-            let mut new = new.as_str();
-            let stripped;
-            if let Some(Once::Keys(keys)) = once {
-                stripped = without_given(path, keys, old, &text.body, new);
-                (old, new) = (&stripped.0, &stripped.1);
-            }
-            let merged = match kind {
-                Kind::Toml => merge_toml(path, old, &text.body, new, decisions)?,
-                Kind::Json => {
-                    let others: Vec<&str> = plan
-                        .lock
-                        .templates
-                        .iter()
-                        .filter(|(name, _)| **name != t.name)
-                        .filter_map(|(_, applied)| applied.files.get(path))
-                        .map(String::as_str)
-                        .collect();
-                    merge_json(
-                        path,
-                        t.tag_key(path),
-                        old,
-                        &text.body,
-                        new,
-                        decisions,
-                        &others,
-                    )?
-                }
-                Kind::Lines => merge_lines(path, old, &text.body, new),
-                Kind::Owned => merge_text(path, old, &text.body, new, decisions)?,
-            };
-            plan.notes.extend(merged.notes);
-            plan.conflicts.extend(
-                merged
-                    .conflicts
-                    .into_iter()
-                    .map(|conflict| TemplateConflict {
-                        template: t.name.clone(),
-                        conflict,
-                    }),
-            );
-            if merged.content != text.body {
-                let out = text.encode(&merged.content);
-                write(dir, &mut plan.writes, path, out)?;
-            }
         }
 
-        // The lock is committed, so it holds no value that nobody was asked for, such as git's user
-        // name. Sorted, so it does not depend on the order the manifest lists variables in.
-        let mut shown = BTreeMap::new();
-        for var in &t.vars {
-            if let Some(value) = vars.get(&var.name)
-                && vars::is_visible(var, &vars, dir)?
-            {
-                shown.insert(var.name.clone(), value.clone());
-            }
-        }
         plan.lock.templates.insert(
             t.name.clone(),
             Applied {
                 beals: self.version.to_owned(),
                 skipped,
-                vars: shown.into_iter().collect(),
+                vars,
                 files,
             },
         );
@@ -778,58 +690,19 @@ impl Engine<'_> {
     }
 }
 
-/// The project's file `ours` with everything the template renders `new` brought in, the template's
-/// value winning where they differ; `new` itself for a file one template owns or one that does not
-/// parse (a plain text diff is the best answer there).
-fn completed(path: &str, tag: &str, ours: &str, new: &str) -> String {
-    let merge = |decisions: &Decisions| match Kind::of(path) {
-        Kind::Toml => merge_toml(path, "", ours, new, decisions).ok(),
-        Kind::Json => merge_json(path, tag, "", ours, new, decisions, &[]).ok(),
-        Kind::Lines => Some(merge_lines(path, "", ours, new)),
-        Kind::Owned => None,
-    };
-    let Some(first) = merge(&Decisions::new()) else {
-        return new.to_owned();
-    };
-    let take: Decisions = first
-        .conflicts
-        .iter()
-        .map(|conflict| (conflict.id.clone(), Choice::Template))
-        .collect();
-    if take.is_empty() {
-        return first.content;
-    }
-    merge(&take).map_or_else(|| new.to_owned(), |merged| merged.content)
-}
-
-/// How a file is merged.
-#[derive(PartialEq)]
-pub(crate) enum Kind {
-    Toml,
-    Json,
-    Lines,
-    Owned,
-}
-
-impl Kind {
-    pub(crate) fn of(path: &str) -> Kind {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        if Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+/// The values of `vars` that the lock keeps. It is committed, so it holds no value that nobody was
+/// asked for, such as git's user name. Sorted, so it does not depend on the order the manifest lists
+/// variables in.
+fn recorded(t: &Template, vars: &toml::Table, dir: &Path) -> Result<toml::Table> {
+    let mut shown = BTreeMap::new();
+    for var in &t.vars {
+        if let Some(value) = vars.get(&var.name)
+            && vars::is_visible(var, vars, dir)?
         {
-            Kind::Toml
-        } else if Path::new(name)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        {
-            Kind::Json
-        } else if name == ".gitignore" || name == ".gitattributes" {
-            Kind::Lines
-        } else {
-            Kind::Owned
+            shown.insert(var.name.clone(), value.clone());
         }
     }
+    Ok(shown.into_iter().collect())
 }
 
 /// Writes the plan through `fs`, lock last. Refuses, before writing anything, if a target cannot be written
@@ -1162,32 +1035,4 @@ fn write(
     exists(dir, path)?;
     writes.insert(path.to_owned(), text);
     Ok(())
-}
-
-/// A project file as merged: LF, no BOM, with what it takes to write it back the same way.
-pub(crate) struct Text {
-    pub(crate) body: String,
-    original: String,
-}
-
-impl Text {
-    pub(crate) fn decode(bytes: Vec<u8>) -> Option<Text> {
-        let original = String::from_utf8(bytes).ok()?;
-        let text = original.strip_prefix(BOM).unwrap_or(&original);
-        Some(Text {
-            body: text.replace("\r\n", "\n"),
-            original,
-        })
-    }
-
-    /// Lines the merge kept (by a line diff) keep their own ending; new or changed
-    /// lines take the dominant one.
-    pub(crate) fn encode(&self, body: &str) -> String {
-        let bom = if self.original.starts_with(BOM) {
-            "\u{feff}"
-        } else {
-            ""
-        };
-        keep_endings(&self.original, format!("{bom}{body}"))
-    }
 }

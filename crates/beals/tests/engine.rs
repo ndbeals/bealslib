@@ -1011,6 +1011,77 @@ fn a_second_template_never_merges_into_a_file_another_owns() {
     assert_eq!(p.read("x.txt"), "from a\n");
 }
 
+/// `b` stops shipping the file in the version in which `a`, which is updated first, starts to.
+#[test]
+fn a_file_that_moves_to_an_earlier_template_is_taken_over_in_the_same_update() {
+    let p = Proj::new();
+    let v1 = [
+        plain("a", &[("a.txt", "a\n")]),
+        plain("b", &[("b.txt", "b\n"), ("x.txt", "from b\n")]),
+    ];
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a,b", &[]).unwrap());
+    p.git_init();
+    p.commit();
+
+    let v2 = [
+        plain("a", &[("a.txt", "a\n"), ("x.txt", "from a\n")]),
+        plain("b", &[("b.txt", "b\n")]),
+    ];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+    assert_eq!(
+        kinds(&plan),
+        [(NoteKind::Kept, "x.txt"), (NoteKind::Removed, "x.txt")]
+    );
+    assert!(plan.lock.templates["a"].skipped.is_empty());
+    assert_eq!(plan.lock.templates["a"].files["x.txt"], "from a\n");
+}
+
+/// As in a lock written when `a` was updated alone: `b` skipped the file for `a`, which let it go.
+#[test]
+fn a_skip_ends_once_no_other_template_owns_the_file() {
+    let p = Proj::new();
+    let v1 = [
+        plain("a", &[("x.txt", "from a\n")]),
+        plain("b", &[("x.txt", "from b\n")]),
+    ];
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a,b", &[]).unwrap());
+    p.git_init();
+    p.commit();
+
+    let v2 = [
+        plain("a", &[("a.txt", "a\n")]),
+        plain("b", &[("x.txt", "from b\n")]),
+    ];
+    let engine = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    };
+    p.put(&engine.plan_update(p.path(), Some("a")).unwrap());
+    p.commit();
+    let lock = Lock::load(p.path()).unwrap().unwrap();
+    assert_eq!(lock.templates["b"].skipped, ["x.txt"]);
+
+    let diff = engine.diff(p.path(), None).unwrap();
+    assert!(diff.contains("-from b"), "{diff}");
+    let plan = engine.plan_update(p.path(), None).unwrap();
+    assert_eq!(kinds(&plan), [(NoteKind::Kept, "x.txt")]);
+    assert!(plan.lock.templates["b"].skipped.is_empty());
+    assert_eq!(plan.lock.templates["b"].files["x.txt"], "from b\n");
+}
+
 #[test]
 fn templates_that_ship_the_same_file_share_it() {
     let p = Proj::new();

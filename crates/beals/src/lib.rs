@@ -13,6 +13,7 @@ pub mod repeat;
 pub mod semver;
 mod table;
 pub mod template;
+mod template_file;
 pub mod tui;
 pub mod upgrade_deps;
 pub mod vars;

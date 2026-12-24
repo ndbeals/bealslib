@@ -4,6 +4,10 @@ mod json;
 mod text;
 mod toml;
 
+use std::path::Path;
+
+use beals_config::keep_endings;
+
 pub use json::merge_json;
 pub use text::{merge_lines, merge_text};
 pub use toml::merge_toml;
@@ -30,6 +34,66 @@ pub struct Merged {
     pub notes: Vec<Note>,
     /// Every conflict the merge found, whether or not a decision settled it.
     pub conflicts: Vec<Conflict>,
+}
+
+/// How a file is merged.
+#[derive(PartialEq)]
+pub(crate) enum Kind {
+    Toml,
+    Json,
+    Lines,
+    Owned,
+}
+
+impl Kind {
+    pub(crate) fn of(path: &str) -> Kind {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"))
+        {
+            Kind::Toml
+        } else if Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            Kind::Json
+        } else if name == ".gitignore" || name == ".gitattributes" {
+            Kind::Lines
+        } else {
+            Kind::Owned
+        }
+    }
+}
+
+const BOM: char = '\u{feff}';
+
+/// A project file as merged: LF, no BOM, with what it takes to write it back the same way.
+pub(crate) struct Text {
+    pub(crate) body: String,
+    original: String,
+}
+
+impl Text {
+    pub(crate) fn decode(bytes: Vec<u8>) -> Option<Text> {
+        let original = String::from_utf8(bytes).ok()?;
+        let text = original.strip_prefix(BOM).unwrap_or(&original);
+        Some(Text {
+            body: text.replace("\r\n", "\n"),
+            original,
+        })
+    }
+
+    /// Lines the merge kept (by a line diff) keep their own ending; new or changed
+    /// lines take the dominant one.
+    pub(crate) fn encode(&self, body: &str) -> String {
+        let bom = if self.original.starts_with(BOM) {
+            "\u{feff}"
+        } else {
+            ""
+        };
+        keep_endings(&self.original, format!("{bom}{body}"))
+    }
 }
 
 /// What to do with one conflict.
