@@ -3,6 +3,8 @@
 
 use std::io;
 
+use beals_platform::windows_arguments;
+
 use super::xml_escaped;
 
 /// The most characters a `Run` value may have (Microsoft's "Run and RunOnce Registry Keys").
@@ -10,7 +12,7 @@ const RUN_LIMIT: usize = 260;
 
 /// The `Run` value that starts `program` with `args`.
 pub(super) fn run_line(program: &str, args: &[&str]) -> io::Result<String> {
-    let line = format!("\"{program}\" {}", arguments(args));
+    let line = format!("\"{program}\" {}", windows_arguments(args));
     let line = line.trim_end_matches(' ').to_owned();
     if line.encode_utf16().count() > RUN_LIMIT {
         return Err(io::Error::new(
@@ -23,32 +25,6 @@ pub(super) fn run_line(program: &str, args: &[&str]) -> io::Result<String> {
     Ok(line)
 }
 
-/// `args` as the end of a command line.
-fn arguments(args: &[&str]) -> String {
-    let quoted: Vec<_> = args.iter().map(|arg| quoted(arg)).collect();
-    quoted.join(" ")
-}
-
-/// `arg` so that `CommandLineToArgvW` and the C runtime read it back as one argument: backslashes
-/// are plain, except before a quote, where they are doubled. `Autostart` lets no tab or newline through.
-fn quoted(arg: &str) -> String {
-    if !arg.is_empty() && !arg.contains([' ', '"']) {
-        return arg.to_owned();
-    }
-    let mut out = String::from("\"");
-    let mut backslashes = 0;
-    for c in arg.chars() {
-        if c == '"' {
-            out.push_str(&"\\".repeat(backslashes + 1));
-        }
-        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
-        out.push(c);
-    }
-    out.push_str(&"\\".repeat(backslashes));
-    out.push('"');
-    out
-}
-
 /// The task that starts `program` when `user` (a SID) signs in, with all the rights the user has.
 ///
 /// The settings undo Task Scheduler's defaults, which are for background work: not on battery, ended
@@ -58,7 +34,10 @@ pub(super) fn task_xml(user: &str, program: &str, args: &[&str]) -> String {
     let (user, program) = (xml_escaped(user), xml_escaped(program));
     let arguments = match args {
         [] => String::new(),
-        args => format!("<Arguments>{}</Arguments>", xml_escaped(&arguments(args))),
+        args => format!(
+            "<Arguments>{}</Arguments>",
+            xml_escaped(&windows_arguments(args))
+        ),
     };
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -127,21 +106,6 @@ mod tests {
     use super::*;
 
     const EXE: &str = r"X:\Program Files\R&D\app.exe"; // path-ok
-
-    #[test]
-    fn arguments_are_quoted_by_the_c_runtimes_rules() {
-        for (arg, want) in [
-            ("--instance", "--instance"),
-            ("", r#""""#),
-            ("two words", r#""two words""#),
-            (r"back\slash\", r"back\slash\"),
-            (r"a folder\", r#""a folder\\""#),
-            (r#"say "hi""#, r#""say \"hi\"""#),
-            (r#"a\"b"#, r#""a\\\"b""#),
-        ] {
-            assert_eq!(quoted(arg), want, "{arg}");
-        }
-    }
 
     #[test]
     fn a_run_line_quotes_the_program() {

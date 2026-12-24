@@ -25,6 +25,9 @@ impl<'a> Autostart<'a> {
     /// The entry called `name`: the name of the `Run` value, the task or the file, and the agent's label. Doesn't look
     /// whether there is one. Every method fails with `InvalidInput` for a name that can't be a file
     /// name (Windows' rules, on every OS).
+    ///
+    /// Task Scheduler has one list for the whole PC, so an app with elevated entries puts the user in the name:
+    /// `myapp-<beals_platform::user_id()>`. Under one name for all, a second account's entry replaces the first one's.
     #[must_use]
     pub fn new(name: &'a str) -> Self {
         Autostart { name }

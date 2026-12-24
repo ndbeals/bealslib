@@ -21,6 +21,7 @@ required-features = ["test-daemon"]
 [dependencies]
 beals-files = { path = "../beals-files", optional = true }
 beals-instance = { path = "../beals-instance" }
+beals-platform = { path = "../beals-platform" }
 tokio = { workspace = true, features = ["macros", "rt", "signal", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
@@ -33,7 +34,6 @@ rustix = { workspace = true, features = ["process"] }
 libproc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-beals-platform = { path = "../beals-platform" }
 windows-registry.workspace = true
 
 [dev-dependencies]

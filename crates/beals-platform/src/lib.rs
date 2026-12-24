@@ -22,6 +22,7 @@
 #[cfg(feature = "session")]
 mod attention;
 mod backend;
+mod command_line;
 mod console;
 mod disk;
 #[cfg(feature = "focus")]
@@ -49,6 +50,8 @@ mod windows_list;
 #[cfg(feature = "session")]
 pub use attention::watch_attention;
 pub use backend::{Backends, backends};
+#[doc(hidden)]
+pub use command_line::windows_arguments;
 pub use console::{attach_parent_console, stderr_takes_colour};
 pub use disk::sync_file;
 #[cfg(feature = "focus")]
@@ -72,7 +75,7 @@ pub use session::{SessionEvent, watch_session};
 #[cfg(feature = "processes")]
 pub use stats::{ProcessStats, process_stats};
 pub use types::{App, EventKind, Report, Unsupported, WindowId};
-pub use user::{is_elevated, user_id};
+pub use user::{is_elevated, run_elevated, user_id};
 pub use watch::{ENDING_HOLD_LIMIT, Hold, SLEEP_HOLD_LIMIT, Watch};
 #[cfg(feature = "windows-list")]
 pub use windows_list::{Window, WindowEvent, app_windows, watch_windows};

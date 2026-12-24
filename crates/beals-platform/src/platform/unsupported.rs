@@ -58,6 +58,11 @@ impl Process {
 /// Output reaches the terminal here without it.
 pub(crate) fn attach_parent_console() {}
 
+/// `sudo` and `pkexec` need a terminal or an agent, and which one is there is the app's to know.
+pub(crate) fn run_elevated(_program: &Path, _args: &[&str]) -> io::Result<i32> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Terminals take colour codes here as they are.
 pub(crate) fn turn_on_colour() -> bool {
     true

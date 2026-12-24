@@ -3,6 +3,7 @@
 #[cfg(any(feature = "icons", feature = "windows-list"))]
 mod com;
 mod console;
+mod elevate;
 #[cfg(feature = "session")]
 mod flash;
 #[cfg(feature = "focus")]
@@ -33,6 +34,7 @@ use std::io;
 use crate::WindowId;
 
 pub(crate) use console::{attach_parent_console, turn_on_colour};
+pub(crate) use elevate::run_elevated;
 #[cfg(feature = "session")]
 pub(crate) use flash::watch_attention;
 #[cfg(feature = "focus")]

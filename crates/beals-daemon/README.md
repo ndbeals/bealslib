@@ -134,6 +134,23 @@ one, takes an elevated process: it fails with `PermissionDenied` in any other, a
 **The program of an elevated entry must be where only administrators can write** (`Program Files`),
 or any program of the user can replace it and run with full rights.
 
+**Put the user in the name of an elevated entry**: `format!("myapp-{}", beals_platform::user_id()?)`. Task names are
+the PC's, so under one name for all a second account that turns autostart on replaces the first one's entry.
+
+An app that isn't elevated runs its own program with a command that registers the entry, after Windows' prompt:
+
+```rust,no_run
+# fn main() -> std::io::Result<()> {
+// Blocks while the prompt is open. `PermissionDenied`: the user said no. As for the entry, the program must
+// be where only administrators can write.
+let code = beals_platform::run_elevated(&std::env::current_exe()?, &["autostart", "on"])?;
+if code != 0 {
+    // `myapp autostart on` calls `register(.., true)`, and says here that it failed.
+}
+# Ok(())
+# }
+```
+
 `start` has the OS run an elevated entry now (`Started::Elsewhere`). `NotFound` means there is none;
 a plain entry counts as none, since spawning the daemon does the same. Any other error is a failure.
 

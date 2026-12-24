@@ -4,7 +4,7 @@ OS-neutral focus, window lists, session events, icons, processes, user and prior
 PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
 `idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
 [logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
-`Unsupported` (`user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
+`Unsupported` (`run_elevated` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -21,7 +21,8 @@ alone:
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
-No feature is needed for `Process`, `exe_of_pid(pid)`, `attach_parent_console()`,
+No feature is needed for `Process`, `exe_of_pid(pid)`, `run_elevated(program, args)` (runs a program as
+administrator after Windows' prompt, and waits for its exit code), `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
 (`sync_all`, also on macOS network volumes that refuse it). `exe_of_pid` reads a process's program path
 through a query-only handle: it never asks for the right to end the process, which anti-cheat

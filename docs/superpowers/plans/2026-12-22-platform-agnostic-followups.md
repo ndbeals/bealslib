@@ -27,6 +27,9 @@ runner being free, not a failing test. So `c60b7f1` itself never ran on macOS.
 - **An elevated `Autostart` entry on Windows:** `BEALS_LIVE_AUTOSTART=1` and
   `live_each_kind_of_entry_replaces_the_other`, from a normal and from an elevated prompt. Then check by hand that an
   elevated entry starts at sign-in, and that `start` runs it from a process that isn't elevated.
+- **`run_elevated` on Windows (2026-12-24):** never compiled or run there yet: it was written on Linux, against the source of
+  the `windows` crate. CI compiles it; no test can answer the prompt. By hand, from a process that isn't elevated: accept the
+  prompt (the program's exit code comes back) and refuse it (`PermissionDenied`).
 - **A plain entry at a real sign-in**, on a Mac and on a Linux desktop. The tests only look at the file.
 - **A paste with line breaks into the TUI, on a real Windows console.** Keys that come within 5 ms of each other count as
   a paste, and their Enters are dropped (`burst_keys`). If a paste still confirms the form, `BURST` is too short.
