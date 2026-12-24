@@ -37,12 +37,19 @@
 ## Known limits
 
 - With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
-- In a list without an `id_key`, an item is known by its place. If the file changes while something is typed there and not
-  entered yet (only with `SaveMode::Each`), the text can go to the item that is in that place now.
+- In a list without an `id_key`, an item is known by its place. If the file changes while there is pending input in it (only with
+  `SaveMode::Each`), that can go to the item that is in that place now.
 - With `Controls::with_widgets`, a dropdown or colour picker that is open in a list's item closes when a reload moves the item:
   its state is kept by its place. Text that is typed stays. Known from reading, not from a test.
-- Adding, moving or removing an item drops the refused texts of all items in that list, such as "abc" in a number: they
-  belong to a place, and the places have changed. The settings keep their last good value.
+- Adding, moving or removing an item drops the refused input of all items in that list, such as "abc" in a number: it
+  belongs to a place, and the places have changed. The settings keep their last good value. In a map it is the same, also when an
+  entry gets another name, and a refused name or new key goes too.
+- A refused name, key or new entry that is typed over still holds up saving until Enter or until its input is left, so the Save button
+  stays off until then. Ctrl+S works.
+- An app's own input that uses neither `SettingField::text_input` nor `SettingField::pending` is saved by Ctrl+S and the Save
+  button, but not by `Form::save_and_wait`, and `Form::is_dirty` doesn't know of it.
+- What is pending in a control that uses `SettingField::pending` is lost if its window closes: there is no window to finish in
+  then. A text input's is kept.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
   by a taskbar at the top or left. `Window::bounds` doesn't have that place.
 - A store that answers later than it saves shows an old value without a note if a reload brings another one meanwhile: `n = 1` is
