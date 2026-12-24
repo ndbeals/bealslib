@@ -6,7 +6,7 @@ Counts come from `git grep` in `../tavo/crates/tavo-gui/src`, without each widge
 
 ## Setup
 
-- No release tag tavo pins has the crate yet (`../tavo/Cargo.toml:17-23` pins `v0.3.11`). After a release that has it, add `beals-widgets` there, move all `beals-*` to that tag, and use `.workspace = true` in `tavo-gui`.
+- `v0.3.14` is the first release tag with the crate; tavo pins `v0.3.11` (`../tavo/Cargo.toml:17-23`). Add `beals-widgets` there, move all `beals-*` to one tag, and use `.workspace = true` in `tavo-gui`.
 - Copy `style()` and what it needs from `examples/looks/tavo.rs` into `src/theme/`, custom `Kind` constants included. Take the app's `Palette` instead of `Palette::dark()`, and use `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `apply` in `src/theme/controller.rs`. `init` calls `apply`, so one call is enough.
 - Keep `bare` (`src/widgets/button.rs:21`) for good: widgets that stay in the app use it (`device.rs`, `radio.rs`, `rail.rs` and more).

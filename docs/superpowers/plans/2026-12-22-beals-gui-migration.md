@@ -15,8 +15,9 @@ Their widgets: see the notes on [tavo](2026-12-23-beals-widgets-migration-tavo.m
 
 An app keeps its own `gpui-kit` entry at 1.1, so that cargo gives both one version. Start with tavo: smallest step, longest hand-written page.
 
-Every app first moves all its `beals-*` pins to one tag that has `beals-gui`, `beals-widgets` (in no release tag yet) and
-`beals-window-state`.
+Every app first moves all its `beals-*` pins to one tag that has `beals-gui`, `beals-widgets` and
+`beals-window-state`: `v0.3.14` or later. `Form::save_and_wait`, `Picker`, `RuleEditor`, `Diagram`, `with_middle_scroll` and
+the settings pages' list, tabs and headings in the app's look came after `v0.3.14`, so they need the next one.
 
 - Pinned now: tavo `v0.3.11` (`../tavo/Cargo.toml:17-23`), PCPanel-rs `v0.3.2` (`../PCPanel-rs/Cargo.toml:59-66`), alt-tab
   `v0.3.5` (`../alt-tab/Cargo.toml:13-18`).
@@ -121,6 +122,29 @@ add a page of the app's own besides `Layout::Custom`. Only the rule editors have
 (`../alt-tab/crates/alt-tab-ui/src/settings/simple_view.rs:37`, `diagram_view.rs:46`; the history is each rule's,
 `../alt-tab/crates/alt-tab-core/src/settings/model.rs:456-470`), and it stays: `RuleEditor::on_history` gives
 the keys.
+
+**The rule editors.** From reading, not tried. Tests that look for `simple-..` and `box-<n>` ids need the new ones:
+`NamedChild(<editor's id>, "field 1.0")` and `NamedChild(<diagram's id>, <box's key>)`.
+
+- `simple_view.rs`: `simple::read` gives a `Group`; make a `RuleGroup` of it. `Item::Row` -> `RuleRow` with `ops(&field)` and
+  `op_word` as its `ops`, `Item::Text` -> `RuleItem::Text` (`None` for an empty text). A yes/no or `Current` is a
+  `RuleValue::Choice`; a typed value is a `RuleValue::Text`, with "same as current window" as its choice only for `Is` and `IsNot`.
+  With `Current`, "type a value" must be one of the choices, or the user can't go back.
+- A `RuleEdit` comes with indices (`[1, 0]`), not with the tree's `Path`. Find the item in the `Group` that was drawn, and check that
+  the tree still has it there, as `find` and `row_at` do now. This matters: a typed text is given just before the edit that
+  another button makes, and one such as `a && b` can move the items that the second edit's indices were made for.
+- `set_join`, `add_condition`, `add_group`, `set_field`, `set_op`, `set_value` and `set_text` stay and are called from the one handler.
+- Differs: a row's value comes at every letter, not at Enter or on leaving the field. Join those edits to one undo step, or keep them
+  until then. A number that can't be read goes in `RuleRow::problem`, with the typed text left as `RuleValue::Text`.
+- Stay around the editor: "Matches every window." for an empty rule (ours shows nothing), the notice at the first edit of a
+  rule with line breaks, and why an edit was refused.
+- `diagram_view.rs`: `diagram::layout`, `draw_box`, `edges`, `start_pan`, `pan_to` and `scroll` go. Make a `DiagramBox` for each box:
+  `key` from the path (it comes back in `on_select` and `menu`, so it must be readable again), `title`, `mark` and `color` from
+  `kind_color`, `mono` for what is opaque. `inputs` takes the role alone ("if", "of"): `Diagram` adds the input's title. Replace control
+  characters in titles, as `draw_box` does now.
+- The keys (`ctrl-k`, copy, paste, delete, undo) need the focus: an element with the "Diagram" key context that tracks a
+  `FocusHandle`, and that handle in `Diagram::focus`. The insert menu and the side panel stay beside it.
+- Differs: a box's title is on a light tint of its colour, not on the full colour. The zoom and place can't be read or set.
 
 - **Preview.** `switcher_preview.rs` stays but reads the app's `Model` (`:136`, `:361`): in `beside` it gets the `Form` and must
   read that. `SettingsView::current()` gives a section's id only, and the chosen item of a list can't be read, so the preview's

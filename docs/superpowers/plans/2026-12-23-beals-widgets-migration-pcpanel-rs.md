@@ -7,7 +7,7 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 ## Setup
 
 - Move from `gpui-kit` 0.11.0 to 1.1 first (`2026-12-23-gpui-kit-1.1-upgrade-pcpanel-rs.md`).
-- No release tag has the crate yet. All `beals-*` are on `v0.3.2` (`../PCPanel-rs/Cargo.toml:59-66`): after a release that has it, add `beals-widgets` and move them all to that tag.
+- `v0.3.14` is the first release tag with the crate; `Picker` came after it. All `beals-*` are on `v0.3.2` (`../PCPanel-rs/Cargo.toml:59-66`): add `beals-widgets` and move them all to one tag.
 - Copy `style()` and what it needs from `examples/looks/pcpanel.rs`. Take `theme/palette.rs`'s `Palette` instead of `Palette::dark()`, and `Style::plain(cx.theme())`.
 - Call `beals_widgets::set_style` at the end of `set_palette` (`theme/palette.rs:287`). `theme::init` calls it, so one call is enough.
 - Add `icon(PcIcon) -> Icon`: `Icon::empty().path(icon.path())`.
@@ -100,7 +100,7 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 - Not when the window itself closes: there is no window left for the handler. With a popover open at that moment, the undo step stays open in the daemon, and the next edit can join it. Send a checkpoint when the window closes too, from an `on_window_should_close` of the app's own, which `beals-window-state` leaves free (the one at `window_state.rs:107` goes with the move to it): in `on_window_closed` (`main.rs:128`) the app already quits [read in the code, not tried; nor whether the app has the same gap today, or the daemon ends the step itself when the app goes].
 - An app that closes a popover itself and also makes a checkpoint there gets two: `lighting/mod.rs:233`, `lighting/control_lighting.rs:142`, `control/mod.rs:145,387`. That is so now too, and a second one only ends a run of edits that has ended. Keep the app's own: it also counts when nothing was open. Don't add one beside an `.open(false)`.
 - A press outside only closes it, as now: the look has `PopoverLook::blocks`.
-- `app_picker.rs` becomes `Picker`, which has its own search field: `.bare().focused()` in a `Popover`. `assignments/picker.rs` stays and takes its query from `Popovers`. Give it an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for it. Until then `Popovers` and `search_field` stay.
+- `app_picker.rs` becomes `Picker`, which has its own search field: `.bare().focused()` in a `Popover`. `assignments/picker.rs` stays and takes its query from `Popovers`. Give it an `InputState` of its own (pass it to `Popover::focus`), or keep the app popover for it. Until then `Popovers` and `search_field` stay.
 - In a kit dialog, Escape and Enter behave as now: Escape closes only the popover, and Enter does not confirm the dialog.
 - Tests: all that ask `Popovers` (`is_open`, `any_open`, `open`, `toggle`), in `widgets`, `advanced`, `assignments`, `control`, `home`, `lighting`, `settings` and `shell`. Also `widgets/tests.rs:858` (the dialog case). The id `popover-panel` goes.
 
@@ -172,6 +172,16 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
   - `settings/leave.rs` ("Unsaved changes"): set `enter_closes`, so Enter closes it and stays on the page, as now.
 - Differs: a held Enter is one press. Only the body scrolls, without a scrollbar (the whole dialog scrolled, with one). Enter on a focused Cancel cancels.
 - Tests: `confirm-ok`, `prompt-ok` -> `dialog-confirm`; `panel-test-done` and `onboarding-ok` stay while their buttons are in the body; `confirm-cancel`, `prompt-cancel` -> `dialog-cancel` (`widgets/tests.rs`, `settings/tests/general.rs`, `looks.rs`, the `onboarding`, `panel_test` and `shell` tests). `widgets/tests.rs:1247` (`on_dismiss`) goes; `dialog.rs`'s unit tests change with the helpers.
+
+## Picker (`AppPicker`)
+
+- 5 places besides the gallery and the tests: `assignments/fields/apps.rs:92`, `assignments/fields/device.rs:215`, `settings/ui.rs:286`, `advanced/activation.rs:313`, `control/overlay_icon.rs:88`.
+- Swap: `AppPicker::new(&popovers, items)` -> `Picker::new(id, items)`, with `.focused()` in a popover. `.multi(true)` goes: a picker with `on_change` is for several, one with `on_pick` for one. `.bare(true)` -> `.bare()`. `placeholder` and `empty_text` stay.
+- Keys are `SharedString`, not `String`: in `selected`, `on_pick` and `on_change`. The app's own functions over them (`target_key`, `target_from_key`, `merge_picked`) stay.
+- `PickerItem`: `sub` -> `detail`; `exe` -> `image`, which the app reads with its `exe_icon`, before it makes the picker and for all items, not only the found ones. `from_choice` becomes a function of the app.
+- On a pick the popover stays open: call `beals_widgets::close_popover(window, cx)` where `popovers.close` is called now.
+- Differs: Up, Down and Enter work, Enter takes the first one found. The app's icon for the search is `PickerLook::search_icon`.
+- Tests: `widgets/tests.rs:574`. A row is `NamedChild(<picker's id>, <key>)`; the ids `picker` and `picker-list` go.
 
 ## Checkbox and settings pages
 
