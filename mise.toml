@@ -118,8 +118,8 @@ run = [
 # Quiet: cargo prints only warnings and errors, and .config/nextest.toml only failures and the summary.
 # nextest doesn't run doc tests, and the README's examples are doc tests.
 [tasks.test]
-description = "Run all tests with every feature on (nextest, then doc tests), after the features check and the path-guard test"
-depends = ["features", "hooks-test"]
+description = "Run all tests with every feature on (nextest, then doc tests), after the features check, the path-guard test and guard-test"
+depends = ["features", "hooks-test", "guard-test"]
 run = [
     # beals runs alone: its serde_json feature arbitrary_precision would reach every crate built with it,
     # and trybuild (a test dependency) then writes a Cargo.toml that cargo can't read.
@@ -134,9 +134,13 @@ run = [
 description = "Test beals-platform's Wayland backends on a headless sway and KWin, and its session events on a mock of logind, in Docker"
 run = "sh crates/beals-platform/tests/compositors/run.sh"
 
-[tasks.test-windows-vm]
-description = "Test this checkout on a real Windows desktop, in a clone of a Proxmox template (scripts/windows-vm/README.md)"
+[tasks.vm]
+description = "Use and test this checkout on a real Windows desktop, in a clone of a Proxmox template: test, open, do, put, close, list"
 run = "uv run --no-project scripts/windows-vm/run.py"
+
+[tasks.guard-test]
+description = "Test what keeps the vm task away from other VMs"
+run = "uv run --no-project scripts/windows-vm/test_guard.py"
 
 [tasks.gui]
 description = "Use and test the galleries of beals-gui and beals-widgets in a real window, on a desktop in Docker: test, open, do, close"

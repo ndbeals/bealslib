@@ -22,8 +22,7 @@ runner being free, not a failing test. So `c60b7f1` itself never ran on macOS.
 
 ## Needs a person
 
-- **`run_elevated` on Windows (2026-12-24):** never compiled or run there yet: it was written on Linux, against the source of
-  the `windows` crate. CI compiles it; no test can answer the prompt. By hand, from a process that isn't elevated: accept the
+- **`run_elevated` on Windows (2026-12-24):** it compiles there, and was never run: no test can answer the prompt. By hand, from a process that isn't elevated: accept the
   prompt (the program's exit code comes back) and refuse it (`PermissionDenied`).
 - **A plain entry at a real sign-in**, on a Mac and on a Linux desktop. The tests only look at the file.
 - **A config save on a macOS network volume.** `sync_file` falls back to `fsync` for the errors such a volume is said to
@@ -31,7 +30,7 @@ runner being free, not a failing test. So `c60b7f1` itself never ran on macOS.
 
 ## Windows 11, in a VM (2026-12-23)
 
-`mise run test-windows-vm` (`scripts/windows-vm/`) now does the checks that needed a real Windows desktop: the test suite, the
+`mise run vm test` (`scripts/windows-vm/`) now does the checks that needed a real Windows desktop: the test suite, the
 `live_*` tests, restarts of Explorer, virtual desktops, a real lock, sign-in with autostart entries, log-off and
 shutdown. By hand, pasted line breaks never confirmed the TUI's form, and `stderr_takes_colour` was right in the old console. What they left:
 

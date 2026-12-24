@@ -3,7 +3,7 @@ case ${1:-} in
 app)
     # The gallery's settings file is there, and stays when the window has closed.
     mkdir /tmp/settings
-    /app /tmp/settings >/out/app.log 2>&1
+    /app ${GUI_ARGS-/tmp/settings} >/out/app.log 2>&1
     echo "the app ended with $?" >>/out/app.log
     exit
     ;;
@@ -21,7 +21,8 @@ default_border none
 exec sh /gui/start.sh app
 exec sh /gui/start.sh driver
 E
-sway -c /tmp/sway.conf >/out/sway.log 2>&1
+# One that nobody closes ends by itself.
+timeout 6h sway -c /tmp/sway.conf >/out/sway.log 2>&1
 cat /out/driver.log
 status=$(cat /tmp/status 2>/dev/null || echo 1)
 [ "$status" -eq 0 ] || { echo "app.log:" && tail -20 /out/app.log; }

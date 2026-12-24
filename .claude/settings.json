@@ -2,6 +2,13 @@
   "env": {
     "MCP_TOOL_TIMEOUT": "900000"
   },
+  "permissions": {
+    "deny": [
+      "Read(~/.config/beals-pve-token)",
+      "Read(~/.config/beals-win-password)",
+      "Read(~/.config/beals-win-ssh-key)"
+    ]
+  },
   "worktree": {
     "baseRef": "head"
   },

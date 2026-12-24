@@ -2,7 +2,7 @@
 
 Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-beals-platform.md`, spec: `../specs/2026-12-15-beals-platform-design.md`). Check this file before changing the crate.
 
-**The trials on Windows 11 below** can be repeated with `mise run test-windows-vm` (`scripts/windows-vm/`).
+**The trials on Windows 11 below** can be repeated with `mise run vm test` (`scripts/windows-vm/`).
 
 ## Not in this build
 
@@ -50,7 +50,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
 - **Tried with a real Explorer restart** (2026-12-23, Windows 11): the flash watch and the focus watch both went on, in an elevated app too. The test in the repo still covers only the handling of Explorer's `TaskbarCreated` message.
 - **Not compiled or run here**: the crate on Linux and macOS (CI covers both).
-- **The hidden window ran on Windows only in CI (2026-12-24, pull request 10)**: `platform/windows/hidden.rs`, and the session and flash watches on top of it. Lint and all tests that don't need opt-in passed there. No app has run with it, and the ignored `live_*` tests were not run.
+- **The hidden window ran on Windows only in CI (2026-12-24, pull request 10)**: `platform/windows/hidden.rs`, and the session and flash watches on top of it. Lint and all tests that don't need opt-in passed there. The `live_*` tests and restarts of Explorer passed with it on Windows 11 on 2026-12-24 (`mise run vm test live explorer`). No app has run with it.
 
 - **Thread priorities** (`docs/research/windows-thread-priorities.md`, 2026-12-23): not run yet are the keyboard hook, elevated
   runs and REALTIME. A person starts them (commands in the report). Then fill in verdicts 7 and 8, and what alt-tab should use. `SendInput` calls are left out on purpose (see the report). Not looked

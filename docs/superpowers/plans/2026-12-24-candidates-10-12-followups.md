@@ -3,12 +3,11 @@
 What the last three patterns of `docs/candidates.md` leave open (2026-12-24). There is no plan or spec: the code came
 from the apps.
 
-## Not run on Windows
+## On Windows
 
-Built, linted and tested on Linux only. The next push to `main` is the first real run of:
+The tests of `beals-platform`'s `windows::MessageLoop` and of `beals-daemon`'s `is_crash` and `Supervisor` pass on Windows 11 (`mise run vm test suite`,
+2026-12-24). Not run there:
 
-- `beals-platform`'s `windows::MessageLoop` and its tests (`platform/windows/main_loop.rs`), and `beals-daemon`'s
-  `is_crash` for Windows. Neither was compiled.
 - `scripts/msi-info.ps1` of the `msi` template: tavo's, without the parts about dialogs.
 
 ## The `msi` template

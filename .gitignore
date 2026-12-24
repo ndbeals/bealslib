@@ -1,6 +1,9 @@
 # Cargo build output
 target
 
+# Compiled Python
+__pycache__/
+
 # rustfmt backups
 **/*.rs.bk
 

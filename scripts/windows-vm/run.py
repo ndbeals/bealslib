@@ -1,9 +1,17 @@
-"""Tests this checkout on a real Windows desktop: clones a Proxmox template, runs the checks in the clone and deletes
-it. README.md here says what it needs. Exits 1 if a check failed, 2 if the VM couldn't be used.
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""A real Windows desktop in a clone of a Proxmox template (`mise run vm`). README.md here says what it needs.
 
-    run.py                                all checks but the optional ones, on the working tree as it is
-    run.py suite live                     only these
-    run.py --archives target/archives     tests built elsewhere, such as by cross-test.yml
+    vm test [check...]        checks in a fresh clone that is deleted afterwards: all but the optional ones, or those named
+    vm test --open [check...] the same in the clone that is open, which is faster the second time
+    vm open                   a clone that stays, to use by hand; replaces the one of this checkout
+    vm do '<powershell>'      acts on its desktop and takes a picture (or give the PowerShell on stdin)
+    vm put <file>...          copies files into it
+    vm close                  deletes it
+    vm list                   the clones there are
+
+Exits 1 if a check or a `do` failed, 2 if the VM couldn't be used.
 """
 
 import argparse
@@ -22,6 +30,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -29,7 +38,12 @@ ROOT = HERE.parent.parent
 MINGW = "20261215"
 PREFIX = "beals-win-test-"
 CANCEL = (signal.SIGTERM, signal.SIGINT)
-STALE = 6 * 3600  # seconds after which a clone was left behind by a run that was killed
+HOURS = 6  # A clone shuts itself down after these, and the next run deletes it.
+# Where the owner's own machines are. A clone reaches the internet, but none of these.
+PRIVATE = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7", "fe80::/10")
+OUT = ROOT / "target/windows-vm"
+# One open clone for each checkout.
+OPEN = f"-open-{zlib.crc32(str(ROOT).encode()):08x}"
 KEYS = {"-": "minus", "=": "equal", "[": "bracket_left", "]": "bracket_right", ";": "semicolon", "'": "apostrophe"}
 KEYS |= {",": "comma", ".": "dot", "/": "slash", "\\": "backslash", "`": "grave_accent", " ": "spc"}
 SHIFTED = dict(zip('!@#$%^&*()_+{}:"<>?|~', "1234567890-=[];',./\\`"))
@@ -57,14 +71,44 @@ def wait_for(what, seconds, ready):
     raise VmError(f"{what}: not within {seconds} s")
 
 
+def secret(path):
+    path = Path(path).expanduser()
+    if path.stat().st_mode & 0o077:
+        raise VmError(f"others can read {path}: chmod 600 it")
+    return path.read_text().strip("\r\n")
+
+
 class Proxmox:
     def __init__(self, config):
+        first, last = config["vm_ids"]
+        self.ids, self.template, self.pool = range(first, last + 1), config["template"], config["pool"]
+        if self.template in self.ids:
+            raise VmError("vm_ids has the template in it")
         self.base = f"{config['url'].rstrip('/')}/api2/json"
         self.node = f"/nodes/{config['node']}"
-        self.token = Path(config["token_file"]).expanduser().read_text().strip()
+        self.token = secret(config["token_file"])
         self.tls = ssl.create_default_context(cafile=Path(config["ca_file"]).expanduser())
 
     def call(self, method, path, **data):
+        if method != "GET":
+            self.guard(method, path, data)
+        return self.send(method, path, **data)
+
+    def guard(self, method, path, data):
+        """The one gate for whatever changes something on the host: a new clone of the template, or a clone that this
+        script made. It asks the host each time, so a wrong ID in a file or a variable can't reach another VM."""
+        if (method, path) == ("POST", f"{self.node}/qemu/{self.template}/clone"):
+            if data["newid"] in self.ids and data["name"].startswith(PREFIX) and data["pool"] == self.pool:
+                return
+        elif found := re.fullmatch(rf"{re.escape(self.node)}/qemu/([0-9]+)(/[a-z0-9/-]+)?", path):
+            vm_id = int(found[1])
+            if vm_id in self.ids:
+                vm = self.send("GET", f"{self.node}/qemu/{vm_id}/config")
+                if vm.get("name", "").startswith(PREFIX) and not vm.get("template"):
+                    return
+        raise VmError(f"refused, as it is no clone of this script's: {method} {path}")
+
+    def send(self, method, path, **data):
         body = urllib.parse.urlencode(data)
         url = self.base + path + (f"?{body}" if method == "GET" and body else "")
         request = urllib.request.Request(url, None if method == "GET" else body.encode(), method=method)
@@ -91,23 +135,31 @@ class Proxmox:
     def clones(self):
         """What runs of this script left. A new VM is listed without its name at first."""
         listed = self.call("GET", "/cluster/resources", type="vm")
-        return [vm for vm in listed if vm.get("name", "").startswith(PREFIX)]
+        return [vm for vm in listed if vm["vmid"] in self.ids and vm.get("name", "").startswith(PREFIX)]
+
+
+def age(clone):
+    """In seconds, from its name."""
+    return time.time() - int(re.match(rf"{PREFIX}(\d+)", clone["name"])[1])
 
 
 class Vm:
-    def __init__(self, host, config, out):
+    def __init__(self, host, config, out, listed=None):
+        """A clone to make, or one that the host listed."""
         self.host, self.config, self.out = host, config, out
-        self.ip = self.id = None
-        self.name = f"{PREFIX}{int(time.time())}-{os.getpid()}"
+        self.ip, self.id = None, listed and listed["vmid"]
+        self.name = listed["name"] if listed else f"{PREFIX}{int(time.time())}{OPEN if out.name == 'open' else ''}"
 
     @property
     def path(self):
         return f"{self.host.node}/qemu/{self.id}"
 
     def clone(self):
-        first, last = self.config["vm_ids"]
         used = {vm["vmid"] for vm in self.host.call("GET", "/cluster/resources", type="vm")}
-        for vm_id in (i for i in range(first, last + 1) if i not in used):
+        # shortcut: two runs that start in the same second can both pass, a lock on the host if that ever matters
+        if len(used & set(self.host.ids)) >= (most := self.config.get("max_clones", 2)):
+            raise VmError(f"{most} clones are there already (max_clones), and the host's memory is shared: see `vm list`")
+        for vm_id in (i for i in self.host.ids if i not in used):
             clone = f"{self.host.node}/qemu/{self.config['template']}/clone"
             try:
                 self.host.task("POST", clone, newid=vm_id, name=self.name, pool=self.config["pool"], full=0)
@@ -117,12 +169,33 @@ class Vm:
                 raise
             self.id = vm_id
             return
-        raise VmError(f"no free VM ID from {first} to {last}")
+        raise VmError(f"no free VM ID in {self.config['vm_ids']}")
 
     def configure(self):
         size = {key: self.config[key] for key in ("memory", "cores") if key in self.config}
-        if size:
-            self.host.call("PUT", f"{self.path}/config", **size)
+        # Proxmox's firewall, which nothing in the clone can turn off. It works only if it is on for the datacenter.
+        net = self.host.call("GET", f"{self.path}/config")["net0"]
+        net = re.sub(r",firewall=\d", "", net) + ",firewall=1"
+        self.host.call("PUT", f"{self.path}/config", net0=net, **size)
+        for network in PRIVATE:
+            self.host.call("POST", f"{self.path}/firewall/rules", type="out", action="DROP", dest=network, enable=1)
+        self.host.call("PUT", f"{self.path}/firewall/options", enable=1, dhcp=1, policy_in="ACCEPT", policy_out="ACCEPT")
+
+    def boot(self):
+        # A clone can't be deleted while it is being made, so a cancel waits for those seconds.
+        signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL)
+        try:
+            self.clone()
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, CANCEL)
+        self.configure()
+        self.start()
+        self.ssh("mkdir C:\\t\\run, C:\\t\\src, C:\\t\\archives, C:\\t\\files | Out-Null")  # path-ok
+        self.put(*HERE.glob("*.ps1"), to="C:/t/")  # path-ok
+        host = urllib.parse.urlsplit(self.config["url"])
+        fence = f"C:\\t\\fence.ps1 {host.hostname} {host.port or 443} {HOURS} {','.join(PRIVATE)}"  # path-ok
+        if "windows only" in self.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File {fence}"):
+            print("note: Proxmox's firewall is off, so only Windows' own keeps the clone off your network (README.md)")
 
     def status(self):
         return self.host.call("GET", f"{self.path}/status/current")
@@ -133,14 +206,17 @@ class Vm:
         wait_for("Windows and its desktop", 240, self.signed_in)
         time.sleep(8)  # the desktop's own programs are still starting
 
+    def address(self):
+        found = self.host.call("GET", f"{self.path}/agent/network-get-interfaces")
+        addresses = [a["ip-address"] for i in found["result"] for a in i.get("ip-addresses", [])]
+        addresses = [a for a in addresses if ":" not in a and not a.startswith(("127.", "169.254."))]
+        self.ip = addresses[0] if addresses else None
+        return self.ip
+
     def signed_in(self):
         try:
-            found = self.host.call("GET", f"{self.path}/agent/network-get-interfaces")
-            addresses = [a["ip-address"] for i in found["result"] for a in i.get("ip-addresses", [])]
-            addresses = [a for a in addresses if ":" not in a and not a.startswith(("127.", "169.254."))]
-            if not addresses:
+            if not self.address():
                 return False
-            self.ip = addresses[0]
             users = self.ssh("query user", check=False, timeout=20)
         except VmError:
             return False  # Windows is still starting
@@ -190,11 +266,17 @@ class Vm:
             raise VmError(f"exit code {done.returncode} from {command[:80]}: {(done.stdout + done.stderr)[-3000:]}")
         return done.stdout
 
-    def put(self, *files, to):
-        line = ["scp", "-q", *self.options(), *files, f"{self.config['user']}@{self.ip}:{to}"]
+    def copy(self, *files, to):
+        line = ["scp", "-q", *self.options(), *files, to]
         done = subprocess.run(line, capture_output=True, text=True, timeout=600)
         if done.returncode:
             raise VmError(f"copying to {to}: {done.stderr.strip()}")
+
+    def put(self, *files, to):
+        self.copy(*files, to=f"{self.config['user']}@{self.ip}:{to}")
+
+    def get(self, name):
+        self.copy(f"{self.config['user']}@{self.ip}:C:/t/run/{name}", to=self.out)  # path-ok
 
     def read(self, name):
         utf8 = "[Console]::OutputEncoding = [Text.Encoding]::UTF8"
@@ -206,20 +288,17 @@ class Vm:
         """Runs `script` on the desktop. Gives its exit code and output."""
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder, f"{name}.ps1")
-            file.write_text(f". C:\\t\\env.ps1\n{script}\n")  # path-ok
+            # With a BOM, or Windows PowerShell takes it for the old code page.
+            file.write_text(f". C:\\t\\env.ps1\n{script}\n", encoding="utf-8-sig")  # path-ok
             self.put(file, to="C:/t/run/")  # path-ok
-        task = f"C:\\t\\task.ps1 {name}{' -elevated' if elevated else ''}"  # path-ok
-        self.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File {task}")
+        task = f"C:\\t\\task.ps1 {name} {timeout if wait else 0}{' -elevated' if elevated else ''}"  # path-ok
+        ended = self.ssh(f"powershell -NoProfile -ExecutionPolicy Bypass -File {task}", timeout=timeout + 60)
         if not wait:
             return None
-        ended = f"Get-Content C:\\t\\run\\{name}.rc -ErrorAction Ignore; 'read'"  # path-ok
-        present = f"Test-Path C:\\t\\run\\{name}.rc"  # path-ok
-        try:
-            wait_for(name, timeout, lambda: "True" in self.ssh(present, check=False))
-        except VmError:
-            raise CheckFailed(f"{name} didn't end within {timeout} s\n{self.read(name + '.log')[-1500:]}") from None
-        code = self.ssh(ended).split("read")[0].strip()
-        return int(code or 0), self.read(f"{name}.log")
+        if not (found := re.match(r"ended (-?\d+)\n", ended)):
+            raise CheckFailed(f"{name} didn't end within {timeout} s\n{self.read(name + '.log')[-1500:]}")
+        (self.out / f"{name}.log").write_text(log := ended[found.end() :])
+        return int(found[1]), log
 
     def type_password(self):
         """On the lock or sign-in screen, as a keyboard would."""
@@ -232,7 +311,7 @@ class Vm:
 
         press("spc")
         time.sleep(3)
-        for char in Path(self.config["password_file"]).expanduser().read_text().strip("\r\n"):
+        for char in secret(self.config["password_file"]):
             if char in SHIFTED or char.isupper():
                 press(f"shift-{name(SHIFTED.get(char, char.lower()))}")
             else:
@@ -436,8 +515,11 @@ CHECKS = {
 OPTIONAL = {"sleep": check_sleep}
 
 
-def prepare(vm, archives):
-    vm.ssh("mkdir C:\\t\\run, C:\\t\\src, C:\\t\\archives | Out-Null")  # path-ok
+def prepare(vm, names, archives):
+    """Copies the working tree and builds what these checks need, and no more. In an open clone it builds only what changed."""
+    # What an earlier run in this clone left would look like this one's.
+    clean = "Stop-Process -Name probe -Force -ErrorAction Ignore; Remove-Item C:\\t\\run\\*, C:\\t\\archives\\*"  # path-ok
+    vm.ssh(clean, check=False)
     with tempfile.TemporaryDirectory() as folder:
         tree = Path(folder, "tree.tar")
         # The working tree as it is, with new files, without ignored and deleted ones.
@@ -450,7 +532,10 @@ def prepare(vm, archives):
     tools = tomllib.loads((ROOT / "mise.toml").read_text())["tools"]
     rust = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     versions = f"{rust} {tools['aqua:nextest-rs/nextest/cargo-nextest']} {tools['uv']} {MINGW}"
-    command = f"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\t\\setup.ps1 {versions}"  # path-ok
+    build = " -probe" if set(names) - {"suite", "live"} else ""
+    if not archives:
+        build += " -suite" if "suite" in names else " -live" if "live" in names else ""
+    command = f"powershell -NoProfile -ExecutionPolicy Bypass -File C:\\t\\setup.ps1 {versions}{build}"  # path-ok
     (vm.out / "setup.log").write_text(vm.ssh(command, timeout=2400))
 
 
@@ -481,68 +566,153 @@ def run_checks(vm, names):
     return failed
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    listed = "; ".join(f"{name}: {check.__doc__.splitlines()[0]}" for name, check in (CHECKS | OPTIONAL).items())
-    parser.add_argument("checks", nargs="*", metavar="CHECK", help=listed)
-    parser.add_argument("--archives", type=Path, help="folder with workspace.tar.zst and beals.tar.zst for Windows")
-    parser.add_argument("--out", type=Path, default=ROOT / "target/windows-vm", help="where the logs go (emptied first)")
-    parser.add_argument("--keep", action="store_true", help="leave the clone running, to look at it")
-    args = parser.parse_args()
-    if unknown := set(args.checks) - set(CHECKS | OPTIONAL):
-        parser.error(f"no such check: {', '.join(sorted(unknown))}")
-    path = Path(os.environ.get("BEALS_WINDOWS_VM", "~/.config/beals-windows-vm.toml")).expanduser()
-    if not path.exists():
-        parser.error(f"{path} is missing; README.md in {HERE.name} says what goes in it")
-    config = tomllib.loads(path.read_text())
-    shutil.rmtree(args.out, ignore_errors=True)
-    args.out.mkdir(parents=True)
-
+def on_cancel():
     def cancel(*_):
         # Once: uv passes on a signal that this process often gets by itself too, and a second one would end the
         # cleaning up.
         for name in CANCEL:
             signal.signal(name, signal.SIG_IGN)
-        sys.exit(2)  # through the `finally` below
+        sys.exit(2)  # through the cleaning up of the callers
 
     for name in CANCEL:
         signal.signal(name, cancel)
 
+
+def delete_old(host, config):
+    for old in host.clones():
+        if age(old) > HOURS * 3600:
+            print(f"deleting {old['name']}, left by an earlier run")
+            Vm(host, config, OUT, old).delete()
+
+
+def opened(host, config, running=True):
+    """The open clone of this checkout, or None."""
+    for listed in host.clones():
+        if listed["name"].endswith(OPEN):
+            vm = Vm(host, config, OUT / "open", listed)
+            if running and not (listed["status"] == "running" and vm.address()):
+                raise VmError(f"the open clone is off, as after {HOURS} hours: `vm open` makes a new one")
+            return vm
+    if running:
+        raise VmError("no clone is open: `mise run vm open`")
+    return None
+
+
+def empty(folder):
+    """Only ever a folder below OUT."""
+    shutil.rmtree(OUT / folder, ignore_errors=True)
+    (OUT / folder).mkdir(parents=True)
+    return OUT / folder
+
+
+def test(host, config, args):
+    names = args.checks or list(CHECKS)
+    start = time.monotonic()
     vm = None
     try:
-        host = Proxmox(config)
-        for old in host.clones():
-            if time.time() - int(old["name"].removeprefix(PREFIX).split("-")[0]) > STALE:
-                print(f"deleting {old['name']}, left by an earlier run")
-                if old["status"] != "stopped":
-                    host.task("POST", f"{host.node}/qemu/{old['vmid']}/status/stop")
-                host.task("DELETE", f"{host.node}/qemu/{old['vmid']}")
-        start = time.monotonic()
-        vm = Vm(host, config, args.out)
-        # A clone can't be deleted while it is being made, so a cancel waits for those seconds.
-        signal.pthread_sigmask(signal.SIG_BLOCK, CANCEL)
-        try:
-            vm.clone()
-        finally:
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, CANCEL)
-        vm.configure()
-        vm.start()
-        prepare(vm, args.archives)
+        if args.open:
+            vm = opened(host, config)
+            vm.out = empty("test")
+        else:
+            vm = Vm(host, config, empty("test"))
+            vm.boot()
+        prepare(vm, names, args.archives)
         print(f"VM {vm.id} is ready ({time.monotonic() - start:.0f} s)", flush=True)
-        failed = run_checks(vm, args.checks or list(CHECKS))
-    except VmError as e:
-        print(f"the VM can't be used: {e}", file=sys.stderr)
-        return 2
+        failed = run_checks(vm, names)
     finally:
-        if vm and vm.id and args.keep:
-            print(f"VM {vm.id} is still running at {vm.ip}")
-        elif vm and vm.id:
+        if vm and vm.id and not args.open:
             try:
                 vm.delete()
             except VmError:
                 traceback.print_exc()
-    print(f"{failed} failed; logs in {args.out}" if failed else "all passed")
+    print(f"{failed} failed; logs in {vm.out.relative_to(ROOT)}" if failed else "all passed")
     return 1 if failed else 0
+
+
+def open_clone(host, config, _):
+    if old := opened(host, config, running=False):
+        old.delete()
+    vm = Vm(host, config, empty("open"))
+    try:
+        vm.boot()
+    except BaseException:
+        if vm.id:
+            vm.delete()
+        raise
+    print(f"VM {vm.id} is open, for {HOURS} hours at most. Pictures go to {vm.out.relative_to(ROOT)}/")
+    return 0
+
+
+def do(host, config, args):
+    vm = opened(host, config)
+    vm.out.mkdir(parents=True, exist_ok=True)
+    script = " ".join(args.script) or sys.stdin.read()
+    code, log = vm.desktop("do", f". C:\\t\\desktop.ps1\nInvoke-Do {{\n{script}\n}}", args.elevated, args.timeout)  # path-ok
+    print(log, end="")
+    if re.search("^picture: ", log, re.MULTILINE):
+        vm.get("*.png")
+    return 1 if code else 0
+
+
+def put(host, config, args):
+    opened(host, config).put(*args.files, to="C:/t/files/")  # path-ok
+    print("copied to C:\\t\\files")  # path-ok
+    return 0
+
+
+def close(host, config, _):
+    if vm := opened(host, config, running=False):
+        vm.delete()
+    return 0
+
+
+def list_clones(host, config, _):
+    for listed in host.clones():
+        own = "  (open here)" if listed["name"].endswith(OPEN) else ""
+        print(f"{listed['vmid']}  {listed['status']}  {age(listed) / 60:.0f} minutes  {listed['name']}{own}")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="vm", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def command(name, run, **kwargs):
+        added = commands.add_parser(name, **kwargs)
+        added.set_defaults(run=run)
+        return added
+
+    listed = "\n".join(f"  {name:18} {check.__doc__.splitlines()[0]}" for name, check in (CHECKS | OPTIONAL).items())
+    tests = command("test", test, epilog=f"checks:\n{listed}", formatter_class=argparse.RawDescriptionHelpFormatter)
+    tests.add_argument("checks", nargs="*", metavar="CHECK")
+    tests.add_argument("--open", action="store_true", help="in the open clone, which stays")
+    tests.add_argument("--archives", type=Path, help="folder with workspace.tar.zst and beals.tar.zst for Windows")
+    command("open", open_clone)
+    acts = command("do", do)
+    acts.add_argument("script", nargs="*")
+    acts.add_argument("--elevated", action="store_true", help="as an administrator")
+    acts.add_argument("--timeout", type=int, default=120, metavar="SECONDS")
+    command("put", put).add_argument("files", nargs="+", type=Path)
+    command("close", close)
+    command("list", list_clones)
+    args = parser.parse_args()
+    if unknown := set(getattr(args, "checks", [])) - set(CHECKS | OPTIONAL):
+        parser.error(f"no such check: {', '.join(sorted(unknown))}")
+    path = Path(os.environ.get("BEALS_WINDOWS_VM", "~/.config/beals-windows-vm.toml")).expanduser()
+    if not path.exists():
+        parser.error(f"{path} is missing; README.md in {HERE.name} says what goes in it")
+    config = tomllib.loads(path.read_text())
+    on_cancel()
+    try:
+        host = Proxmox(config)
+        delete_old(host, config)
+        return args.run(host, config, args)
+    except VmError as e:
+        print(f"the VM can't be used: {e}", file=sys.stderr)
+        return 2
+    except CheckFailed as e:
+        print(e)
+        return 1
 
 
 if __name__ == "__main__":

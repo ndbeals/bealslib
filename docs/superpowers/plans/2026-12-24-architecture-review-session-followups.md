@@ -8,10 +8,8 @@ known limits. What is open in one crate is in that crate's file: [template files
 ## To check by hand
 
 - [x] **v0.4.0 is out**: its `Test` and `Release` runs on GitHub passed, the colour picker's change on Windows included.
-- [ ] **Restart Explorer on Windows** while an app watches for taskbar flashes. The hidden window (`hidden.rs`) passed its tests in CI, but no app has
-  run with it.
-- [ ] **The branch `windows-vm` isn't merged**: a Windows desktop in a VM, for tests like the ones here. It is another session's. It conflicts with
-  `main` in `CLAUDE.md`, `mise.toml` and the follow-ups of `beals-platform`. The `gui` task and it may want one shape.
+- [x] **Restart Explorer on Windows** while an app watches for taskbar flashes: done in a VM on 2026-12-24, with the new hidden window (`hidden.rs`).
+- [x] **The branch `windows-vm` is merged**, with the same commands as `gui`: `mise run vm`.
 
 ## The GUI tests (`mise run gui`)
 

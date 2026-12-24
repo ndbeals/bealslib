@@ -1,6 +1,6 @@
 ---
 name: linux-gui
-description: "Drive the galleries of beals-gui and beals-widgets in a real window, on a desktop in Docker: click, type, take screenshots, and script GUI tests. Use to try or look at a UI change, to reproduce a UI bug by hand, or to write, run or fix a test in scripts/linux-gui/tests."
+description: "Drive the galleries of beals-gui and beals-widgets, or any Linux program you built, in a real window on a desktop in Docker: click, type, take screenshots, and script GUI tests. Use to try or look at a UI change, to reproduce a UI bug by hand, or to write, run or fix a test in scripts/linux-gui/tests."
 ---
 
 # The Linux GUI desktop
@@ -13,7 +13,7 @@ have the same ones, and nothing else needs importing.
 
 ## Try something in an open app
 
-1. `mise run gui open` (or `open widget-gallery`). Done when it says that the app is open. After a change to the Rust code, `open` again:
+1. `mise run gui open` (or `open widget-gallery`, or `open <path> [arguments]` for another program, which gets no network and no files of yours). Done when it says that the app is open. After a change to the Rust code, `open` again:
    it rebuilds, and starts with a fresh settings file.
 2. `mise run gui do 'see()'` prints every text with its place. Act by those texts.
 3. `mise run gui do '<python>'`, several lines at once if you know them. The app keeps its state between calls. Each call ends with a picture,
