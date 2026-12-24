@@ -161,7 +161,8 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
     let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
     let picker = ColourPicker::new(field.id("picker"), value)
         .unfinished(&field.unfinished("picker", window, cx))
-        .disabled(field.read_only(cx))
+        // Disabled, it would close its panel and lose what is being picked.
+        .disabled(field.read_only(cx) && !field.has_pending(cx))
         .on_change(move |color, _, cx| {
             new.given.set(Some(color));
             new.old.set(None);

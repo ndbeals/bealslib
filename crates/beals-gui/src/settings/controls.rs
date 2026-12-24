@@ -13,7 +13,8 @@ use std::rc::Rc;
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
-use super::items::{Entry, entries, id_of};
+use super::form::{Anchor, ItemChange};
+use super::items::{Entry, entries};
 use super::pending::FinishPending;
 use super::values::{at, child_at, is_same_setting, resolved};
 use super::view::find;
@@ -576,41 +577,6 @@ pub(super) struct Look {
     pub advanced: bool,
 }
 
-/// Which item of a list or map a setting is in. An item can move while its control is on the page, and what is typed
-/// there must not end up in another one.
-pub(super) struct Anchor {
-    /// Where the item's index or key is in the path.
-    depth: usize,
-    /// `None` for a map.
-    id_key: Option<&'static str>,
-    /// Its id or key. It changes when the user edits that.
-    name: RefCell<String>,
-}
-
-impl Anchor {
-    /// Where the item is in `list` now. `at` is where it was.
-    fn find(&self, list: &Value, at: &Seg) -> Option<Seg> {
-        let name = &*self.name.borrow();
-        match (list, self.id_key) {
-            (Value::List(items), Some(key)) => {
-                let is_it = |item: &Value| id_of(item, key).as_ref() == Some(name);
-                // Two can have the same id while the user is typing one.
-                if let Seg::Index(index) = at
-                    && items.get(*index).is_some_and(is_it)
-                {
-                    return Some(at.clone());
-                }
-                items.iter().position(is_it).map(Seg::Index)
-            }
-            (Value::Table(entries), None) => {
-                let mut keys = entries.iter().map(|(key, _)| key);
-                keys.any(|key| key == name).then(|| Seg::Key(name.clone()))
-            }
-            _ => None,
-        }
-    }
-}
-
 /// One setting, for its control: its value, its default and what is wrong with it.
 #[derive(Clone)]
 pub struct SettingField {
@@ -618,7 +584,7 @@ pub struct SettingField {
     item: Rc<Item>,
     pub(super) controls: Controls,
     level: Level,
-    /// The items it is in, the outermost first. Not those of lists without ids: there an item is its place.
+    /// The items it is in, the outermost first. The form keeps track of them.
     inside: Vec<Rc<Anchor>>,
     pub(super) look: Look,
     /// Where the problems are that the rows inside this one show, in the frame that is drawn now.
@@ -655,21 +621,29 @@ impl SettingField {
     }
 
     /// Where the setting is now. `None` if an item that it was in is gone.
-    pub(super) fn path(&self, cx: &App) -> Option<KeyPath> {
+    pub(super) fn path(&self) -> Option<KeyPath> {
         let mut path = self.item.path.clone();
-        for anchor in &self.inside {
-            let list = KeyPath(path.0[..anchor.depth].to_vec());
-            let list = self.form.read(cx).get(&list)?;
-            path.0[anchor.depth] = anchor.find(&list, &path.0[anchor.depth])?;
+        // The innermost one knows where those around it are too.
+        if let Some(anchor) = self.inside.last() {
+            let item = anchor.path()?;
+            path.0[..item.0.len()].clone_from_slice(&item.0);
         }
         Some(path)
     }
 
     /// Whether a change at `at` is one of this setting.
-    pub(super) fn is_in(&self, at: &KeyPath, cx: &App) -> bool {
-        let path = self.path(cx);
+    pub(super) fn is_in(&self, at: &KeyPath, _: &App) -> bool {
+        let path = self.path();
         let path = path.as_ref().unwrap_or(&self.item.path);
         path.0.starts_with(&at.0)
+    }
+
+    /// The item or entry `at` of this list or map, which the form keeps track of from now on. `None` if the list
+    /// itself is in an item that is gone.
+    fn anchor(&self, at: &Seg, cx: &mut App) -> Option<Rc<Anchor>> {
+        let mut path = self.path()?;
+        path.0.push(at.clone());
+        Some(self.form.update(cx, |form, _| form.anchor(&path)))
     }
 
     /// Whether the form has this setting at `path` now. Something else can have changed the kind of the table that it was
@@ -684,9 +658,8 @@ impl SettingField {
 
     /// Changes the form at this setting, unless it is gone, or the item that it was in.
     fn change(&self, cx: &mut App, change: impl FnOnce(&mut Form, &KeyPath, &mut Context<Form>)) {
-        if let Some(path) = self.path(cx).filter(|path| self.is_at(path, cx)) {
+        if let Some(path) = self.path().filter(|path| self.is_at(path, cx)) {
             self.form.update(cx, |form, cx| change(form, &path, cx));
-            self.follow_id(&path, cx);
         }
     }
 
@@ -695,20 +668,6 @@ impl SettingField {
     fn finish_others(&self, cx: &mut App) {
         if !self.writes_at_once(cx) {
             self.form.update(cx, |_, cx| cx.emit(FinishPending));
-        }
-    }
-
-    /// After a change to the id of the item that this is in, the item is known by the new one.
-    fn follow_id(&self, path: &KeyPath, cx: &App) {
-        if let Some(anchor) = self.inside.last()
-            && let [Seg::Key(key)] = &path.0[anchor.depth + 1..]
-            && anchor.id_key == Some(key)
-        {
-            let item = KeyPath(path.0[..=anchor.depth].to_vec());
-            let item = self.form.read(cx).get(&item);
-            if let Some(id) = item.and_then(|item| id_of(&item, key)) {
-                *anchor.name.borrow_mut() = id;
-            }
         }
     }
 
@@ -725,11 +684,29 @@ impl SettingField {
     /// The draft's value, or the default. `None` for an optional setting that isn't set.
     #[must_use]
     pub fn value(&self, cx: &App) -> Option<Value> {
-        self.form.read(cx).get(&self.path(cx)?)
+        self.form.read(cx).get(&self.path()?)
     }
 
     pub fn set(&self, value: Value, cx: &mut App) {
         self.change(cx, |form, path, cx| form.set(path, value, cx));
+        self.finish_others(cx);
+    }
+
+    /// [`SettingField::set`] for a list or map, with what happened to one item of it: the others keep their refused
+    /// input.
+    fn set_items(&self, value: Value, change: &ItemChange, cx: &mut App) {
+        self.change(cx, |form, path, cx| form.set_items(path, value, change, cx));
+        self.finish_others(cx);
+    }
+
+    /// Puts `value` in the place of the item or entry `at` of this list or map. Nothing moves, and what was refused
+    /// in that item is gone.
+    fn set_item(&self, at: &Seg, value: Value, cx: &mut App) {
+        self.change(cx, |form, path, cx| {
+            let mut path = path.clone();
+            path.0.push(at.clone());
+            form.set(&path, value, cx);
+        });
         self.finish_others(cx);
     }
 
@@ -762,7 +739,7 @@ impl SettingField {
 
     /// The text that was refused for this setting itself, not for one inside it, with the reason.
     pub(super) fn refused(&self, cx: &App) -> Option<Problem> {
-        let path = self.path(cx)?;
+        let path = self.path()?;
         let mut problems = self.form.read(cx).problems().iter();
         problems
             .find(|problem| problem.path == path && problem.text.is_some())
@@ -778,12 +755,12 @@ impl SettingField {
 
     #[must_use]
     pub fn problem(&self, cx: &App) -> Option<Problem> {
-        self.form.read(cx).problem(&self.path(cx)?).cloned()
+        self.form.read(cx).problem(&self.path()?).cloned()
     }
 
     #[must_use]
     pub fn can_reset(&self, cx: &App) -> bool {
-        let path = self.path(cx);
+        let path = self.path();
         path.is_some_and(|path| self.form.read(cx).can_reset(&path))
     }
 
@@ -796,6 +773,12 @@ impl SettingField {
     #[must_use]
     pub fn read_only(&self, cx: &App) -> bool {
         self.form.read(cx).read_only().is_some()
+    }
+
+    /// Whether one of its controls has pending input.
+    pub(super) fn has_pending(&self, cx: &App) -> bool {
+        let path = self.path();
+        path.is_some_and(|path| self.form.read(cx).has_pending(&path))
     }
 
     /// Whether a control writes while the user types or drags, or only when they are done: each write is a save
@@ -814,9 +797,11 @@ impl SettingField {
     /// Where a control's own state is kept. Per form too: an app can draw the same setting of another one in its place.
     pub(super) fn state_id(&self, part: &str) -> ElementId {
         let mut path = self.item.path.clone();
-        for anchor in self.inside.iter().filter(|anchor| anchor.id_key.is_some()) {
-            // The item can move while the user types in it. Its detail pane keeps it apart from the others.
-            path.0[anchor.depth] = Seg::Key("*".to_owned());
+        for anchor in &self.inside {
+            // A list's item can move while the user types in it. Its detail pane keeps it apart from the others.
+            if matches!(path.0.get(anchor.depth()), Some(Seg::Index(_))) {
+                path.0[anchor.depth()] = Seg::Key("*".to_owned());
+            }
         }
         let name = format!("{part}:{path}");
         ElementId::NamedInteger(name.into(), self.form.entity_id().as_u64())

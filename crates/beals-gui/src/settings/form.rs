@@ -1,5 +1,7 @@
 //! One place that holds, checks, resets and saves the settings, for every control and layout.
 
+mod identity;
+
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::pin::pin;
@@ -12,9 +14,10 @@ use beals_config::{
 };
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
 
-use super::items::{id_of, plain};
+pub(super) use self::identity::{Anchor, ItemChange};
+use super::items::plain;
 use super::pending::{Held, after_pending};
-use super::values::{Child, at, child_at, is_same_setting, put, resolved, tag_of};
+use super::values::{Child, at, child_at, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
 
 /// How the draft and what something else changed meanwhile are merged, by the form and by a store: a setting that the
@@ -99,6 +102,8 @@ pub struct Form {
     waiting: Vec<Rc<RefCell<Answer>>>,
     /// The controls that can have pending input.
     held: Vec<Weak<Held>>,
+    /// The items of lists and maps that something asks the place of.
+    anchors: Vec<Weak<Anchor>>,
 }
 
 /// How a save went, for one who waits for it.
@@ -132,6 +137,7 @@ impl Form {
             asked: None,
             waiting: Vec::new(),
             held: Vec::new(),
+            anchors: Vec::new(),
         };
         form.check();
         form
@@ -290,15 +296,20 @@ impl Form {
     pub(super) fn count_unsaved(&self) -> usize {
         let mut new: Vec<KeyPath> = Vec::new();
         for held in self.held() {
+            let at = held.at();
             let mut unsaved = self.unsaved.iter();
-            let is_unsaved =
-                unsaved.any(|path| is_within(path, &held.at) || is_within(&held.at, path));
+            let is_unsaved = unsaved.any(|path| is_within(path, &at) || is_within(&at, path));
             // Two widgets of one setting can both have some.
-            if !is_unsaved && !new.contains(&held.at) {
-                new.push(held.at.clone());
+            if !is_unsaved && !new.contains(&at) {
+                new.push(at);
             }
         }
         self.unsaved.len() + new.len()
+    }
+
+    /// Whether a control of the setting at `path` has pending input.
+    pub(super) fn has_pending(&self, path: &KeyPath) -> bool {
+        self.held().any(|held| held.at() == *path)
     }
 
     /// Forgets the refused text of the setting at `path`: the user gave it up.
@@ -314,8 +325,9 @@ impl Form {
 
     /// The draft is what is saved again.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
-        self.draft = self.saved.clone();
+        let before = std::mem::replace(&mut self.draft, self.saved.clone());
         self.problems.clear();
+        self.find_items(&KeyPath::default(), Some(&before), true);
         self.rejected.clear();
         if self.status == Status::Saving {
             self.again = false;
@@ -494,9 +506,14 @@ impl Form {
         if self.read_only.is_some() {
             return;
         }
+        // Only what is inside can move, and a setting has no items in it.
+        let before = self.has_items_in(path).then(|| self.get(path));
         self.put(path, value, matches!(event, FormEvent::Restored(_)));
         self.problems
             .retain(|problem| !is_within(&problem.path, path));
+        if let Some(before) = before {
+            self.find_items(path, before.as_ref(), true);
+        }
         self.rejected
             .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
         self.changed(Some(event), cx);
@@ -705,10 +722,7 @@ impl Form {
     fn take(&mut self, merged: Merged) -> Vec<String> {
         let before = std::mem::replace(&mut self.draft, merged.value);
         // A refused text goes where its item went.
-        self.problems.retain_mut(|problem| {
-            let path = moved(&self.shape, &before, &self.draft, &problem.path);
-            path.map(|path| problem.path = path).is_some()
-        });
+        self.find_items(&KeyPath::default(), Some(&before), false);
         self.check();
         merged.notes.iter().map(note_text).collect()
     }
@@ -734,41 +748,6 @@ pub(super) fn note_text(note: &MergeNote) -> String {
         NoteKind::StaysDeleted => format!("{path} was deleted elsewhere, so your change is gone"),
         NoteKind::Removed => format!("{path} was left in place"),
     }
-}
-
-/// Where what was at `path` in `before` is in `now`: a list's item is found by its id, if it has one. `None` if it is
-/// gone, or the item or map entry that it was in.
-fn moved(shape: &Shape, before: &Value, now: &Value, path: &KeyPath) -> Option<KeyPath> {
-    let (old_path, mut path) = (path, path.clone());
-    let mut old = Some(before);
-    for index in 0..path.0.len() {
-        let list = old;
-        old = list.and_then(|list| at(list, &path.0[index..=index]));
-        let (Some(list), Some(item)) = (list, old) else {
-            // Nothing was there yet, so nothing in it could move.
-            break;
-        };
-        let (outer, inner) = path.0.split_at_mut(index);
-        let shape = child_at(shape, now, outer).map(|child| child.shape.for_value(list));
-        let id_key = match shape {
-            Some(Shape::List { id_key, .. }) => id_key,
-            Some(Shape::Map { .. }) => None,
-            _ => continue,
-        };
-        let new = at(now, outer)?;
-        if let (Some(id_key), Value::List(items)) = (id_key, new)
-            && let Some(id) = id_of(item, id_key)
-        {
-            let is_it = |item: &Value| id_of(item, id_key).as_ref() == Some(&id);
-            inner[0] = Seg::Index(items.iter().position(is_it)?);
-        }
-        at(new, &inner[..1])?;
-    }
-    // The table that it was in can be of another kind now.
-    let setting = child_at(shape, now, &path.0)?;
-    let was = child_at(shape, before, &old_path.0);
-    was.is_none_or(|was| is_same_setting(&was.shape, &setting.shape))
-        .then_some(path)
 }
 
 /// Whether `path` is `outer` or inside it.
