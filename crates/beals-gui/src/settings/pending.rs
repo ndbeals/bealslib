@@ -587,6 +587,7 @@ mod tests {
 
     use beals_config::{Field, FileType, Labels, Presence, Shape, Value};
     use gpui_kit::component::button::Button;
+    use gpui_kit::component::color_picker::ColorPickerState;
     use gpui_kit::component::input::{Input, InputEvent, InputState};
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use gpui_kit::{
@@ -594,6 +595,7 @@ mod tests {
         TestAppContext, Window, div,
     };
 
+    use crate::settings::controls::choice;
     use crate::settings::testing::{Memory, Page, both, field, map, open_store, table};
     use crate::settings::values::{at, put};
     use crate::settings::{Controls, Form, Preset, SaveMode, SettingField, SettingsView, key_path};
@@ -695,7 +697,6 @@ mod tests {
             bad: None,
             is_value: false,
         },
-        #[cfg(feature = "widgets")]
         Kind {
             label: TINT,
             path: "tint",
@@ -859,13 +860,32 @@ mod tests {
         name: String,
         next: Rc<RefCell<String>>,
         is_read_only: Rc<Cell<bool>>,
+        /// Of a tint without the widgets.
+        kit_picker: KitPicker,
     }
+
+    type KitPicker = Rc<RefCell<Option<Entity<ColorPickerState>>>>;
 
     impl Case {
         fn type_in(&self, text: &str, cx: &mut TestAppContext) {
+            let kit_picker = self.kit_picker.borrow().clone();
             if self.kind.label == PICKED {
                 text.clone_into(&mut self.next.borrow_mut());
                 self.page.click("pick", cx);
+            } else if let Some(picker) = kit_picker {
+                self.page.update(cx, |_, cx| {
+                    picker.update(cx, |picker, cx| picker.set_open(true, cx));
+                });
+                // The panel takes the focus as it opens.
+                self.page.settle(cx);
+                self.page.update(cx, |window, cx| {
+                    let input = picker.read(cx).hex_input().clone();
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                });
+                self.page.update(cx, |window, cx| {
+                    window.press("ctrl-a", cx);
+                    window.input(text, cx);
+                });
             } else if [RULE, TINT].contains(&self.kind.label) {
                 let (widget, input) = match self.kind.label {
                     RULE => ("editor:rule", "value 0"),
@@ -925,10 +945,6 @@ mod tests {
     fn cases(cx: &mut TestAppContext, check: impl Fn(&Case, &mut TestAppContext)) {
         for kind in KINDS {
             for (set, controls) in both().into_iter().enumerate() {
-                // The kit's picker is another one.
-                if kind.label == TINT && set == 0 {
-                    continue;
-                }
                 for preset in [Preset::Desktop, Preset::Live] {
                     let next = Rc::new(RefCell::new(String::new()));
                     let picks = next.clone();
@@ -940,6 +956,16 @@ mod tests {
                         });
                     #[cfg(feature = "widgets")]
                     let controls = controls.at("rule", rule_editor);
+                    let kit_picker: KitPicker = Rc::default();
+                    let seen = kit_picker.clone();
+                    let controls = match set {
+                        0 => controls.at("tint", move |field, window, cx| {
+                            let drawn = choice::colour(field, window, cx);
+                            *seen.borrow_mut() = Some(choice::kit_picker(field, window, cx));
+                            drawn
+                        }),
+                        _ => controls,
+                    };
                     let store = store(kind.path);
                     let sent = store.sent.clone();
                     let is_read_only = store.is_read_only.clone();
@@ -954,6 +980,7 @@ mod tests {
                         name: format!("{}, {mode:?}, set {set}", kind.label),
                         next,
                         is_read_only,
+                        kit_picker,
                     };
                     check(&case, cx);
                 }

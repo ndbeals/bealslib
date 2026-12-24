@@ -73,6 +73,8 @@
 - A `Controls::row` is at the end of its section, has no description and is found only by its title and its section's.
 - A secret is no part of `Form::is_dirty` or the save bar, so its row saves it itself.
 - A setting that is a number or a table has no control ("Edited in the file").
+- A problem in an item that isn't shown is said below the list with its path, such as "[0].time: not a whole number". The item's name would
+  read better.
 - `SettingField::read` and `write` are only for types without a context.
 - With `FileStore::lenient`, a problem in a list's item is said on the list, with its line in the file, as an item that can't
   be read isn't in the form and the others have other places there.

@@ -1,12 +1,12 @@
 # Architecture review and fixes: report
 
-2026-12-23 and 24. What changed after the architecture review, why, and what is left. Everything named here is on `main`
-(`8aa099f`), except the Windows work, which is pull request 10 from the branch `hidden-window`.
+2026-12-23 and 24. What changed after the architecture review, why, and what is left. Everything named here is on `main`;
+the Windows work came with pull request 10.
 
 ## In short
 
 - The review looked for places where the same rules were written more than once, as those are where fixes get forgotten. It found seven.
-  Six are fixed and merged. The seventh is Windows code, in pull request 10.
+  All are fixed and merged.
 - On the way, bugs came up that users could meet. The worst: "Save and close" on a settings page said that all was saved when a map's
   key had been refused, or a colour was still being picked. `beals update` could stop updating a file for good.
 - Each part was written by one AI model and reviewed by the other (Opus and Fable). The reviews found defects in five of the seven new
@@ -17,18 +17,12 @@
 
 ## What you need to do
 
-1. **Merge pull request 10**, the Windows part (`hidden-window`). Its checks passed on Windows. Restarting Explorer while an app watches for taskbar
-   flashes has to be tried by hand: the watch should still work after it.
-2. **Run the test as root.** The code for root acting for a user was moved, and only this test runs it as real root. It needs sudo without a
-   password and uses the test app's real config folder:
-
-   ```
-   BEALS_SUDO_TESTS=1 mise exec -- cargo nextest run -p beals-daemon --features test-daemon --run-ignored only live_root_daemon_acts_for_the_user
-   ```
-3. **Look at the settings pages once by eye**, in `cargo run -p beals-gui --example gallery --all-features`: typing, refusing, moving items, the
-   colour picker, a rule editor. Nothing was tried in a real window.
-4. **Before the next release:** `beals-config` has breaking changes, so the version has to say so. The
+1. **Restart Explorer once** on Windows, while an app watches for taskbar flashes: the watch should still work after it. Nothing else can
+   test that.
+2. **Before the next release:** `beals-config` has breaking changes, so the version has to say so. The
    [upgrade notes](2026-12-17-upgrade-notes.md) have them under "Past v0.3.16".
+
+Done since: the test as real root passed, and the settings pages were tried in a real window.
 
 ## What the apps will notice
 
@@ -119,6 +113,16 @@ earlier fixes had to be made in both.
 
 **What.** `hidden.rs` has them once, with six tests that don't need Explorer, and the flash watch's stop has its first test. A review of the unsafe
 code found no problem, and CI linted and tested it on Windows. No app has run with it yet.
+
+### 8. A real window to test in
+
+**Why.** Nothing had been tried in a real window, and the scripts that once did so were gone.
+
+**What.** `mise run gui` opens the galleries on a desktop in Docker, with a scripted mouse and keyboard, and runs the tests in
+`scripts/linux-gui/tests`. The skill `linux-gui` says how to use it and how to add a test.
+
+**Bug found and fixed.** A code such as `#0f0`, typed in the kit's colour picker, was lost at Ctrl+S and when the panel closed. The kit's
+picker is the one that apps get by default. The rules for pending input covered the picker of `beals-widgets` only, and their tests left the kit's out.
 
 ### Smaller
 

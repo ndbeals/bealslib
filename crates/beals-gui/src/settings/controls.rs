@@ -1,6 +1,6 @@
 //! Which control draws a setting, and what the control is given.
 
-mod choice;
+pub(super) mod choice;
 mod lists;
 mod tags;
 mod text;

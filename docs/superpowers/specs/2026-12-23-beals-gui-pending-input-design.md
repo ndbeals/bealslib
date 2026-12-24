@@ -22,7 +22,8 @@ doesn't have yet. Each rule was fixed one control at a time, and a refused map k
    of the list or map itself, such as a new key. Only a removed item's goes. At first all of it was dropped. Now the form is told what
    happened to an item and knows where each one is (`form/identity.rs`), for the controls, the refused input, the pending input and
    the list's selection alike. After a reload it finds an item by its id, and one without an id only by its place.
-7. **A colour being picked is pending input**, also a short code such as `#0f0` that is typed without Enter.
+7. **A colour being picked is pending input**, also a short code such as `#0f0` that is typed without Enter. In the kit's picker, which is
+   the default, that is the code only: its sliders and palette write at once.
 
 ## The rules
 

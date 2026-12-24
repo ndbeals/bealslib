@@ -4,6 +4,7 @@ use beals_config::{Presence, Shape, Value};
 use gpui_kit::base::TestTextExt;
 use gpui_kit::component::button::{Toggle, ToggleGroup, ToggleVariants};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::input::{InputEvent, InputMode};
 use gpui_kit::component::searchable_list::SearchableListItem;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
@@ -11,16 +12,17 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Hsla,
+    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, Focusable, Hsla,
     InteractiveElement, IntoElement, ParentElement, Rgba, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, rems, rgb,
 };
 
 use super::SettingField;
-use crate::settings::Item;
 use crate::settings::parts::checkbox;
+use crate::settings::pending::TextInput;
 use crate::settings::tree::words;
 use crate::settings::values::resolved;
+use crate::settings::{FormEvent, Item};
 
 pub fn switch(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyElement {
     let writer = field.clone();
@@ -235,34 +237,32 @@ pub fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
 /// The text input of any text, with the kit's picker before it.
 pub fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     let input = super::text::text(field, window, cx);
-    // The kit's picker can't be disabled, so a read-only one has none.
-    let picker = (!field.read_only(cx)).then(|| {
-        // shortcut: the picker's sliders write at each step, also with `SaveMode::Each`: the kit tells of no release.
-        let state = kept(
-            field,
-            "picker",
-            window,
-            cx,
-            ColorPickerState::new,
-            |field, ColorPickerEvent::Change(colour): &ColorPickerEvent, cx| {
-                if let Some(colour) = colour {
-                    field.set(Value::Str(hex(*colour)), cx);
+    // shortcut: the picker's sliders write at each step, also with `SaveMode::Each`: the kit tells of no release.
+    let state = kept(
+        field,
+        "picker",
+        window,
+        cx,
+        ColorPickerState::new,
+        |field, ColorPickerEvent::Change(colour): &ColorPickerEvent, cx| {
+            if let Some(colour) = colour {
+                write_colour(field, *colour, cx);
+            }
+        },
+        |state, value, window, cx| {
+            let colour = value.and_then(colour_of);
+            // Left alone when it is the same: setting it again would lose the hue of a grey under a drag.
+            if state.value().map(hex) != colour.map(hex) {
+                match colour {
+                    Some(colour) => state.set_value(colour, window, cx),
+                    None => state.clear_value(window, cx),
                 }
-            },
-            |state, value, window, cx| {
-                let colour = match value {
-                    Some(Value::Str(text)) => parse_colour(text),
-                    _ => None,
-                };
-                // Left alone when it is the same: setting it again would lose the hue of a grey under a drag.
-                if state.value().map(hex) != colour.map(hex) {
-                    match colour {
-                        Some(colour) => state.set_value(colour, window, cx),
-                        None => state.clear_value(window, cx),
-                    }
-                }
-            },
-        );
+            }
+        },
+    );
+    let code = code(field, &state, window, cx);
+    // The kit's picker can't be disabled, so a read-only one has none, unless there is still a code in it.
+    let picker = (!field.read_only(cx) || code.read(cx).is_pending()).then(|| {
         ColorPicker::new(&state).accessibility_label(format!("{} colour", field.item().title))
     });
     h_flex()
@@ -270,6 +270,80 @@ pub fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         .children(picker)
         .child(input)
         .into_any_element()
+}
+
+/// The code that is typed in the kit's picker, which only takes it on Enter.
+fn code(
+    field: &SettingField,
+    picker: &Entity<ColorPickerState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TextInput<InputMode>> {
+    window.use_keyed_state(field.state_id("code"), cx, |window, cx| {
+        let input = picker.read(cx).hex_input().clone();
+        let own = field.clone();
+        let take = move |text: &str, _: bool, cx: &mut App| {
+            // One that isn't typed to its end is forgotten.
+            if let Ok(colour) = Rgba::try_from(text) {
+                write_colour(&own, colour.into(), cx);
+            }
+            Ok(())
+        };
+        let own = field.clone();
+        let show = move |cx: &App| {
+            let colour = own.value(cx).as_ref().and_then(colour_of);
+            colour
+                .map(|colour| hex(colour).to_uppercase())
+                .unwrap_or_default()
+        };
+        // The picker shows what was typed until it is told otherwise.
+        let (left, restored) = (picker.clone(), picker.clone());
+        let is_own = field.clone();
+        let events = [
+            cx.subscribe_in(&input, window, move |_, input, event, window, cx| {
+                let is_left = !input.focus_handle(cx).is_focused(window);
+                if matches!(event, InputEvent::Blur) && is_left {
+                    left.update(cx, |picker, cx| picker.clear_preview(window, cx));
+                }
+            }),
+            cx.subscribe_in(field.form(), window, move |_, _, event, window, cx| {
+                if matches!(event, FormEvent::Restored(at) if is_own.is_in(at)) {
+                    restored.update(cx, |picker, cx| picker.clear_preview(window, cx));
+                }
+            }),
+        ];
+        let mut code = TextInput::of_entry(field, input, take, show, window, cx);
+        code.subscriptions.extend(events);
+        code
+    })
+}
+
+fn write_colour(field: &SettingField, colour: Hsla, cx: &mut App) {
+    let value = Value::Str(hex(colour));
+    // Enter is told by the picker and by its input, and would be saved twice.
+    if !field.read_only(cx) && field.value(cx).as_ref() != Some(&value) {
+        field.set(value, cx);
+    }
+}
+
+fn colour_of(value: &Value) -> Option<Hsla> {
+    match value {
+        Value::Str(text) => parse_colour(text),
+        _ => None,
+    }
+}
+
+/// The state that [`colour`] drew.
+#[cfg(test)]
+pub(in crate::settings) fn kit_picker(
+    field: &SettingField,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ColorPickerState> {
+    let id = field.state_id("picker");
+    let kept: Entity<Kept<ColorPickerState>> =
+        window.use_keyed_state(id, cx, |_, _| unreachable!());
+    kept.read(cx).widget.clone()
 }
 
 /// The kit's state of a control, for as long as the control is drawn.
