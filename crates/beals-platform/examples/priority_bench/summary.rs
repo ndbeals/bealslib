@@ -75,7 +75,11 @@ fn read(folders: &[&str]) -> Result<Vec<Record>> {
     for folder in folders {
         for file in fs::read_dir(folder)? {
             let path = file?.path();
-            if path.file_name().is_some_and(|n| n != "environment.txt") {
+            // The others are `environment.txt` and `failures.txt`.
+            if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains('_'))
+            {
                 let text = fs::read_to_string(&path)?;
                 records.push(Record::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?);
             }

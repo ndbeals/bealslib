@@ -143,7 +143,13 @@ fn run_plan(name: &str, rounds: u32, secs: u32) -> Result<()> {
             ));
             if let Err(e) = run_apart(job, secs, &file) {
                 failed += 1;
-                println!("FAILED {}: {e}", file.display());
+                let line = format!("FAILED {}: {e}", file.display());
+                println!("{line}");
+                let mut log = fs::File::options()
+                    .create(true)
+                    .append(true)
+                    .open(folder.join("failures.txt"))?;
+                io::Write::write_all(&mut log, (line + "\n").as_bytes())?;
             }
         }
         println!(
@@ -165,14 +171,19 @@ fn run_apart(job: &Job, secs: u32, file: &Path) -> Result<()> {
         .args(["run", job.class.name(), job.level.name(), job.load.name()])
         .args([&what_name(&job.what), &secs.to_string()])
         .arg(file)
+        .stderr(Stdio::piped())
         .spawn()?;
     let limit = Instant::now() + Duration::from_secs(u64::from(secs) + 40);
     loop {
         if let Some(status) = child.try_wait()? {
+            let mut said = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                io::Read::read_to_string(&mut stderr, &mut said)?;
+            }
             return if status.success() {
                 Ok(())
             } else {
-                Err(status.to_string().into())
+                Err(format!("{status}: {}", said.trim()).into())
             };
         }
         if Instant::now() > limit {
