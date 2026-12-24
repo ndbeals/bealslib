@@ -343,7 +343,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "schemars",
 ]
@@ -763,7 +763,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "beals"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "ansi-to-tui",
  "anyhow",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "beals-config"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "app-core",
  "beals-config-derive",
@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "beals-config-derive"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "darling",
  "proc-macro2",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "beals-daemon"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-files",
  "beals-instance",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "beals-files"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-platform",
  "futures-lite",
@@ -857,14 +857,14 @@ dependencies = [
 
 [[package]]
 name = "beals-golden"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "beals-gui"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-config",
  "beals-files",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "beals-instance"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-platform",
  "directories",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "beals-ipc"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-daemon",
  "beals-golden",
@@ -917,7 +917,7 @@ dependencies = [
 
 [[package]]
 name = "beals-otlp-file"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "futures-executor",
  "opentelemetry",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "beals-platform"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-daemon",
  "futures-lite",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "beals-telemetry"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-daemon",
  "beals-otlp-file",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "beals-timer"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "libc",
  "rustix",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "beals-widgets"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-config",
  "beals-gui",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "beals-window-state"
-version = "0.3.16"
+version = "0.4.0"
 dependencies = [
  "beals-files",
  "gpui-kit",
