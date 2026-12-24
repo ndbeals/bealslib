@@ -397,6 +397,28 @@ fn an_answer_that_hides_an_invalid_value_leaves_the_other_templates_theirs() {
 }
 
 #[test]
+fn each_template_reads_a_value_as_its_own_type() {
+    let names = ["a", "b", "c"];
+    let v1 = names.map(|name| template(name, "", &[]));
+    let p = applied(&v1, &[&[], &[], &[]]);
+    let typed = |name, kind| template(name, &format!("[vars.v]\ntype = \"{kind}\"\n"), &[]);
+    let values = |plan: &Plan| names.map(|name| plan.lock.templates[name].vars["v"].to_string());
+
+    let v2 = [
+        typed("a", "string"),
+        typed("b", "integer"),
+        typed("c", "array"),
+    ];
+    let plan = update(&p, &v2, &["v=7"], &Script::new([])).unwrap();
+    assert_eq!(values(&plan), ["\"7\"", "7", "[\"7\"]"]);
+    // An answer too; one that does not fit is asked for again, as it was typed.
+    let script = Script::new([Fill("v = 'x'"), Fill("v = 8")]);
+    let plan = update(&p, &v2, &[], &script).unwrap();
+    assert_eq!(script.asked(), ["a: v=?", "b: v=\"x\""]);
+    assert_eq!(values(&plan), ["\"8\"", "8", "[\"8\"]"]);
+}
+
+#[test]
 fn update_of_one_template_sets_only_its_values() {
     let vars = "v = \"old\"\n";
     let templates = [

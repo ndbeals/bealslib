@@ -40,8 +40,8 @@ What was left on 2026-12-22, after [the plan](2026-12-22-beals-project-name.md) 
   forms come later, so little is lost.
 - `exists(...)` in a default does not see files that an earlier template in the same command will write.
 - A hidden file such as `.DS_Store` makes a folder count as not empty.
-- `update --set` types a value by the first template that declares the name. If another declares it with a different type, no
-  one value fits both; `apply` types it for each template.
+- `update --set` reads a value as the first template's type and turns that into the type of the others, so a number written
+  `007` is `7` for a template that wants text. `apply` reads what was typed for each template.
 - The name in the lock is not checked when it is read, so one edited by hand can be invalid.
 - `upgrade-deps` holds back sccache 0.23 and uv 0.10 and later, because `^` treats each 0.x as breaking. It reports them;
   someone has to raise them by hand.

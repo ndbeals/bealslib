@@ -315,8 +315,8 @@ impl Engine<'_> {
     }
 
     /// Types and checks `name=value` pairs for `update`: each by the first selected applied template
-    /// that declares the name. The project's name is always one of them; a variable that only
-    /// `apply` uses never is.
+    /// that declares the name; [`stored_vars`] reads it again for the others. The project's name is
+    /// always one of them; a variable that only `apply` uses never is.
     ///
     /// # Errors
     ///
@@ -1023,8 +1023,16 @@ fn stored_vars(
     lock: &Lock,
 ) -> Result<toml::Table> {
     // What only `apply` uses is a record of that apply: not to be set, and no problem if invalid.
-    let mut set = set.clone();
-    set.retain(|name, _| !t.apply_only(name));
+    let settable = t.vars.iter().filter(|var| !t.apply_only(&var.name));
+    let set = settable
+        .filter_map(|var| {
+            // Another template can have typed it, so it is read again as this one's type. One that does
+            // not fit stays as it is, to be reported.
+            let value = set.get(&var.name)?;
+            let own = var.read(&vars::text_of(value));
+            Some((var.name.clone(), own.unwrap_or_else(|_| value.clone())))
+        })
+        .collect();
     let vars = starting_vars(t, dir, lock, stored, set)?;
     let mut problems = vars::problems(&t.vars, &vars, dir)?;
     problems.retain(|problem| !t.apply_only(&problem.name));

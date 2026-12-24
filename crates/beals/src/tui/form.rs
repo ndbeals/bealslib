@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use toml::Value;
 
-use crate::vars::{self, Default, Var, VarType};
+use crate::vars::{self, Default, Var, VarType, text_of};
 
 pub enum FormOutcome {
     /// Every visible variable is valid; hidden ones keep their values.
@@ -490,14 +490,5 @@ impl<'a> Form<'a> {
                 frame.set_cursor_position(Position::new(area.x.saturating_add(column), area.y));
             }
         }
-    }
-}
-
-/// A value as it is typed and shown.
-fn text_of(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Array(items) => items.iter().map(text_of).collect::<Vec<_>>().join(", "),
-        other => other.to_string(),
     }
 }
