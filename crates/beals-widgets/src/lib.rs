@@ -30,6 +30,7 @@ mod style;
 mod switch;
 mod tag;
 mod tooltip;
+mod unfinished;
 
 pub use banner::{Banner, BannerLook};
 pub use button::Button;
@@ -64,3 +65,4 @@ pub use style::{
 pub use switch::{Switch, SwitchFace, SwitchLook};
 pub use tag::{Tag, TagLook};
 pub use tooltip::tooltip;
+pub use unfinished::Unfinished;
