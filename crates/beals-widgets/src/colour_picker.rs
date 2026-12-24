@@ -273,11 +273,14 @@ impl HasPending for Memory {
         self.edit.part.is_some()
     }
 
-    fn finish_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_pending(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(part) = self.edit.part else {
             return;
         };
-        self.finish(window, cx);
+        self.end(cx);
+        if let Some(window) = window {
+            self.write_hex(window, cx);
+        }
         self.edit.paused = self.edit.by_pointer.then_some(part);
     }
 
@@ -439,12 +442,17 @@ impl Memory {
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end(cx);
+        self.write_hex(window, cx);
+    }
+
+    /// Ends what runs, and gives its colour.
+    fn end(&mut self, cx: &mut Context<Self>) {
         if self.take_short(cx) {
             self.change(cx);
         }
         let color = self.edit.finish();
         self.pick(color, cx);
-        self.write_hex(window, cx);
         self.tell_later(cx);
         cx.notify();
     }

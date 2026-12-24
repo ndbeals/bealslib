@@ -435,3 +435,41 @@ fn a_text_is_given_once_at_an_enter_that_asks_for_it_first(cx: &mut TestAppConte
 fn a_text_is_given_once_at_an_enter_that_asks_for_it_last(cx: &mut TestAppContext) {
     enter_that_asks(false, cx);
 }
+
+/// Where an app can save for the last time. The window's widgets are still there then.
+#[gpui_kit::test]
+fn a_waiting_text_is_given_once_to_an_app_that_asks_as_the_window_closes(cx: &mut TestAppContext) {
+    let (pending, _) = pending();
+    let scene = Scene::typing(&pending, cx);
+    let (edits, given) = (scene.edits.clone(), Edits::default());
+    let to = given.clone();
+    cx.update(|cx| {
+        let closed = cx.on_window_closed(move |cx, _| {
+            pending.finish(None, cx);
+            to.borrow_mut().append(&mut edits.borrow_mut());
+        });
+        closed.detach();
+    });
+    scene.bench.update(cx, |window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(given.take(), [(vec![1, 0], text("a > bc"))]);
+    assert!(scene.edits().is_empty());
+}
+
+/// Escape in a dialog, or a rule that is deleted: its path would be another rule's.
+#[gpui_kit::test]
+fn a_waiting_text_goes_with_an_editor_whose_app_does_not_ask_for_it(cx: &mut TestAppContext) {
+    for closes in [false, true] {
+        let scene = Scene::new(cx);
+        scene.click("value 1.0", cx);
+        scene.type_text("c", cx);
+        if closes {
+            scene.bench.update(cx, |window, _| window.remove_window());
+            cx.run_until_parked();
+        } else {
+            scene.gone.set(true);
+            scene.redraw(cx);
+        }
+        assert!(scene.edits().is_empty(), "closes: {closes}");
+    }
+}

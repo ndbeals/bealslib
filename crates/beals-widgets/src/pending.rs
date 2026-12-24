@@ -131,6 +131,11 @@ impl Link {
         }
     }
 
+    /// Whether the app passed a [`PendingInput`].
+    pub(crate) fn is_linked(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The widget is gone, with what it held.
     pub(crate) fn drop_out(&mut self, cx: &mut App) {
         if let (true, Some(pending)) = (self.told, self.pending.take()) {
@@ -147,8 +152,8 @@ pub(crate) trait HasPending: Sized + 'static {
     /// Whether there is something now.
     fn is_pending(&self, cx: &App) -> bool;
 
-    /// Gives it, through [`Link::calls`].
-    fn finish_pending(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Gives it, through [`Link::calls`]. Without a window if that has closed: the widget can outlive it for a moment.
+    fn finish_pending(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>);
 
     /// Ends what runs, for one that has more to forget than [`Link::given_up`] tells.
     fn give_up_pending(&mut self) {}
@@ -157,7 +162,7 @@ pub(crate) trait HasPending: Sized + 'static {
     fn is_news(&mut self, cx: &App) -> bool {
         let is = self.is_pending(cx);
         let link = self.link();
-        link.pending.is_some() && link.told != is
+        link.is_linked() && link.told != is
     }
 
     /// After each change to what it holds. The app may be in the middle of an update of its own.
@@ -199,7 +204,8 @@ pub(crate) fn connect<T: HasPending>(
         pending.connect(
             move |mut window, cx| {
                 let widget = gives.upgrade();
-                if let (Some(widget), Some(window)) = (&widget, window.as_deref_mut()) {
+                if let Some(widget) = &widget {
+                    let window = window.as_deref_mut();
                     widget.update(cx, |widget, cx| widget.finish_pending(window, cx));
                 }
                 calls.run(window, cx);

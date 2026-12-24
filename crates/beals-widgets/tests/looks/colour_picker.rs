@@ -837,3 +837,37 @@ fn a_closed_panel_or_window_holds_no_colour(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(picking.log.take(), ["."]);
 }
+
+/// Where an app can save for the last time. The window's widgets are still there then.
+#[gpui_kit::test]
+fn a_colour_is_given_once_to_an_app_that_asks_as_the_window_closes(cx: &mut TestAppContext) {
+    for typed in ["00ff00", "0f0"] {
+        let (log, given, pending) = (Log::default(), Log::default(), PendingInput::default());
+        let build = {
+            let (log, pending) = (log.clone(), pending.clone());
+            move || {
+                let last = log.clone();
+                ColourPicker::new("pick", RED)
+                    .pending(&pending)
+                    .on_pick_at_close(move |color, _| last.borrow_mut().push(color.hex(false)))
+            }
+        };
+        let bench = open(plain(), build, cx);
+        bench.update(cx, |window, cx| window.click("pick", cx));
+        bench.update(cx, |window, cx| window.click(part("hex"), cx));
+        bench.press("ctrl-a", cx);
+        bench.update(cx, |window, cx| window.input(typed, cx));
+        let (from, to) = (log.clone(), given.clone());
+        cx.update(|cx| {
+            let closed = cx.on_window_closed(move |cx, _| {
+                pending.finish(None, cx);
+                to.borrow_mut().append(&mut from.borrow_mut());
+            });
+            closed.detach();
+        });
+        bench.update(cx, |window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(given.take(), ["00FF00"], "{typed}");
+        assert!(log.take().is_empty(), "{typed}");
+    }
+}

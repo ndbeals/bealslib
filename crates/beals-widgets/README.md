@@ -64,5 +64,6 @@ An app that saves meanwhile passes a `PendingInput` at each drawing (`.pending(&
   It takes the window, or `None` if that has closed.
 - `give_up` forgets it, and the widget shows the app's value again.
 
-What is pending is also given when the widget isn't drawn any more. If its window closes, there is none left for the usual handlers:
+What is pending is also given when the widget isn't drawn any more, by a `RuleEditor` only with a `PendingInput`. So an app that cancels,
+or removes the rule, calls `give_up` first. If the window closes, there is none left for the usual handlers:
 `RuleEditor::on_edit_at_close` and `ColourPicker::on_pick_at_close` get it then.

@@ -90,8 +90,8 @@ pub enum RuleEdit {
     Op(SharedString),
     Choice(SharedString),
     /// At every letter. For a [`RuleItem::Text`] at Enter, when the field loses the focus, before another edit, at
-    /// [`PendingInput::finish`], and if the editor isn't drawn any more. If its window closes: see
-    /// [`RuleEditor::on_edit_at_close`].
+    /// [`PendingInput::finish`], and with a [`PendingInput`] also if the editor isn't drawn any more: see
+    /// [`RuleEditor::pending`].
     Text(SharedString),
     Remove,
 }
@@ -131,8 +131,8 @@ impl RuleEditor {
         }
     }
 
-    /// Given what was typed when the window closed, such as a text that waits for Enter: there is no window left for the
-    /// handler of [`RuleEditor::new`]. An app that saves there needs this too.
+    /// Given what was typed when the window closed: there is no window left for the handler of [`RuleEditor::new`]. An app
+    /// that saves there needs this too, and [`RuleEditor::pending`] for a text that waits for Enter.
     #[must_use]
     pub fn on_edit_at_close(
         mut self,
@@ -142,7 +142,9 @@ impl RuleEditor {
         self
     }
 
-    /// For the text of a [`RuleItem::Text`] that waits for Enter.
+    /// For the text of a [`RuleItem::Text`] that waits for Enter. With it, the text is also given if the editor isn't drawn
+    /// any more or its window closes. So before the app cancels, or removes the rule, it calls [`PendingInput::give_up`]:
+    /// else the text comes after that, for a rule that is gone.
     #[must_use]
     pub fn pending(mut self, pending: &PendingInput) -> Self {
         self.pending = Some(pending.clone());
@@ -200,7 +202,7 @@ impl HasPending for Memory {
         !self.link.given_up && fields.any(|field| field.waits && field.news(cx).is_some())
     }
 
-    fn finish_pending(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    fn finish_pending(&mut self, _: Option<&mut Window>, cx: &mut Context<Self>) {
         self.is_asked |= self.is_pending(cx);
         self.give_waiting(cx);
         // Until the Enter is told, which can be behind the first of these.
@@ -312,9 +314,12 @@ impl Memory {
         }
     }
 
-    /// The editor isn't drawn any more: no field loses the focus then.
+    /// The editor isn't drawn any more: no field loses the focus then. Only an app with a [`PendingInput`] can say whether it
+    /// was cancelled.
     fn drop_out(&mut self, cx: &mut App) {
-        self.give_waiting(cx);
+        if self.link.is_linked() {
+            self.give_waiting(cx);
+        }
         self.link.drop_out(cx);
     }
 
