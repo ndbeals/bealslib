@@ -20,7 +20,7 @@ const LGHUB: App = App { name: "lghub-rs", endpoint_prefix: "lghub", env_prefix:
 
 let home = Home::new(LGHUB)?;                       // the account's folders, resolved once
 let instance = Instance::from_env(&LGHUB)?;         // LGHUB_INSTANCE, else `default`
-let paths = home.paths(&instance)?;                 // creates the instance folder
+let paths = home.paths(&instance)?;                 // creates the instance folder (instance_dir doesn't)
 let config = home.config_dir(&instance, &paths, None)?; // flag, LGHUB_CONFIG_DIR, or the default
 let endpoint = home.endpoint_name(&instance);       // lghub-<user id>-<instance>
 let lock = acquire(&paths, "lghubd")?;              // one daemon per instance; drop to release

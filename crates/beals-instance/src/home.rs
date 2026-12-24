@@ -217,8 +217,8 @@ impl Home {
         )
     }
 
-    /// The folder of `instance`, without creating it.
-    #[doc(hidden)]
+    /// The folder of `instance`, without creating it as [`Home::paths`] does: to look for something in it, such as
+    /// another instance's lock.
     #[must_use]
     pub fn instance_dir(&self, instance: &Instance) -> PathBuf {
         if instance.is_default() {
