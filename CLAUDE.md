@@ -16,8 +16,8 @@ more):
   (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history, file systems in memory
-- `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon
-  and start at sign-in
+- `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon,
+  its supervision from a tray, and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
 - `beals-platform`: focus, window lists, session events, attention, icons, processes and this process's
   numbers (all of it on Windows, much of it on Linux, little on macOS: its README says what works where; the calls are

@@ -18,6 +18,7 @@ mod icons;
 mod idle;
 #[cfg(feature = "windows-list")]
 mod list;
+mod main_loop;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
 mod msgloop;
 #[cfg(feature = "priority")]
@@ -51,6 +52,7 @@ pub(crate) use idle::idle_time;
 pub(crate) use list::app_windows;
 #[cfg(feature = "windows-list")]
 pub use list::{Facts, FactsReader, facts, listed};
+pub use main_loop::{LoopHandle, MessageLoop};
 #[cfg(feature = "priority")]
 pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;

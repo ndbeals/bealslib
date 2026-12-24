@@ -5,9 +5,9 @@
 #![allow(unsafe_code)]
 
 use std::io::{self, Write as _};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 #[cfg(target_os = "macos")]
 use std::time::{Duration, SystemTime};
 
@@ -23,6 +23,22 @@ pub(crate) fn detach(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| rustix::process::setsid().map(drop).map_err(io::Error::from));
     }
+}
+
+/// Whether a signal that a fault or `abort` raises ended the program.
+pub(crate) fn is_crash(status: ExitStatus) -> bool {
+    matches!(
+        status.signal(),
+        Some(
+            libc::SIGABRT
+                | libc::SIGBUS
+                | libc::SIGFPE
+                | libc::SIGILL
+                | libc::SIGSEGV
+                | libc::SIGSYS
+                | libc::SIGTRAP
+        )
+    )
 }
 
 fn rustix_pid(pid: u32) -> io::Result<Pid> {

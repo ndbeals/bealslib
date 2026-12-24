@@ -1,10 +1,10 @@
-//! Windows: inspecting and killing a process by PID, for `force_stop`, and autostart entries.
+//! Windows: inspecting and killing a process by PID, for `force_stop`, what a crash is, and autostart entries.
 
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, ExitStatus, Output};
 use std::time::SystemTime;
 
 use beals_platform::{Process, windows::io_error};
@@ -46,6 +46,12 @@ impl Proof {
             Err(io::Error::other("the process's program was renamed"))
         }
     }
+}
+
+/// Whether the exit code is a Windows error status, and not that of Ctrl+C.
+pub(crate) fn is_crash(status: ExitStatus) -> bool {
+    const CTRL_C: i32 = 0xC000_013A_u32.cast_signed();
+    status.code().is_some_and(|code| code < 0 && code != CTRL_C)
 }
 
 /// The per-user `Run` key, whose values Explorer starts at sign-in.

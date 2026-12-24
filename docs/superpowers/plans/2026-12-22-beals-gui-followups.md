@@ -99,5 +99,5 @@
   its type, so that it shows as a problem.
 - **Translations** of the crate's own texts. An app's titles and descriptions come from its struct.
 - **Virtualized lists.** Every row of a page is drawn.
-- **The tray's message loop**, about 60 lines in tavo and PCPanel-rs. It has nothing to do with GPUI and belongs in
-  `beals-platform`.
+- Done (2026-12-24): the tray's message loop is `beals_platform::windows::MessageLoop`. tavo and PCPanel-rs still have
+  their own.

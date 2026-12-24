@@ -9,6 +9,7 @@ pub mod plan;
 mod platform;
 mod shutdown;
 mod spawn;
+mod supervise;
 
 pub use autostart::Autostart;
 pub use client::{
@@ -20,3 +21,6 @@ pub use exe::{ExeError, ExeSpec, daemon_exe, find_exe};
 pub use force::force_stop;
 pub use shutdown::{Shutdown, on_os_signals};
 pub use spawn::{Started, daemon_command, spawn_detached};
+pub use supervise::{
+    CRASH_LIMIT, CRASH_WINDOW, CrashLoop, Down, Ended, Supervisor, is_crash, run_restarting,
+};

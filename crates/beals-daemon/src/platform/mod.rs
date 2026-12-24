@@ -8,9 +8,13 @@ pub(crate) mod windows;
 mod windows_entry;
 
 #[cfg(unix)]
-pub(crate) use unix::{Proof, entry_registered, register_entry, start_entry, unregister_entry};
+pub(crate) use unix::{
+    Proof, entry_registered, is_crash, register_entry, start_entry, unregister_entry,
+};
 #[cfg(windows)]
-pub(crate) use windows::{Proof, entry_registered, register_entry, start_entry, unregister_entry};
+pub(crate) use windows::{
+    Proof, entry_registered, is_crash, register_entry, start_entry, unregister_entry,
+};
 
 /// `text` as the text of an XML element.
 #[cfg(any(windows, target_os = "macos", test))]

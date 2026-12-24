@@ -193,6 +193,84 @@ other process gives `StopError::UnverifiedPid`, which names the file it expected
 mydaemon.exe, or started after the file was written"). When root acts for a user, macOS ends only
 a daemon that runs as that user.
 
+## Keep it running from a tray: `Supervisor`
+
+It starts the daemon again after a crash, and gives up after three within 60 s. Each step ends with a connection
+to a compatible daemon or with the reason there is none, so the app keeps its own commands and events:
+
+```rust,no_run
+# use beals_daemon::{Connect, Daemon, Down, Ended, ExeSpec, StartOptions, Supervisor};
+# use beals_instance::Instance;
+# struct MyDaemon;
+# impl Daemon for MyDaemon {
+#     type Client = ();
+#     type Error = std::io::Error;
+#     async fn connect(&self, _: &Instance) -> Result<(), Connect<std::io::Error>> { todo!() }
+#     type Info = String;
+#     async fn info(&self, _: &()) -> std::io::Result<String> { todo!() }
+#     fn protocol_of(info: &String) -> &str { info }
+#     async fn shutdown(&self, _: &()) -> std::io::Result<()> { todo!() }
+# }
+# enum Command { Open, Quit }
+# /// Follows the daemon's events until the connection ends. `None`: Quit was chosen.
+# async fn follow(client: (), commands: &mut tokio::sync::mpsc::UnboundedReceiver<Command>) -> Option<Ended> { todo!() }
+# fn show(tooltip: &str) {}
+# async fn run(mut commands: tokio::sync::mpsc::UnboundedReceiver<Command>) -> Result<(), Box<dyn std::error::Error>> {
+# const EXE: ExeSpec = ExeSpec { name: "mydaemon", env_var: "MYAPP_DAEMON_PATH" };
+# let (my_daemon, home, instance) = (MyDaemon, beals_instance::Home::new(beals_instance::App::new("myapp", "myapp", "MYAPP"))?, Instance::default_instance());
+let start = StartOptions::new(EXE);
+let mut supervisor = Supervisor::new(&my_daemon, &home, &instance, "1.0.0", "mydaemon", start);
+let mut next = supervisor.start().await;
+loop {
+    next = match next {
+        Ok(client) => {
+            show("running");
+            match follow(client, &mut commands).await {
+                Some(ended) => supervisor.ended(ended).await, // restarts it after a crash
+                None => break,
+            }
+        }
+        Err(down) => {
+            show(match down {
+                Down::Stopped => "stopped",
+                Down::GaveUp => "stopped working: click to try again",
+                Down::NeedsRestart => "needs a restart: click to restart it",
+            });
+            tokio::select! {
+                next = supervisor.wait(down) => next, // someone else started one
+                command = commands.recv() => match command {
+                    Some(Command::Open) => supervisor.restart(down).await,
+                    Some(Command::Quit) | None => break,
+                },
+            }
+        }
+    };
+}
+supervisor.stop().await?;
+# Ok(())
+# }
+```
+
+`Ended::Requested` is for a daemon that said it was asked to stop; the app's own events have to tell. At the end of
+the user's session (`beals_platform::SessionEvent::Ending`) leave the loop, or it would start the daemon again.
+The icon comes from the `tray-icon` crate, and the message loop it needs on Windows is
+`beals_platform::windows::MessageLoop`.
+
+A program that starts itself as a child, to come back after a crash, uses `run_restarting`, with the same limit:
+
+```rust,no_run
+# fn main() -> std::io::Result<()> {
+let exe = std::env::current_exe()?;
+let status = beals_daemon::run_restarting(|| {
+    let mut child = std::process::Command::new(&exe);
+    child.arg("--child");
+    child
+})?; // a crash (`is_crash`) means that it gave up
+# let _ = status;
+# Ok(())
+# }
+```
+
 ## Shut down in order: `stop_plan!`
 
 The stages, their time limits and their order are checked when the app compiles: it fails if two

@@ -21,7 +21,8 @@ alone:
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
-No feature is needed for `Process`, `exe_of_pid(pid)`, `run_elevated(program, args)` (runs a program as
+No feature is needed for `windows::MessageLoop` (see [below](#a-trays-message-loop-on-windows)), `Process`,
+`exe_of_pid(pid)`, `run_elevated(program, args)` (runs a program as
 administrator after Windows' prompt, and waits for its exit code), `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
 (`sync_all`, also on macOS network volumes that refuse it). `exe_of_pid` reads a process's program path
@@ -209,6 +210,35 @@ eprintln!("{:?}", report.warnings);
 #[cfg(windows)]
 eprintln!("{:?}", beals_platform::windows::raise_gpu_priority().warnings);
 ```
+
+## A tray's message loop on Windows
+
+The `tray-icon` crate needs a message loop on the icon's thread and doesn't bring one:
+
+```no_run
+# #[cfg(windows)]
+# fn main() -> std::io::Result<()> {
+use beals_platform::windows::MessageLoop;
+
+let main = MessageLoop::new();
+let (handle, (tips, new_tips)) = (main.handle(), std::sync::mpsc::channel::<String>());
+std::thread::spawn(move || {
+    let _ = tips.send("running".into());
+    handle.wake();
+    // ... and to end it:
+    handle.quit();
+});
+// Build the icon here, on this thread.
+main.run(|| {
+    for tip in new_tips.try_iter() { /* icon.set_tooltip(Some(tip)) */ }
+    // Also look at `TrayIconEvent::receiver()` and `MenuEvent::receiver()`.
+})
+# }
+# #[cfg(not(windows))]
+# fn main() {}
+```
+
+While the icon's menu is open, a wake or quit waits until it closes.
 
 ## Which `Urgency`?
 

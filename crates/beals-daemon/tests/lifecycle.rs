@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use beals_daemon::{
-    Connect, Daemon, EXIT_ALREADY_RUNNING, ExeSpec, StartError, StartOptions, Started, StopError,
-    StopOptions, StopOutcome, connect_or_start, daemon_command, ensure_compatible, force_stop,
-    protocol_compatible, spawn_detached, stop_daemon, wait_stopped,
+    Connect, Daemon, Down, EXIT_ALREADY_RUNNING, Ended, ExeSpec, StartError, StartOptions, Started,
+    StopError, StopOptions, StopOutcome, Supervisor, connect_or_start, daemon_command,
+    ensure_compatible, force_stop, protocol_compatible, spawn_detached, stop_daemon, wait_stopped,
 };
 use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
 
@@ -477,6 +477,25 @@ async fn force_stop_kills_a_daemon_whose_file_was_deleted() {
         assert!(Instant::now() < deadline, "pid {pid:?} was never reaped");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[tokio::test]
+async fn a_supervisor_brings_back_a_killed_daemon_and_not_a_stopped_one() {
+    let t = TestInstance::new();
+    let home = home();
+    let mut supervisor = Supervisor::new(&t.daemon, &home, &t.instance, "0.1.0", STEM, opts());
+    let pid = || match probe(&t.paths(), STEM).unwrap() {
+        LockState::Held { pid } => pid.unwrap(),
+        LockState::Free => panic!("the daemon should hold the lock"),
+    };
+    supervisor.start().await.unwrap();
+    let first = pid();
+    force_stop(&t.paths(), STEM, &SPEC).unwrap();
+    supervisor.ended(Ended::Crashed).await.unwrap();
+    assert_ne!(pid(), first);
+    assert_eq!(supervisor.stop().await.unwrap(), StopOutcome::Stopped);
+    assert_eq!(supervisor.ended(Ended::Requested).await, Err(Down::Stopped));
+    assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
 /// A long-running process that is not the daemon.
