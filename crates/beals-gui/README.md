@@ -57,7 +57,8 @@ gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(|cx| {
 The descriptions are the doc comments. The hints (`advanced`, `hidden`, `keywords`, `unit`, `step`, `placeholder`,
 `item_title`) and labels (`title`, `group`, `icon`, `custom`) are in
 [beals-config's README](../beals-config/README.md). To see it all, run
-`cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures of the pages instead,
+`cargo run -p beals-gui --example gallery --all-features`. It asks before it closes with unsaved input, and with `-- <folder>` keeps its
+file there. With `-- --shots <folder>` it draws pictures of the pages instead,
 in light and dark and without opening a window: with the kit's controls as `<name>-<mode>.png`, and with the
 `widgets` feature also in each look of the [beals-widgets](../beals-widgets/README.md) gallery as
 `<name>-<look>-<mode>.png`.
@@ -268,6 +269,8 @@ let controls = Controls::new().at("break", |field, window, cx| {
   together.
 - Renaming an item of a list doesn't change a field elsewhere that names it by its id.
 - The texts are English only.
+- On Wayland, `gpui-fast-linux` 0.1.24 panics when a window closes while a popup is open, such as a dropdown. After a click in a
+  question about closing, wait two frames before `remove_window`, as the gallery does.
 - All rows of a page are drawn at once. For many hundreds, use a layout with pages.
 - A colour picker writes at each step of its sliders, also with `SaveMode::Each`.
 - An app's own input that uses neither `text_input` nor `pending` and writes when it loses the focus is saved by Ctrl+S and the

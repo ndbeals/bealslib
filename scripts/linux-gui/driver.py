@@ -288,8 +288,10 @@ def shot(name="last"):
 
 
 def settings_text():
-    """The settings file of the gallery, as it is on the disk now."""
-    with open(glob.glob("/tmp/.tmp*/settings.toml")[0], encoding="utf-8") as file:
+    """The settings file of the gallery, as it is on the disk now. That of `gallery` is there after closed() too."""
+    # The one in a folder of its own is widget-gallery's.
+    found = glob.glob("/tmp/settings/settings.toml") or glob.glob("/tmp/.tmp*/settings.toml")
+    with open(found[0], encoding="utf-8") as file:
         return file.read()
 
 
@@ -298,8 +300,19 @@ def settings():
 
 
 def close_window():
-    """Asks the app to close its window, as the button of a title bar does."""
+    """Asks the app to close its window, as the button of a title bar does. It may ask back: closed() waits for the end."""
     subprocess.run(["swaymsg", "kill"], check=True, capture_output=True)
+
+
+def closed(timeout=10):
+    """Waits until the app has ended, without an error, because its window closed."""
+
+    def ended():
+        with open("/out/app.log", encoding="utf-8", errors="replace") as file:
+            return [line for line in file if line.startswith("the app ended with ")]
+
+    until(ended, "the app still runs", timeout)
+    assert ended()[-1].split()[-1] == "0", ended()[-1]
 
 
 def _wait_for_window():

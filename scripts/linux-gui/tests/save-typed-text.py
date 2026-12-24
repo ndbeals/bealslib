@@ -13,3 +13,6 @@ click("Discard")
 gone("1 unsaved change")
 find("Ada")
 assert settings()["account"]["name"] == "Ada"
+# Nothing is unsaved, so the window closes without a question.
+close_window()
+closed()

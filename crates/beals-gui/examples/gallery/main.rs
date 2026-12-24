@@ -1,5 +1,6 @@
 //! A window with every layout and control, to look at what no test can:
-//! `cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures instead.
+//! `cargo run -p beals-gui --example gallery --all-features`. With `-- --shots <folder>` it draws pictures instead, and with
+//! `-- <folder>` its settings file is there and stays.
 
 #[cfg(not(target_os = "macos"))]
 mod sample;
@@ -16,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match (args.next(), args.next()) {
         (Some(flag), Some(folder)) if flag == "--shots" => shots::run(folder.as_ref()),
         (Some(flag), None) if flag == "--shots" => Err("usage: gallery --shots <folder>".into()),
-        _ => window::run(),
+        (folder, _) => window::run(folder.map(Into::into)),
     }
 }
 
@@ -24,17 +25,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod window {
     use std::error::Error;
     use std::fs;
+    use std::path::PathBuf;
 
     use beals_gui::settings::{
         self, Depth, FileStore, Form, Layout, Open, Options, Preset, SearchStyle, SettingsView,
     };
-    use gpui_kit::component::button::Button;
+    use gpui_kit::component::button::{Button, ButtonVariants};
+    use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
     use gpui_kit::component::{
-        ActiveTheme, Selectable, Side, Sizable, Theme, ThemeMode, h_flex, v_flex,
+        ActiveTheme, Selectable, Side, Sizable, Theme, ThemeMode, WindowExt, h_flex, v_flex,
     };
     use gpui_kit::{
-        AppContext, Bounds, Context, Div, Entity, IntoElement, ParentElement, Render, SharedString,
-        Styled, Window, WindowBounds, WindowOptions, div, px, size,
+        App, AppContext, Bounds, Context, Div, Entity, IntoElement, ParentElement, Render,
+        SharedString, Styled, Window, WindowBounds, WindowOptions, div, px, size,
     };
 
     use super::sample::{START, Sample, controls};
@@ -45,11 +48,14 @@ mod window {
         file: SharedString,
     }
 
-    pub fn run() -> Result<(), Box<dyn Error>> {
-        // Stays until the app ends, so that the file can be looked at.
-        let folder = tempfile::tempdir()?;
-        let path = folder.path().join("settings.toml");
-        fs::write(&path, START)?;
+    /// Without a folder, the file is in one that goes when the app ends.
+    pub fn run(folder: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+        let temporary = tempfile::tempdir()?;
+        let folder = folder.unwrap_or_else(|| temporary.path().to_owned());
+        let path = folder.join("settings.toml");
+        if !path.exists() {
+            fs::write(&path, START)?;
+        }
         let file = SharedString::from(path.display().to_string());
         let store = FileStore::<Sample>::open("beals-gui-gallery", path)?;
 
@@ -66,6 +72,7 @@ mod window {
                     ..WindowOptions::default()
                 };
                 gpui_kit::open_window(options, cx, move |window, cx| {
+                    ask_before_closing(&form, window, cx);
                     let view = cx.new(|cx| {
                         SettingsView::new(&form, controls(), Preset::Desktop, window, cx)
                     });
@@ -74,6 +81,70 @@ mod window {
                 .detach();
             });
         Ok(())
+    }
+
+    /// With unsaved input, the window stays open until the user says what to do with it.
+    fn ask_before_closing(form: &Entity<Form>, window: &Window, cx: &App) {
+        let form = form.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            if !form.read(cx).is_dirty() {
+                return true;
+            }
+            // Asked again, the question that is there will do.
+            if !window.has_active_dialog(cx) {
+                ask(&form, window, cx);
+            }
+            false
+        });
+    }
+
+    fn ask(form: &Entity<Form>, window: &mut Window, cx: &mut App) {
+        let form = form.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let (saved, discarded) = (form.clone(), form.clone());
+            let discard = Button::new("discard and close")
+                .label("Discard and close")
+                .on_click(move |_, window, cx| {
+                    discarded.update(cx, Form::discard);
+                    close(window);
+                });
+            let save = Button::new("save and close")
+                .primary()
+                .label("Save and close");
+            alert
+                .title("Save your changes?")
+                .description("Some of what you changed isn't saved.")
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|button| button.label("Cancel")))
+                        .child(discard)
+                        .child(DialogAction::new().child(save)),
+                )
+                // From the save button, and from Enter if no button has the focus.
+                .on_ok(move |_, window, cx| {
+                    save_and_close(&saved, window, cx);
+                    true
+                })
+        });
+    }
+
+    fn save_and_close(form: &Entity<Form>, window: &Window, cx: &mut App) {
+        let saved = Form::save_and_wait(form, cx);
+        window
+            .spawn(cx, async move |cx| {
+                // Else the window stays, and the bar at its bottom says why.
+                if saved.await.is_ok() {
+                    let _ = cx.update(|window, _| close(window));
+                }
+            })
+            .detach();
+    }
+
+    /// Once a popup that the click closed is off the screen: on Wayland, GPUI panics if a window closes with one.
+    fn close(window: &Window) {
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|window, _| window.remove_window());
+        });
     }
 
     fn name(layout: &Layout) -> &'static str {

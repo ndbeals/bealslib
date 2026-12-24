@@ -1,7 +1,9 @@
 # In the container: sway with /app in it, and the driver. GUI_TEST is a file of tests/, or empty for a session.
 case ${1:-} in
 app)
-    /app >/out/app.log 2>&1
+    # The gallery's settings file is there, and stays when the window has closed.
+    mkdir /tmp/settings
+    /app /tmp/settings >/out/app.log 2>&1
     echo "the app ended with $?" >>/out/app.log
     exit
     ;;
