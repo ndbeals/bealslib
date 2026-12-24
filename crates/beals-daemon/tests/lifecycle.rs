@@ -77,7 +77,15 @@ impl TestDaemon {
         let addr = port_addr(&paths).ok_or(Connect::NotRunning)?;
         match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
             Ok(_) => Ok(addr),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Err(Connect::NotRunning),
+            // Windows takes 2 s to refuse a port that nobody listens on, as after a killed daemon.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut
+                ) =>
+            {
+                Err(Connect::NotRunning)
+            }
             Err(e) => Err(Connect::Failed(e)),
         }
     }
