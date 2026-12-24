@@ -303,14 +303,7 @@ impl Form {
         if self.problems.len() == count {
             return;
         }
-        self.check();
-        if matches!(self.status, Status::Failed(_)) {
-            self.status = Status::Idle;
-        }
-        cx.notify();
-        if self.mode == SaveMode::Each {
-            self.send(cx);
-        }
+        self.changed(None, cx);
     }
 
     /// The draft is what is saved again.
@@ -500,11 +493,19 @@ impl Form {
             .retain(|problem| !is_within(&problem.path, path));
         self.rejected
             .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
+        self.changed(Some(event), cx);
+    }
+
+    /// After a change to the draft or to its refused texts.
+    fn changed(&mut self, event: Option<FormEvent>, cx: &mut Context<Self>) {
         self.check();
         if matches!(self.status, Status::Failed(_)) {
             self.status = Status::Idle;
         }
-        cx.emit(event);
+        // Before those of a save.
+        if let Some(event) = event {
+            cx.emit(event);
+        }
         cx.notify();
         if self.mode == SaveMode::Each {
             self.send(cx);
