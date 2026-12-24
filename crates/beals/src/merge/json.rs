@@ -19,7 +19,7 @@ type Object = Map<String, Value>;
 /// from the template counts as the project's own change. `tag` is the key that identifies array
 /// items. A key both changed keeps the project's value unless `decisions` has the conflict's id
 /// (`path#key`, like `a.b` or `hooks[tag].x`) as `Template`. An array item the template dropped stays
-/// if one of `others`, the last renders of the other applied templates, still lists it there.
+/// if one of `others`, the renders of the other applied templates, still lists it there.
 ///
 /// # Errors
 ///

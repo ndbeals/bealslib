@@ -288,7 +288,7 @@ pub struct RealFs {
     app: &'static str,
     owner: Option<(u32, u32)>,
     /// Besides root, the uid whose symlinks are followed when acting for another user (tests set
-    /// their own; see `platform::nofollow`).
+    /// their own; see `beals_platform::acting_for_user`).
     #[cfg_attr(not(unix), allow(dead_code))]
     trust: u32,
 }
@@ -330,10 +330,13 @@ impl RealFs {
     /// Acting for another user (Unix): see `for_user`.
     #[cfg(unix)]
     fn for_user(&self) -> Option<crate::for_user::ForUser> {
-        self.owner.map(|owner| crate::for_user::ForUser {
+        self.owner.map(|(uid, gid)| crate::for_user::ForUser {
             app: self.app,
-            owner,
-            trust: self.trust,
+            user: beals_platform::acting_for_user::User {
+                uid,
+                gid,
+                trust: self.trust,
+            },
         })
     }
 }
@@ -1400,12 +1403,12 @@ pub(crate) mod tests {
     }
 
     /// Acting for a user: a FIFO as the file is refused at once instead of blocking root, and so is
-    /// someone else's file with a second name (one name isn't enough either: everybody must be
-    /// allowed to read it, see for_user.rs).
+    /// someone else's file with a second name, or one that not everybody may read (all the cases are
+    /// tested in beals-platform's `acting_for_user`).
     #[cfg(unix)]
     #[test]
     fn acting_for_a_user_refuses_fifos_and_others_hard_links() {
-        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::sync::mpsc;
 
         fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -1442,7 +1445,13 @@ pub(crate) mod tests {
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
             // Not theirs, so root must not change it for them, readable or not.
             fs::remove_file(tmp.path().join("b.toml")).unwrap();
+            let mode = |bits| fs::set_permissions(&file, fs::Permissions::from_mode(bits)).unwrap();
+            mode(0o644);
+            assert_eq!(other.read(&file).unwrap(), Some(b"a".to_vec()));
             let e = other.set_times(&file, Times::default()).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+            mode(0o600);
+            let e = other.read(&file).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
         }
     }

@@ -1,5 +1,7 @@
 //! The OS's side of the neutral calls.
 
+#[cfg(unix)]
+pub mod acting_for_user;
 #[cfg(all(target_os = "linux", feature = "icons"))]
 mod linux_icons;
 #[cfg(all(target_os = "linux", feature = "processes"))]

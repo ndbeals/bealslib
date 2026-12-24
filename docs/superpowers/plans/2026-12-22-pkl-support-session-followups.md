@@ -63,7 +63,7 @@ new `beals` release stopped blocking `upgrade-deps` (`7ffe930`). The reasons and
 - **Completion in editors.** They can't find `beals:/Template.pkl`. hk solves the same with an external reader (`hk read`).
 - **A JSON Schema for `template.toml`,** for editors that use Taplo.
 - **`migrate-to-bealslib` is still TOML,** as it pins nothing. Its skill doesn't mention the `pkl` feature.
-- **The upgrade notes don't have `SaveError::ReadOnly`,** which breaks a `match` without `_`, nor `read_pkl`.
+- Done (2026-12-24): the upgrade notes have `SaveError::ReadOnly` and `read_pkl`.
 - **`CLAUDE.md` names only `template.toml` for `[once]`.** In Pkl it is `once { ["path"] = true }`.
 - **pklr's bug is not reported:** a typed class that declares a property `default` loses it without an error.
 

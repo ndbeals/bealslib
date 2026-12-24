@@ -12,8 +12,9 @@ use tempfile::TempDir;
 use toml_edit::{DocumentMut, Item, Value};
 use usage_rs::ValueEnum;
 
-use crate::engine::{DISK, Text};
+use crate::engine::DISK;
 use crate::git;
+use crate::merge::Text;
 
 /// Which part of a version `bump` increments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
