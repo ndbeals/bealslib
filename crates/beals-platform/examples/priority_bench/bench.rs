@@ -368,15 +368,9 @@ fn run(job: &Job, time: Duration, out: &Path) -> Result<()> {
             for (kind, measured) in kinds.iter().zip(measured) {
                 let name = kind.name();
                 writeln!(text, "priorities_{name}: {:?}", measured.priorities)?;
-                let sets = match kind {
-                    Kind::Send => vec![(name, measured.calls), ("wake-send", measured.samples)],
-                    _ => vec![(name, measured.samples)],
-                };
-                for (name, samples) in sets {
-                    writeln!(results, "samples {name}")?;
-                    for s in samples {
-                        writeln!(results, "{} {} {}", s.t0, s.t1, s.t2)?;
-                    }
+                writeln!(results, "samples {name}")?;
+                for s in measured.samples {
+                    writeln!(results, "{} {} {}", s.t0, s.t1, s.t2)?;
                 }
             }
         }

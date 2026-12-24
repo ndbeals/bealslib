@@ -107,8 +107,6 @@ pub enum Kind {
     Event,
     Message,
     Timer,
-    /// How long `SendInput` takes, and (as `wake-send`) the time from the signal until it returns.
-    Send,
     /// From just before `SendInput` to our own low-level hook's callback.
     Hook,
 }
@@ -117,7 +115,6 @@ names!(Kind {
     "event" = Kind::Event,
     "message" = Kind::Message,
     "timer" = Kind::Timer,
-    "send" = Kind::Send,
     "hook" = Kind::Hook,
 });
 
@@ -133,7 +130,7 @@ impl Load {
 impl Kind {
     /// Sends input, so it needs the opt-in variable.
     pub fn is_input(self) -> bool {
-        matches!(self, Kind::Send | Kind::Hook)
+        self == Kind::Hook
     }
 }
 
@@ -255,19 +252,10 @@ pub fn plan(name: &str) -> Option<Vec<Job>> {
                 Level::ProAudioThenTimeCritical,
             ] {
                 for load in [Load::Idle, Load::Full, Load::Games, Load::P15] {
-                    for kind in [Kind::Send, Kind::Hook] {
-                        jobs.push(latency(Class::High, level, load, &[kind]));
-                    }
+                    jobs.push(latency(Class::High, level, load, &[Kind::Hook]));
                 }
             }
             jobs.extend(controls(&[Kind::Event]));
-            // No hook at this level: a late one would hold up the user's typing.
-            jobs.push(latency(
-                Class::Normal,
-                Level::NormalNoBoost,
-                Load::Full,
-                &[Kind::Send],
-            ));
         }
         // The same without elevation, to compare with.
         "baseline" | "elevated" => {

@@ -65,10 +65,8 @@ pub type Priorities = [(i32, i32); 2];
 
 pub struct Measured {
     pub priorities: Priorities,
-    /// From the signal, or the time due, until the thread ran; for `Kind::Send`, until `SendInput` returned.
+    /// From the signal, or the time due, until the thread ran.
     pub samples: Vec<Sample>,
-    /// For `Kind::Send`: the calls alone.
-    pub calls: Vec<Sample>,
 }
 
 /// Filled before the run, so that no page fault comes later.
@@ -101,7 +99,6 @@ impl Samples {
         Measured {
             priorities,
             samples: self.all,
-            calls: vec![],
         }
     }
 }
@@ -133,7 +130,7 @@ pub fn measure(kind: Kind, target: Target, time: Duration, start: &Barrier, seed
     let clock = Clock(Instant::now());
     let mut rng = Rng(seed);
     match kind {
-        Kind::Event | Kind::Message | Kind::Hook | Kind::Send => {
+        Kind::Event | Kind::Message | Kind::Hook => {
             pair(kind, target, time, start, rng, Delays::default())
         }
         Kind::Timer => {
@@ -187,8 +184,6 @@ struct Shared {
     /// The waiter has written `woke`.
     ack: OwnedHandle,
     woke: AtomicU64,
-    /// When the waiter called `SendInput`.
-    called: AtomicU64,
     stop: AtomicBool,
 }
 
@@ -211,13 +206,11 @@ fn pair(
     delays: Delays,
 ) -> Measured {
     let mut samples = Samples::enough_for(time);
-    let mut calls = Samples::enough_for(time);
     let shared = Arc::new(Shared {
         clock: Clock(Instant::now()),
         signal: os::event().expect("an event"),
         ack: os::event().expect("an event"),
         woke: AtomicU64::new(0),
-        called: AtomicU64::new(0),
         stop: AtomicBool::new(false),
     });
     let (ready, is_ready) = mpsc::channel();
@@ -233,7 +226,7 @@ fn pair(
             });
             let _ = ready.send(os::thread_id());
             loop {
-                if matches!(kind, Kind::Event | Kind::Send) {
+                if kind == Kind::Event {
                     os::wait(&shared.signal);
                 } else {
                     os::next_post();
@@ -242,17 +235,13 @@ fn pair(
                     return [before, os::own_priorities()];
                 }
                 delay(delays.waiter);
-                if kind == Kind::Send {
-                    shared.called.store(shared.clock.now(), Ordering::Release);
-                    os::send_harmless_input();
-                }
                 shared.stamp();
             }
         })
     };
     let id = is_ready.recv().expect("the waiter starts");
     let wake = || {
-        if matches!(kind, Kind::Event | Kind::Send) {
+        if kind == Kind::Event {
             os::set(&shared.signal);
         } else {
             os::post(id);
@@ -288,14 +277,6 @@ fn pair(
                     // Windows left the hook out. Counted as this late, so that the worst cases show.
                     shared.clock.now()
                 };
-                if kind == Kind::Send {
-                    let called = shared.called.load(Ordering::Acquire);
-                    calls.push(Sample {
-                        t0: called,
-                        t1: called,
-                        t2,
-                    });
-                }
                 // `SendInput` returns after the hook ran, so its end says nothing about its start.
                 let t1 = if kind == Kind::Hook { t0 } else { t1 };
                 samples.push(Sample { t0, t1, t2 });
@@ -304,11 +285,7 @@ fn pair(
             wake();
         });
     });
-    calls.all.truncate(calls.used);
-    Measured {
-        calls: calls.all,
-        ..samples.done(waiter.join().expect("the waiter panicked"))
-    }
+    samples.done(waiter.join().expect("the waiter panicked"))
 }
 
 /// The current priority of a thread with `level` over time.
