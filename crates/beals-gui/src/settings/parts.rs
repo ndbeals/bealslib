@@ -16,7 +16,7 @@ use gpui_kit::{
     SharedString, Styled, Window, div,
 };
 #[cfg(feature = "widgets")]
-use gpui_kit::{InteractiveElement, TestSupportExt};
+use gpui_kit::{InteractiveElement, Pixels, TestSupportExt, px};
 
 use super::Controls;
 use super::row::danger_text;
@@ -256,6 +256,100 @@ impl RenderOnce for Button {
             None => self.kit().into_any_element(),
         }
     }
+}
+
+/// A button that holds more than an icon and a label, over its whole width.
+pub struct Filled {
+    pub id: ElementId,
+    /// Ghost: a heading, in line with the page. Else a row that opens something.
+    pub kind: Kind,
+    /// For screen readers.
+    pub name: SharedString,
+    /// Of what it folds.
+    pub expanded: Option<bool>,
+}
+
+impl Filled {
+    pub fn draw(
+        self,
+        content: impl IntoElement,
+        #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+        #[cfg_attr(not(feature = "widgets"), expect(unused))] cx: &App,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
+        let is_ghost = self.kind == Kind::Ghost;
+        #[cfg(feature = "widgets")]
+        if controls.draws_widgets() {
+            let (kind, above) = match is_ghost {
+                true => (beals_widgets::Kind::GHOST, px(2.)),
+                false => (beals_widgets::Kind::DEFAULT, px(12.)),
+            };
+            let shape = &beals_widgets::style(cx).button.get(kind).shape;
+            let reach = is_ghost.then_some(shape.padding.left + shape.border.left);
+            let button = widget_row(self.id, kind, self.name, above, content);
+            return button
+                .when_some(self.expanded, beals_widgets::Button::expanded)
+                .flex_1()
+                .when_some(reach, |button, reach| button.ml(-reach))
+                .on_click(on_click)
+                .into_any_element();
+        }
+        KitButton::new(self.id)
+            .map(|button| match is_ghost {
+                // The content is in line with the page; what lights up reaches out over it.
+                true => button.ghost().ml_neg_2p5().justify_start(),
+                false => button.outline().h_auto().py_3(),
+            })
+            .flex_1()
+            .min_w_0()
+            .when_some(self.expanded, KitButton::aria_expanded)
+            .accessibility_label(self.name)
+            .child(content)
+            .on_click(on_click)
+            .into_any_element()
+    }
+}
+
+/// As high as `content` and `above` it, and the same below.
+#[cfg(feature = "widgets")]
+fn widget_row(
+    id: impl Into<ElementId>,
+    kind: beals_widgets::Kind,
+    name: impl Into<SharedString>,
+    above: Pixels,
+    content: impl IntoElement,
+) -> beals_widgets::Button {
+    let button = beals_widgets::Button::new(id).kind(kind).name(name);
+    button.content(content).look(move |look| {
+        // Many ghost buttons in a list or as headings aren't boxes, also if one alone is. The chosen one's stays.
+        if kind == beals_widgets::Kind::GHOST {
+            look.rest.border = Some(gpui_kit::transparent_black());
+        }
+        look.shape.height = None;
+        look.shape.padding.top = above;
+        look.shape.padding.bottom = above;
+    })
+}
+
+/// How far a widget's ghost button moves out, for its content to be in line with the page. One with a border stays: that
+/// is in line.
+#[cfg(feature = "widgets")]
+pub fn ghost_reach(cx: &App) -> Option<Pixels> {
+    let ghost = beals_widgets::style(cx)
+        .button
+        .get(beals_widgets::Kind::GHOST);
+    (ghost.shape.border.left == px(0.)).then_some(ghost.shape.padding.left)
+}
+
+/// An entry of the list of sections, or a tab.
+#[cfg(feature = "widgets")]
+pub fn nav_entry(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    chosen: bool,
+    content: impl IntoElement,
+) -> beals_widgets::Button {
+    widget_row(id, beals_widgets::Kind::GHOST, name, px(5.), content).toggled(chosen)
 }
 
 /// A text field, as wide as what it is in.

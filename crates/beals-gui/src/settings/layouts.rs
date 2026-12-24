@@ -93,7 +93,7 @@ impl SettingsView {
         match page.options.layout {
             Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
             Layout::Collapsible { .. } => content,
-            _ => beside_nav(&page, content, cx),
+            _ => beside_nav(&page, content, window, cx),
         }
     }
 
@@ -258,13 +258,13 @@ fn with_pane(
 }
 
 /// The content with the list of sections beside it. The user can drag its width.
-fn beside_nav(page: &Page, content: AnyElement, cx: &App) -> AnyElement {
+fn beside_nav(page: &Page, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
     let nav = resizable_panel()
         .size(px(220.))
         .size_range(px(160.)..px(360.))
         .fixed()
         // The handle beside it draws the line.
-        .child(page.sidebar(cx).border_0());
+        .child(page.bare_nav(window, cx));
     let content = resizable_panel().child(content);
     let panes = h_resizable("settings:panes");
     let panes = match page.options.sidebar {

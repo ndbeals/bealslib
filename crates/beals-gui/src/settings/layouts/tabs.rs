@@ -18,6 +18,11 @@ pub(super) fn above(
     content: AnyElement,
     cx: &mut Context<SettingsView>,
 ) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if page.controls.draws_widgets() {
+        let bar = widget_tabs(page, scroll, cx);
+        return under(bar, content);
+    }
     let tabs = page.sections.iter().map(|section| {
         let mark = page.mark(section, cx);
         let mut tab = Tab::new().label(section.title.clone()).aria_label(spoken(
@@ -47,11 +52,61 @@ pub(super) fn above(
                 view.go_to(&section.id, window, cx);
             }
         }));
+    under(bar.flex_none(), content)
+}
+
+fn under(bar: impl IntoElement, content: AnyElement) -> AnyElement {
     v_flex()
         .size_full()
-        .child(bar.flex_none())
+        .child(bar)
         .child(div().flex_1().min_h_0().w_full().child(content))
         .into_any_element()
+}
+
+/// More than fit scroll sideways.
+#[cfg(feature = "widgets")]
+fn widget_tabs(
+    page: &Page,
+    scroll: &ScrollHandle,
+    cx: &mut Context<SettingsView>,
+) -> impl IntoElement + use<> {
+    use gpui_kit::component::{ActiveTheme, h_flex};
+    use gpui_kit::{ElementId, InteractiveElement, Role, StatefulInteractiveElement};
+
+    let current = top_index(&page.sections, &page.at).unwrap_or_default();
+    let tabs = page.sections.iter().enumerate().map(|(index, section)| {
+        let problem = page.mark(section, cx).problem;
+        let content = h_flex()
+            .gap_2()
+            .whitespace_nowrap()
+            .children(section.icon.map(|icon| named_icon(icon).small()))
+            .child(section.title.clone())
+            .children(problem.then(|| problem_icon(&section.id, cx)));
+        let id = section.id.clone();
+        super::super::parts::nav_entry(
+            ElementId::Name(format!("tab:{id}").into()),
+            spoken(&section.title, 0, problem),
+            index == current,
+            content,
+        )
+        .flex_shrink_0()
+        .on_click(cx.listener(move |view, _, window, cx| view.go_to(&id, window, cx)))
+    });
+    let tabs: Vec<_> = tabs.collect();
+    h_flex()
+        .id("settings:tabs")
+        .role(Role::Group)
+        .aria_label("Sections")
+        .flex_none()
+        .w_full()
+        .gap_1()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .overflow_x_scroll()
+        .track_scroll(scroll)
+        .children(tabs)
 }
 
 #[cfg(test)]

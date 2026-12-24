@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use gpui_kit::base::{ElementExt, TestTextExt};
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -72,43 +71,38 @@ impl SettingsView {
         let doc = section.doc.lines().next().unwrap_or_default().trim();
         let doc = (!doc.is_empty()).then(|| {
             let doc = SharedString::from(doc.to_owned());
-            let line = div().w_full().truncate().text_sm();
+            let line = div().w_full().truncate().text_sm().font_normal();
             let line = line.text_color(cx.theme().muted_foreground);
             line.child(doc.clone()).test_text(doc)
         });
         let id = section.id.clone();
-        let button = Button::new(ElementId::Name(format!("open:{id}").into()))
-            .outline()
+        let words = v_flex().flex_1().min_w_0().items_start().child(
+            div()
+                .w_full()
+                .truncate()
+                .text_base()
+                .font_medium()
+                .child(title.clone())
+                .test_text(title.clone()),
+        );
+        let content = h_flex()
             .w_full()
-            .h_auto()
-            .py_3()
-            .accessibility_label(spoken(&title, mark.changed, mark.problem))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .children(icon_slot(section, siblings))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_start()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .truncate()
-                                    .font_medium()
-                                    .child(title.clone())
-                                    .test_text(title),
-                            )
-                            .children(doc),
-                    )
-                    .children(changed_text(mark.changed, cx))
-                    .children(mark.problem.then(|| problem_icon(&section.id, cx)))
-                    .children(page.badge(section, window, cx))
-                    .child(Icon::new(IconName::ChevronRight).small()),
-            )
-            .on_click(cx.listener(move |view, _, window, cx| view.open_page(&id, window, cx)));
+            .gap_3()
+            .children(icon_slot(section, siblings))
+            .child(words.children(doc))
+            .children(changed_text(mark.changed, cx))
+            .children(mark.problem.then(|| problem_icon(&section.id, cx)))
+            .children(page.badge(section, window, cx))
+            .child(Icon::new(IconName::ChevronRight).small());
+        let button = parts::Filled {
+            id: ElementId::Name(format!("open:{id}").into()),
+            kind: parts::Kind::Outline,
+            name: spoken(&title, mark.changed, mark.problem),
+            expanded: None,
+        };
+        let on_click = cx.listener(move |view, _, window, cx| view.open_page(&id, window, cx));
+        let button = button.draw(content, &page.controls, cx, on_click);
+        let button = div().w_full().flex().child(button);
         let returned = self.returned.as_ref();
         let Some(returned) = returned.filter(|returned| returned.section == section.id) else {
             return button.into_any_element();
@@ -168,12 +162,7 @@ fn way(
     }
     // A button without a border has its icon in line with the page, else its border.
     #[cfg(feature = "widgets")]
-    let is_bordered = controls.draws_widgets() && {
-        let look = beals_widgets::style(cx)
-            .button
-            .get(beals_widgets::Kind::GHOST);
-        look.shape.border.left > gpui_kit::px(0.)
-    };
+    let is_bordered = controls.draws_widgets() && parts::ghost_reach(cx).is_none();
     #[cfg(not(feature = "widgets"))]
     let is_bordered = false;
     let line = h_flex()
@@ -201,11 +190,15 @@ mod tests {
     use super::super::super::{Controls, Layout, Options, SearchStyle, key_path};
 
     fn drill(cx: &mut TestAppContext) -> (Bench, View) {
+        drill_with(Controls::new(), cx)
+    }
+
+    fn drill_with(controls: Controls, cx: &mut TestAppContext) -> (Bench, View) {
         let options = Options {
             layout: Layout::DrillDown,
             ..Options::default()
         };
-        open(Controls::new(), options, cx)
+        open(controls, options, cx)
     }
 
     /// The sections that have a row on the page.
@@ -236,8 +229,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_long_text_stays_in_its_row(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Part {
+            on: bool,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            /// So long a sentence that a narrow window has no room for all of it in one line.
+            long: Part,
+            short: Part,
+        }
+        for controls in both() {
+            let options = Options {
+                layout: Layout::DrillDown,
+                ..Options::default()
+            };
+            let (bench, _) = open_view(&App::default(), (360., 400.), controls, options, cx);
+            let right = |id: &'static str, cx: &mut TestAppContext| {
+                bench.update(cx, |window, _| {
+                    window.find(ElementId::Name(id.into())).bounds().right()
+                })
+            };
+            assert_eq!(right("open:long", cx), right("open:short", cx));
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_row_opens_a_page_and_the_way_leads_back(cx: &mut TestAppContext) {
-        let (bench, view) = drill(cx);
+        for controls in both() {
+            a_row_and_back(controls, cx);
+        }
+    }
+
+    fn a_row_and_back(controls: Controls, cx: &mut TestAppContext) {
+        let (bench, view) = drill_with(controls, cx);
         click(&bench, "open:look", cx);
         assert_eq!(shown(&bench, cx), ["look"]);
         assert!(bench.has("setting:look.size", cx));

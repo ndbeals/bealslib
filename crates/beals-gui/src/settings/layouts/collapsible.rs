@@ -1,13 +1,13 @@
 //! Top sections that fold.
 
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, ElementId, Focusable, InteractiveElement, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
+use super::super::parts::{Filled, Kind};
 use super::super::row::{danger_text, icon_slot};
 use super::super::{Page, Section, SettingsView};
 
@@ -49,41 +49,39 @@ pub(super) fn section(
         false => IconName::ChevronRight,
     };
     let id = section.id.clone();
-    let button = Button::new(ElementId::Name(format!("fold:{id}").into()))
-        .ghost()
-        // The arrow is in line with the settings; what lights up reaches out over it.
-        .ml_neg_2p5()
-        .flex_1()
-        .min_w_0()
-        .justify_start()
-        .aria_expanded(is_open)
-        .accessibility_label(spoken(&title, changed, problem))
+    let button_id = ElementId::Name(format!("fold:{id}").into());
+    let name = spoken(&title, changed, problem);
+    let content = h_flex()
+        .w_full()
+        .gap_2()
+        .child(Icon::new(arrow).small())
+        .children(icon_slot(section, &page.sections))
         .child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .child(Icon::new(arrow).small())
-                .children(icon_slot(section, &page.sections))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xl()
-                        .font_semibold()
-                        .child(title.clone())
-                        .test_text(title.clone()),
-                )
-                .children(count)
-                .children(problem.then(|| problem_icon(&section.id, cx))),
+            div()
+                .min_w_0()
+                .truncate()
+                .text_xl()
+                .font_semibold()
+                .child(title.clone())
+                .test_text(title.clone()),
         )
-        .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-            // A click leaves the focus where it was, maybe on what now goes, and then no key would do anything.
-            // From the keyboard it is on this button, which stays.
-            if !event.is_keyboard() {
-                window.focus(&view.focus_handle(cx), cx);
-            }
-            view.fold(&id, cx);
-        }));
+        .children(count)
+        .children(problem.then(|| problem_icon(&section.id, cx)));
+    let on_click = cx.listener(move |view, event: &ClickEvent, window, cx| {
+        // A click leaves the focus where it was, maybe on what now goes, and then no key would do anything.
+        // From the keyboard it is on this button, which stays.
+        if !event.is_keyboard() {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+        view.fold(&id, cx);
+    });
+    let fold = Filled {
+        id: button_id,
+        kind: Kind::Ghost,
+        name,
+        expanded: Some(is_open),
+    };
+    let button = fold.draw(content, &page.controls, cx, on_click);
     let heading = h_flex()
         .id(ElementId::Name(format!("section:{}", section.id).into()))
         .role(Role::Heading)
@@ -102,7 +100,7 @@ pub(super) fn section(
 /// How many settings of a section aren't at their default, if any.
 pub(super) fn changed_text(changed: usize, cx: &App) -> Option<AnyElement> {
     let text = SharedString::from(format!("{changed} changed"));
-    let line = div().flex_none().text_sm();
+    let line = div().flex_none().text_sm().font_normal();
     let line = line.text_color(cx.theme().muted_foreground);
     (changed > 0).then(|| line.child(text.clone()).test_text(text).into_any_element())
 }
@@ -136,7 +134,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{ElementId, ParentElement, TestAppContext, div};
 
-    use super::super::super::testing::{Page as Bench, open_view};
+    use super::super::super::testing::{Page as Bench, both, open_view};
     use super::super::super::view::tests::{View, current, go_to, in_sight, open, show, shown};
     use super::super::super::{Controls, Layout, Open, Options, key_path};
 
@@ -180,25 +178,30 @@ mod tests {
                 ..Options::default()
             };
             let size = (1000., 600.);
-            let (bench, _) = open_view(&App::default(), size, Controls::new(), options, cx);
-            let left = |title, cx: &mut TestAppContext| bench.texts(title, cx)[0].left();
-            assert_eq!(left("Sound", cx), left("Window", cx));
+            for controls in both() {
+                let options = options.clone();
+                let (bench, _) = open_view(&App::default(), size, controls, options, cx);
+                let left = |title, cx: &mut TestAppContext| bench.texts(title, cx)[0].left();
+                assert_eq!(left("Sound", cx), left("Window", cx));
+            }
         }
     }
 
     #[gpui_kit::test]
     fn a_badge_is_in_the_column(cx: &mut TestAppContext) {
-        let controls = Controls::new().badge("look", |_, _, _| div().child("3").test_text("3"));
-        let options = Options {
-            layout: Layout::Collapsible { open: Open::None },
-            ..Options::default()
-        };
-        let (bench, _) = open(controls, options, cx);
-        let badge = bench.texts("3", cx)[0];
-        let heading = bench.update(cx, |window, _| {
-            window.find(ElementId::Name("section:look".into())).bounds()
-        });
-        assert!(badge.left() > heading.left() && badge.right() <= heading.right());
+        for controls in both() {
+            let controls = controls.badge("look", |_, _, _| div().child("3").test_text("3"));
+            let options = Options {
+                layout: Layout::Collapsible { open: Open::None },
+                ..Options::default()
+            };
+            let (bench, _) = open(controls, options, cx);
+            let badge = bench.texts("3", cx)[0];
+            let heading = bench.update(cx, |window, _| {
+                window.find(ElementId::Name("section:look".into())).bounds()
+            });
+            assert!(badge.left() > heading.left() && badge.right() <= heading.right());
+        }
     }
 
     #[gpui_kit::test]
@@ -292,7 +295,17 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_folded_heading_says_what_is_in_it(cx: &mut TestAppContext) {
-        let (bench, _) = folded(Open::None, cx);
+        for controls in both() {
+            a_heading_says(controls, cx);
+        }
+    }
+
+    fn a_heading_says(controls: Controls, cx: &mut TestAppContext) {
+        let options = Options {
+            layout: Layout::Collapsible { open: Open::None },
+            ..Options::default()
+        };
+        let (bench, _) = open(controls, options, cx);
         assert!(!bench.shows("2 changed", cx));
         let set = |path: &str, value, cx: &mut TestAppContext| {
             let path = key_path(path);
