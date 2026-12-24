@@ -4,6 +4,9 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+use beals_platform::acting_for_user::{CheckedDir, User};
+
 use crate::dirs::{Bases, Os, base_folders};
 use crate::{ActFor, App, Instance, MacLayout, WindowsLayout};
 
@@ -274,7 +277,7 @@ pub struct Paths {
     pub log_dir: PathBuf,
     pub(crate) owner: Option<Owner>,
     /// Besides root, the uid whose symlinks are followed when acting for another user (tests set
-    /// their own; see `platform::nofollow`).
+    /// their own; see `beals_platform::acting_for_user`).
     #[cfg_attr(windows, allow(dead_code))]
     pub(crate) trust: u32,
 }
@@ -298,9 +301,9 @@ impl Paths {
     }
 
     /// Gives the folder `path` to the owner when acting for another user; otherwise does nothing.
-    /// It is reached without following a symlink the user could have planted (Unix; see
-    /// `platform::nofollow`). Never a file: by path, a file root made can't be told from one of
-    /// root's that the user linked or moved there.
+    /// It is reached without following a symlink the user could have planted (Unix). Never a file:
+    /// by path, a file root made can't be told from one of root's that the user linked or moved
+    /// there.
     ///
     /// Pass only a folder the app has just made itself: a user can move a folder of root's that
     /// already lies in their own folder to that name, and would then be given it.
@@ -310,32 +313,40 @@ impl Paths {
     /// Returns the I/O error if `path` is a symlink, is not a folder, or can't be given to the
     /// owner (Unix only; elsewhere this never fails).
     pub fn hand_over(&self, path: &Path) -> io::Result<()> {
-        match self.owner {
-            #[cfg(unix)]
-            Some(owner) => crate::platform::unix::hand_over(path, owner, self.trust),
-            _ => {
-                let _ = path;
-                Ok(())
-            }
+        #[cfg(unix)]
+        if let Some(user) = self.user() {
+            return user.hand_over(path);
         }
+        let _ = path;
+        Ok(())
     }
 }
 
 #[cfg(unix)]
 impl Paths {
+    /// The other user root acts for, if it does.
+    fn user(&self) -> Option<User> {
+        self.owner.map(|Owner { uid, gid }| User {
+            uid,
+            gid,
+            trust: self.trust,
+        })
+    }
+
     /// The instance folder, held open, when acting for another user: reached without following a
-    /// symlink the user could have planted (see `platform::nofollow`). `create` makes the missing
-    /// folders and hands each over. `None` when not acting for another user.
-    pub(crate) fn open_dir(&self, create: bool) -> io::Result<Option<rustix::fd::OwnedFd>> {
-        use crate::platform::nofollow::{Create, open_dir};
-        let Some(owner) = self.owner else {
-            return Ok(None);
-        };
-        let create = create.then_some(Create {
-            owner: Some((owner.uid, owner.gid)),
-            last_mode: rustix::fs::Mode::from_raw_mode(0o700),
-        });
-        open_dir(&self.instance_dir, self.trust, create.as_ref()).map(Some)
+    /// symlink the user could have planted (see `beals_platform::acting_for_user`). `create` makes
+    /// the missing folders and hands each over. `None` when not acting for another user.
+    pub(crate) fn open_dir(&self, create: bool) -> io::Result<Option<CheckedDir>> {
+        self.user()
+            .map(|user| {
+                if create {
+                    let private = rustix::fs::Mode::from_raw_mode(0o700);
+                    user.make_dir(&self.instance_dir, private, true)
+                } else {
+                    user.open_dir(&self.instance_dir)
+                }
+            })
+            .transpose()
     }
 }
 
