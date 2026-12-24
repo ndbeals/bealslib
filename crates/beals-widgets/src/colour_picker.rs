@@ -18,11 +18,11 @@ use gpui_kit::{
 };
 
 use crate::dimmed::is_dimmed;
+use crate::pending::{HasPending, Link, connect};
 use crate::popover::tell_later;
 use crate::style::{Drawn, focus_ring};
-use crate::unfinished::{Holding, Holds, connect};
 use crate::{
-    Face, FocusRing, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, Unfinished, style,
+    Face, FocusRing, Hsv, Look, PendingInput, Popover, Rgba8, Side, State, Surface, TextLook, style,
 };
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
@@ -268,19 +268,19 @@ struct Memory {
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
-    holding: Holding,
+    link: Link,
 }
 
-impl Holds for Memory {
-    fn holding(&mut self) -> &mut Holding {
-        &mut self.holding
+impl HasPending for Memory {
+    fn link(&mut self) -> &mut Link {
+        &mut self.link
     }
 
-    fn holds(&self, _: &App) -> bool {
+    fn is_pending(&self, _: &App) -> bool {
         self.edit.part.is_some()
     }
 
-    fn give_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(part) = self.edit.part else {
             return;
         };
@@ -288,7 +288,7 @@ impl Holds for Memory {
         self.edit.paused = self.edit.by_pointer.then_some(part);
     }
 
-    fn forget(&mut self) {
+    fn give_up_pending(&mut self) {
         self.edit.give_up();
     }
 }
@@ -366,7 +366,7 @@ impl Memory {
     fn change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(color), Some(handler)) = (self.edit.give_out(), self.on_change.clone()) {
             let call = move |window: &mut Window, cx: &mut App| handler(color, window, cx);
-            self.holding.calls.later(call, window, cx);
+            self.link.calls.later(call, window, cx);
         }
         cx.notify();
     }
@@ -419,7 +419,7 @@ impl Memory {
                 on_its_way.set(None);
                 handler(color, window, cx);
             };
-            self.holding.calls.later(call, window, cx);
+            self.link.calls.later(call, window, cx);
         }
     }
 
@@ -437,7 +437,7 @@ impl Memory {
                 }
             });
         }
-        self.holding.drop_out(cx);
+        self.link.drop_out(cx);
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,7 +499,7 @@ pub struct ColourPicker {
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
     on_open_change: Option<OnOpenChange>,
-    unfinished: Option<Unfinished>,
+    pending: Option<PendingInput>,
     change: Option<Change>,
 }
 
@@ -519,7 +519,7 @@ impl ColourPicker {
             on_pick: None,
             on_pick_at_close: None,
             on_open_change: None,
-            unfinished: None,
+            pending: None,
             change: None,
         }
     }
@@ -564,7 +564,7 @@ impl ColourPicker {
     }
 
     /// Given a colour when it is chosen: at the end of a drag, a key press or typing, a preset, and at
-    /// [`Unfinished::finish`]. Also if the picker isn't drawn any more in the middle of that, but not if its window closes:
+    /// [`PendingInput::finish`]. Also if the picker isn't drawn any more in the middle of that, but not if its window closes:
     /// see [`ColourPicker::on_pick_at_close`].
     #[must_use]
     pub fn on_pick(mut self, handler: impl Fn(Rgba8, &mut Window, &mut App) + 'static) -> Self {
@@ -592,8 +592,8 @@ impl ColourPicker {
 
     /// For the colour that is being dragged or typed. The panel stays open when the app asks for it, and a drag can go on.
     #[must_use]
-    pub fn unfinished(mut self, unfinished: &Unfinished) -> Self {
-        self.unfinished = Some(unfinished.clone());
+    pub fn pending(mut self, pending: &PendingInput) -> Self {
+        self.pending = Some(pending.clone());
         self
     }
 
@@ -631,7 +631,7 @@ impl RenderOnce for ColourPicker {
                 on_change: None,
                 on_pick: None,
                 on_pick_at_close: None,
-                holding: Holding::default(),
+                link: Link::default(),
             }
         });
         let shown = memory.update(cx, |memory, cx| {
@@ -647,7 +647,7 @@ impl RenderOnce for ColourPicker {
             }
             memory.edit.last.map(|_| memory.edit.color())
         });
-        connect(&memory, self.unfinished, cx);
+        connect(&memory, self.pending, cx);
 
         let filled = self.label.is_some();
         let trigger = Trigger {

@@ -21,7 +21,7 @@ Added last, with fewer tests than the rest and without a review by anyone else.
   loses their place and starts from the top.
 - An edit after a typed text has the place that its part had before that text. If the text changes how the rule is split, it can
   mean another part: the app has to check (see the [migration notes](2026-12-22-beals-gui-migration.md)).
-- An app that calls `Unfinished::finish` itself from an Enter handler around the `RuleEditor` gets that text twice, because Enter gives a
+- An app that calls `PendingInput::finish` itself from an Enter handler around the `RuleEditor` gets that text twice, because Enter gives a
   text again. Not so through `beals-gui`.
 - A refused text belongs to a place: if a part above it is removed, it can stay at the place, over the next part, if both had the same text.
 - `Diagram`: the wheel over it never scrolls the page. The zoom is a step for each 200 px of wheel, so a fast wheel jumps to an

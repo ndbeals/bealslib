@@ -428,16 +428,16 @@ impl SettingField {
         })
     }
 
-    /// [`SettingField::pending`] for a widget of `beals-widgets` that takes an [`Unfinished`](beals_widgets::Unfinished),
+    /// [`SettingField::pending`] for a widget of `beals-widgets` that takes a [`PendingInput`](beals_widgets::PendingInput),
     /// such as its `RuleEditor`. Each widget in the setting's control needs a `part` of its own.
     #[cfg(feature = "widgets")]
-    pub fn unfinished(
+    pub fn pending_widget(
         &self,
         part: &'static str,
         window: &mut Window,
         cx: &mut App,
-    ) -> beals_widgets::Unfinished {
-        let widget = beals_widgets::Unfinished::default();
+    ) -> beals_widgets::PendingInput {
+        let widget = beals_widgets::PendingInput::default();
         let (finish, give_up) = (widget.clone(), widget.clone());
         let pending = self.pending(
             part,
@@ -712,7 +712,7 @@ mod tests {
                 own.write(&text.to_string(), cx);
             }
         })
-        .unfinished(&field.unfinished("editor", window, cx))
+        .pending(&field.pending_widget("editor", window, cx))
     }
 
     /// A page with one kind on it.

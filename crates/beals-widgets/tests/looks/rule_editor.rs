@@ -4,8 +4,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use beals_widgets::{
-    RuleChoice, RuleEdit, RuleEditor, RuleGroup, RuleItem, RuleJoin, RuleRow, RuleValue, Style,
-    Unfinished,
+    PendingInput, RuleChoice, RuleEdit, RuleEditor, RuleGroup, RuleItem, RuleJoin, RuleRow,
+    RuleValue, Style,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
@@ -46,7 +46,7 @@ impl Scene {
         Scene::with(None, cx)
     }
 
-    fn with(unfinished: Option<Unfinished>, cx: &mut TestAppContext) -> Scene {
+    fn with(pending: Option<PendingInput>, cx: &mut TestAppContext) -> Scene {
         let text = part("a > b");
         let group = |join, items| RuleGroup {
             join,
@@ -69,8 +69,8 @@ impl Scene {
                 let edit = RuleEdit::Text(if redo { "redo" } else { "undo" }.into());
                 history.borrow_mut().push((Vec::new(), edit));
             });
-            let editor = match &unfinished {
-                Some(unfinished) => editor.unfinished(unfinished),
+            let editor = match &pending {
+                Some(pending) => editor.pending(pending),
                 None => editor,
             };
             div().w(px(700.)).children((!left.get()).then_some(editor))
@@ -85,8 +85,8 @@ impl Scene {
     }
 
     /// The same, with "c" typed at the end of the text.
-    fn typing(unfinished: &Unfinished, cx: &mut TestAppContext) -> Scene {
-        let scene = Scene::with(Some(unfinished.clone()), cx);
+    fn typing(pending: &PendingInput, cx: &mut TestAppContext) -> Scene {
+        let scene = Scene::with(Some(pending.clone()), cx);
         scene.click("value 1.0", cx);
         scene.bench.press("end", cx);
         scene.type_text("c", cx);
@@ -135,11 +135,11 @@ fn part(text: &'static str) -> RuleItem {
 
 type Told = Rc<RefCell<Vec<bool>>>;
 
-fn unfinished() -> (Unfinished, Told) {
+fn pending() -> (PendingInput, Told) {
     let told = Told::default();
     let to = told.clone();
-    let unfinished = Unfinished::default().on_change(move |is, _| to.borrow_mut().push(is));
-    (unfinished, told)
+    let pending = PendingInput::default().on_change(move |is, _| to.borrow_mut().push(is));
+    (pending, told)
 }
 
 #[gpui_kit::test]
@@ -223,12 +223,12 @@ fn parts_are_added_and_removed_in_their_group(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_waiting_text_is_given_when_the_app_asks(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
     scene.type_text("d", cx);
     assert_eq!(told.take(), [true]);
     let given = scene.bench.update(cx, |window, cx| {
-        unfinished.finish(window, cx);
+        pending.finish(window, cx);
         // At once: the app saves next.
         (scene.edits(), told.take())
     });
@@ -236,7 +236,7 @@ fn a_waiting_text_is_given_when_the_app_asks(cx: &mut TestAppContext) {
     // It is given once, also if the app turned it down.
     scene
         .bench
-        .update(cx, |window, cx| unfinished.finish(window, cx));
+        .update(cx, |window, cx| pending.finish(window, cx));
     scene.blur(cx);
     assert!(scene.edits().is_empty() && told.take().is_empty());
 }
@@ -244,8 +244,8 @@ fn a_waiting_text_is_given_when_the_app_asks(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn nothing_is_left_to_ask_for_after_enter_or_a_blur(cx: &mut TestAppContext) {
     for enter in [true, false] {
-        let (unfinished, told) = unfinished();
-        let scene = Scene::typing(&unfinished, cx);
+        let (pending, told) = pending();
+        let scene = Scene::typing(&pending, cx);
         match enter {
             true => scene.bench.press("enter", cx),
             false => scene.blur(cx),
@@ -254,7 +254,7 @@ fn nothing_is_left_to_ask_for_after_enter_or_a_blur(cx: &mut TestAppContext) {
         assert_eq!(told.take(), [true, false]);
         scene
             .bench
-            .update(cx, |window, cx| unfinished.finish(window, cx));
+            .update(cx, |window, cx| pending.finish(window, cx));
         // Nor when the page goes.
         scene.gone.set(true);
         scene.redraw(cx);
@@ -264,8 +264,8 @@ fn nothing_is_left_to_ask_for_after_enter_or_a_blur(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn another_window_in_front_does_not_give_a_waiting_text(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
     scene.bench.switch_away(cx);
     assert!(scene.edits().is_empty());
     assert_eq!(told.take(), [true]);
@@ -277,9 +277,9 @@ fn another_window_in_front_does_not_give_a_waiting_text(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn a_text_that_is_given_up_is_the_rules_again(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
-    scene.bench.update(cx, |_, cx| unfinished.give_up(cx));
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
+    scene.bench.update(cx, |_, cx| pending.give_up(cx));
     assert_eq!(told.take(), [true, false]);
     scene.bench.settle(cx);
     scene.blur(cx);
@@ -294,9 +294,9 @@ fn a_text_that_is_given_up_is_the_rules_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_new_text_from_the_app_leaves_nothing_unfinished(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
+fn a_new_text_from_the_app_leaves_nothing_pending(cx: &mut TestAppContext) {
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
     scene.rule.borrow_mut().items[1] = part("c > d");
     scene.redraw(cx);
     assert_eq!(told.take(), [true, false]);
@@ -305,17 +305,17 @@ fn a_new_text_from_the_app_leaves_nothing_unfinished(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_waiting_text_is_not_lost_with_its_page(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
     scene.gone.set(true);
     scene.redraw(cx);
     assert_eq!(scene.edits(), [(vec![1, 0], text("a > bc"))]);
     assert_eq!(told.take(), [true, false]);
 
     // One that is given up is.
-    let scene = Scene::typing(&unfinished, cx);
+    let scene = Scene::typing(&pending, cx);
     scene.bench.update(cx, |window, cx| {
-        unfinished.give_up(cx);
+        pending.give_up(cx);
         scene.gone.set(true);
         window.refresh();
     });
@@ -325,8 +325,8 @@ fn a_waiting_text_is_not_lost_with_its_page(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_window_that_closes_takes_a_waiting_text_with_it(cx: &mut TestAppContext) {
-    let (unfinished, told) = unfinished();
-    let scene = Scene::typing(&unfinished, cx);
+    let (pending, told) = pending();
+    let scene = Scene::typing(&pending, cx);
     scene.bench.update(cx, |window, _| window.remove_window());
     cx.run_until_parked();
     assert!(scene.edits().is_empty());

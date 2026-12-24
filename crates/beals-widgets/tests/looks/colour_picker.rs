@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beals_widgets::{ColourPicker, Rgba8, Style, Unfinished};
+use beals_widgets::{ColourPicker, PendingInput, Rgba8, Style};
 use gpui_kit::component::Theme;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -30,7 +30,7 @@ struct Picking {
     /// Whether it comes back at once.
     echoes: Rc<Cell<bool>>,
     /// It logs "?" when there is something, and "." when there isn't any more.
-    unfinished: Unfinished,
+    pending: PendingInput,
 }
 
 impl Picking {
@@ -38,7 +38,7 @@ impl Picking {
         Picking::with(style, alpha, false, cx)
     }
 
-    /// With an [`Unfinished`].
+    /// With a [`PendingInput`].
     fn watched(style: Style, cx: &mut TestAppContext) -> Picking {
         Picking::with(style, false, true, cx)
     }
@@ -47,18 +47,18 @@ impl Picking {
         let log = Log::default();
         let (value, echoes) = (Rc::new(Cell::new(RED)), Rc::new(Cell::new(true)));
         let told = log.clone();
-        let unfinished = Unfinished::default().on_change(move |is, _| {
+        let pending = PendingInput::default().on_change(move |is, _| {
             told.borrow_mut().push(if is { "?" } else { "." }.into());
         });
         let build = {
             let (log, value, echoes) = (log.clone(), value.clone(), echoes.clone());
-            let unfinished = unfinished.clone();
+            let pending = pending.clone();
             move || {
                 let (changed, picked) = (log.clone(), log.clone());
                 let (set, echoes) = (value.clone(), echoes.clone());
                 let picker = ColourPicker::new("pick", value.get());
                 let picker = match watched {
-                    true => picker.unfinished(&unfinished),
+                    true => picker.pending(&pending),
                     false => picker,
                 };
                 picker
@@ -82,7 +82,7 @@ impl Picking {
             log,
             value,
             echoes,
-            unfinished,
+            pending,
         };
         picking.click("pick", cx);
         picking
@@ -147,7 +147,7 @@ impl Picking {
     /// What is logged by the time the app goes on.
     fn finish(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.bench.update(cx, |window, cx| {
-            self.unfinished.finish(window, cx);
+            self.pending.finish(window, cx);
             self.log.take()
         })
     }
@@ -795,7 +795,7 @@ fn a_colour_that_is_given_up_is_the_apps_again(cx: &mut TestAppContext) {
         picking.log.take();
         picking
             .bench
-            .update(cx, |_, cx| picking.unfinished.give_up(cx));
+            .update(cx, |_, cx| picking.pending.give_up(cx));
         assert_eq!(picking.log.take(), ["."], "{typed}");
         assert_eq!(picking.hex_text(cx), "#FF0000", "{typed}");
         assert_eq!(picking.shown(cx), color(0xff0000ff).into(), "{typed}");
@@ -816,7 +816,7 @@ fn a_colour_that_is_given_up_is_the_apps_again(cx: &mut TestAppContext) {
     picking.log.take();
     picking
         .bench
-        .update(cx, |_, cx| picking.unfinished.give_up(cx));
+        .update(cx, |_, cx| picking.pending.give_up(cx));
     picking.drag(on, true, cx);
     picking.up(on, cx);
     assert_eq!(picking.log.take(), ["."]);

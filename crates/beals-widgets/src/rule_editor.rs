@@ -12,8 +12,8 @@ use gpui_kit::{
     SharedString, Styled, Subscription, TestSupportExt, Window, div, px, rems,
 };
 
-use crate::unfinished::{Holding, Holds, connect};
-use crate::{Button, Card, Entry, Input, Kind, Select, Unfinished, style};
+use crate::pending::{HasPending, Link, connect};
+use crate::{Button, Card, Entry, Input, Kind, PendingInput, Select, style};
 
 /// What a list of a [`RuleEditor`] offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +90,7 @@ pub enum RuleEdit {
     Op(SharedString),
     Choice(SharedString),
     /// At every letter. For a [`RuleItem::Text`] at Enter, when the field loses the focus, before another edit, and at
-    /// [`Unfinished::finish`].
+    /// [`PendingInput::finish`].
     Text(SharedString),
     Remove,
 }
@@ -107,7 +107,7 @@ pub struct RuleEditor {
     fields: Rc<[RuleChoice]>,
     on_edit: OnEdit,
     on_history: Option<OnHistory>,
-    unfinished: Option<Unfinished>,
+    pending: Option<PendingInput>,
 }
 
 impl RuleEditor {
@@ -123,15 +123,15 @@ impl RuleEditor {
             fields: fields.into(),
             on_edit: Rc::new(on_edit),
             on_history: None,
-            unfinished: None,
+            pending: None,
         }
     }
 
     /// For the text of a [`RuleItem::Text`] that waits for Enter. With it, the text is also given if the editor isn't drawn
     /// any more, but not if its window closes.
     #[must_use]
-    pub fn unfinished(mut self, unfinished: &Unfinished) -> Self {
-        self.unfinished = Some(unfinished.clone());
+    pub fn pending(mut self, pending: &PendingInput) -> Self {
+        self.pending = Some(pending.clone());
         self
     }
 
@@ -171,24 +171,24 @@ struct Memory {
     focus: FocusHandle,
     fields: HashMap<Vec<usize>, Field>,
     on_edit: OnEdit,
-    holding: Holding,
+    link: Link,
 }
 
-impl Holds for Memory {
-    fn holding(&mut self) -> &mut Holding {
-        &mut self.holding
+impl HasPending for Memory {
+    fn link(&mut self) -> &mut Link {
+        &mut self.link
     }
 
-    fn holds(&self, cx: &App) -> bool {
+    fn is_pending(&self, cx: &App) -> bool {
         let mut fields = self.fields.values();
         fields.any(|field| field.waits && field.news(cx).is_some())
     }
 
-    fn give_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.give_waiting(window, cx);
     }
 
-    fn forget(&mut self) {
+    fn give_up_pending(&mut self) {
         for field in self.fields.values_mut().filter(|field| field.waits) {
             field.given_up = true;
         }
@@ -267,7 +267,7 @@ impl Memory {
             let call = move |window: &mut Window, cx: &mut App| {
                 on_edit(&path, RuleEdit::Text(text), window, cx);
             };
-            self.holding.calls.later(call, window, cx);
+            self.link.calls.later(call, window, cx);
         }
     }
 
@@ -282,14 +282,14 @@ impl Memory {
 
     /// The editor isn't drawn any more: no field loses the focus then.
     fn drop_out(&mut self, window: AnyWindowHandle, cx: &mut App) {
-        if self.holding.is_watched() {
+        if self.link.is_linked() {
             // An error is a window that closed.
             _ = window.update(cx, |_, window, cx| {
                 self.give_waiting(window, cx);
-                self.holding.calls.run(window, cx);
+                self.link.calls.run(window, cx);
             });
         }
-        self.holding.drop_out(cx);
+        self.link.drop_out(cx);
     }
 
     /// Before one that a button or a list makes: first what waits for Enter. The keys go on working here, as a press on
@@ -536,7 +536,7 @@ impl RenderOnce for RuleEditor {
                 focus: cx.focus_handle(),
                 fields: HashMap::new(),
                 on_edit,
-                holding: Holding::default(),
+                link: Link::default(),
             }
         });
         // Not told: nothing is drawn from it.
@@ -552,7 +552,7 @@ impl RenderOnce for RuleEditor {
         memory.update(cx, |memory, _| {
             memory.fields.retain(|path, _| drawn.contains(path))
         });
-        connect(&memory, self.unfinished, cx);
+        connect(&memory, self.pending, cx);
         div()
             .id(self.id)
             .track_focus(&memory.read(cx).focus)

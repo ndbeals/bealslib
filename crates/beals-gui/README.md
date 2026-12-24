@@ -238,7 +238,7 @@ every save has it, and a reset gives it up. There are two ways:
 - `SettingField::text_input` (`text_area` for several lines) gives the state of a text input, to draw with any widget for it. It
   does all of that, and keeps a text that is refused, with the reason.
 - `SettingField::pending` is for any other control. The control says when it has something, and gets a call to write it and one
-  to forget it. For a widget of `beals-widgets` that takes an `Unfinished`, `SettingField::unfinished` does it. Both take a name for
+  to forget it. For a widget of `beals-widgets` that takes a `PendingInput`, `SettingField::pending_widget` does it. Both take a name for
   the part, as `SettingField::id` does, which tells two widgets in one setting's control apart.
 
 ```rust
