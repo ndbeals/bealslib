@@ -1,6 +1,6 @@
 //! A window with settings in it, for the tests of the controls and layouts.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use beals_config::{
@@ -62,6 +62,8 @@ pub struct Memory {
     value: Value,
     shape: Shape,
     pub sent: Rc<RefCell<Vec<Value>>>,
+    /// The form asks for it at a reload.
+    pub is_read_only: Rc<Cell<bool>>,
 }
 
 impl Memory {
@@ -74,6 +76,7 @@ impl Memory {
             value,
             shape,
             sent: Rc::default(),
+            is_read_only: Rc::default(),
         }
     }
 }
@@ -85,6 +88,10 @@ impl Store for Memory {
 
     fn shape(&self) -> Shape {
         self.shape.clone()
+    }
+
+    fn read_only(&self) -> Option<String> {
+        self.is_read_only.get().then(|| "look only".to_owned())
     }
 
     fn save(&mut self, _: &Value, draft: &Value, _: &mut App) -> Task<Result<Stored, Failure>> {

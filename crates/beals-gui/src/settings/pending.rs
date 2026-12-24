@@ -40,14 +40,14 @@ pub struct Pending {
 /// What the form knows of a control's pending input.
 pub(super) struct Held {
     pub at: KeyPath,
-    pub is: Cell<bool>,
+    pub is_pending: Cell<bool>,
 }
 
 impl Pending {
     fn new(field: &SettingField, cx: &mut App) -> Pending {
         let held = Rc::new(Held {
             at: field.item().path.clone(),
-            is: Cell::new(false),
+            is_pending: Cell::new(false),
         });
         let known: Weak<Held> = Rc::downgrade(&held);
         field.form().update(cx, |form, _| form.hold(known));
@@ -59,7 +59,7 @@ impl Pending {
 
     /// To be told whenever it begins, and when the form has it or it is given up.
     pub fn set(&self, is_pending: bool, cx: &mut App) {
-        if self.held.is.replace(is_pending) != is_pending {
+        if self.held.is_pending.replace(is_pending) != is_pending {
             // The save bar shows it. Without the form there is nothing to tell.
             let _ = self.form.update(cx, |_, cx| cx.notify());
         }
@@ -67,7 +67,7 @@ impl Pending {
 
     #[must_use]
     pub fn is_set(&self) -> bool {
-        self.held.is.get()
+        self.held.is_pending.get()
     }
 }
 
@@ -216,10 +216,8 @@ impl<M: InputModeKind> TextInput<M> {
                     self.write(false, cx);
                     return;
                 }
-                // A new entry that is deleted again is none, unless a refused one has to go.
-                let is_pending = self.is_value
-                    || self.text != (self.show)(cx)
-                    || self.field.refused(cx).is_some();
+                // What the form has again is none, unless a refused text has to go.
+                let is_pending = self.text != (self.show)(cx) || self.field.refused(cx).is_some();
                 self.pending.set(is_pending, cx);
             }
             // In a multiline, Enter is a line break.
@@ -317,11 +315,22 @@ impl<M: InputModeKind> TextInput<M> {
 type Finish = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// A control that isn't a text input, and has pending input.
-struct Other {
+struct PendingControl {
+    field: SettingField,
     pending: Pending,
     finish: Finish,
     give_up: Box<dyn Fn(&mut App)>,
     _subscriptions: [Subscription; 3],
+}
+
+impl PendingControl {
+    fn finish(&self, window: &mut Window, cx: &mut App) {
+        // A read-only form takes nothing, so it stays pending.
+        if self.pending.is_set() && !self.field.read_only(cx) {
+            self.pending.set(false, cx);
+            (self.finish)(window, cx);
+        }
+    }
 }
 
 /// For an app's own controls. The crate's own do all of this by themselves.
@@ -366,8 +375,12 @@ impl SettingField {
     /// `finish` is to write it at once, not later, with [`SettingField::set`] or [`SettingField::refuse`]. It is called
     /// before a save and before a change that moves the setting, and when the control goes, but not if its window does: there
     /// is none to give it then. `give_up` is to forget it, and is called at a reset or a discard, also if nothing is pending.
+    ///
+    /// `part` tells it apart from others in the same setting's control, as with [`SettingField::id`]: two with the same one
+    /// would share their state, and what the first has would be lost.
     pub fn pending(
         &self,
+        part: &'static str,
         finish: impl Fn(&mut Window, &mut App) + 'static,
         give_up: impl Fn(&mut App) + 'static,
         window: &mut Window,
@@ -375,37 +388,32 @@ impl SettingField {
     ) -> Pending {
         let (finish, give_up) = (Box::new(finish), Box::new(give_up));
         let mut new = Some((finish, give_up));
-        let state = window.use_keyed_state(self.state_id("pending"), cx, |window, cx| {
-            let own = self.clone();
+        let state = window.use_keyed_state(self.state_id(part), cx, |window, cx| {
             let handle = window.window_handle();
             let subscriptions = [
                 cx.subscribe_in(
                     self.form(),
                     window,
-                    |this: &mut Other, _, _: &FinishPending, window, cx| {
-                        if this.pending.is_set() {
-                            this.pending.set(false, cx);
-                            (this.finish)(window, cx);
-                        }
+                    |this: &mut PendingControl, _, _: &FinishPending, window, cx| {
+                        this.finish(window, cx);
                     },
                 ),
-                cx.subscribe(self.form(), move |this: &mut Other, _, event, cx| {
+                cx.subscribe(self.form(), |this: &mut PendingControl, _, event, cx| {
                     if let FormEvent::Restored(at) = event
-                        && own.is_in(at, cx)
+                        && this.field.is_in(at, cx)
                     {
                         this.pending.set(false, cx);
                         (this.give_up)(cx);
                     }
                 }),
-                cx.on_release(move |this: &mut Other, cx| {
-                    if this.pending.is_set() {
-                        // Fails if the window closed.
-                        let _ = handle.update(cx, |_, window, cx| (this.finish)(window, cx));
-                    }
+                cx.on_release(move |this: &mut PendingControl, cx| {
+                    // Fails if the window closed.
+                    let _ = handle.update(cx, |_, window, cx| this.finish(window, cx));
                 }),
             ];
             let (finish, give_up) = new.take().expect("only made once");
-            Other {
+            PendingControl {
+                field: self.clone(),
                 pending: Pending::new(self, cx),
                 finish,
                 give_up,
@@ -421,12 +429,18 @@ impl SettingField {
     }
 
     /// [`SettingField::pending`] for a widget of `beals-widgets` that takes an [`Unfinished`](beals_widgets::Unfinished),
-    /// such as its `RuleEditor`.
+    /// such as its `RuleEditor`. Each widget in the setting's control needs a `part` of its own.
     #[cfg(feature = "widgets")]
-    pub fn unfinished(&self, window: &mut Window, cx: &mut App) -> beals_widgets::Unfinished {
+    pub fn unfinished(
+        &self,
+        part: &'static str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> beals_widgets::Unfinished {
         let widget = beals_widgets::Unfinished::default();
         let (finish, give_up) = (widget.clone(), widget.clone());
         let pending = self.pending(
+            part,
             move |window, cx| finish.finish(window, cx),
             move |cx| give_up.give_up(cx),
             window,
@@ -438,13 +452,17 @@ impl SettingField {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     use beals_config::{Field, FileType, Labels, Presence, Shape, Value};
     use gpui_kit::component::button::Button;
     use gpui_kit::component::input::{Input, InputEvent, InputState};
-    use gpui_kit::{App, AppContext, Entity, IntoElement, Subscription, TestAppContext, Window};
+    use gpui_kit::test::{TestEventExt, TestWindowExt};
+    use gpui_kit::{
+        App, AppContext, ElementId, Entity, IntoElement, MouseButton, ParentElement, Subscription,
+        TestAppContext, Window, div,
+    };
 
     use crate::settings::testing::{Memory, Page, both, field, map, open_store, table};
     use crate::settings::values::{at, put};
@@ -464,7 +482,7 @@ mod tests {
         is_value: bool,
     }
 
-    const KINDS: [Kind; 9] = [
+    const KINDS: &[Kind] = &[
         Kind {
             label: "Nick",
             path: "nick",
@@ -538,10 +556,32 @@ mod tests {
             bad: Some("bad"),
             is_value: false,
         },
+        #[cfg(feature = "widgets")]
+        Kind {
+            label: RULE,
+            path: "rule",
+            text: "c > d",
+            value: || str("c > d"),
+            bad: None,
+            is_value: false,
+        },
+        #[cfg(feature = "widgets")]
+        Kind {
+            label: TINT,
+            path: "tint",
+            text: "#0f0",
+            value: || str("#00ff00"),
+            bad: None,
+            is_value: false,
+        },
     ];
 
     /// The one that isn't an input.
     const PICKED: &str = "Picked";
+    /// A text of a `RuleEditor`.
+    const RULE: &str = "Rule";
+    /// The colour picker's field.
+    const TINT: &str = "Tint";
 
     fn str(text: &str) -> Value {
         Value::Str(text.to_owned())
@@ -584,12 +624,18 @@ mod tests {
             ),
             ("code", String::shape(), str(""), str("X")),
             ("picked", String::shape(), str(""), str("blue")),
+            ("rule", String::shape(), str(""), str("a > b")),
+            ("tint", String::shape(), str(""), str("#ff0000")),
             ("other", i64::shape(), Value::Int(0), Value::Int(0)),
         ];
         let (mut shape, mut values) = (Vec::new(), Vec::new());
         let is_wanted = |name: &str| name == path || name == "other";
         for (name, of, default, value) in fields.into_iter().filter(|field| is_wanted(field.0)) {
-            let custom = (name == "notes").then_some("multiline");
+            let custom = match name {
+                "notes" => Some("multiline"),
+                "tint" => Some("colour"),
+                _ => None,
+            };
             shape.push(Field {
                 labels: Labels {
                     custom,
@@ -626,6 +672,7 @@ mod tests {
             window.use_keyed_state(field.id("held"), cx, |_, _| None);
         let (own, finished, given_up) = (field.clone(), held.clone(), held.clone());
         let pending = field.pending(
+            "pick",
             move |_, cx| match finished.update(cx, |held, _| held.take()) {
                 Some(text) if text == "bad" => own.refuse(text, "no such one".to_owned(), cx),
                 Some(text) => own.set(Value::Str(text), cx),
@@ -643,6 +690,31 @@ mod tests {
         })
     }
 
+    /// An app's rule that is only a text.
+    #[cfg(feature = "widgets")]
+    fn rule_editor(
+        field: &SettingField,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
+        use beals_widgets::{RuleEdit, RuleEditor, RuleGroup, RuleItem, RuleJoin};
+        let rule = RuleGroup {
+            join: RuleJoin::All,
+            fixed: true,
+            items: vec![RuleItem::Text {
+                text: field.read::<String>(cx).map(Into::into),
+                problem: None,
+            }],
+        };
+        let own = field.clone();
+        RuleEditor::new(field.id("editor"), rule, [], move |_, edit, _, cx| {
+            if let RuleEdit::Text(text) = edit {
+                own.write(&text.to_string(), cx);
+            }
+        })
+        .unfinished(&field.unfinished("editor", window, cx))
+    }
+
     /// A page with one kind on it.
     struct Case {
         kind: &'static Kind,
@@ -652,6 +724,7 @@ mod tests {
         is_at_once: bool,
         name: String,
         next: Rc<RefCell<String>>,
+        is_read_only: Rc<Cell<bool>>,
     }
 
     impl Case {
@@ -659,6 +732,20 @@ mod tests {
             if self.kind.label == PICKED {
                 text.clone_into(&mut self.next.borrow_mut());
                 self.page.click("pick", cx);
+            } else if [RULE, TINT].contains(&self.kind.label) {
+                let (widget, input) = match self.kind.label {
+                    RULE => ("editor:rule", "value 0"),
+                    _ => ("picker:tint", "hex"),
+                };
+                if self.kind.label == TINT {
+                    self.page.click(widget, cx);
+                }
+                self.page.update(cx, |window, cx| {
+                    let widget = ElementId::Name(widget.into());
+                    window.click(ElementId::NamedChild(widget.into(), input.into()), cx);
+                    window.press("ctrl-a", cx);
+                    window.input(text, cx);
+                });
             } else {
                 self.page.type_into(self.kind.label, text, cx);
             }
@@ -679,6 +766,16 @@ mod tests {
             self.page.form.read_with(cx, |form, _| form.is_dirty())
         }
 
+        /// As when the file becomes one that can't be written.
+        fn set_read_only(&self, is_read_only: bool, cx: &mut TestAppContext) {
+            self.is_read_only.set(is_read_only);
+            self.page.form.update(cx, |form, cx| {
+                let same = form.saved().clone();
+                form.reload(same, cx);
+            });
+            self.page.settle(cx);
+        }
+
         /// Takes the rows off the page, or puts them back. The focus isn't moved.
         fn show(&self, is_shown: bool, cx: &mut TestAppContext) {
             let query = if is_shown { "" } else { "zz" };
@@ -692,8 +789,12 @@ mod tests {
 
     /// For each kind, on a page that saves on demand and on one that saves each change.
     fn cases(cx: &mut TestAppContext, check: impl Fn(&Case, &mut TestAppContext)) {
-        for kind in &KINDS {
+        for kind in KINDS {
             for (set, controls) in both().into_iter().enumerate() {
+                // The kit's picker is another one.
+                if kind.label == TINT && set == 0 {
+                    continue;
+                }
                 for preset in [Preset::Desktop, Preset::Live] {
                     let next = Rc::new(RefCell::new(String::new()));
                     let picks = next.clone();
@@ -703,8 +804,11 @@ mod tests {
                         .at("picked", move |field, window, cx| {
                             picked(field, &picks, window, cx)
                         });
+                    #[cfg(feature = "widgets")]
+                    let controls = controls.at("rule", rule_editor);
                     let store = store(kind.path);
                     let sent = store.sent.clone();
+                    let is_read_only = store.is_read_only.clone();
                     let (mut page, view) = open_store(store, (1200., 2000.), controls, preset, cx);
                     page.sent = sent;
                     let mode = page.form.read_with(cx, |form, _| form.mode());
@@ -715,6 +819,7 @@ mod tests {
                         is_at_once: kind.is_value && mode == SaveMode::Draft,
                         name: format!("{}, {mode:?}, set {set}", kind.label),
                         next,
+                        is_read_only,
                     };
                     check(&case, cx);
                 }
@@ -794,7 +899,7 @@ mod tests {
                     case.show(false, cx);
                 }
                 // An app's control has no window to finish in then.
-                let is_lost = closes && case.kind.label == PICKED;
+                let is_lost = closes && [PICKED, RULE].contains(&case.kind.label);
                 let kept = if is_lost {
                     before
                 } else {
@@ -814,7 +919,17 @@ mod tests {
                 let mut left = case.now(cx);
                 case.type_in(case.kind.text, cx);
                 if resets {
-                    page.click(&format!("reset:{path}"), cx);
+                    // The press closes a picker's panel, before the release is the click.
+                    let at = page.update(cx, |window, _| {
+                        let reset = ElementId::Name(format!("reset:{path}").into());
+                        window.find(reset).bounds().center()
+                    });
+                    page.update(cx, |window, cx| {
+                        window.pointer_down(at, MouseButton::Left, cx);
+                    });
+                    page.update(cx, |window, cx| {
+                        window.pointer_up(at, MouseButton::Left, cx)
+                    });
                     let form = page.form.clone();
                     left = form.read_with(cx, |form, _| form.default_at(&key_path(path)));
                 } else {
@@ -906,6 +1021,125 @@ mod tests {
                 assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{name}");
                 assert_eq!((case.now(cx), case.is_dirty(cx)), (left, false), "{name}");
             });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_text_that_is_the_forms_again_is_none(cx: &mut TestAppContext) {
+        cases(cx, |case, cx| {
+            let Case { page, name, .. } = case;
+            let label = case.kind.label;
+            if [PICKED, RULE, TINT].contains(&label) {
+                return;
+            }
+            let before = case.now(cx);
+            let shown = match &before {
+                _ if label == "Name" => "one".to_owned(),
+                Some(Value::Str(text)) => text.clone(),
+                Some(Value::Int(number)) => number.to_string(),
+                _ => String::new(),
+            };
+            case.type_in(case.kind.text, cx);
+            assert!(case.is_dirty(cx), "{name}");
+            case.type_in(&shown, cx);
+            assert!(!case.is_dirty(cx), "{name}");
+            // Unless a refused one has to go.
+            if let Some(bad) = case.kind.bad {
+                case.type_in(bad, cx);
+                page.press("enter", cx);
+                assert!(case.is_dirty(cx), "{name}");
+                case.type_in(&shown, cx);
+                page.press("enter", cx);
+                assert!(!case.is_dirty(cx), "{name}");
+            }
+            page.blur(cx);
+            assert_eq!((case.now(cx), page.saves()), (before, 0), "{name}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_form_that_became_read_only_leaves_it(cx: &mut TestAppContext) {
+        cases(cx, |case, cx| {
+            // A read-only form draws no input for a new key, and a disabled picker closes its panel.
+            if ["flags", "rules", "tint"].contains(&case.kind.path) {
+                return;
+            }
+            let Case { page, name, .. } = case;
+            case.type_in(case.kind.text, cx);
+            case.set_read_only(true, cx);
+            assert_eq!(
+                page.save_and_wait(cx),
+                Some(Err("look only".to_owned())),
+                "{name}"
+            );
+            assert!(case.is_dirty(cx), "{name}");
+            case.set_read_only(false, cx);
+            assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{name}");
+            assert_eq!(case.saved(), Some((case.kind.value)()), "{name}");
+        });
+    }
+
+    /// An app can keep it, so it isn't asked for what the form would drop.
+    #[gpui_kit::test]
+    fn a_control_that_goes_from_a_read_only_form_is_not_asked(cx: &mut TestAppContext) {
+        for is_read_only in [false, true] {
+            let asked = Rc::new(Cell::new(0));
+            let count = asked.clone();
+            let controls = Controls::new().at("code", move |field, window, cx| {
+                let count = count.clone();
+                let finish = move |_: &mut Window, _: &mut App| count.set(count.get() + 1);
+                let pending = field.pending("own", finish, |_| {}, window, cx);
+                Button::new("own").on_click(move |_, _, cx| pending.set(true, cx))
+            });
+            let store = store("code");
+            let switch = store.is_read_only.clone();
+            let (page, view) = open_store(store, (1200., 2000.), controls, Preset::Live, cx);
+            page.click("own", cx);
+            switch.set(is_read_only);
+            page.form.update(cx, |form, cx| {
+                let same = form.saved().clone();
+                form.reload(same, cx);
+            });
+            page.update(cx, |window, cx| {
+                view.update(cx, |view, cx| view.set_query("zz", window, cx));
+            });
+            page.settle(cx);
+            assert_eq!(asked.get(), usize::from(!is_read_only));
+        }
+    }
+
+    /// Such as one for each end of a range.
+    #[gpui_kit::test]
+    fn two_widgets_in_one_control_each_keep_their_own(cx: &mut TestAppContext) {
+        for preset in [Preset::Desktop, Preset::Live] {
+            let controls = Controls::new().at("numbers", |field, window, cx| {
+                let mut add = |part: &'static str, number: i64| {
+                    let own = field.clone();
+                    let finish = move |_: &mut Window, cx: &mut App| {
+                        let mut numbers: Vec<i64> = own.read(cx).unwrap_or_default();
+                        numbers.push(number);
+                        own.write(&numbers, cx);
+                    };
+                    let pending = field.pending(part, finish, |_| {}, window, cx);
+                    Button::new(part).on_click(move |_, _, cx| pending.set(true, cx))
+                };
+                div().child(add("low", 7)).child(add("high", 9))
+            });
+            let store = store("numbers");
+            let sent = store.sent.clone();
+            let (page, _) = open_store(store, (1200., 2000.), controls, preset, cx);
+            page.click("low", cx);
+            page.click("high", cx);
+            // They are one setting.
+            let count = page.form.read_with(cx, |form, _| form.count_unsaved());
+            assert_eq!(count, 1);
+            assert_eq!(page.save_and_wait(cx), Some(Ok(())));
+            let saved = sent.borrow().last().cloned().expect("a save");
+            let numbers = [1, 7, 9].map(Value::Int).to_vec();
+            assert_eq!(
+                at(&saved, &key_path("numbers").0),
+                Some(&Value::List(numbers))
+            );
         }
     }
 

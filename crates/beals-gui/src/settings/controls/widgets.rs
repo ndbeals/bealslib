@@ -160,7 +160,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
     let (chosen, closed) = (new.clone(), new.clone());
     let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
     let picker = ColourPicker::new(field.id("picker"), value)
-        .unfinished(&field.unfinished(window, cx))
+        .unfinished(&field.unfinished("picker", window, cx))
         .disabled(field.read_only(cx))
         .on_change(move |color, _, cx| {
             new.given.set(Some(color));

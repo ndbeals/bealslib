@@ -283,16 +283,22 @@ impl Form {
     /// The controls that have pending input now.
     fn held(&self) -> impl Iterator<Item = Rc<Held>> {
         let held = self.held.iter().filter_map(Weak::upgrade);
-        held.filter(|held| held.is.get())
+        held.filter(|held| held.is_pending.get())
     }
 
     /// How many settings are unsaved, with those that have pending input.
     pub(super) fn count_unsaved(&self) -> usize {
-        let is_new = |held: &Rc<Held>| {
+        let mut new: Vec<KeyPath> = Vec::new();
+        for held in self.held() {
             let mut unsaved = self.unsaved.iter();
-            !unsaved.any(|path| is_within(path, &held.at) || is_within(&held.at, path))
-        };
-        self.unsaved.len() + self.held().filter(is_new).count()
+            let is_unsaved =
+                unsaved.any(|path| is_within(path, &held.at) || is_within(&held.at, path));
+            // Two widgets of one setting can both have some.
+            if !is_unsaved && !new.contains(&held.at) {
+                new.push(held.at.clone());
+            }
+        }
+        self.unsaved.len() + new.len()
     }
 
     /// Forgets the refused text of the setting at `path`: the user gave it up.
