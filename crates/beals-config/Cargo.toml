@@ -27,7 +27,7 @@ toml_edit.workspace = true
 
 [dev-dependencies]
 app-core = { path = "tests/app-core" }
-beals-files = { path = "../beals-files", features = ["testing"] }
+beals-files = { path = "../beals-files", features = ["memory", "testing"] }
 tempfile.workspace = true
 proptest.workspace = true
 trybuild.workspace = true

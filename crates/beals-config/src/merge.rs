@@ -42,7 +42,7 @@
 use std::borrow::Cow;
 
 use crate::patch::layout::{fields, get, resolve};
-use crate::{Field, FileType, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
+use crate::{Diagnostic, Field, FileType, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 
 /// How [`merge`] settles what both sides changed.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -129,7 +129,8 @@ pub enum NoteKind {
 pub fn rebase<T: FileType>(base: &T, draft: &T, current: &T) -> Option<(T, Vec<MergeNote>)> {
     let (base, draft, current) = (base.to_value(), draft.to_value(), current.to_value());
     let merged = merge(&base, &draft, &current, &T::shape(), &MergeRules::default());
-    read_back(&merged.value).map(|value| (value, merged.notes))
+    let value = read_back(&merged.value).ok()?;
+    Some((value, merged.notes))
 }
 
 /// Merges what changed from `base` to `draft` into `current`, as the module docs and `rules`
@@ -155,13 +156,13 @@ pub fn merge(
     }
 }
 
-/// Reads `value` as a `T`. Any warning is a failure too: the only ones that can come from a value
-/// are where the reader changed something to make it load.
-fn read_back<T: FileType>(value: &Value) -> Option<T> {
+/// Reads `value` as a `T`, or says what is wrong with it. Any warning is a failure too: the only ones
+/// that can come from a value are where the reader changed something to make it load.
+pub(crate) fn read_back<T: FileType>(value: &Value) -> Result<T, Vec<Diagnostic>> {
     let mut cx = ReadCx::new();
     let read = T::from_node(&Node::from_value(value), &mut cx);
-    let is_clean = cx.into_diagnostics("").is_empty();
-    read.filter(|_| is_clean)
+    let diagnostics = cx.into_diagnostics("");
+    read.filter(|_| diagnostics.is_empty()).ok_or(diagnostics)
 }
 
 // ---- Values ----

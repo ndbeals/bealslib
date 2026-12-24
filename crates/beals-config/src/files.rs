@@ -1,49 +1,93 @@
 //! Loading and saving real files without overwriting what someone else changed.
 
-use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{fmt, io};
 
-use beals_files::{Fs, Replaced};
+use beals_files::{Fs, RealFs, Replaced};
 
 use crate::file::rebase_text;
-use crate::{ConfigFile, Diagnostic, KeyPath, MergeNote, Mode, Parsed, PatchError, Severity};
+use crate::{
+    ConfigFile, Diagnostic, KeyPath, MergeNote, MergeRules, Mode, Node, Parsed, PatchError, ReadCx,
+    Severity, Value, merge,
+};
 
-/// How many times [`save`] tries before it gives up with [`SaveError::Busy`].
+/// How many times a save tries before it gives up with [`SaveError::Busy`].
 const ATTEMPTS: usize = 3;
 
 /// A file as it was read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Loaded<T> {
     pub read: Result<Parsed<T>, Vec<Diagnostic>>,
-    /// The exact bytes read, to pass to [`save`] as `seen`. `None`: there's no file, and it reads
-    /// as an empty file (see [`load`]).
+    /// The exact bytes read. `None`: there's no file, and it reads as an empty file (see [`load`]).
     pub bytes: Option<Vec<u8>>,
 }
 
 /// A saved file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedFile<T> {
-    /// What the file holds now: the draft, with any hand edits made since it was loaded.
+    /// What the file holds now: the draft, with what else changed since its base.
     pub value: T,
-    /// The bytes the file holds now, to pass to the next [`save`] as `seen`.
+    /// The bytes the file holds now.
     pub bytes: Vec<u8>,
-    /// Where a hand edit and the draft met (see [`rebase`](crate::rebase)). Empty when nothing changed meanwhile.
+    /// Where a hand edit and the draft met (see [`merge`]). Empty when nothing else changed.
     pub notes: Vec<MergeNote>,
     /// In lenient mode, what was left as it was (see [`crate::Saved::untouched`]).
     pub untouched: Vec<KeyPath>,
 }
 
-/// Why [`save`] failed. Nothing here holds the file's text.
+/// Why a file couldn't be opened.
+#[derive(Debug)]
+pub enum OpenError {
+    Io(io::Error),
+    /// Every diagnostic of the file.
+    Bad(Vec<Diagnostic>),
+}
+
+impl fmt::Display for OpenError {
+    /// The first error with its line, and how many more there are.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let diagnostics = match self {
+            OpenError::Io(error) => return write!(f, "couldn't read the file: {error}"),
+            OpenError::Bad(diagnostics) => diagnostics,
+        };
+        let mut errors = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error);
+        let Some(first) = errors.next() else {
+            return f.write_str("the file couldn't be read");
+        };
+        write!(f, "line {}: {}", first.line, first.message)?;
+        match errors.count() {
+            0 => Ok(()),
+            more => write!(f, " (and {more} more)"),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Why a file can't be edited.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// It's a `.pkl` file, which only people edit.
+    Pkl,
+    /// It has an item that can't be read ([`Entry::Raw`](crate::Entry::Raw)), which can't be made from a [`Value`]
+    /// again. Only [`OpenFile::save_value`] refuses it.
+    RawItem,
+}
+
+/// Why a save failed. Nothing here holds the file's text.
 #[derive(Debug)]
 pub enum SaveError {
     Io(io::Error),
     Patch(PatchError),
-    /// The file was changed by hand in a way that can't be merged with the draft.
-    Unmergeable,
-    /// The file was still changing after [`ATTEMPTS`] attempts.
+    /// The draft isn't a valid config. Only from [`OpenFile::save_value`].
+    Invalid(Vec<Diagnostic>),
+    /// The file was changed by hand in a way that can't be merged with the draft: what is wrong with the two together.
+    Unmergeable(Vec<Diagnostic>),
+    /// The file was still changing after three attempts.
     Busy,
-    /// It's a `.pkl` file, which only people edit.
-    ReadOnly,
+    ReadOnly(ReadOnly),
 }
 
 impl From<io::Error> for SaveError {
@@ -76,87 +120,242 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
     Ok(Loaded { read, bytes })
 }
 
-/// Writes `draft` to `path`, keeping everything else in the file. `base` is the value that was
-/// loaded and `seen` its bytes ([`Loaded::bytes`]). If the file changed since, the draft's changes
-/// are merged into what's there now and the save is tried again, up to three times. A file that
-/// was deleted meanwhile is recreated with the draft.
+/// A settings file that is open for changes: where it is and how it is read, merged and written.
+///
+/// A save writes only what changed from its base to its draft, and keeps everything else in the file. It always starts
+/// from the file as it is then, so what was changed by hand since stays. If the file changes during the save, all of it
+/// is done again, up to three times. A file that was deleted is made again with the whole draft. A missing folder is an
+/// error, unless [`OpenFile::make_folder`] is set.
+///
+/// The base is what the file held when the draft was made from it. That can be older than [`OpenFile::value`], which is as
+/// the file was last read: with that as the base, a change back to an old value would be lost.
+///
+/// What the program itself changed after reading, such as a migrated value, belongs in the draft and not in the base.
+/// Only what differs between the two is a change to save, so what is in both isn't written, also if the file lacks it.
 ///
 /// A save that would write the bytes the file already has leaves it alone: no write and no new
-/// modification time. That includes `private`: the permissions of a file that exists are not
+/// modification time. That includes [`OpenFile::private`]: the permissions of a file that exists are not
 /// re-applied then.
-///
-/// The file's folder must exist; `save` doesn't create it (the app makes it, with the owner and
-/// permissions it needs, through [`Fs::create_dir`]).
-///
-/// # Errors
-///
-/// [`SaveError`]: the file can't be read or written, the draft can't be patched into it, the
-/// changes can't be merged, the file kept changing, or it's a `.pkl` file.
-pub fn save<T: ConfigFile>(
-    fs: &impl Fs,
-    path: &Path,
-    base: &T,
-    draft: &T,
-    seen: Option<&[u8]>,
-    mode: &Mode,
+pub struct OpenFile<T, F = RealFs> {
+    fs: F,
+    path: PathBuf,
+    mode: Mode<'static>,
     private: bool,
-) -> Result<SavedFile<T>, SaveError> {
-    if is_pkl(path) {
-        return Err(SaveError::ReadOnly);
-    }
-    let mut expected = seen.map(<[u8]>::to_vec);
-    let (mut value, mut notes) = (draft.clone(), Vec::new());
-    for attempt in 1..=ATTEMPTS {
-        if let Some(file) = save_over(fs, path, &value, expected.as_deref(), mode, private)? {
-            return Ok(SavedFile { notes, ..file });
-        }
-        if attempt == ATTEMPTS {
-            break;
-        }
-        expected = fs.read(path)?;
-        (value, notes) = match &expected {
-            // Deleted since: nothing to merge with.
-            None => (draft.clone(), Vec::new()),
-            Some(bytes) => {
-                let text = text_of(bytes).map_err(unreadable)?;
-                let rebased = rebase_text(base, draft, text, mode).map_err(unreadable)?;
-                rebased.ok_or(SaveError::Unmergeable)?
-            }
-        };
-    }
-    Err(SaveError::Busy)
+    makes_folder: bool,
+    rules: MergeRules,
+    /// The file as it was last read or saved.
+    read: Parsed<T>,
+    read_only: Option<ReadOnly>,
 }
 
-/// One attempt of [`save`], for a caller that merges by itself: writes `value` to `path` as it is, if the file still
-/// has the bytes `seen`. `None` if it has others: nothing is written then.
-///
-/// # Errors
-///
-/// As [`save`], but never [`SaveError::Unmergeable`] or [`SaveError::Busy`].
-pub fn save_over<T: ConfigFile>(
-    fs: &impl Fs,
-    path: &Path,
-    value: &T,
-    seen: Option<&[u8]>,
-    mode: &Mode,
-    private: bool,
-) -> Result<Option<SavedFile<T>>, SaveError> {
-    if is_pkl(path) {
-        return Err(SaveError::ReadOnly);
+impl<T: ConfigFile, F: Fs> OpenFile<T, F> {
+    /// Reads the file at `path`, as [`load`] does. A missing one is the type's defaults.
+    ///
+    /// # Errors
+    ///
+    /// [`OpenError`]: the file can't be read, or has errors in `mode`.
+    pub fn open(fs: F, path: impl Into<PathBuf>, mode: Mode<'static>) -> Result<Self, OpenError> {
+        let path = path.into();
+        let read = read(&fs, &path, &mode)?;
+        Ok(OpenFile {
+            read_only: why_read_only(&path, &mode, &read.value),
+            fs,
+            path,
+            mode,
+            private: false,
+            makes_folder: false,
+            rules: MergeRules::default(),
+            read,
+        })
     }
-    let (bytes, untouched) = render(value, seen, mode)?;
-    // Nothing to write: check the file is still what was expected, and if so, don't touch it.
-    let is_saved = if seen == Some(&bytes[..]) {
-        fs.read(path)?.as_deref() == seen
-    } else {
-        fs.replace(path, seen, Some(&bytes), private)? == Replaced::Done
-    };
-    Ok(is_saved.then(|| SavedFile {
-        value: value.clone(),
-        bytes,
-        notes: Vec::new(),
-        untouched,
-    }))
+
+    /// Only the user can read the file, and its folder if a save makes that.
+    #[must_use]
+    pub fn private(self) -> Self {
+        OpenFile {
+            private: true,
+            ..self
+        }
+    }
+
+    /// A save makes the file's folder if it is missing, with the folders above it. Not for a folder that the user chose:
+    /// its path may be mistyped, or its drive not there.
+    ///
+    /// The folders belong to the user that the program runs as. For root acting for a user they are that user's only if the
+    /// file system has the owner (`RealFs::with_owner`), and root's otherwise. They get the usual permissions, but with
+    /// [`OpenFile::private`] only the user can open the file's own folder.
+    #[must_use]
+    pub fn make_folder(self) -> Self {
+        OpenFile {
+            makes_folder: true,
+            ..self
+        }
+    }
+
+    /// How a save merges what was changed by hand. [`MergeRules::default`] if not set.
+    #[must_use]
+    pub fn rules(self, rules: MergeRules) -> Self {
+        OpenFile { rules, ..self }
+    }
+
+    /// What the file held when it was last read or saved.
+    #[must_use]
+    pub fn value(&self) -> &T {
+        &self.read.value
+    }
+
+    /// What was wrong with the file when it was last read, also by a save that failed. All warnings.
+    #[must_use]
+    pub fn problems(&self) -> &[Diagnostic] {
+        &self.read.problems
+    }
+
+    #[must_use]
+    pub fn mode(&self) -> Mode<'static> {
+        self.mode
+    }
+
+    /// Why the file couldn't be edited when it was last read.
+    #[must_use]
+    pub fn read_only(&self) -> Option<ReadOnly> {
+        self.read_only
+    }
+
+    /// What is wrong with `draft`: [`OpenFile::save_value`] refuses it if there is anything.
+    #[must_use]
+    pub fn check(&self, draft: &Value) -> Vec<Diagnostic> {
+        from_value::<T>(draft).err().unwrap_or_default()
+    }
+
+    /// Reads the file again.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenFile::open`]. Nothing changes then.
+    pub fn reload(&mut self) -> Result<(), OpenError> {
+        let read = read(&self.fs, &self.path, &self.mode)?;
+        self.took(read);
+        Ok(())
+    }
+
+    /// Saves what changed from `base` to `draft`, also beside items that can't be read. `base` is a value as the file held
+    /// it, such as [`OpenFile::value`] was: a value that was migrated after reading is a draft.
+    ///
+    /// # Errors
+    ///
+    /// [`SaveError`]: the file can't be read or written, the draft can't be patched into it, the
+    /// changes can't be merged, the file kept changing, or it's a `.pkl` file.
+    pub fn save(&mut self, base: &T, draft: &T) -> Result<SavedFile<T>, SaveError> {
+        let loaded = base.as_loaded();
+        self.write(draft, |file, text| {
+            // Nobody else changed it. A merge would lose what the file doesn't hold, such as a secret.
+            if file.read.value == loaded {
+                return Ok((draft.clone(), Vec::new()));
+            }
+            rebase_text(base, draft, &file.read, text, &file.mode, &file.rules)
+                .map_err(SaveError::Unmergeable)
+        })
+    }
+
+    /// As [`OpenFile::save`], for a program that has only values, such as a settings page. It refuses a file with an
+    /// item that can't be read ([`ReadOnly::RawItem`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenFile::save`], and if `draft` isn't a valid config.
+    pub fn save_value(&mut self, base: &Value, draft: &Value) -> Result<SavedFile<T>, SaveError> {
+        let whole = from_value(draft).map_err(SaveError::Invalid)?;
+        self.write(&whole, |file, _| {
+            if let Some(reason) = file.read_only {
+                return Err(SaveError::ReadOnly(reason));
+            }
+            let current = file.read.value.to_value();
+            let merged = merge(base, draft, &current, &T::shape(), &file.rules);
+            let value = from_value(&merged.value).map_err(SaveError::Unmergeable)?;
+            Ok((value, merged.notes))
+        })
+    }
+
+    /// Reads the file, lets `merge` put the draft on top of that (it also gets the file's text), and writes the result.
+    /// If the file changes in between, all of it again.
+    fn write(
+        &mut self,
+        draft: &T,
+        merge: impl Fn(&Self, &str) -> Result<(T, Vec<MergeNote>), SaveError>,
+    ) -> Result<SavedFile<T>, SaveError> {
+        if is_pkl(&self.path) {
+            return Err(SaveError::ReadOnly(ReadOnly::Pkl));
+        }
+        for _ in 0..ATTEMPTS {
+            let Loaded { read, bytes } = load(&self.fs, &self.path, &self.mode)?;
+            let (value, notes) = if let Some(bytes) = &bytes {
+                self.took(read.map_err(unreadable)?);
+                merge(self, text_of(bytes).map_err(unreadable)?)?
+            } else {
+                // What was wrong with it is gone too. Nobody's settings are in it, so all of the draft's go in the new one.
+                self.read.problems.clear();
+                self.read_only = None;
+                let folder = self.path.parent().filter(|_| self.makes_folder);
+                if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
+                    self.fs.create_dir(folder, self.private)?;
+                }
+                (draft.clone(), Vec::new())
+            };
+            if let Some(file) = self.write_over(value, notes, bytes.as_deref())? {
+                self.read.value = file.value.clone();
+                return Ok(file);
+            }
+        }
+        Err(SaveError::Busy)
+    }
+
+    /// Writes `value` if the file still has the bytes `seen`. `None` if it has others: nothing is written then.
+    fn write_over(
+        &self,
+        value: T,
+        notes: Vec<MergeNote>,
+        seen: Option<&[u8]>,
+    ) -> Result<Option<SavedFile<T>>, SaveError> {
+        let text = text_of(seen.unwrap_or_default()).map_err(unreadable)?;
+        // It gives an unchanged file back byte for byte.
+        let saved = value
+            .patch_with(text, &self.mode)
+            .map_err(SaveError::Patch)?;
+        let bytes = saved.text.into_bytes();
+        // Nothing to write: check the file is still what was expected, and if so, don't touch it.
+        let is_saved = if seen == Some(&bytes[..]) {
+            self.fs.read(&self.path)?.as_deref() == seen
+        } else {
+            let replaced = self
+                .fs
+                .replace(&self.path, seen, Some(&bytes), self.private)?;
+            replaced == Replaced::Done
+        };
+        Ok(is_saved.then_some(SavedFile {
+            value,
+            bytes,
+            notes,
+            untouched: saved.untouched,
+        }))
+    }
+
+    fn took(&mut self, read: Parsed<T>) {
+        self.read_only = why_read_only(&self.path, &self.mode, &read.value);
+        self.read = read;
+    }
+}
+
+fn read<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> Result<Parsed<T>, OpenError> {
+    let loaded = load(fs, path, mode).map_err(OpenError::Io)?;
+    loaded.read.map_err(OpenError::Bad)
+}
+
+fn why_read_only<T: ConfigFile>(path: &Path, mode: &Mode, value: &T) -> Option<ReadOnly> {
+    if is_pkl(path) {
+        return Some(ReadOnly::Pkl);
+    }
+    let is_raw = matches!(mode, Mode::Lenient { .. }) && value.check().is_err();
+    is_raw.then_some(ReadOnly::RawItem)
 }
 
 fn is_pkl(path: &Path) -> bool {
@@ -164,19 +363,13 @@ fn is_pkl(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pkl"))
 }
 
-/// The bytes that make `current` hold `value`: `current` itself if it already does.
-fn render<T: ConfigFile>(
-    value: &T,
-    current: Option<&[u8]>,
-    mode: &Mode,
-) -> Result<(Vec<u8>, Vec<KeyPath>), SaveError> {
-    let text = match current {
-        Some(bytes) => text_of(bytes).map_err(unreadable)?,
-        None => "",
-    };
-    // `patch_with` gives an unchanged file back byte for byte.
-    let saved = value.patch_with(text, mode).map_err(SaveError::Patch)?;
-    Ok((saved.text.into_bytes(), saved.untouched))
+/// `value` as a `T`, or the errors in it.
+fn from_value<T: ConfigFile>(value: &Value) -> Result<T, Vec<Diagnostic>> {
+    let mut cx = ReadCx::new();
+    let read = T::from_node(&Node::from_value(value), &mut cx);
+    let mut errors = T::clean_diagnostics(cx.into_diagnostics(""), false);
+    errors.retain(|diagnostic| diagnostic.severity == Severity::Error);
+    read.filter(|_| errors.is_empty()).ok_or(errors)
 }
 
 fn unreadable(diagnostics: Vec<Diagnostic>) -> SaveError {

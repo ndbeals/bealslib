@@ -1,4 +1,4 @@
-//! `files`: load and save against a real folder, with changes made by hand in between.
+//! `files`: [`OpenFile::save`] against a real folder, with changes made by hand in between.
 
 #![cfg(feature = "files")]
 
@@ -6,7 +6,9 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use beals_config::{ConfigFile, KeyPath, Mode, NoteKind, SaveError, SavedFile, Seg, load, save};
+use beals_config::{
+    ConfigFile, KeyPath, Mode, NoteKind, OpenFile, SaveError, SavedFile, Seg, load,
+};
 use beals_files::{Op, TestFs};
 use common::{Settings, SettingsFile};
 
@@ -22,27 +24,19 @@ fn text(path: &Path) -> String {
     String::from_utf8(std::fs::read(path).unwrap()).unwrap()
 }
 
-/// Loads, sets the delay in the draft, and saves.
+/// Opens the file, sets the delay in the draft, and saves.
 fn set_delay(
     fs: &TestFs,
     path: &Path,
     before_save: impl FnOnce(&Path),
     delay: u32,
 ) -> Result<SavedFile<SettingsFile>, SaveError> {
-    let loaded = load::<SettingsFile>(fs, path, &STRICT).unwrap();
-    let base = loaded.read.unwrap().value;
+    let mut file = OpenFile::<SettingsFile, _>::open(fs.clone(), path, STRICT).unwrap();
+    let base = file.value().clone();
     let mut draft = base.clone();
     draft.0.daemon.switch_delay_ms = delay;
     before_save(path);
-    save(
-        fs,
-        path,
-        &base,
-        &draft,
-        loaded.bytes.as_deref(),
-        &STRICT,
-        false,
-    )
+    file.save(&base, &draft)
 }
 
 #[test]
@@ -222,20 +216,11 @@ fn lenient_save_reports_what_it_left_alone() {
     std::fs::write(&path, original).unwrap();
     let fs = TestFs::new();
     let mode = Mode::Lenient { on_problem: None };
-    let loaded = load::<SettingsFile>(&fs, &path, &mode).unwrap();
-    let base = loaded.read.unwrap().value;
+    let mut file = OpenFile::<SettingsFile, _>::open(fs, &path, mode).unwrap();
+    let base = file.value().clone();
     let mut draft = base.clone();
     draft.0.app.auto_switch = false;
-    let saved = save(
-        &fs,
-        &path,
-        &base,
-        &draft,
-        loaded.bytes.as_deref(),
-        &mode,
-        false,
-    )
-    .unwrap();
+    let saved = file.save(&base, &draft).unwrap();
     assert!(text(&path).contains("switch_delay_ms = 99999"));
     assert!(text(&path).contains("auto_switch = false"));
     assert_eq!(
@@ -254,21 +239,14 @@ fn lenient_save_merges_a_hand_edit_around_a_raw_entry() {
     std::fs::write(&path, original).unwrap();
     let fs = TestFs::new();
     let mode = Mode::Lenient { on_problem: None };
-    let loaded = load::<shortcuts::Settings>(&fs, &path, &mode).unwrap();
-    let base = loaded.read.unwrap().value;
+    let mut file = OpenFile::<shortcuts::Settings, _>::open(fs, &path, mode).unwrap();
+    let base = file.value().clone();
     let mut draft = base.clone();
     draft.switch.show_delay_ms = 200;
     std::fs::write(&path, original.replace("columns = 6", "columns = 7")).unwrap();
-    let saved = save(
-        &fs,
-        &path,
-        &base,
-        &draft,
-        loaded.bytes.as_deref(),
-        &mode,
-        false,
-    )
-    .unwrap_or_else(|error| panic!("{error:?}"));
+    let saved = file
+        .save(&base, &draft)
+        .unwrap_or_else(|error| panic!("{error:?}"));
     let expected = original
         .replace("columns = 6", "columns = 7")
         .replace("show-delay-ms = 100 #", "show-delay-ms = 200 #");

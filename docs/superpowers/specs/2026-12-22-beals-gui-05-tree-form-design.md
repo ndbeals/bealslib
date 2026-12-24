@@ -65,9 +65,10 @@ pub trait Store: 'static {
 }
 ```
 
-- `FileStore<T: ConfigFile>` uses `beals_config::load` and `save`, so comments stay and hand edits are merged. It turns the draft into `T`
-  (`Node::from_value`, `from_node`), which is also its `check`. The merge's base is the `saved` it is given, not the value it read last: after
-  a reload those differ, and a change back to the old value would be lost.
+- `FileStore<T: ConfigFile>` holds a `beals_config::OpenFile`, which reads the file, merges by field (`MergeRules::by_field`), writes, tries
+  again if the file changes meanwhile, and knows why it can't be edited. So comments stay and hand edits are merged. `FileStore` only
+  turns its answers into `Problem`s and text. `OpenFile::save_value` turns the draft into `T`, and `OpenFile::check` says why it can't. The merge's base is the `saved` that
+  the form gives, not the value read last: after a reload those differ, and a change back to the old value would be lost.
 - An app with a daemon writes its own, some 20 lines: `value` from its last message, `save` sends.
 - **Secrets:** `FileStore` never reads or writes them, as `Secret` isn't in the file. In a daemon's store the typed struct has the *default* there:
   the doc comment of `Store::save` says it must not be written over the real one.
