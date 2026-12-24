@@ -123,8 +123,19 @@ impl Folder {
 
     /// The PID in `name`, if it exists and parses.
     fn read_pid(&self, name: &str) -> Option<u32> {
+        let mut file = self.open(name, Access::Read).ok()?;
+        // Its number is told, so one of someone else's must be one that everybody may read, as in beals-files: the user
+        // can move a private file of root's here. Not for the lock file, of which only the lock is looked at.
+        #[cfg(unix)]
+        if let Some(owner) = self.paths.owner {
+            use std::os::unix::fs::MetadataExt;
+            let meta = file.metadata().ok()?;
+            if meta.uid() != owner.uid && meta.mode() & 0o004 == 0 {
+                return None;
+            }
+        }
         let mut text = String::new();
-        io::Read::read_to_string(&mut self.open(name, Access::Read).ok()?, &mut text).ok()?;
+        io::Read::read_to_string(&mut file, &mut text).ok()?;
         text.trim().parse().ok()
     }
 }
@@ -600,6 +611,51 @@ mod tests {
             paths.owner = paths.owner.map(|o| crate::Owner { uid: uid + 1, ..o });
             assert_eq!(read_pid(&paths, "appd"), None);
         }
+    }
+
+    /// Paths of someone else's, as root has when it acts for a user: this process's files are not theirs.
+    #[cfg(unix)]
+    fn for_someone_else(paths: &Paths) -> Paths {
+        let mut paths = paths.clone();
+        paths.owner = Some(crate::Owner {
+            uid: rustix::process::geteuid().as_raw() + 1,
+            gid: rustix::process::getegid().as_raw(),
+        });
+        paths
+    }
+
+    #[cfg(unix)]
+    fn make_private(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A private file of root's that the user moved to the PID file's name: its number isn't told.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_pid_file_of_someone_elses_is_not_read() {
+        let (_t, paths) = temp_dir();
+        std::fs::write(pid_file(&paths, "appd"), "4242").unwrap();
+        make_private(&pid_file(&paths, "appd"));
+        assert_eq!(read_pid(&for_someone_else(&paths), "appd"), None);
+    }
+
+    /// The lock file of a daemon started as plain root with a tight umask: whoever acts for the user
+    /// still sees that it is held.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_lock_file_of_someone_elses_still_shows_its_holder() {
+        let (_t, paths) = temp_dir();
+        let _held = acquire(&paths, "appd").unwrap();
+        make_private(&lock_file(&paths, "appd"));
+        let theirs = for_someone_else(&paths);
+        let state = probe(&theirs, "appd");
+        assert!(matches!(state, Ok(LockState::Held { .. })), "{state:?}");
+        let lock = acquire(&theirs, "appd");
+        assert!(
+            matches!(lock, Err(LockError::AlreadyRunning { .. })),
+            "{lock:?}"
+        );
     }
 
     #[cfg(unix)]
