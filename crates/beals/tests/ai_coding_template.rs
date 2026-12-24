@@ -1,6 +1,8 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::process::{Command, Stdio};
 
 use beals::engine::Engine;
 use beals::template::builtin;
@@ -180,4 +182,84 @@ fn rust_and_ai_coding_share_settings_gitignore_and_mise_in_either_order() {
         );
         assert!(plan.notes.is_empty(), "{order:?}: {:?}", plan.notes);
     }
+}
+
+/// The pre-push hook this repo uses and ships: a push of main where a pull merged the remote's main is
+/// refused, and what the message says to do makes it pass.
+#[test]
+fn refuses_pull_merges_on_main() {
+    let templates = builtin().unwrap();
+    let t = templates.iter().find(|t| t.name == "ai-coding").unwrap();
+    let files = t.render(&common::value_defaults(t)).unwrap();
+    for (path, repo) in [
+        (
+            ".githooks/check-pull-merges.sh",
+            include_str!("../../../.githooks/check-pull-merges.sh"),
+        ),
+        (
+            ".config/hk/pull-merges.pkl",
+            include_str!("../../../.config/hk/pull-merges.pkl"),
+        ),
+    ] {
+        assert_eq!(files[path], repo.replace("\r\n", "\n"), "{path}");
+    }
+
+    let p = Proj::new();
+    p.git_init();
+    let script = ".githooks/check-pull-merges.sh";
+    p.write(script, &files[script]);
+    p.commit();
+    let commit_on = |branch: &str| {
+        p.git(&["switch", "-q", branch]);
+        p.write(&format!("{branch}.txt"), "x");
+        p.commit();
+        p.git(&["reset", "-q", "--hard"]);
+    };
+    for branch in ["theirs", "feature"] {
+        p.git(&["branch", branch]);
+        commit_on(branch);
+    }
+    commit_on("main");
+    let id = |rev: &str| {
+        let out = Command::new("git")
+            .args(["rev-parse", rev])
+            .current_dir(p.path())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    // Started by git, so that its sh is the one that runs (on Windows, Git's own shell).
+    let push = |remote_ref: &str, remote: &str| {
+        let mut child = Command::new("git")
+            .args(["-c", &format!("alias.hook-test=!sh {script}"), "hook-test"])
+            .current_dir(p.path())
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let line = format!("refs/heads/main {} {remote_ref} {remote}", id("main"));
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        drop(stdin);
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.success(), err.is_empty(), "{err}");
+        err
+    };
+    let main = "refs/heads/main";
+    let theirs = id("theirs");
+    assert_eq!(push(main, &theirs), "", "a forced push");
+    assert_eq!(push(main, &"0".repeat(40)), "", "a new main");
+
+    p.git(&["merge", "-q", "--no-edit", "theirs"]);
+    let err = push(main, &theirs);
+    let fix = format!("git rebase --rebase-merges=rebase-cousins {theirs}");
+    assert!(err.contains(&fix), "{err}");
+    assert_eq!(push("refs/heads/topic", &theirs), "", "another branch");
+
+    p.git(&["rebase", "-q", "--rebase-merges=rebase-cousins", &theirs]);
+    assert_eq!(push(main, &theirs), "", "rebased");
+    assert_eq!(id("main~1"), theirs, "the merge is gone");
+    p.git(&["merge", "-q", "--no-edit", "feature"]);
+    assert_eq!(push(main, &theirs), "", "a merged branch");
 }

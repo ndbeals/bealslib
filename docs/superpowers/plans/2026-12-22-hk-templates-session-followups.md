@@ -16,7 +16,7 @@ file of their own there. `mise run hooks` turns the hooks on, once per clone.
   keeps it skipped, and says so every time, because `plan_template` looks at the old skips before it looks for an
   identical file (`crates/beals/src/engine.rs`). Swapping the two checks fixes it.
 - **A project whose path guard is from before hk** gets a conflict on `tasks.hooks` in `mise.toml` if it also has
-  `ai-coding` or `rust`: it must end up as `hk install --mise`. Delete the old `.githooks/pre-commit` and
+  `ai-coding` or `rust`: it must end up as the template's. Delete the old `.githooks/pre-commit` and
   `pre-push` by hand. Until `mise run hooks` is run again, only CI checks paths there.
 
 ## Not verified

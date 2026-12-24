@@ -576,6 +576,9 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
         }
         SemverCommands::Release(a) => {
             let dir = a.dir.unwrap_or_else(|| ".".into());
+            if a.push {
+                semver::ensure_not_behind(&dir)?;
+            }
             let version = if mode == Mode::Write {
                 semver::release(&dir, a.part)?
             } else {
@@ -605,7 +608,7 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
                 println!("pushed main and v{version} to origin");
             } else {
                 println!("v{version}");
-                println!("push with: git push origin main v{version}");
+                println!("push with: git push --atomic origin main v{version}");
             }
         }
         SemverCommands::Check(a) => {

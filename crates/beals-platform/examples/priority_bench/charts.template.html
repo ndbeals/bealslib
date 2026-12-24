@@ -1,0 +1,71 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Thread priorities: every raw sample</title>
+<style>
+:root{color-scheme:light;--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--a:#257de0;--b:#f47230;--border:rgba(11,11,11,.1)}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--a:#338ced;--b:#e76624;--border:rgba(255,255,255,.1)}}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1240px;margin:0 auto;padding:32px 24px 64px}h1{font-size:26px;margin:0 0 4px}h2{font-size:19px;margin:44px 0 4px}p{margin:4px 0 12px;max-width:78ch;color:var(--ink2)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px}.grid{display:grid;gap:12px}.g3{grid-template-columns:repeat(3,1fr)}.g2{grid-template-columns:repeat(2,1fr)}
+@media(max-width:900px){.g3,.g2{grid-template-columns:1fr}}
+.t{font-weight:600;font-size:14px}.s{color:var(--ink2);font-size:13px}canvas{display:block;width:100%;margin-top:6px}
+.key{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.legend{display:flex;gap:20px;margin:8px 0 12px;font-size:13px;color:var(--ink2)}
+.filters{display:flex;gap:16px;margin:12px 0;flex-wrap:wrap}select{font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--axis);border-radius:6px;padding:5px 8px;max-width:100%}
+#tip{position:fixed;pointer-events:none;background:var(--surface);color:var(--ink);border:1px solid var(--axis);border-radius:6px;padding:6px 9px;font-size:13px;display:none;z-index:9;box-shadow:0 2px 8px rgba(0,0,0,.15)}
+.tw{overflow-x:auto}table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{padding:5px 12px;text-align:right;border-bottom:1px solid var(--grid)}td:first-child,th:first-child{text-align:left}th{color:var(--ink2);font-weight:500}
+</style><main>
+<h1>Every wake-up, one dot each</h1>
+<p>A thread sleeps. Another thread signals it. How long until it runs? Each dot is one measured wake-up, straight from the files: no averages. Lower is better.</p>
+<div class="legend"><span><i class="key" style="background:var(--a)"></i>Ordinary priorities (TIME_CRITICAL and the like)</span><span><i class="key" style="background:var(--b)"></i>MMCSS</span></div>
+<h2>1. The cause: MMCSS keeps lowering the thread</h2>
+<p>The priority Windows really gave a thread that only waits, over 100 ms. While it is low, any normal thread that wants the CPU goes first.</p>
+<div class="grid g3" id="traces"></div>
+<h2>2. The effect depends on how busy the CPU is</h2>
+<p>Event wake-ups in the HIGH class. Left to right: idle PC, half the CPUs kept at 100%, every CPU kept at 100% by normal threads. The bottom axis is time, with the 5 runs one after another.</p>
+<div class="grid g3" id="busy"></div>
+<h2>3. Pick any test</h2>
+<p>Hover over a dot for its exact value. The line marks 1 ms.</p>
+<div class="filters"><label>What kept the CPU busy<br><select id="load"></select></label><label>What was timed<br><select id="kind"></select></label></div>
+<p id="about"></p>
+<div class="card" style="margin-bottom:12px"><div class="t">How often is a wake-up later than this?</div><div class="s">TIME_CRITICAL against MMCSS Pro Audio critical, HIGH class. Every step is one sample.</div><canvas id="tail" height="280"></canvas></div>
+<div class="grid g2" id="pick"></div>
+<h2>The same as numbers</h2><p>Share of the wake-ups that were later than each limit. In the runs with the old signal timing, delays clump at 0.5, 1.0 and 2.0 ms because the test sent its signals on Windows' timer tick.</p><div class="card tw"><table id="table"></table></div>
+</main><div id="tip" role="status"></div><script>
+const D=/*DATA*/null;
+const LOAD={idle:"Nothing (idle PC)",half:"Normal threads on 6 of 12 CPUs",full:"Normal threads on every CPU, 100%",double:"2 normal threads on every CPU, 100%",memory:"Memory-heavy normal threads, 100%",disk:"Normal threads and disk writes, 100%",p15:"Priority 15 threads on 10 of 12 CPUs, 100%",games:"MMCSS Games threads on 10 of 12 CPUs, 100%","pro-audio":"MMCSS Pro Audio threads on 10 of 12 CPUs, 100%","p15-burst":"Bursts at priority 15, 5 of every 20 ms","games-burst":"Bursts of MMCSS Games, 5 of every 20 ms","pro-audio-burst":"Bursts of MMCSS Pro Audio, 5 of every 20 ms","own-busy":"One busy thread in the same app","own-busy-full":"One busy thread in the same app, and every CPU at 100%"};
+const KIND={event:"Event wake-up",message:"Posted message",timer:"High-resolution timer",hook:"SendInput to keyboard hook"};
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim(),$=id=>document.getElementById(id),mm=n=>n.startsWith("MMCSS"),cache=new Map;
+function load(c){if(!cache.has(c))cache.set(c,(async()=>{const b=Uint8Array.from(atob(c.data),x=>x.charCodeAt(0));const buf=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer(),n=c.n;return{most:new Uint32Array(buf,0,n),least:new Uint32Array(buf,4*n,n),at:new Uint16Array(buf,8*n,n),run:new Uint8Array(buf,10*n,n)}})());return cache.get(c)}
+const f=us=>us<1000?(+us.toFixed(1))+" µs":us<1e6?(us/1000).toFixed(2)+" ms":(us/1e6).toFixed(2)+" s";
+const pct=x=>(x*100).toFixed(x&&x<.001?3:1)+"%";
+function setup(cv,h){const r=devicePixelRatio||1,w=cv.clientWidth;cv.width=w*r;cv.height=h*r;cv.style.height=h+"px";const g=cv.getContext("2d");g.scale(r,r);g.font="12px system-ui,sans-serif";return[g,w]}
+const LO=1,HI=1e7,L=54,R=10,T=8,B=24,TICKS=[[1,"1 µs"],[10,"10 µs"],[100,"100 µs"],[1e3,"1 ms"],[1e4,"10 ms"],[1e5,"100 ms"],[1e6,"1 s"],[1e7,"10 s"]];
+const Y=(us,h)=>T+(h-T-B)*(1-Math.log(Math.min(HI,Math.max(LO,us))/LO)/Math.log(HI/LO));
+async function dots(cv,c,h){const d=await load(c);const[g,w]=setup(cv,h),pw=w-L-R,rw=pw/c.runs,X=i=>L+rw*d.run[i]+Math.min(1,d.at[i]/14000)*(rw-6)+3;
+ g.lineWidth=1;g.textBaseline="middle";g.textAlign="right";for(const[v,t]of TICKS){const y=Math.round(Y(v,h))+.5;g.strokeStyle=css(v==1e3?"--ink2":"--grid");g.beginPath();g.moveTo(L,y);g.lineTo(w-R,y);g.stroke();g.fillStyle=css("--ink2");g.fillText(t,L-7,y)}
+ g.textAlign="center";for(let r=0;r<c.runs;r++){g.fillText("run "+(r+1),L+rw*(r+.5),h-9);if(r){g.strokeStyle=css("--grid");g.beginPath();g.moveTo(L+rw*r+.5,T);g.lineTo(L+rw*r+.5,h-B);g.stroke()}}
+ g.fillStyle=css(mm(c.name)?"--b":"--a");const few=c.n<2000;g.globalAlpha=few?.8:.35;const s=few?3:1.6;for(let i=0;i<c.n;i++)g.fillRect(X(i)-s/2,Y(d.most[i]/10,h)-s/2,s,s);g.globalAlpha=1;
+ cv.onmousemove=e=>{const b=cv.getBoundingClientRect(),mx=e.clientX-b.left,my=e.clientY-b.top;let k=-1,m=196;for(let i=0;i<c.n;i++){const q=(X(i)-mx)**2+(Y(d.most[i]/10,h)-my)**2;if(q<m){m=q;k=i}}
+  if(k<0)return hide();const lo=d.least[k]/10,hi=d.most[k]/10;tip(e,"<b>"+f(hi)+"</b>"+(hi-lo>5?" (at least "+f(lo)+")":"")+"<br>run "+(d.run[k]+1)+", "+(d.at[k]/1000).toFixed(2)+" s in")};cv.onmouseleave=hide}
+function tip(e,h){const t=$("tip");t.innerHTML=h;t.style.display="block";t.style.left=Math.min(innerWidth-t.offsetWidth-8,e.clientX+14)+"px";t.style.top=Math.max(4,e.clientY-t.offsetHeight-10)+"px"}function hide(){$("tip").style.display="none"}
+function card(box,title,sub){const c=document.createElement("div");c.className="card";c.innerHTML='<div class="t"></div><div class="s"></div><canvas></canvas>';c.children[0].textContent=title;c.children[1].textContent=sub;box.append(c);return c.children[2]}
+const slow=c=>c.n.toLocaleString("en")+" wake-ups, "+pct(c.over[3])+" later than 1.1 ms";
+function trace(cv,tr,color){const h=190,[g,w]=setup(cv,h),x=ms=>L-20+(w-L+20-R)*(ms-20)/100,y=p=>T+(h-T-B)*(1-p/28);g.textBaseline="middle";for(const p of[0,8,15,26]){g.strokeStyle=css("--grid");g.beginPath();g.moveTo(L-20,y(p)+.5);g.lineTo(w-R,y(p)+.5);g.stroke();g.fillStyle=css("--ink2");g.textAlign="right";g.fillText(p,L-27,y(p))}
+ g.textAlign="center";for(const m of[20,40,60,80,100,120])g.fillText(m-20+(m==120?" ms":""),Math.min(w-22,x(m)),h-9);
+ g.save();g.beginPath();g.rect(L-20,0,w-L+20-R,h);g.clip();g.strokeStyle=css(color);g.lineWidth=2;g.beginPath();let last=tr[0][1];g.moveTo(x(tr[0][0]),y(last));for(const[t,p]of tr){g.lineTo(x(t),y(last));g.lineTo(x(t),y(p));last=p}g.lineTo(x(200),y(last));g.stroke();g.restore();
+ cv.onmousemove=e=>{const ms=20+(e.clientX-cv.getBoundingClientRect().left-L+20)/(w-L+20-R)*100;if(ms<20||ms>120)return hide();let p=tr[0][1];for(const[t,q]of tr)if(t<=ms)p=q;tip(e,(ms-20).toFixed(1)+" ms: priority <b>"+p+"</b>")};cv.onmouseleave=hide}
+const cell=(l,k,n)=>D.cells.find(c=>c.load==l&&c.kind==k&&c.name==n),TC="TIME_CRITICAL, HIGH class",PA="MMCSS Pro Audio critical, HIGH class";
+async function tail(l,k){const cv=$("tail"),h=280,[g,w]=setup(cv,h),pw=w-L-R,x=u=>L+pw*Math.log(Math.min(HI,Math.max(LO,u)))/Math.log(HI),y=p=>T+(h-T-B)*(-Math.log10(p)/4),S=[];cv.onmousemove=null;
+ g.textBaseline="middle";g.fillStyle=css("--ink2");for(const[p,t]of[[1,"100%"],[.1,"10%"],[.01,"1%"],[.001,"0.1%"],[.0001,"0.01%"]]){g.strokeStyle=css("--grid");g.beginPath();g.moveTo(L,y(p)+.5);g.lineTo(w-R,y(p)+.5);g.stroke();g.textAlign="right";g.fillText(t,L-7,y(p))}
+ for(const[v,t]of TICKS){g.strokeStyle=css(v==1e3?"--ink2":"--grid");g.beginPath();g.moveTo(x(v)+.5,T);g.lineTo(x(v)+.5,h-B);g.stroke();g.textAlign=v==HI?"right":"center";g.fillText(t,x(v),h-9)}
+ for(const[n,color,label]of[[TC,"--a","TIME_CRITICAL"],[PA,"--b","MMCSS"]]){const c=cell(l,k,n);if(!c)continue;const v=(await load(c)).most.slice().sort();g.strokeStyle=css(color);g.lineWidth=2;g.beginPath();g.moveTo(x(LO),y(1));for(let i=0;i<v.length;i++){g.lineTo(x(v[i]/10),y((v.length-i)/v.length));if(i<v.length-1)g.lineTo(x(v[i]/10),y((v.length-i-1)/v.length))}g.stroke();S.push([v,color,label])}
+ S.forEach(([,color,label],i)=>{g.fillStyle=css(color);g.fillRect(w-150,T+14+i*20,14,3);g.fillStyle=css("--ink");g.textAlign="left";g.fillText(label,w-128,T+16+i*20)});
+ cv.onmousemove=e=>{const u=Math.exp((e.clientX-cv.getBoundingClientRect().left-L)/pw*Math.log(HI));if(u<LO||u>HI)return hide();tip(e,"later than "+f(u)+S.map(([v,,n])=>{let a=0,b=v.length;while(a<b){const m=a+b>>1;v[m]/10>u?b=m:a=m+1}return"<br>"+n+": <b>"+pct((v.length-a)/v.length)+"</b>"}).join(""))};cv.onmouseleave=hide}
+async function pick(){const l=$("load").value,k=$("kind").value,cs=D.cells.filter(c=>c.load==l&&c.kind==k).sort((a,b)=>mm(a.name)-mm(b.name)||a.name.localeCompare(b.name)),b=D.busy[l];
+ $("about").textContent="CPU use in these runs: "+Math.round(b[0]*100)+" to "+Math.round(b[1]*100)+"%."+(k=="timer"?" This timer fires in steps of about 1 ms, so most dots sit just under the line at every setting.":"");
+ $("pick").innerHTML="";const j=cs.map(c=>[card($("pick"),c.name,slow(c)),c]);for(const[cv,c]of j)await dots(cv,c,230);await tail(l,k);
+ $("table").innerHTML="<tr><th>setting<th>wake-ups"+["0.1","0.5","0.9","1.1","1.5","2.5"].map(x=>"<th>> "+x+" ms").join("")+cs.map(c=>"<tr><td>"+c.name+"<td>"+c.n.toLocaleString("en")+c.over.map(o=>"<td>"+pct(o)).join("")).join("")}
+function kinds(){const k=$("kind").value,h=Object.keys(KIND).filter(k=>D.cells.some(c=>c.load==$("load").value&&c.kind==k));$("kind").innerHTML=h.map(k=>"<option value="+k+">"+KIND[k]).join("");if(h.includes(k))$("kind").value=k}
+async function all(){$("traces").innerHTML=$("busy").innerHTML="";for(const[k,n,s,c]of[["time-critical","TIME_CRITICAL","Always 15. Normal threads are at 8.","--a"],["pro-audio-critical","MMCSS Pro Audio critical","26, but 2 for 2 ms in every 10","--b"],["games","MMCSS Games","17, but 1 for 2 ms in every 10","--b"]])trace(card($("traces"),n,s),D.traces[k],c);
+ const j=[];for(const n of[TC,PA])for(const l of["idle","half","full"]){const c=cell(l,"event",n),b=D.busy[l];j.push([card($("busy"),(n==TC?"TIME_CRITICAL":"MMCSS Pro Audio critical")+", "+{idle:"idle PC",half:"half busy",full:"100% busy"}[l],slow(c)),c])}for(const[cv,c]of j)await dots(cv,c,250);await pick()}
+$("load").innerHTML=Object.keys(LOAD).filter(l=>D.busy[l]).map(l=>"<option value="+l+">"+LOAD[l]).join("");$("load").value="full";kinds();$("load").onchange=()=>{kinds();pick()};$("kind").onchange=pick;
+all().then(()=>document.title+=" ");let rz;addEventListener("resize",()=>{clearTimeout(rz);rz=setTimeout(all,300)});matchMedia("(prefers-color-scheme:dark)").addEventListener("change",all);
+</script></html>

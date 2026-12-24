@@ -211,7 +211,27 @@ fn restored(dir: &Path, start: &str, error: anyhow::Error) -> anyhow::Error {
     }
 }
 
-/// Pushes `main` and the tag `v{version}` to `origin`.
+/// Fails if `origin`'s `main` has commits that HEAD lacks. The push would be refused, and a tagged
+/// release can't be rebased onto them without moving its tag. Changes nothing, so it fetches nothing.
+///
+/// # Errors
+/// Also if git cannot reach `origin`.
+pub fn ensure_not_behind(dir: &Path) -> Result<()> {
+    let line = run(dir, "git", &["ls-remote", "origin", "refs/heads/main"])?;
+    // An `origin` without a `main` is not ahead.
+    let Some(theirs) = line.split_whitespace().next() else {
+        return Ok(());
+    };
+    // This also fails for a commit that was never fetched.
+    let contains = ["merge-base", "--is-ancestor", theirs, "HEAD"];
+    ensure!(
+        run(dir, "git", &contains).is_ok(),
+        "origin's main has commits that yours lacks; run `git pull --rebase=merges`, then release again"
+    );
+    Ok(())
+}
+
+/// Pushes `main` and the tag `v{version}` to `origin`: both, or neither.
 ///
 /// # Errors
 /// If git cannot push (no `origin`, no network, a rejected push). The local commit and tag stay.
@@ -219,7 +239,7 @@ pub fn push(dir: &Path, version: &Version) -> Result<()> {
     run(
         dir,
         "git",
-        &["push", "origin", "main", &format!("v{version}")],
+        &["push", "--atomic", "origin", "main", &format!("v{version}")],
     )
     .map(drop)
 }
