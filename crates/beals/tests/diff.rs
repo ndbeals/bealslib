@@ -237,8 +237,9 @@ fn diff_and_update_agree_on_a_file_that_moves_to_another_template() {
             &[("b.txt", "b\n"), ("x.txt", "from b\n")],
         ],
     );
-    let [(_, mine), _, _, _, (_, after)] = &said;
-    assert_eq!(mine, after, "before and after the update");
+    let [_, _, (_, update), _, (_, after)] = &said;
+    assert!(update.contains("-from a\n+from b\n"), "{update}");
+    assert_eq!(after, "");
 }
 
 /// The same the other way round: `b`, which is updated last, stops shipping it.
@@ -254,6 +255,7 @@ fn diff_and_update_agree_on_a_file_that_moves_to_an_earlier_template() {
             &[("b.txt", "b\n")],
         ],
     );
-    let [(_, mine), _, _, _, (_, after)] = &said;
-    assert_eq!(mine, after, "before and after the update");
+    let [_, _, (_, update), _, (_, after)] = &said;
+    assert!(update.contains("-from b\n+from a\n"), "{update}");
+    assert_eq!(after, "");
 }

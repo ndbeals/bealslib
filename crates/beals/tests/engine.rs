@@ -1011,14 +1011,24 @@ fn a_second_template_never_merges_into_a_file_another_owns() {
     assert_eq!(p.read("x.txt"), "from a\n");
 }
 
-/// `b` stops shipping the file in the version in which `a`, which is updated first, starts to.
-#[test]
-fn a_file_that_moves_to_an_earlier_template_is_taken_over_in_the_same_update() {
-    let p = Proj::new();
-    let v1 = [
-        plain("a", &[("a.txt", "a\n")]),
-        plain("b", &[("b.txt", "b\n"), ("x.txt", "from b\n")]),
-    ];
+/// `a` and `b`, of which the one at `from` ships `x.txt` as `text`, given once if `once`.
+fn one_ships_x(from: usize, text: &str, once: bool) -> [Template; 2] {
+    let manifest = |ships| match ships && once {
+        true => "[vars]\n[once]\n\"x.txt\" = true\n",
+        false => "[vars]\n",
+    };
+    ["a", "b"].map(|name| {
+        let ships = name == ["a", "b"][from];
+        let own = format!("{name}.txt.jinja");
+        let mut sources = vec![(own.as_str(), "own\n")];
+        sources.extend(ships.then_some(("x.txt.jinja", text)));
+        Template::new(name, manifest(ships), &sources).unwrap()
+    })
+}
+
+/// Both applied and committed in `p`, with `x.txt` as `text` from the template at `from`.
+fn x_applied(p: &Proj, from: usize, text: &str, once: bool) {
+    let v1 = one_ships_x(from, text, once);
     let engine = Engine {
         templates: &v1,
         version: "0.1.0",
@@ -1026,23 +1036,52 @@ fn a_file_that_moves_to_an_earlier_template_is_taken_over_in_the_same_update() {
     p.put(&engine.plan_apply(p.path(), "a,b", &[]).unwrap());
     p.git_init();
     p.commit();
+}
 
-    let v2 = [
-        plain("a", &[("a.txt", "a\n"), ("x.txt", "from a\n")]),
-        plain("b", &[("b.txt", "b\n")]),
-    ];
-    let plan = Engine {
-        templates: &v2,
-        version: "0.2.0",
+/// One template stops shipping the file in the version in which the other starts to, the earlier
+/// one or the later one. The file's last render goes with it.
+#[test]
+fn a_file_that_moves_to_another_template_is_updated_as_before() {
+    for from in [0, 1] {
+        let p = Proj::new();
+        x_applied(&p, from, "1\n2\n3\n", false);
+        let v2 = one_ships_x(1 - from, "1\n2\nthree\n", false);
+        let engine = Engine {
+            templates: &v2,
+            version: "0.2.0",
+        };
+        let plan = engine.plan_update(p.path(), None).unwrap();
+        assert_eq!(kinds(&plan), [(NoteKind::Removed, "x.txt")], "{from}");
+        assert_eq!(plan.writes["x.txt"], "1\n2\nthree\n", "{from}");
+        let owner = &plan.lock.templates[["b", "a"][from]];
+        assert!(owner.skipped.is_empty(), "{from}");
+        assert_eq!(owner.files["x.txt"], "1\n2\nthree\n", "{from}");
+
+        // The project's own change is merged, not written over.
+        p.write("x.txt", "one\n2\n3\n");
+        p.commit();
+        let plan = engine.plan_update(p.path(), None).unwrap();
+        assert_eq!(plan.writes["x.txt"], "one\n2\nthree\n", "{from}");
     }
-    .plan_update(p.path(), None)
-    .unwrap();
-    assert_eq!(
-        kinds(&plan),
-        [(NoteKind::Kept, "x.txt"), (NoteKind::Removed, "x.txt")]
-    );
-    assert!(plan.lock.templates["a"].skipped.is_empty());
-    assert_eq!(plan.lock.templates["a"].files["x.txt"], "from a\n");
+}
+
+#[test]
+fn a_deleted_file_stays_deleted_when_it_moves_to_another_template() {
+    for from in [0, 1] {
+        for (text, once) in [("x\n", false), ("new\n", false), ("new\n", true)] {
+            let p = Proj::new();
+            x_applied(&p, from, "x\n", once);
+            std::fs::remove_file(p.path().join("x.txt")).unwrap();
+            p.commit();
+            let v2 = one_ships_x(1 - from, text, once);
+            let engine = Engine {
+                templates: &v2,
+                version: "0.2.0",
+            };
+            let plan = engine.plan_update(p.path(), None).unwrap();
+            assert!(plan.writes.is_empty(), "{from} {text:?} {once}");
+        }
+    }
 }
 
 /// As in a lock written when `a` was updated alone: `b` skipped the file for `a`, which let it go.
@@ -1080,6 +1119,40 @@ fn a_skip_ends_once_no_other_template_owns_the_file() {
     assert_eq!(kinds(&plan), [(NoteKind::Kept, "x.txt")]);
     assert!(plan.lock.templates["b"].skipped.is_empty());
     assert_eq!(plan.lock.templates["b"].files["x.txt"], "from b\n");
+
+    // Such a skip has no render left to compare with, and `a` wrote the file: a missing one was deleted.
+    std::fs::remove_file(p.path().join("x.txt")).unwrap();
+    p.commit();
+    let plan = engine.plan_update(p.path(), None).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    assert!(plan.lock.templates["b"].skipped.is_empty());
+}
+
+/// The hk templates of v0.3.5 left such a skip: `b` skipped a file that both now ship as the same text.
+#[test]
+fn a_skip_ends_once_the_templates_ship_the_same_file() {
+    let p = Proj::new();
+    let both = |a, b| [plain("a", &[("x.txt", a)]), plain("b", &[("x.txt", b)])];
+    let v1 = both("from a\n", "from b\n");
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a,b", &[]).unwrap());
+    p.git_init();
+    p.commit();
+
+    let v2 = both("same\n", "same\n");
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    assert_eq!(plan.writes["x.txt"], "same\n");
+    assert!(plan.lock.templates["b"].skipped.is_empty());
+    assert_eq!(plan.lock.templates["b"].files["x.txt"], "same\n");
 }
 
 #[test]

@@ -21,8 +21,11 @@ pub(crate) struct TemplateFile<'a> {
     kind: Kind,
     tag: &'a str,
     once: Option<&'a Once>,
-    /// The template's last render, if it has had the file.
+    /// The file's last render: the template's own, else that of a template that lets go of the
+    /// file in this update.
     old: Option<&'a str>,
+    /// Whether that render is the template's own.
+    had: bool,
     new: &'a str,
     /// Whether the lock says the template skipped it.
     was_skipped: bool,
@@ -45,11 +48,13 @@ pub(crate) enum Update {
 impl<'a> TemplateFile<'a> {
     /// The file at `path` that `t` renders as `new`. `base` and `skipped` are what the lock has of the
     /// template's last render, and `lock` has the other templates as they are at its turn: updated,
-    /// if they come before it.
+    /// if they come before it. `released` has the last render of each file that a template lets go
+    /// of: a file that moves to this one is then updated and merged as it was for the other.
     pub(crate) fn of(
         t: &'a Template,
         lock: &'a Lock,
         base: &'a BTreeMap<String, String>,
+        released: &'a BTreeMap<String, String>,
         skipped: &[String],
         path: &'a str,
         new: &'a str,
@@ -60,7 +65,8 @@ impl<'a> TemplateFile<'a> {
             kind: Kind::of(path),
             tag: t.tag_key(path),
             once: t.once.get(path),
-            old: base.get(path).map(String::as_str),
+            old: base.get(path).or(released.get(path)).map(String::as_str),
+            had: base.contains_key(path),
             new,
             was_skipped: skipped.iter().any(|skipped| skipped == path),
             others: others
@@ -72,13 +78,16 @@ impl<'a> TemplateFile<'a> {
     /// What to report if another template owns the file, so that this one neither writes nor merges it.
     pub(crate) fn skipped(&self) -> Option<Note> {
         let (owner, _) = self.others.first()?;
+        if self.shared() {
+            return None;
+        }
         if self.was_skipped {
             // Only while another template has the file: a skip that outlived its owner would keep
             // every template off it.
             return Some(self.note(NoteKind::Skipped, "skipped: another template owns it"));
         }
         // Owned by one template: never written or merged by a second, whatever the disk holds.
-        let second = self.old.is_none() && self.kind == Kind::Owned && !self.shared();
+        let second = !self.had && self.kind == Kind::Owned;
         second.then(|| {
             self.note(
                 NoteKind::Skipped,
@@ -103,6 +112,9 @@ impl<'a> TemplateFile<'a> {
         }
         let Some(bytes) = ours()? else {
             return Ok(match self.old {
+                // A skip that outlived its owner has no render to go by. The owner wrote the file,
+                // so one that is missing was deleted.
+                None if self.was_skipped => Update::Leave(None),
                 None => Update::Write,
                 Some(_) => Update::Leave(Some(
                     self.note(NoteKind::Deleted, "the template changed it; stays deleted"),

@@ -78,6 +78,8 @@ struct Draft<'a> {
     notes: Vec<Note>,
     conflicts: Vec<TemplateConflict>,
     lock: Lock,
+    /// The last render of each file that a template lets go of in this plan.
+    released: BTreeMap<String, String>,
 }
 
 impl<'a> Draft<'a> {
@@ -87,6 +89,7 @@ impl<'a> Draft<'a> {
             notes: Vec::new(),
             conflicts: Vec::new(),
             lock,
+            released: BTreeMap::new(),
         }
     }
 
@@ -275,8 +278,14 @@ impl Engine<'_> {
         Ok(plan.done())
     }
 
-    /// The project's lock, if `templates` can be applied to `dir`, with its files as a plan sees them
-    /// (opened first, so a lock changed in between is refused, not missed).
+    /// The project's files as a plan sees them, and its lock. Every plan starts here, so the files
+    /// are always opened before the lock is parsed: a lock changed in between is refused, not missed.
+    fn open<'d>(&self, dir: &'d Path) -> Result<(ProjectFiles<'d>, Option<Lock>)> {
+        let files = ProjectFiles::open(dir)?;
+        Ok((files, self.load(dir)?))
+    }
+
+    /// The project's lock, if `templates` can be applied to `dir`, with its files as a plan sees them.
     fn start_apply<'d>(
         &self,
         dir: &'d Path,
@@ -287,8 +296,8 @@ impl Engine<'_> {
             "{} is not a directory",
             dir.display()
         );
-        let files = ProjectFiles::open(dir)?;
-        let lock = self.load(dir)?.unwrap_or_default();
+        let (files, lock) = self.open(dir)?;
+        let lock = lock.unwrap_or_default();
         for t in templates {
             if lock.templates.contains_key(&t.name) {
                 bail!("{} is already applied; use update", t.name);
@@ -344,9 +353,8 @@ impl Engine<'_> {
         set: &toml::Table,
         decisions: &AllDecisions,
     ) -> Result<Plan> {
-        // Before the lock is parsed, so a lock changed in between is refused, not missed.
-        let files = ProjectFiles::open(dir)?;
-        let (mut lock, names) = self.applied(dir, only)?;
+        let (files, lock) = self.open(dir)?;
+        let (mut lock, names) = self.applied(lock, dir, only)?;
         if let Some(name) = set.get(NAME_VAR).and_then(toml::Value::as_str) {
             lock.project = Some(Project {
                 name: name.to_owned(),
@@ -355,7 +363,9 @@ impl Engine<'_> {
         let mut plan = Draft::new(files, lock);
         self.raise_pin(&mut plan)?;
         // Each template sees the writes planned by those before it.
-        for render in self.renders(dir, &names, set, &mut plan.lock)? {
+        let (renders, released) = self.renders(dir, &names, set, &mut plan.lock)?;
+        plan.released = released;
+        for render in renders {
             let own = decisions.get(&render.t.name).cloned().unwrap_or_default();
             self.plan_template(render, &own, &mut plan)?;
         }
@@ -376,7 +386,7 @@ impl Engine<'_> {
         dir: &Path,
         pairs: &[String],
     ) -> Result<toml::Table> {
-        let (_, names) = self.applied(dir, only)?;
+        let (_, names) = self.applied(self.load(dir)?, dir, only)?;
         let templates = names
             .iter()
             .map(|name| self.find(name))
@@ -441,15 +451,17 @@ impl Engine<'_> {
     ///
     /// Panics if a name `applied` listed is missing from the lock, which it rules out.
     pub fn diff(&self, dir: &Path, only: Option<&str>) -> Result<String> {
-        let (mut lock, names) = self.applied(dir, only)?;
+        let (mut lock, names) = self.applied(self.load(dir)?, dir, only)?;
         let renders = self.renders(dir, &names, &toml::Table::new(), &mut lock);
+        let (renders, released) = renders.map_err(for_diff)?;
         let mut out = String::new();
-        for Render { t, files, .. } in renders.map_err(for_diff)? {
+        for Render { t, files, .. } in renders {
             let mut old = lock.templates.remove(&t.name).expect("listed above");
             let mut owned = BTreeMap::new();
             for (path, new) in files {
                 check_path(&path)?;
-                let file = TemplateFile::of(t, &lock, &old.files, &old.skipped, &path, &new);
+                let file =
+                    TemplateFile::of(t, &lock, &old.files, &released, &old.skipped, &path, &new);
                 if file.skipped().is_some() {
                     continue;
                 }
@@ -466,9 +478,14 @@ impl Engine<'_> {
         Ok(out)
     }
 
-    /// The lock, and the names of the applied templates that `only` selects.
-    fn applied(&self, dir: &Path, only: Option<&str>) -> Result<(Lock, Vec<String>)> {
-        let Some(lock) = self.load(dir)? else {
+    /// The lock of `dir`, if it has one, and the names of the applied templates that `only` selects.
+    fn applied(
+        &self,
+        lock: Option<Lock>,
+        dir: &Path,
+        only: Option<&str>,
+    ) -> Result<(Lock, Vec<String>)> {
+        let Some(lock) = lock else {
             bail!("{} has no {LOCK_PATH}; use apply", dir.display());
         };
         let names = match only {
@@ -570,25 +587,31 @@ impl Engine<'_> {
     /// Renders the applied templates `names`, in that order: each with its stored values, `set` and
     /// the values of those before it as an update leaves them. In `lock` each one gets its new values
     /// and lets go of the files it no longer ships, so that a template before it can take one over.
+    /// The last render of each such file is returned too: it goes with the file.
     fn renders(
         &self,
         dir: &Path,
         names: &[String],
         set: &toml::Table,
         lock: &mut Lock,
-    ) -> Result<Vec<Render<'_>>> {
+    ) -> Result<(Vec<Render<'_>>, BTreeMap<String, String>)> {
         let mut renders = Vec::new();
+        let mut released = BTreeMap::new();
         for name in names {
             let t = self.find(name)?;
             let mut old = lock.templates.remove(name).expect("listed above");
             let vars = stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
             let render = self.render(dir, t, &vars, lock, &old.files)?;
-            old.files.retain(|path, _| render.files.contains_key(path));
+            let last = std::mem::take(&mut old.files).into_iter();
+            let (kept, gone): (_, BTreeMap<_, _>) =
+                last.partition(|(path, _)| render.files.contains_key(path));
+            old.files = kept;
+            released.extend(gone);
             old.vars = render.vars.clone();
             lock.templates.insert(name.clone(), old);
             renders.push(render);
         }
-        Ok(renders)
+        Ok((renders, released))
     }
 
     /// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
@@ -663,7 +686,8 @@ impl Engine<'_> {
                 });
                 continue;
             };
-            let file = TemplateFile::of(t, &plan.lock, &base, &old_skipped, path, new);
+            let released = &plan.released;
+            let file = TemplateFile::of(t, &plan.lock, &base, released, &old_skipped, path, new);
             match file.update(decisions, || plan.files.read(path))? {
                 Update::Skip(note) => {
                     plan.notes.push(note);
