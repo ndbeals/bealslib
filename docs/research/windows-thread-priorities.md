@@ -241,9 +241,12 @@ $bench = "target/release/examples/priority_bench.exe"
 
 # Sends a harmless key release and hooks the keyboard: 20 min, more if runs stall. Close apps with their own keyboard hook first, and
 # don't type: under the heaviest loads keys can be late.
+# overnight.ps1 (next to the tool) does this and all below by itself.
 $env:BEALS_LIVE_INPUT = "1"; & $bench plan input; $env:BEALS_LIVE_INPUT = $null
 & $bench realtime           # at once: what REALTIME gives without admin rights
 & $bench plan elevated      # 15 min, in an administrator's PowerShell
 
 & $bench summarize target/priority-bench/<folder>
 ```
+
+`charts.py` (next to the tool) draws every raw sample into `target/priority-bench/charts.html`.
