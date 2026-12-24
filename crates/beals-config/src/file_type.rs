@@ -86,6 +86,9 @@ impl ReadCx {
 
     /// Runs `f` with the errors it reports turned into warnings, so the file still loads; its
     /// value is dropped if it had any. For one bad entry that shouldn't fail the whole file.
+    ///
+    /// A save leaves the dropped entry in the file, unless it is a map's and the saved value has an entry under
+    /// the same key: then that one replaces it.
     pub fn leniently<T>(&mut self, f: impl FnOnce(&mut ReadCx) -> Option<T>) -> Option<T> {
         let start = self.findings.len();
         let fallbacks = self.fallbacks.len();

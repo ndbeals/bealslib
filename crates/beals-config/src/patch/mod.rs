@@ -395,6 +395,8 @@ enum Change {
     Edit(Value, Value),
     /// A [`minimal`] value.
     Add(Value),
+    /// The entry in the file didn't read, so there's nothing to edit in it: this [`minimal`] value goes in its stead.
+    Replace(Value),
     Remove,
 }
 
@@ -437,11 +439,17 @@ impl Patcher<'_> {
         result
     }
 
+    /// The path of `key` in the table being patched.
+    fn path_of(&self, key: &str) -> KeyPath {
+        let mut path = self.path.clone();
+        path.0.push(Seg::Key(key.to_owned()));
+        path
+    }
+
     /// Whether `key` of the table being patched is at or inside a part of the file that didn't
     /// read. Its text is left as it is: reading the result back says whether that's enough.
     fn is_opaque(&self, key: &str) -> bool {
-        let mut path = self.path.clone();
-        path.0.push(Seg::Key(key.to_owned()));
+        let path = self.path_of(key);
         self.opaque
             .iter()
             .any(|opaque| path.0.starts_with(&opaque.0))
@@ -544,7 +552,8 @@ impl Patcher<'_> {
     }
 
     /// [`Patcher::steps`] for a map. Deleting an entry removes it, unless a missing entry is the
-    /// same as a default one: then it's set back to its defaults, as with any other value.
+    /// same as a default one: then it's set back to its defaults, as with any other value. An entry of the file that
+    /// neither value has stays as it is, also under a key that the map doesn't allow.
     fn map_steps(
         &self,
         old: &Value,
@@ -564,17 +573,43 @@ impl Patcher<'_> {
             keys.sort_by_key(|key| order(key));
         }
         let missing_is_default = options.missing_is_default;
+        let is_any = matches!(shape, Shape::Any);
         let mut steps: Vec<Step> = Vec::new();
         for key in keys {
             if steps.iter().any(|step| step.key == key) {
                 continue;
             }
-            let shape = shape.map_value(key).ok_or_else(|| self.refuse())?;
+            let (was, is) = (get(old, key), get(new, key));
+            let shape = match shape.map_value(key) {
+                Some(shape) => shape,
+                None if was.is_none() && is.is_none() => {
+                    steps.push(Step {
+                        key: key.to_owned(),
+                        shape: Shape::Any,
+                        layout: Layout::Auto,
+                        change: Change::Keep,
+                        is_empty_list: false,
+                        vanishes: false,
+                    });
+                    continue;
+                }
+                None => return Err(self.refuse()),
+            };
             let default = shape.default_value();
             let in_file = in_file.contains(&key);
-            let old = get(old, key).or(default.as_ref().filter(|_| in_file));
-            let new = get(new, key).or(default.as_ref().filter(|_| missing_is_default));
+            let old = was.or(default.as_ref().filter(|_| in_file));
+            let new = is.or(default.as_ref().filter(|_| missing_is_default));
             let change = match (old, new) {
+                // The reader dropped the entry, and now there's one to save under its key.
+                (_, Some(new))
+                    if in_file
+                        && was.is_none()
+                        && is.is_some()
+                        && self.opaque.contains(&self.path_of(key))
+                        && !(missing_is_default && Some(new) == default.as_ref()) =>
+                {
+                    Change::Replace(minimal(new, &shape))
+                }
                 _ if self.is_opaque(key) => Change::Keep,
                 (Some(old), Some(new)) if old == new => Change::Keep,
                 // An entry of a map whose missing entries aren't defaults is there even when it's
@@ -588,7 +623,8 @@ impl Patcher<'_> {
                 }
                 (_, None) => Change::Keep,
                 (Some(old), Some(new)) if in_file => Change::Edit(old.clone(), new.clone()),
-                (None, Some(_)) if in_file => return Err(self.refuse()),
+                (None, Some(_)) if in_file && is_any => return Err(self.refuse()),
+                (None, Some(new)) if in_file => Change::Replace(minimal(new, &shape)),
                 (_, Some(new)) => {
                     let new = minimal(new, &shape);
                     if missing_is_default && layout::is_empty(&new) {
@@ -734,6 +770,18 @@ impl Patcher<'_> {
         Ok(())
     }
 
+    /// Puts `new`, which must be [minimal], in place of a line's value, whatever that is.
+    fn replace_line(&mut self, id: usize, new: &Value, shape: &Shape) -> Patched {
+        let line = self.doc.line(id).ok_or_else(|| self.refuse())?;
+        let mut value = self.parse(&line.value)?;
+        let spot = Spot::after_head(&line.head, 0);
+        self.replace(&mut value, &value_text(new, shape, &spot))?;
+        if let Some(line) = self.doc.line_mut(id) {
+            line.value = trivia::bare_text(value);
+        }
+        Ok(())
+    }
+
     /// `text`, the value at the current path, merged as text, as [`patch_from_template`] says.
     /// `None` if the new template doesn't have `new` in a line, or if merging doesn't give it.
     fn merged_text(&self, text: &str, old: &Value, new: &Value) -> Option<String> {
@@ -801,6 +849,7 @@ impl Patcher<'_> {
 
         // A place doesn't include anything that's added in it. So add things before changing what's
         // in the places they go next to.
+        let last_id = self.doc.last_id();
         self.add_entries(place, &steps, shape, form, layout)?;
         let inside = form.in_entries(shape, layout);
         for step in &steps {
@@ -815,6 +864,22 @@ impl Patcher<'_> {
             }
             self.within_key(&step.key, |patcher| match &step.change {
                 Change::Keep | Change::Add(_) => Ok(()),
+                Change::Replace(new) => match entry {
+                    Place::Line(id) => patcher.replace_line(*id, new, &step.shape),
+                    // `add_entries` wrote the new one, as sections or as a line.
+                    Place::Table(_) | Place::Blocks(_) => {
+                        let sections = entry.sections();
+                        if patcher.doc.is_followed_by_new(&sections, last_id) {
+                            for line in entry.lines() {
+                                patcher.doc.remove_line(line);
+                            }
+                            let replaced = patcher.doc.replace_block(&sections);
+                            replaced.ok_or_else(|| patcher.refuse())
+                        } else {
+                            patcher.remove_apart(entry)
+                        }
+                    }
+                },
                 Change::Edit(old, new) => {
                     patcher.place(entry, old, new, &step.shape, inside, step.layout)
                 }
@@ -890,7 +955,8 @@ impl Patcher<'_> {
                 previous_section = self.doc.last_section(&sections).or(previous_section);
             }
             let value = match (&step.change, place.get(&step.key)) {
-                (Change::Add(value), _) => value,
+                (Change::Add(value), _)
+                | (Change::Replace(value), Some(Place::Table(_) | Place::Blocks(_))) => value,
                 // Its blocks go, and a line says that it's empty.
                 (Change::Edit(_, new), Some(Place::Blocks(_))) if step.is_empty_list => new,
                 (Change::Edit(_, new), Some(entry)) if self.replaces(step, entry, new) => new,
@@ -1292,9 +1358,9 @@ impl Patcher<'_> {
         let in_file: Vec<&str> = table.iter().map(|(key, _)| key).collect();
         let steps = self.steps(old, new, shape, &in_file)?;
         for step in &steps {
-            let Change::Edit(old, new) = &step.change else {
+            if !matches!(step.change, Change::Edit(..) | Change::Replace(_)) {
                 continue;
-            };
+            }
             let refused = self.refuse();
             let keys = table.iter().map(|(name, value)| {
                 let key = table.key(name).map_or_default(key_with_decor);
@@ -1311,8 +1377,12 @@ impl Patcher<'_> {
                 .map(|(_, key, value)| format!("{key}={value}"))
                 .collect();
             let spot = spot_inside(spot, &texts, index, &head, value);
-            self.within_key(&step.key, |patcher| {
-                patcher.value(value, old, new, &step.shape, &spot)
+            self.within_key(&step.key, |patcher| match &step.change {
+                Change::Edit(old, new) => patcher.value(value, old, new, &step.shape, &spot),
+                Change::Replace(new) => {
+                    patcher.replace(value, &value_text(new, &step.shape, &spot))
+                }
+                Change::Keep | Change::Add(_) | Change::Remove => Ok(()),
             })?;
         }
 

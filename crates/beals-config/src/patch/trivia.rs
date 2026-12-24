@@ -981,6 +981,31 @@ impl Doc {
         (range.len() == ids.len()).then_some(range)
     }
 
+    /// The highest id so far: what is added from now on has a higher one.
+    pub fn last_id(&self) -> usize {
+        self.last_id
+    }
+
+    /// Deletes a block that a new section replaces, given the block's sections. The new one, directly after it, gets
+    /// what is above the block: its comments and blank lines. `None` if anything else is inside the block.
+    pub fn replace_block(&mut self, ids: &[usize]) -> Option<()> {
+        let Range { start, end } = self.range(ids)?;
+        let removed = self.sections.drain(start..end).next()?;
+        let new = self.sections.get_mut(start)?;
+        new.gap = removed.gap;
+        if new.above.is_empty() {
+            new.above = removed.above;
+        }
+        Some(())
+    }
+
+    /// Whether the section directly after a block is one with an id over `last_id`.
+    pub fn is_followed_by_new(&self, ids: &[usize], last_id: usize) -> bool {
+        let next = self.last_section(ids).map(|index| index + 1);
+        let next = next.and_then(|index| self.sections.get(index));
+        next.is_some_and(|section| section.id > last_id)
+    }
+
     /// Deletes a block and its comments, given its sections. If there's a blank line on both sides
     /// of it, only one stays. `None` if anything else is inside it.
     pub fn remove_block(&mut self, ids: &[usize]) -> Option<()> {
