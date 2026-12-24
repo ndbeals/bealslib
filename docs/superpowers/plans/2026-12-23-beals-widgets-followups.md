@@ -28,7 +28,7 @@ Added last, with fewer tests than the rest and without a review by anyone else.
 - Not tried: the diagram's right-click menu (neither in a test nor by hand), an item's image in a `Picker`, any of the three in a
   popover or with a screen reader, and by hand the zoom and the PCPanel-rs and plain looks (only seen in pictures).
 
-## The real-window tests aren't in the repo
+## In a real window
 
 The gallery was driven in sway in a container, with a scripted pointer, keys and screenshots. `mise run gui` does that now
 (`scripts/linux-gui/`, and the skill `linux-gui`), with tests that click by text.
