@@ -6,8 +6,7 @@ use beals_config::KeyPath;
 use gpui_kit::base::{ElementExt, TestSupportExt, TestTextExt};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
@@ -15,16 +14,13 @@ use gpui_kit::{
     Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, div, point, px,
 };
-#[cfg(feature = "widgets")]
-use gpui_kit::{Div, component::Side};
 
 use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
-#[cfg(feature = "widgets")]
-use super::layouts::spoken;
-use super::layouts::{flat, problem_icon};
+use super::layouts::flat;
+use super::parts::{self, Badge, NavEntry};
 use super::pending::FinishPending;
 use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
@@ -950,97 +946,30 @@ impl Page {
     }
 
     /// The list of sections. The current one is marked, and a click opens one.
-    pub fn nav(
-        &self,
-        #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
-        cx: &mut Context<SettingsView>,
-    ) -> AnyElement {
-        #[cfg(feature = "widgets")]
-        if self.controls.draws_widgets() {
-            let list = self.widget_nav(window, cx);
-            let line = cx.theme().border;
-            return div()
-                .size_full()
-                .border_color(line)
-                .map(|list| match self.options.sidebar {
-                    Side::Left => list.border_r_1(),
-                    Side::Right => list.border_l_1(),
-                })
-                .child(list)
-                .into_any_element();
-        }
-        self.sidebar(cx).into_any_element()
+    pub fn nav(&self, window: &mut Window, cx: &mut Context<SettingsView>) -> AnyElement {
+        self.list(true, window, cx)
     }
 
     /// [`Page::nav`] without the line at its side.
-    pub(super) fn bare_nav(
-        &self,
-        #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        #[cfg(feature = "widgets")]
-        if self.controls.draws_widgets() {
-            return self.widget_nav(window, cx).into_any_element();
-        }
-        self.sidebar(cx).border_0().into_any_element()
+    pub(super) fn bare_nav(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.list(false, window, cx)
     }
 
-    #[cfg(feature = "widgets")]
-    fn widget_nav(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-        let scroll = window.use_keyed_state("settings:nav-scroll", cx, |_, _| ScrollHandle::new());
-        let scroll = scroll.read(cx).clone();
-        let list = v_flex()
-            .id("settings:nav")
-            .role(Role::Navigation)
-            .aria_label("Sections")
-            .size_full()
-            .p_2p5()
-            .child(self.widget_entries(&self.sections, window, cx));
-        beals_widgets::with_middle_scroll(list, &scroll, window, cx)
-    }
-
-    #[cfg(feature = "widgets")]
-    fn widget_entries(&self, sections: &[Section], window: &mut Window, cx: &mut App) -> Div {
-        let mut list = v_flex().w_full().flex_none().gap_1();
-        for section in sections {
-            let problem = self.mark(section, cx).problem;
-            let title = SharedString::from(section.title.clone());
-            let content = h_flex()
-                .w_full()
-                .gap_2()
-                .children(icon_slot(section, sections))
-                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
-                .children(self.badge(section, window, cx))
-                .children(problem.then(|| problem_icon(&section.id, cx)));
-            let (id, view) = (section.id.clone(), self.view.clone());
-            let entry = super::parts::nav_entry(
-                ElementId::Name(format!("nav:{id}").into()),
-                spoken(&title, 0, problem),
-                self.at == id,
-                content,
-            );
-            list = list.child(entry.w_full().on_click(move |_, window, cx| {
-                let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
-            }));
-            if !section.sections.is_empty() {
-                let inside = self.widget_entries(&section.sections, window, cx);
-                let line = cx.theme().border;
-                list = list.child(
-                    div()
-                        .pl_4()
-                        .child(inside.pl_2().border_l_1().border_color(line)),
-                );
-            }
-        }
-        list
-    }
-
-    fn sidebar(&self, cx: &App) -> Sidebar<SidebarMenu> {
-        Sidebar::new("settings:nav")
-            .side(self.options.sidebar)
-            .collapsible(SidebarCollapsible::None)
-            .w_full()
-            .child(SidebarMenu::new().children(self.entries(&self.sections, cx)))
+    fn list(&self, has_line: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let entries = self.entries(&self.sections, cx);
+        let (side, view) = (self.options.sidebar, self.view.clone());
+        let go_to = move |id: &str, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| view.go_to(id, window, cx));
+        };
+        parts::nav(
+            entries,
+            side,
+            has_line,
+            Rc::new(go_to),
+            &self.controls,
+            window,
+            cx,
+        )
     }
 
     /// What the app docks beside a section ([`Controls::beside`]), or beside the one that it is in.
@@ -1110,34 +1039,23 @@ impl Page {
             .into_any_element()
     }
 
-    fn entries(&self, sections: &[Section], cx: &App) -> Vec<SidebarMenuItem> {
-        let entries = sections.iter();
-        let entries = entries.map(|section| self.entry(section, icon_slot(section, sections), cx));
-        entries.collect()
-    }
-
-    fn entry(&self, section: &Section, icon: Option<Icon>, cx: &App) -> SidebarMenuItem {
-        let id = section.id.clone();
-        let view = self.view.clone();
-        let badge = self.controls.badge_of(&section.id).cloned();
-        let problem = self.mark(section, cx).problem.then(|| section.id.clone());
-        SidebarMenuItem::new(section.title.clone())
-            .id(ElementId::Name(format!("nav:{id}").into()))
-            .active(self.at == id)
-            .default_open(true)
-            .when_some(icon, SidebarMenuItem::icon)
-            .when(badge.is_some() || problem.is_some(), |entry| {
+    fn entries(&self, sections: &[Section], cx: &App) -> Vec<NavEntry> {
+        let entries = sections.iter().map(|section| {
+            let badge = self.controls.badge_of(&section.id).cloned().map(|draw| {
                 let form = self.form.clone();
-                entry.suffix(move |window, cx| {
-                    let badge = badge.as_ref().map(|draw| draw(&form, window, cx));
-                    let problem = problem.as_ref().map(|id| problem_icon(id, cx));
-                    h_flex().gap_2().children(badge).children(problem)
-                })
-            })
-            .children(self.entries(&section.sections, cx))
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
-            })
+                Rc::new(move |window: &mut Window, cx: &mut App| draw(&form, window, cx)) as Badge
+            });
+            NavEntry {
+                id: section.id.clone(),
+                title: section.title.clone().into(),
+                icon: icon_slot(section, sections),
+                problem: self.mark(section, cx).problem,
+                chosen: self.at == section.id,
+                badge,
+                inside: self.entries(&section.sections, cx),
+            }
+        });
+        entries.collect()
     }
 }
 

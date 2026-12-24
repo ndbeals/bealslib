@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use beals_config::{Presence, Value};
+use beals_config::Value;
 use beals_widgets::{
     ColourPicker, PendingInput, Rgba8, Row, Segment, Segmented, Select, Slider, Switch,
 };
@@ -13,7 +13,7 @@ use gpui_kit::{
     Subscription, Window, div,
 };
 
-use super::choice::{choices, one_line, picks, sliding};
+use super::choice::{choices, choose, one_line, picks, sliding};
 use super::{Kind, SettingField};
 use crate::settings::form::FormEvent;
 use crate::settings::tree::words;
@@ -31,7 +31,7 @@ pub fn draw(
         Kind::Segmented => segmented(field, cx),
         Kind::Colour => colour(field, window, cx),
         Kind::Slider => slider(field, window, cx),
-        // The rest asks `Controls::draws_widgets` where it is drawn, or has nothing to draw.
+        // `settings::parts` draws the rest with them, or there is nothing to draw.
         _ => return None,
     })
 }
@@ -85,15 +85,13 @@ fn segmented(field: &SettingField, cx: &App) -> AnyElement {
         segment.tooltip = Some(one_line(doc)).filter(|doc| !doc.is_empty());
         segment
     });
-    let optional = field.item().presence == Presence::Optional;
     let (writer, chosen) = (field.clone(), value.clone());
     Segmented::new(field.id("control"), segments, value)
         .name(field.item().title.clone())
         .disabled(field.read_only(cx))
-        .on_change(move |value, _, cx| match chosen.as_ref() == Some(&value) {
-            true if optional => writer.clear(cx),
-            true => {}
-            false => writer.set(Value::Str(value), cx),
+        .on_change(move |value, _, cx| {
+            let new = (chosen.as_ref() != Some(&value)).then_some(value);
+            choose(&writer, new, cx);
         })
         .into_any_element()
 }

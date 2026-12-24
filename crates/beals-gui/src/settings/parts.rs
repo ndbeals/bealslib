@@ -2,24 +2,33 @@
 
 use std::rc::Rc;
 
-use gpui_kit::base::TestTextExt;
+use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::button::{Button as KitButton, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputContentType, InputState};
+use gpui_kit::component::input::{
+    Input, InputContentType, InputState, NumberInput, Textarea, TextareaState,
+};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, h_flex};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Side, Sizable, StyledExt, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div,
+    AnyElement, App, ClickEvent, ElementId, Entity, Hsla, InteractiveElement, IntoElement,
+    ParentElement, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, rems,
 };
 #[cfg(feature = "widgets")]
-use gpui_kit::{InteractiveElement, Pixels, TestSupportExt, px};
+use gpui_kit::{Div, Pixels, Role, px};
 
 use super::Controls;
-use super::row::danger_text;
+use super::layouts::{problem_icon, spoken};
+use super::row::{Descriptions, danger_text};
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -334,16 +343,28 @@ fn widget_row(
 /// How far a widget's ghost button moves out, for its content to be in line with the page. One with a border stays: that
 /// is in line.
 #[cfg(feature = "widgets")]
-pub fn ghost_reach(cx: &App) -> Option<Pixels> {
+fn ghost_reach(cx: &App) -> Option<Pixels> {
     let ghost = beals_widgets::style(cx)
         .button
         .get(beals_widgets::Kind::GHOST);
     (ghost.shape.border.left == px(0.)).then_some(ghost.shape.padding.left)
 }
 
+/// Whether a ghost button has a border, which is then in line with the page. Else its icon is.
+pub fn ghost_has_border(
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] cx: &App,
+) -> bool {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        return ghost_reach(cx).is_none();
+    }
+    false
+}
+
 /// An entry of the list of sections, or a tab.
 #[cfg(feature = "widgets")]
-pub fn nav_entry(
+fn nav_entry(
     id: impl Into<ElementId>,
     name: impl Into<SharedString>,
     chosen: bool,
@@ -506,4 +527,389 @@ pub fn switch(
     let label: SharedString = label.into();
     let switch = Switch::new(id).label(label).checked(on);
     switch.on_change(on_change).into_any_element()
+}
+
+/// A text field of several lines.
+pub fn text_area(
+    state: &Entity<TextareaState>,
+    name: String,
+    disabled: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        let area = beals_widgets::TextArea::new(state).name(name);
+        return area.disabled(disabled).into_any_element();
+    }
+    Textarea::new(state)
+        .aria_label(name)
+        .disabled(disabled)
+        .w_full()
+        .into_any_element()
+}
+
+pub fn number_field(
+    state: &Entity<InputState>,
+    name: String,
+    unit: Option<&'static str>,
+    disabled: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    cx: &App,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        // For the arrow keys and what a screen reader is told. Neither app has buttons for the steps.
+        let shown = beals_widgets::NumberField::new(state)
+            .disabled(disabled)
+            .when_some(unit, beals_widgets::NumberField::unit);
+        return gpui_kit::base::NumberInput::new(state)
+            .accessibility_label(name)
+            .disabled(disabled)
+            .stepper(false)
+            .input(shown)
+            .w_40()
+            .max_w_full()
+            .into_any_element();
+    }
+    let muted = cx.theme().muted_foreground;
+    NumberInput::new(state)
+        .accessibility_label(name)
+        .disabled(disabled)
+        .when_some(unit, |input, unit| {
+            input.suffix(div().text_sm().text_color(muted).child(unit))
+        })
+        .w_40()
+        .max_w_full()
+        .into_any_element()
+}
+
+/// What is beside a row's control.
+pub struct Title {
+    /// Without one, the description is in its place.
+    pub text: Option<SharedString>,
+    pub icon: Option<Icon>,
+    pub doc: SharedString,
+    pub descriptions: Descriptions,
+    pub advanced: bool,
+}
+
+/// A row: `title`, and `control` beside or under it.
+pub fn frame(
+    id: ElementId,
+    title: Title,
+    reset: Option<Button>,
+    control: AnyElement,
+    wide: bool,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    cx: &App,
+) -> impl ParentElement + IntoElement {
+    let Title {
+        text,
+        icon,
+        doc,
+        descriptions,
+        advanced,
+    } = title;
+    let is_untitled = text.is_none();
+    let shown = |descriptions_of| descriptions == descriptions_of && !doc.is_empty();
+    let muted = cx.theme().muted_foreground;
+    let tooltip = shown(Descriptions::Tooltip).then(|| {
+        let doc = doc.clone();
+        div()
+            .id("description")
+            .text_color(muted)
+            .child(Icon::new(IconName::Info).small())
+            .map(|icon| {
+                #[cfg(feature = "widgets")]
+                if controls.draws_widgets() {
+                    return icon.tooltip(beals_widgets::tooltip(doc));
+                }
+                icon.tooltip(move |window, cx| Tooltip::new(doc.clone()).build(window, cx))
+            })
+    });
+    let row = v_flex().id(id).test_support().w_full();
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets()
+        && let Some(text) = text.clone()
+    {
+        use beals_widgets::{Kind, SettingRow, Tag, style};
+        let words = SettingRow::new(text)
+            .when_some(icon, SettingRow::icon)
+            .when_some(tooltip, SettingRow::beside)
+            .when(advanced, |words| {
+                let mark = Tag::new(Kind::DEFAULT, "Advanced").test_text("Advanced");
+                words.beside(mark)
+            })
+            .when_some(reset, SettingRow::beside)
+            .when(shown(Descriptions::Below), |words| words.hint(doc));
+        let padding = style(cx).row.padding;
+        // Such a look leaves the space between rows to what they are in. PCPanel-rs's are 14 apart.
+        let bare = padding.top + padding.bottom == gpui_kit::px(0.);
+        let row = row.when(bare, |row| row.py(gpui_kit::px(7.)));
+        if !wide {
+            // It can get narrower than what is in it, as in the kit's row.
+            return row.child(words.control(div().min_w_0().child(control)));
+        }
+        let control = div().w_full().child(control);
+        let control = control.pl(padding.left).pr(padding.right);
+        // As far under the words as in the kit's row, if the look has no space of its own.
+        let control = control.pb(padding.bottom).when(bare, Styled::pt_3);
+        return row.child(words).child(control);
+    }
+    let below = shown(Descriptions::Below).then(|| {
+        let line = div().min_w_0().text_color(muted).child(doc.clone());
+        line.test_text(doc).into_any_element()
+    });
+    let (first, second) = match text {
+        Some(text) => {
+            let line = div().min_w_0().font_medium().child(text.clone());
+            (Some(line.test_text(text).into_any_element()), below)
+        }
+        None => (below, None),
+    };
+    let is_only_doc = first.is_some() && is_untitled;
+    let starts_empty = first.is_none() && tooltip.is_none() && !advanced;
+    let is_empty = starts_empty && reset.is_none();
+    // Its icon is in line with the page.
+    let reset = reset.map(|reset| div().when(starts_empty, Styled::ml_neg_1).child(reset));
+    let line = h_flex()
+        .gap_2()
+        .children(icon.map(|icon| icon.small().flex_none()))
+        .children(first)
+        .children(tooltip)
+        .when(advanced, |line| {
+            let mark = Tag::secondary().small().child("Advanced");
+            line.child(mark.test_text("Advanced"))
+        })
+        .children(reset);
+    let words = v_flex().min_w_0().text_sm().child(line).children(second);
+    let row = row.py_3().gap_1();
+    // As near to the heading as a section's own description.
+    let row = row.when(is_only_doc, |row| row.pt_0());
+    if wide {
+        let column = v_flex().w_full().gap_3();
+        let column = column.when(!is_empty, |column| column.child(words));
+        row.child(column.child(div().w_full().child(control)))
+    } else {
+        // A basis and not a minimum width, as the place for the row can be narrower.
+        let words = words.flex_grow_1().flex_shrink_1().flex_basis(rems(12.));
+        row.child(
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap_x_4()
+                .gap_y_2()
+                .child(words)
+                .child(div().min_w_0().max_w_full().child(control)),
+        )
+    }
+}
+
+pub type Badge = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+pub type GoTo = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// A section in the list of them, or a tab.
+pub struct NavEntry {
+    pub id: String,
+    pub title: SharedString,
+    pub icon: Option<Icon>,
+    pub problem: bool,
+    pub chosen: bool,
+    pub badge: Option<Badge>,
+    pub inside: Vec<NavEntry>,
+}
+
+/// The list of sections. `has_line`: with a line between it and the page.
+pub fn nav(
+    entries: Vec<NavEntry>,
+    side: Side,
+    has_line: bool,
+    go_to: GoTo,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] cx: &mut App,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        let list = widget_nav(entries, &go_to, window, cx);
+        if !has_line {
+            return list.into_any_element();
+        }
+        let line = cx.theme().border;
+        return div()
+            .size_full()
+            .border_color(line)
+            .map(|list| match side {
+                Side::Left => list.border_r_1(),
+                Side::Right => list.border_l_1(),
+            })
+            .child(list)
+            .into_any_element();
+    }
+    let entries = entries.into_iter().map(|entry| kit_entry(entry, &go_to));
+    Sidebar::new("settings:nav")
+        .side(side)
+        .collapsible(SidebarCollapsible::None)
+        .w_full()
+        .child(SidebarMenu::new().children(entries))
+        .when(!has_line, Styled::border_0)
+        .into_any_element()
+}
+
+fn kit_entry(entry: NavEntry, go_to: &GoTo) -> SidebarMenuItem {
+    let NavEntry { id, badge, .. } = entry;
+    let problem = entry.problem.then(|| id.clone());
+    let inside = entry.inside.into_iter();
+    let (inside, go_to) = (inside.map(|entry| kit_entry(entry, go_to)), go_to.clone());
+    SidebarMenuItem::new(entry.title)
+        .id(ElementId::Name(format!("nav:{id}").into()))
+        .active(entry.chosen)
+        .default_open(true)
+        .when_some(entry.icon, SidebarMenuItem::icon)
+        .when(badge.is_some() || problem.is_some(), |entry| {
+            entry.suffix(move |window, cx| {
+                let badge = badge.as_ref().map(|draw| draw(window, cx));
+                let problem = problem.as_ref().map(|id| problem_icon(id, cx));
+                h_flex().gap_2().children(badge).children(problem)
+            })
+        })
+        .children(inside)
+        .on_click(move |_, window, cx| go_to(&id, window, cx))
+}
+
+#[cfg(feature = "widgets")]
+fn widget_nav(
+    entries: Vec<NavEntry>,
+    go_to: &GoTo,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let scroll = window.use_keyed_state("settings:nav-scroll", cx, |_, _| ScrollHandle::new());
+    let scroll = scroll.read(cx).clone();
+    let list = v_flex()
+        .id("settings:nav")
+        .role(Role::Navigation)
+        .aria_label("Sections")
+        .size_full()
+        .p_2p5()
+        .child(widget_entries(entries, go_to, window, cx));
+    beals_widgets::with_middle_scroll(list, &scroll, window, cx)
+}
+
+#[cfg(feature = "widgets")]
+fn widget_entries(entries: Vec<NavEntry>, go_to: &GoTo, window: &mut Window, cx: &mut App) -> Div {
+    let mut list = v_flex().w_full().flex_none().gap_1();
+    for entry in entries {
+        let NavEntry { id, title, .. } = entry;
+        let content = h_flex()
+            .w_full()
+            .gap_2()
+            .children(entry.icon)
+            .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+            .children(entry.badge.map(|draw| draw(window, cx)))
+            .children(entry.problem.then(|| problem_icon(&id, cx)));
+        let button = nav_entry(
+            ElementId::Name(format!("nav:{id}").into()),
+            spoken(&title, 0, entry.problem),
+            entry.chosen,
+            content,
+        );
+        let goes = go_to.clone();
+        list = list.child(
+            button
+                .w_full()
+                .on_click(move |_, window, cx| goes(&id, window, cx)),
+        );
+        if !entry.inside.is_empty() {
+            let inside = widget_entries(entry.inside, go_to, window, cx);
+            let line = cx.theme().border;
+            list = list.child(
+                div()
+                    .pl_4()
+                    .child(inside.pl_2().border_l_1().border_color(line)),
+            );
+        }
+    }
+    list
+}
+
+/// The bar of tabs. More than fit scroll sideways, or are in a menu.
+pub fn tabs(
+    entries: Vec<NavEntry>,
+    scroll: &ScrollHandle,
+    go_to: GoTo,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
+    cx: &App,
+) -> AnyElement {
+    #[cfg(feature = "widgets")]
+    if controls.draws_widgets() {
+        return widget_tabs(entries, scroll, &go_to, cx).into_any_element();
+    }
+    let chosen = entries.iter().position(|entry| entry.chosen);
+    let ids: Vec<_> = entries.iter().map(|entry| entry.id.clone()).collect();
+    let tabs = entries.into_iter().map(|entry| {
+        let name = spoken(&entry.title, 0, entry.problem);
+        let mut tab = Tab::new().label(entry.title).aria_label(name);
+        // The kit pads only the title, at both sides.
+        if let Some(icon) = entry.icon {
+            tab = tab.prefix(div().pl_3().mr_neg_2().child(icon));
+        }
+        if entry.problem {
+            tab = tab.suffix(div().pr_3().child(problem_icon(&entry.id, cx)));
+        }
+        tab
+    });
+    let tabs: Vec<_> = tabs.collect();
+    TabBar::new("settings:tabs")
+        .w_full()
+        .menu(true)
+        .track_scroll(scroll)
+        .selected_index(chosen.unwrap_or_default())
+        .children(tabs)
+        .on_click(move |index: &usize, window, cx| {
+            if let Some(id) = ids.get(*index) {
+                go_to(id, window, cx);
+            }
+        })
+        .flex_none()
+        .into_any_element()
+}
+
+#[cfg(feature = "widgets")]
+fn widget_tabs(
+    entries: Vec<NavEntry>,
+    scroll: &ScrollHandle,
+    go_to: &GoTo,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let tabs = entries.into_iter().map(|entry| {
+        let NavEntry { id, title, .. } = entry;
+        let name = spoken(&title, 0, entry.problem);
+        let content = h_flex()
+            .gap_2()
+            .whitespace_nowrap()
+            .children(entry.icon)
+            .child(title)
+            .children(entry.problem.then(|| problem_icon(&id, cx)));
+        let tab = ElementId::Name(format!("tab:{id}").into());
+        let go_to = go_to.clone();
+        nav_entry(tab, name, entry.chosen, content)
+            .flex_shrink_0()
+            .on_click(move |_, window, cx| go_to(&id, window, cx))
+    });
+    let tabs: Vec<_> = tabs.collect();
+    h_flex()
+        .id("settings:tabs")
+        .role(Role::Group)
+        .aria_label("Sections")
+        .flex_none()
+        .w_full()
+        .gap_1()
+        .px_4()
+        .py_2()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .overflow_x_scroll()
+        .track_scroll(scroll)
+        .children(tabs)
 }

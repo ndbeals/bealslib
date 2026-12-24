@@ -5,15 +5,13 @@ use std::rc::Rc;
 use beals_config::{Presence, Shape, Value};
 use gpui_kit::base::step_value;
 use gpui_kit::component::input::{
-    InputMode, InputState, MaskPattern, NumberInput, NumberInputEvent, NumberStep, Textarea,
+    InputMode, InputState, MaskPattern, NumberInputEvent, NumberStep,
 };
-use gpui_kit::component::{ActiveTheme, Disableable};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyElement, App, AppContext, IntoElement, ParentElement, Styled, Window, div};
 
 use super::SettingField;
 use crate::settings::Item;
-use crate::settings::parts::Field;
+use crate::settings::parts::{self, Field};
 use crate::settings::pending::TextInput;
 
 pub fn text(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -26,18 +24,8 @@ pub fn password(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyE
 
 pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     let input = field.text_area(reader(field.item()), shown, window, cx);
-    #[cfg(feature = "widgets")]
-    if field.controls.draws_widgets() {
-        return beals_widgets::TextArea::new(&input)
-            .name(field.item().title.clone())
-            .disabled(field.read_only(cx))
-            .into_any_element();
-    }
-    Textarea::new(&input)
-        .aria_label(field.item().title.clone())
-        .disabled(field.read_only(cx))
-        .w_full()
-        .into_any_element()
+    let title = field.item().title.clone();
+    parts::text_area(&input, title, field.read_only(cx), &field.controls)
 }
 
 pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -72,32 +60,10 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         input.subscriptions.push(steps);
         input
     });
-    #[cfg(feature = "widgets")]
-    if field.controls.draws_widgets() {
-        // For the arrow keys and what a screen reader is told. Neither app has buttons for the steps.
-        let input = &state.read(cx).input;
-        let shown = beals_widgets::NumberField::new(input)
-            .disabled(field.read_only(cx))
-            .when_some(item.hints.unit, beals_widgets::NumberField::unit);
-        return gpui_kit::base::NumberInput::new(input)
-            .accessibility_label(item.title.clone())
-            .disabled(field.read_only(cx))
-            .stepper(false)
-            .input(shown)
-            .w_40()
-            .max_w_full()
-            .into_any_element();
-    }
-    let muted = cx.theme().muted_foreground;
-    NumberInput::new(&state.read(cx).input)
-        .accessibility_label(item.title.clone())
-        .disabled(field.read_only(cx))
-        .when_some(item.hints.unit, |input, unit| {
-            input.suffix(div().text_sm().text_color(muted).child(unit))
-        })
-        .w_40()
-        .max_w_full()
-        .into_any_element()
+    let input = state.read(cx).input.clone();
+    let (title, unit) = (item.title.clone(), item.hints.unit);
+    let disabled = field.read_only(cx);
+    parts::number_field(&input, title, unit, disabled, &field.controls, cx)
 }
 
 /// The number or text that `text` is for this shape, or why it is none.

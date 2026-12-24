@@ -72,7 +72,6 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
             .when(!doc.is_empty(), |toggle| toggle.tooltip(one_line(doc)))
     });
     let names: Vec<&'static str> = choices.iter().map(|(choice, _)| *choice).collect();
-    let optional = field.item().presence == Presence::Optional;
     let writer = field.clone();
     ToggleGroup::new(field.id("control"))
         .segmented()
@@ -82,12 +81,20 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
         .accessibility_label(field.item().title.clone())
         .children(toggles)
         // A click on the chosen one leaves none on.
-        .on_click(move |on, _, cx| match on.iter().position(|on| *on) {
-            Some(index) => writer.set(Value::Str(names[index].to_owned()), cx),
-            None if optional => writer.clear(cx),
-            None => {}
+        .on_click(move |on, _, cx| {
+            let index = on.iter().position(|on| *on);
+            choose(&writer, index.map(|index| names[index].to_owned()), cx);
         })
         .into_any_element()
+}
+
+/// After a click on a segment: `None` if it is the chosen one, which clears an optional setting.
+pub(super) fn choose(field: &SettingField, new: Option<String>, cx: &mut App) {
+    match new {
+        Some(choice) => field.set(Value::Str(choice), cx),
+        None if field.item().presence == Presence::Optional => field.clear(cx),
+        None => {}
+    }
 }
 
 /// A checkbox for each choice of a list. A list that they can't show is edited as tags.
