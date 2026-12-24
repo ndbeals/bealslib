@@ -43,9 +43,15 @@ only through it, and `Engine::open` is the one place that opens them, before it 
   would let go of stays skipped by `b` until `a` is updated too. The update after that takes it over.
 - [ ] **A template that drops a file no longer speaks for it in the same update.** If `b` drops a whole JSON file while `a` drops an
   array item that both listed, the item is now removed. Before, `b`'s last render kept it until `b`'s own turn, if `a` came first.
-- [ ] **A moved file is merged against the render of the template that dropped it, whatever its kind.** For a TOML, JSON or lines file
-  that one template drops in the version in which another starts to ship it, the keys and lines that only the old one had are removed, as
-  in any update. Before, they were left in place.
+- [ ] **A moved file is merged against the render of the template that dropped it, whatever its kind.** What only the old template had is
+  treated as in any update: TOML and JSON keys are reported and left, lines are never removed, and an item of a JSON array goes if the
+  project did not edit it. Such an item stays if another template of the same update lists it, also one whose turn is yet to come
+  (`a_json_file_that_two_templates_take_over_keeps_the_items_of_both`). If two templates split a TOML or lines file between them, each
+  reports the other's half as "removed from the template, left in place".
+- [ ] **The last render of a file is lost if the template that drops it is updated alone.** After `update c` the lock has no render of a
+  file that `c` let go of. If the project deleted that file, a later update of the template that takes it over writes it again, and one
+  that is still there is "left as it is" and not updated. Keeping the render needs a place in the lock, or a render of the templates that
+  were not asked for.
 - [ ] **`diff --mine` values the variables as an update does**, each template seeing the new values of those before it. Before, each saw
   the stored ones. This differs only for a variable that two templates declare and one of them has no stored value for.
 - [ ] **A plan now records `mise.toml` whenever it looks at the pin**, not only when it raises it. So `Plan::ensure_same_files` also refuses
