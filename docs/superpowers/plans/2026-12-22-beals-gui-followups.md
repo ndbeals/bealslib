@@ -46,6 +46,8 @@
   entry gets another name, and a refused name or new key goes too.
 - A refused name, key or new entry that is typed over still holds up saving until Enter or until its input is left, so the Save button
   stays off until then. Ctrl+S works.
+- "N unsaved changes" can be off by one after a reload moved an item with pending input: that is counted by the path that it had at the
+  first drawing.
 - An app's own input that uses neither `SettingField::text_input` nor `SettingField::pending` is saved by Ctrl+S and the Save
   button, but not by `Form::save_and_wait`, and `Form::is_dirty` doesn't know of it.
 - What is pending in a control that uses `SettingField::pending` is lost if its window closes: there is no window to finish in
