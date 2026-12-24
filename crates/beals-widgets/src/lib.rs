@@ -16,6 +16,7 @@ mod input;
 mod menu;
 mod middle_scroll;
 mod notice;
+mod pending;
 mod per_window;
 mod picker;
 mod popover;
@@ -30,7 +31,6 @@ mod style;
 mod switch;
 mod tag;
 mod tooltip;
-mod unfinished;
 
 pub use banner::{Banner, BannerLook};
 pub use button::Button;
@@ -48,6 +48,7 @@ pub use input::{Input, InputLook, NumberField, TextArea};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use middle_scroll::with_middle_scroll;
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
+pub use pending::PendingInput;
 pub use picker::{Picker, PickerItem, PickerLook};
 pub use popover::{Popover, PopoverLook, Side, close_popover, close_popovers};
 pub use rule_editor::{
@@ -65,4 +66,3 @@ pub use style::{
 pub use switch::{Switch, SwitchFace, SwitchLook};
 pub use tag::{Tag, TagLook};
 pub use tooltip::tooltip;
-pub use unfinished::Unfinished;

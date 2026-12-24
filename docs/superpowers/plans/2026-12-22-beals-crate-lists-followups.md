@@ -19,7 +19,7 @@ What [the plan](2026-12-22-beals-crate-lists.md) left open. Design:
 
 - **Windows and macOS:** nothing here was run there. That includes a template folder called `{{ crate_name }}`, which is a
   valid name on both.
-- **The update form without the lists** (`tui::fill_update`) has only been tested without a terminal. The apply form was
+- **The update form without the lists** (`ask_needed` in `flow.rs`) has only been tested without a terminal. The apply form was
   driven through a real terminal on Linux.
 - **CI:** no run has seen this code. The test `listed_crates_build` starts a real `cargo check` with the toolchain the
   template pins, so it is the likeliest to differ there.

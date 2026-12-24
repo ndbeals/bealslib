@@ -341,28 +341,3 @@ fn entries(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     found.sort();
     Ok(found)
 }
-
-/// Parses `name=value` pairs, each as its variable's type; the schema is not checked (see
-/// [`vars::problems`](crate::vars::problems)). Returns only the given keys.
-///
-/// # Errors
-///
-/// Fails if a pair has no `=`, names an unknown variable, or has a value that is not of the
-/// variable's type.
-pub fn read_set(vars: &[Var], pairs: &[String]) -> Result<toml::Table> {
-    let mut set = toml::Table::new();
-    for pair in pairs {
-        let (key, raw) = pair
-            .split_once('=')
-            .with_context(|| format!("--set {pair}: expected name=value"))?;
-        let Some(var) = vars.iter().find(|v| v.name == key) else {
-            let known: Vec<&str> = vars.iter().map(|v| v.name.as_str()).collect();
-            bail!("unknown variable {key} (known: {})", known.join(", "));
-        };
-        let value = var
-            .read(raw)
-            .map_err(|message| anyhow::anyhow!("--set {pair}: variable {key}: {message}"))?;
-        set.insert(key.to_owned(), value);
-    }
-    Ok(set)
-}

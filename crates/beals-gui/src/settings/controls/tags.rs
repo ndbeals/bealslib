@@ -1,13 +1,13 @@
 //! Short lists, and what has no control.
 
-use beals_config::{Presence, Shape, Value};
+use beals_config::{Presence, Seg, Shape, Value};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext, ElementId, IntoElement, ParentElement, Styled, Window, div,
 };
 
-use super::SettingField;
+use super::{ItemChange, SettingField};
 use crate::settings::parts::{Button, Field, Kind, tag};
 use crate::settings::pending::TextInput;
 use crate::settings::values::resolved;
@@ -76,14 +76,9 @@ pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEleme
             let mut list = entries(&field, cx);
             if index < list.len() {
                 list.remove(index);
-                let refused = field.refused(cx);
-                field.set(Value::List(list), cx);
-                // It isn't about this entry, so it stays.
-                if let Some(problem) = refused
-                    && let Some(text) = problem.text
-                {
-                    field.refuse(text, problem.message, cx);
-                }
+                // What was refused isn't about this entry, so it stays.
+                let removed = ItemChange::Removed(Seg::Index(index));
+                field.set_items(Value::List(list), &removed, cx);
             }
         })
     });

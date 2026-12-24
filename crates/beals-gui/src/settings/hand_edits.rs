@@ -18,10 +18,10 @@ use beals_config::{
 use beals_files::{Fs, Replaced};
 use gpui_kit::{App, AppContext, Context, Entity, Subscription, Task, TestAppContext};
 
-use super::form::{Form, FormEvent, SaveMode, Status, key_path};
+use super::form::{Form, FormEvent, ItemChange, SaveMode, Status, key_path};
 use super::items;
 use super::store::{Failure, FileStore, Store, Stored};
-use super::values::{child, put};
+use super::values::{at, child, put};
 
 const SEED: u64 = 0x5EED_2026;
 /// `BEALS_HAND_EDIT_ROUNDS` is for more of them.
@@ -239,7 +239,8 @@ impl Rng {
     }
 }
 
-type Edit = (Vec<Seg>, Option<Value>);
+/// Where, the new value, and what the form is told of it if it is about one item of a list or map.
+type Edit = (Vec<Seg>, Option<Value>, Option<ItemChange>);
 
 fn get<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a Value> {
     let Value::Table(entries) = value? else {
@@ -265,7 +266,7 @@ fn change(
     rng: &mut Rng,
 ) -> Option<Edit> {
     if is_optional && value.is_some() && rng.one_in(6) {
-        return Some((path.to_vec(), None));
+        return Some((path.to_vec(), None, None));
     }
     let empty = Value::Table(Vec::new());
     let shape = shape.for_value(value.unwrap_or(&empty));
@@ -274,7 +275,7 @@ fn change(
             item, id_key: None, ..
         } if matches!(**item, Shape::Int(_)) => {
             let list = (0..rng.below(3)).map(|_| rng.int()).collect();
-            Some((path.to_vec(), Some(Value::List(list))))
+            Some((path.to_vec(), Some(Value::List(list)), None))
         }
         Shape::List { .. } | Shape::Map { .. } => entry(&shape, value, path, by_hand, rng),
         Shape::Tagged { variants, .. } => {
@@ -282,11 +283,15 @@ fn change(
             let Some(value) = value else {
                 let entries = vec![("kind".to_owned(), Value::Str(kind.to_owned()))];
                 // Its defaults come from reading it.
-                return Some((path.to_vec(), Some(full(&shape, Value::Table(entries)))));
+                return Some((
+                    path.to_vec(),
+                    Some(full(&shape, Value::Table(entries))),
+                    None,
+                ));
             };
             if rng.one_in(2) {
                 let new = items::change_kind(&shape, value, kind);
-                return Some((path.to_vec(), Some(with_id(new, value))));
+                return Some((path.to_vec(), Some(with_id(new, value)), None));
             }
             field(&shape, Some(value), path, by_hand, rng)
         }
@@ -296,11 +301,11 @@ fn change(
                 .iter()
                 .any(|field| field.presence == Presence::Required);
             if is_optional && value.is_none() && (is_required || rng.one_in(8)) {
-                return Some((path.to_vec(), Some(full(&shape, empty))));
+                return Some((path.to_vec(), Some(full(&shape, empty)), None));
             }
             field(&shape, value, path, by_hand, rng)
         }
-        _ => Some((path.to_vec(), Some(rng.int()))),
+        _ => Some((path.to_vec(), Some(rng.int()), None)),
     }
 }
 
@@ -386,7 +391,7 @@ fn entry(
         .into_iter()
         .filter(|name| !names.iter().any(|taken| taken == name))
         .collect();
-    let whole = |value| Some((path.to_vec(), Some(value)));
+    let whole = |value, told| Some((path.to_vec(), Some(value), told));
     let what = match rng.below(9) {
         _ if names.is_empty() => 0,
         // Its number of entries stays.
@@ -399,7 +404,12 @@ fn entry(
         let kind = Some(if name == "e" { "wait" } else { "press" });
         let kind = kind.filter(|_| path == [Seg::Key("steps".to_owned())]);
         let new = items::new_item(shape, value, kind, name);
-        return whole(items::add(value, new, is_map.then_some(name)));
+        let place = match is_map {
+            true => Seg::Key(name.to_owned()),
+            false => Seg::Index(names.len()),
+        };
+        let added = Some(ItemChange::Added(place));
+        return whole(items::add(value, new, is_map.then_some(name)), added);
     }
     let at = rng.below(names.len());
     let seg = if is_map {
@@ -408,13 +418,29 @@ fn entry(
         Seg::Index(at)
     };
     match what {
-        1 => whole(items::remove(value, &seg, None)),
-        2 if is_map => whole(items::rename(shape, value, &names[at], free.first()?).ok()?),
+        1 => {
+            let removed = Some(ItemChange::Removed(seg.clone()));
+            whole(items::remove(value, &seg), removed)
+        }
+        2 if is_map => {
+            let to = *free.first()?;
+            let renamed = Some(ItemChange::Renamed(names[at].clone(), to.to_owned()));
+            whole(items::rename(shape, value, &names[at], to).ok()?, renamed)
+        }
         2 if has_ids => {
             let path = with(&with(path, seg), Seg::Key("id".to_owned()));
-            Some((path, Some(Value::Str((*free.first()?).to_owned()))))
+            Some((path, Some(Value::Str((*free.first()?).to_owned())), None))
         }
-        2 | 3 if !is_map => whole(items::shift(value, at, rng.one_in(2))),
+        2 | 3 if !is_map => {
+            let down = rng.one_in(2);
+            // At an end it stays where it is.
+            let first = if down { Some(at) } else { at.checked_sub(1) };
+            let swapped = first.filter(|first| first + 1 < names.len());
+            whole(
+                items::shift(value, at, down),
+                swapped.map(ItemChange::Swapped),
+            )
+        }
         _ => {
             let child = child(shape, Some(value), &seg)?;
             let inner = match value {
@@ -575,7 +601,7 @@ fn read(text: &str) -> Value {
 fn by_hand(text: &str, changes: usize, rng: &mut Rng, count: &mut u32) -> Text {
     let (shape, mut value) = (All::shape(), read(text));
     for _ in 0..changes {
-        if let Some((path, new)) = change(&shape, Some(&value), false, &[], true, rng) {
+        if let Some((path, new, _)) = change(&shape, Some(&value), false, &[], true, rng) {
             put(&mut value, &shape, &path, new);
         }
     }
@@ -1057,13 +1083,25 @@ impl Round {
     fn edit(&mut self, cx: &mut TestAppContext) -> Option<Value> {
         let before = self.draft(cx);
         let shape = All::shape();
-        let (path, value) = change(&shape, Some(&before), false, &[], false, &mut self.rng)?;
+        let (path, value, told) = change(&shape, Some(&before), false, &[], false, &mut self.rng)?;
         let path = KeyPath(path);
         if path.0.last() == Some(&Seg::Key("id".to_owned())) {
             self.seen.insert("a new id".to_owned());
         }
         let is_reset = self.rng.one_in(5);
-        self.say(format!("form: {path} = {value:?}, reset: {is_reset}"));
+        // As a list's own buttons tell the form. It then knows where the first item or entry is.
+        let told = told.filter(|_| !is_reset);
+        let known = told.as_ref().and_then(|_| match at(&before, &path.0)? {
+            Value::List(items) => Some((Seg::Index(0), items.first()?.clone())),
+            Value::Table(entries) => {
+                let (key, value) = entries.first()?;
+                Some((Seg::Key(key.clone()), value.clone()))
+            }
+            _ => None,
+        });
+        self.say(format!(
+            "form: {path} = {value:?}, {told:?}, reset: {is_reset}"
+        ));
         let is_slow = self.is_slow;
         let after = self.form.update(cx, |form, cx| {
             // The save would be done before the draft can be looked at.
@@ -1071,10 +1109,25 @@ impl Round {
             if is_now {
                 form.set_save_mode(SaveMode::Draft);
             }
-            match value {
+            match (value, &told) {
                 _ if is_reset => form.reset(&path, cx),
-                Some(value) => form.set(&path, value, cx),
-                None => form.clear(&path, cx),
+                (Some(value), Some(told)) => {
+                    let anchor = known
+                        .as_ref()
+                        .map(|(seg, _)| form.anchor(&KeyPath(with(&path.0, seg.clone()))));
+                    form.set_items(&path, value, told, cx);
+                    if let (Some(anchor), Some((seg, item))) = (anchor, &known) {
+                        match anchor.path() {
+                            Some(now) => assert_eq!(form.get(&now).as_ref(), Some(item)),
+                            None => assert!(
+                                matches!(told, ItemChange::Removed(gone) if gone == seg),
+                                "{seg:?} is still there"
+                            ),
+                        }
+                    }
+                }
+                (Some(value), None) => form.set(&path, value, cx),
+                (None, _) => form.clear(&path, cx),
             }
             let after = form.get(&KeyPath::default()).expect("all of it");
             if is_now {

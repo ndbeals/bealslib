@@ -72,7 +72,6 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
             .when(!doc.is_empty(), |toggle| toggle.tooltip(one_line(doc)))
     });
     let names: Vec<&'static str> = choices.iter().map(|(choice, _)| *choice).collect();
-    let optional = field.item().presence == Presence::Optional;
     let writer = field.clone();
     ToggleGroup::new(field.id("control"))
         .segmented()
@@ -82,12 +81,20 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
         .accessibility_label(field.item().title.clone())
         .children(toggles)
         // A click on the chosen one leaves none on.
-        .on_click(move |on, _, cx| match on.iter().position(|on| *on) {
-            Some(index) => writer.set(Value::Str(names[index].to_owned()), cx),
-            None if optional => writer.clear(cx),
-            None => {}
+        .on_click(move |on, _, cx| {
+            let index = on.iter().position(|on| *on);
+            choose(&writer, index.map(|index| names[index].to_owned()), cx);
         })
         .into_any_element()
+}
+
+/// After a click on a segment: `None` if it is the chosen one, which clears an optional setting.
+pub(super) fn choose(field: &SettingField, new: Option<String>, cx: &mut App) {
+    match new {
+        Some(choice) => field.set(Value::Str(choice), cx),
+        None if field.item().presence == Presence::Optional => field.clear(cx),
+        None => {}
+    }
 }
 
 /// A checkbox for each choice of a list. A list that they can't show is edited as tags.
@@ -853,6 +860,142 @@ mod tests {
         }
     }
 
+    /// As with a text that is typed.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_being_picked_stays_when_the_table_around_it_changes(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Look {
+            #[file(custom = "colour")]
+            accent: String,
+            size: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            look: Look,
+        }
+        let page = Page::open(
+            &App::default(),
+            SaveMode::Each,
+            Controls::new().with_widgets(),
+            cx,
+        );
+        page.click("picker:look.accent", cx);
+        let picker = ElementId::Name("picker:look.accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.update(cx, |window, cx| window.input("#0f0", cx));
+        let look = Look {
+            size: 3,
+            ..Look::default()
+        };
+        page.form.update(cx, |form, cx| {
+            form.set(&key_path("look"), look.to_value(), cx);
+        });
+        page.draw(cx);
+        assert_eq!(page.save_and_wait(cx), Some(Ok(())));
+        assert_eq!(page.get("look.accent", cx), text("#00ff00"));
+    }
+
+    /// The picker is on for as long as its setting has pending input, also that of the text beside it.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_picker_shows_the_forms_colour_if_that_takes_none(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store).save_mode(SaveMode::Each));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        page.type_into("Accent", "#0000ff", cx);
+        is_read_only.set(true);
+        page.form.update(cx, |form, cx| {
+            let same = form.saved().clone();
+            form.reload(same, cx);
+        });
+        page.draw(cx);
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff00", cx));
+        page.press("enter", cx);
+        page.draw(cx);
+        page.update(cx, |window, _| window.find_by_label("Colour #FF0000"));
+    }
+
+    /// A draft takes a colour while it is typed, but not while the form is read-only.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_typed_in_a_read_only_form_is_written_once_it_can_be(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        let set_read_only = |on: bool, cx: &mut TestAppContext| {
+            is_read_only.set(on);
+            page.form.update(cx, |form, cx| {
+                let same = form.saved().clone();
+                form.reload(same, cx);
+            });
+            page.draw(cx);
+        };
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff0", cx));
+        set_read_only(true, cx);
+        page.update(cx, |window, cx| window.input("0", cx));
+        assert_eq!(page.get("accent", cx), text("#ff0000"));
+        set_read_only(false, cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("accent", cx), text("#00ff00"));
+    }
+
+    /// Also if it is one that was picked here before, and that a discard or the file took away since.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_newer_colour_wins_over_one_being_picked(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            let value = Colours {
+                accent: "#0000ff".to_owned(),
+            };
+            let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+            page.click("picker:accent", cx);
+            let type_in = |typed: &str, cx: &mut TestAppContext| {
+                let picker = ElementId::Name("picker:accent".into());
+                let hex = ElementId::NamedChild(picker.into(), "hex".into());
+                page.update(cx, |window, cx| window.click(hex, cx));
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input(typed, cx));
+            };
+            type_in("#ff0000", cx);
+            page.press("enter", cx);
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+            page.form.update(cx, |form, cx| match mode {
+                SaveMode::Draft => form.discard(cx),
+                SaveMode::Each => {
+                    let blue = Value::Str("#0000ff".to_owned());
+                    form.reload(Value::Table(vec![("accent".to_owned(), blue)]), cx);
+                }
+            });
+            page.draw(cx);
+            assert_eq!(page.get("accent", cx), text("#0000ff"), "{mode:?}");
+            type_in("#0f0", cx);
+            page.form.update(cx, |form, cx| {
+                form.set(&key_path("accent"), Value::Str("#ff0000".to_owned()), cx);
+            });
+            page.draw(cx);
+            assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{mode:?}");
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+        }
+    }
+
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
     fn a_colour_that_was_given_up_does_not_come_back(cx: &mut TestAppContext) {
@@ -910,8 +1053,6 @@ mod tests {
                     cx.run_until_parked();
                     let wanted = match by {
                         By::Discard => "#ff0000",
-                        // Only a reset or a discard gives up a short code, which the form never had.
-                        By::Set if typed == Some("#0f0") && !at_once => "#00ff00",
                         By::Set => "#0000ff",
                         By::Reset => "",
                     };

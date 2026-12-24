@@ -37,7 +37,7 @@ fn template(manifest: &str) -> Template {
     Template::new("t", manifest, &[]).unwrap()
 }
 
-/// A form starting from the template's defaults overlaid by `set`, like `Engine::proposed_vars`.
+/// A form starting from the template's defaults overlaid by `set`, as `apply` does.
 fn form<'a>(t: &'a Template, set: &str) -> Form<'a> {
     let mut values = defaults(&t.vars, Path::new(".")).unwrap();
     values.extend(set.parse::<toml::Table>().unwrap());
@@ -368,45 +368,6 @@ fn the_cursor_column_is_the_display_width_of_the_text_before_it() {
 }
 
 #[test]
-fn a_template_asking_again_after_another_undid_its_value_is_a_clash() {
-    use beals::tui::check_clash;
-    use beals::vars::Problem;
-    let problem = |name: &str| Problem {
-        name: name.to_owned(),
-        message: "must be at most 3 characters".to_owned(),
-    };
-    let gave = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-        pairs
-            .iter()
-            .map(|(v, t)| ((*v).to_owned(), (*t).to_owned()))
-            .collect()
-    };
-    // a answered x; b has a problem with it. That is b's question to ask: "abc" may fit both.
-    check_clash(&gave(&[("x", "a")]), "b", &[problem("x")]).unwrap();
-    // a asking again with nobody in between is no clash (as before).
-    check_clash(&gave(&[("x", "a")]), "a", &[problem("x")]).unwrap();
-    // Another variable is no clash.
-    check_clash(&gave(&[("x", "a"), ("x", "b")]), "a", &[problem("y")]).unwrap();
-    // a, b, then a again: they keep undoing each other.
-    let e = check_clash(
-        &gave(&[("x", "a"), ("x", "b")]),
-        "a",
-        &[problem("y"), problem("x")],
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        e.contains("variable x") && e.contains('a') && e.contains(" b "),
-        "{e}"
-    );
-    assert!(
-        e.contains("keep undoing") && e.contains("must be at most 3 characters"),
-        "{e}"
-    );
-    assert!(!e.contains("no one value"), "{e}");
-}
-
-#[test]
 fn a_condition_that_fails_shows_the_variable_and_why() {
     let t = template(
         "[vars.count]\ntype = \"integer\"\ndefault = 0\n[vars.extra]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"count + 1 > 2\"\n",
@@ -445,4 +406,13 @@ fn a_list_is_edited_as_text_and_shows_what_depends_on_it() {
         panic!("done")
     };
     assert_eq!(values["names"], toml::Value::from(vec!["1"]));
+}
+
+#[test]
+fn a_screen_without_a_terminal_is_an_error_not_a_hang() {
+    if beals::tui::terminal::is_interactive() {
+        return; // a person running the tests at a terminal: do not open a screen
+    }
+    let err = beals::tui::terminal::run(&mut (), |(), _| Some(()), |(), _| {}).unwrap_err();
+    assert!(format!("{err:#}").contains("terminal"), "{err:#}");
 }

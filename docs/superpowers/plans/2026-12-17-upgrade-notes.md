@@ -309,6 +309,13 @@ Nothing to change in code. Install the new `beals`, run `beals update` with noth
   once. `beals update` rewrites the old form. By hand, only
   `"github:ndbeals/bealslib" = { version = "x.y.z", … }` on one line is still raised.
 
+## In v0.3.10: beals-config reads Pkl
+
+**Stops compiling:** a `match` on `beals_config::SaveError` without `_`: `ReadOnly` is new, for a `.pkl` file.
+
+**New:** with the feature `pkl`, `beals_config::read_pkl(path, &mode)` reads a config written in Pkl as the same type, with the
+same keys and checks, and `load` does so for a path that ends in `.pkl`. Only people edit such a file.
+
 ## Past v0.3.10: beals-timer
 
 **New:** the crate `beals-timer`, moved from tavo: async waits finer than Tokio's, with the same API as there. A
@@ -320,6 +327,33 @@ the tags, and `crates/beals-timer` that goes:
 - `tavo-ipc`: `start_via_task(TASK_NAME)` is `Autostart::new(TASK_NAME).start()`. Drop the unused re-exports of
   `user_sid` (`instance.rs`, `lib.rs`).
 - `tavo-daemon`: `attach_parent_console` without `windows::`, and a `_` arm for `SessionEvent` in `desktop.rs`.
+
+## Past v0.3.16: beals-config's files
+
+None of the apps uses these yet.
+
+**Stops compiling:** `beals_config::save` and `save_over` are gone. `OpenFile::open(fs, path, mode)` keeps what they were
+given on each call, and has the only loop that reads, merges, writes and tries again:
+
+- `save(&fs, &path, &base, &draft, seen, &mode, private)` is `file.save(&base, &draft)`, with `.private()` after `open` for a
+  private file. `seen` goes: a save reads the file first.
+- `save_over` was for a merge by other rules. That is `.rules(MergeRules { .. })` after `open`, and `file.save_value` for a draft that
+  is a `Value`.
+- `SaveError::ReadOnly` (a `.pkl` file) now says why, `SaveError::Unmergeable` has the diagnostics, and
+  `SaveError::Invalid` is new.
+- The mode is a `Mode<'static>`, so an `on_problem` can't borrow from a function.
+- `Mode::Lenient`'s `on_problem` has to be `Sync`, also for `read_with` and `load`: no `Cell` or `RefCell` in it, but a `Mutex`. So
+  an `OpenFile` can go to another thread, such as with `spawn_blocking`.
+
+**A missing folder** is an error of a save, as before. With `.make_folder()` after `open` a save makes it, with those above it:
+not for a folder that the user chose. As root for a user, give `RealFs` the owner, or they are root's. `FileStore` sets it.
+
+**Differs:** `base` has to be what the file held. Before, a `draft` was written whole if the file still had the bytes `seen`, whatever
+`base` was. Now only what differs between the two is. So a value that was migrated after reading goes in `draft`, with the
+value as it was read as `base`: then it also stays beside a hand edit. tavo and PCPanel-rs don't migrate values today.
+
+`load` stays, for a program that only reads. `beals_gui::settings::OpenError` is now `beals_config::OpenError`, with the same
+name and variants.
 
 ## tavo
 
