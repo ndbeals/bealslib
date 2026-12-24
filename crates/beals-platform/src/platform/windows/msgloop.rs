@@ -159,6 +159,19 @@ pub(super) mod tests {
         }
     }
 
+    /// Drops `watch` on another thread; fails if that takes 2 s.
+    #[cfg(feature = "session")]
+    pub(in super::super) fn drops_within_2s(watch: Watch) {
+        let (done, dropped) = mpsc::channel();
+        thread::spawn(move || {
+            drop(watch);
+            let _ = done.send(());
+        });
+        dropped
+            .recv_timeout(Duration::from_secs(2))
+            .expect("dropping the watch took over 2 s");
+    }
+
     /// Drops `watch` while its callback is in `drop_thread_messages`; fails if that takes 2 s.
     pub(in super::super) fn drops_during_the_callback(watch: Watch, running: &mpsc::Receiver<u32>) {
         let id = running

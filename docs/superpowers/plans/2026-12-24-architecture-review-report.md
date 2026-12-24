@@ -1,29 +1,24 @@
 # Architecture review and fixes: report
 
-2026-12-23 and 24. What changed after the architecture review, why, and what is left. Everything named here is on local `main`
-(`2e3535e`) and not pushed, except the Windows work, which waits on the branch `hidden-window`.
+2026-12-23 and 24. What changed after the architecture review, why, and what is left. Everything named here is on `main`
+(`8aa099f`), except the Windows work, which is pull request 10 from the branch `hidden-window`.
 
 ## In short
 
 - The review looked for places where the same rules were written more than once, as those are where fixes get forgotten. It found seven.
-  Six are fixed and merged. The seventh is Windows code that nobody has compiled yet.
+  Six are fixed and merged. The seventh is Windows code, in pull request 10.
 - On the way, bugs came up that users could meet. The worst: "Save and close" on a settings page said that all was saved when a map's
   key had been refused, or a colour was still being picked. `beals update` could stop updating a file for good.
 - Each part was written by one AI model and reviewed by the other (Opus and Fable). The reviews found defects in five of the seven new
   branches that the tests had not caught. They were fixed before the merge.
 - The full run on the final code passed: lint, the builds with single features, 1,861 tests (21 more are left out by default, because they
-  need a real desktop or other opt-in) and the doc tests. It ran on Linux only.
+  need a real desktop or other opt-in) and the doc tests. That was on Linux. After the push, CI passed too: it ran the tests on Windows, and
+  built and linted for macOS without running them.
 
 ## What you need to do
 
-1. **Build the Windows branch.** On a Windows PC, on the branch `hidden-window` (`main` is merged into it):
-
-   ```
-   mise exec -- cargo nextest run -p beals-platform --all-features
-   mise exec -- cargo clippy -p beals-platform --all-targets --all-features -- -D warnings
-   ```
-
-   If both pass, merge it. CI can do the same after a push of the branch.
+1. **Merge pull request 10**, the Windows part (`hidden-window`). Its checks passed on Windows. Restarting Explorer while an app watches for taskbar
+   flashes has to be tried by hand: the watch should still work after it.
 2. **Run the test as root.** The code for root acting for a user was moved, and only this test runs it as real root. It needs sudo without a
    password and uses the test app's real config folder:
 
@@ -117,13 +112,13 @@ another user's private file, the other read it.
 
 **Bug fixed.** After a file with a bad setting was deleted, the form went on showing that problem.
 
-### 7. The hidden window behind the Windows watches (`beals-platform`), not merged
+### 7. The hidden window behind the Windows watches (`beals-platform`), pull request 10
 
 **Why.** The watches for taskbar flashes and for session events both put together the same rules for stopping, panics and nested messages, and three
 earlier fixes had to be made in both.
 
 **What.** `hidden.rs` has them once, with six tests that don't need Explorer, and the flash watch's stop has its first test. A review of the unsafe
-code found no problem, but **it has never been compiled for Windows.**
+code found no problem, and CI linted and tested it on Windows. No app has run with it yet.
 
 ### Smaller
 

@@ -4,20 +4,18 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::sync::{Mutex, mpsc};
+use std::sync::Mutex;
+use std::thread::LocalKey;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, DefWindowProcW, DeregisterShellHookWindow,
-    GetWindowThreadProcessId, HSHELL_HIGHBIT, HSHELL_REDRAW, MSGFLT_ALLOW, PostQuitMessage,
-    RegisterShellHookWindow, RegisterWindowMessageW,
+    ChangeWindowMessageFilterEx, DeregisterShellHookWindow, GetWindowThreadProcessId,
+    HSHELL_HIGHBIT, HSHELL_REDRAW, MSGFLT_ALLOW, RegisterShellHookWindow, RegisterWindowMessageW,
 };
 use windows::core::{PCWSTR, w};
 
-use super::msgloop::{Stop, spawn_loop};
+use super::hidden::{self, Callback, Hidden, Messages};
 use super::process::app_of_pid;
-use super::session::{Hidden, post_stop, stop_or_close};
-use crate::watch::guarded;
 use crate::{App, Unsupported, Watch};
 
 /// A taskbar button flashes.
@@ -28,8 +26,7 @@ static CLASS: Mutex<bool> = Mutex::new(false);
 struct Flash {
     /// The `"SHELLHOOK"` message number.
     shell_message: u32,
-    /// `None` once it has panicked.
-    on: Option<Box<dyn FnMut(App)>>,
+    on: Callback<App>,
 }
 
 /// The `TaskbarCreated` message number and what handles it.
@@ -45,42 +42,66 @@ thread_local! {
     static TASKBAR_CREATED: Cell<Option<OnTaskbarCreated>> = const { Cell::new(None) };
 }
 
-/// The shell-hook window, kept on its thread: dropping it deregisters, then destroys the window.
-struct ShellHook(Hidden);
+impl Messages for Flash {
+    fn slot() -> &'static LocalKey<RefCell<Option<Flash>>> {
+        &FLASH
+    }
 
-impl Drop for ShellHook {
-    fn drop(&mut self) {
+    fn always(hwnd: HWND, msg: u32) -> bool {
+        if let Some((taskbar_created, register_again)) = TASKBAR_CREATED.get()
+            && msg == taskbar_created
+        {
+            register_again(hwnd);
+            return true;
+        }
+        false
+    }
+
+    unsafe fn message(
+        &mut self,
+        _: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        if msg != self.shell_message {
+            return None;
+        }
+        if u32::try_from(wparam.0) == Ok(HSHELL_FLASH) {
+            self.flashed(HWND(lparam.0 as _));
+        }
+        Some(LRESULT(0))
+    }
+
+    fn unregister(&mut self, hwnd: HWND) {
         // First: dropping the app's callback may pump messages, and must not register it again.
         TASKBAR_CREATED.take();
-        // SAFETY: `self.0` is this thread's live window; deregistering one never registered fails.
-        let _ = unsafe { DeregisterShellHookWindow(self.0.hwnd()) };
-        FLASH.take();
+        // SAFETY: any handle is fine: one that isn't registered only fails the call.
+        let _ = unsafe { DeregisterShellHookWindow(hwnd) };
     }
 }
 
-fn open(on: Box<dyn FnMut(App)>) -> io::Result<ShellHook> {
-    // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
-    let window = unsafe { Hidden::create(w!("beals-platform-flash"), &CLASS, Some(window_proc)) }?;
+/// Makes the flash window, which `register` registers with the shell (`register_shell_hook`, but a
+/// test's own).
+fn open(register: fn(HWND) -> bool, on: Callback<App>) -> io::Result<Hidden<Flash>> {
     // SAFETY: the string is a static, NUL-terminated literal.
     let taskbar_created = unsafe { message(w!("TaskbarCreated")) }?;
+    // SAFETY: as above.
+    let shell_message = unsafe { message(w!("SHELLHOOK")) }?;
+    let flash = Flash { shell_message, on };
+    // SAFETY: the name is a static literal.
+    let window = unsafe { Hidden::create(w!("beals-platform-flash"), &CLASS, flash) }?;
     // Explorer runs at medium integrity, so a window of an elevated process would not get its
     // message; the most another program can do with it is make us register again. A failure only
     // leaves an elevated app without the re-registration.
     // SAFETY: `window` is the live window this thread just made; no filter struct is asked for.
     let _ =
         unsafe { ChangeWindowMessageFilterEx(window.hwnd(), taskbar_created, MSGFLT_ALLOW, None) };
-    // SAFETY: the string is a static, NUL-terminated literal.
-    let shell_message = unsafe { message(w!("SHELLHOOK")) }?;
     TASKBAR_CREATED.set(Some((taskbar_created, register_again)));
-    FLASH.set(Some(Flash {
-        shell_message,
-        on: Some(on),
-    }));
-    let hook = ShellHook(window);
-    if !register_shell_hook(hook.0.hwnd()) {
+    if !register(window.hwnd()) {
         return Err(io::Error::last_os_error());
     }
-    Ok(hook)
+    Ok(window)
 }
 
 /// The number of the registered window message `name`.
@@ -109,38 +130,6 @@ fn register_again(window: HWND) {
     let _ = register_shell_hook(window);
 }
 
-/// # Safety
-/// Only Windows calls it, with a message for a window of this thread.
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if stop_or_close(msg) {
-        return LRESULT(0);
-    }
-    if let Some((taskbar_created, register_again)) = TASKBAR_CREATED.get()
-        && msg == taskbar_created
-    {
-        register_again(hwnd);
-        return LRESULT(0);
-    }
-    let handled = FLASH.with(|cell| {
-        let mut flash = cell.try_borrow_mut().ok()?;
-        let flash = flash.as_mut()?;
-        if msg != flash.shell_message {
-            return None;
-        }
-        if u32::try_from(wparam.0) == Ok(HSHELL_FLASH) {
-            flash.flashed(HWND(lparam.0 as _));
-        }
-        Some(LRESULT(0))
-    });
-    // SAFETY: forwarding a message our own window received, with its original arguments.
-    handled.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) })
-}
-
 impl Flash {
     fn flashed(&mut self, window: HWND) {
         let pid_of = || {
@@ -149,7 +138,6 @@ impl Flash {
             unsafe { GetWindowThreadProcessId(window, Some(&raw mut pid)) };
             pid
         };
-        let Some(on) = &mut self.on else { return };
         let pid = pid_of();
         if pid == 0 {
             return;
@@ -159,72 +147,61 @@ impl Flash {
         if pid_of() != pid {
             return;
         }
-        if guarded(|| on(app)).is_none() {
-            // What the callback captured can panic too, as it is dropped.
-            let on = self.on.take();
-            let _ = guarded(move || drop(on));
-            // SAFETY: plain call; sets this thread's quit flag.
-            unsafe { PostQuitMessage(0) };
-        }
+        self.on.call(app);
     }
 }
 
-pub(crate) fn watch_attention(
-    mut on: impl FnMut(App) + Send + 'static,
-) -> Result<Watch, Unsupported> {
-    let failed = |e: io::Error| Unsupported {
-        tried: vec![("shellhook", e.to_string())],
-    };
-    let stop = Stop::default();
-    let stopped = stop.clone();
-    let (opened_tx, opened) = mpsc::channel();
-    let (_, thread) = spawn_loop("beals-flash", move || {
-        let on = move |app| stopped.unless_stopped(|| on(app));
-        let hook = open(Box::new(on))?;
-        let _ = opened_tx.send(hook.0.hwnd().0 as isize);
-        Ok(hook)
+/// The flash window on thread `beals-flash`, which `register` registers with the shell; also
+/// returns the window's handle, for tests.
+fn start_flash(
+    register: fn(HWND) -> bool,
+    on: impl FnMut(App) + Send + 'static,
+) -> Result<(Watch, isize), Unsupported> {
+    hidden::start("beals-flash", "shellhook", on, move |on| {
+        Ok((open(register, on)?, vec![]))
     })
-    .map_err(failed)?;
-    // Sent before the thread reported ready.
-    let hwnd = opened.recv().map_err(|e| failed(io::Error::other(e)))?;
-    Ok(Watch::new(
-        "shellhook",
-        vec![],
-        Box::new(move || stop.stop(|| post_stop(hwnd))),
-        thread,
-    ))
+}
+
+pub(crate) fn watch_attention(on: impl FnMut(App) + Send + 'static) -> Result<Watch, Unsupported> {
+    start_flash(register_shell_hook, on).map(|(watch, _)| watch)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::c_void;
+    use std::sync::mpsc;
+    use std::thread;
     use std::time::Duration;
 
+    use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
+
+    use super::super::msgloop::tests::{drop_thread_messages, drops_during_the_callback};
     use super::*;
 
-    /// What the callback captured is the app's code too, and no panic may leave the window procedure.
-    #[test]
-    fn a_panic_while_dropping_a_panicked_callback_is_caught() {
-        struct PanicsOnDrop;
-        impl Drop for PanicsOnDrop {
-            fn drop(&mut self) {
-                panic!("the captured value's drop");
-            }
-        }
-        let class = Mutex::new(false);
-        // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
-        let window =
-            unsafe { Hidden::create(w!("beals-platform-test-flash"), &class, Some(window_proc)) }
-                .unwrap();
-        let captured = PanicsOnDrop;
-        let mut flash = Flash {
-            shell_message: 0,
-            on: Some(Box::new(move |_| {
-                let _ = &captured;
-                panic!("the app's callback")
-            })),
+    /// Tells the flash window `hwnd` that a taskbar button flashes, its own, as the shell would.
+    fn send_flash(hwnd: isize) {
+        // SAFETY: the string is a static, NUL-terminated literal.
+        let shell_message = unsafe { message(w!("SHELLHOOK")) }.unwrap();
+        // SAFETY: `hwnd` is a window a test started; SendMessageW waits for its window procedure,
+        // and to a window that is gone it just returns 0.
+        unsafe {
+            SendMessageW(
+                HWND(hwnd as *mut c_void),
+                shell_message,
+                Some(WPARAM(HSHELL_FLASH as usize)),
+                Some(LPARAM(hwnd)),
+            )
         };
-        flash.flashed(window.hwnd());
-        assert!(flash.on.is_none());
+    }
+
+    /// The window isn't registered with the shell, so this needs no Explorer: the test sends the
+    /// flash, of a window of this process, itself.
+    #[test]
+    fn a_flash_watch_stops_though_its_callback_drops_the_quit_message() {
+        let (tx, running) = mpsc::channel();
+        let (watch, hwnd) = start_flash(|_| true, move |_| drop_thread_messages(&tx)).unwrap();
+        thread::spawn(move || send_flash(hwnd));
+        drops_during_the_callback(watch, &running);
     }
 
     thread_local! {
@@ -235,28 +212,22 @@ mod tests {
     /// Explorer restart is not tested: the registration itself is the test's own.
     #[test]
     fn taskbar_created_registers_the_window_again() {
-        use windows::Win32::UI::WindowsAndMessaging::SendMessageW;
         let class = Mutex::new(false);
-        // SAFETY: the name is a static literal, and `window_proc` takes any message Windows sends.
-        let window = unsafe {
-            Hidden::create(
-                w!("beals-platform-test-flash-taskbar"),
-                &class,
-                Some(window_proc),
-            )
-        }
-        .unwrap();
         // SAFETY: the string is a static, NUL-terminated literal.
         let taskbar_created = unsafe { message(w!("TaskbarCreated")) }.unwrap();
         // SAFETY: as above.
         let shell_message = unsafe { message(w!("SHELLHOOK")) }.unwrap();
+        let flash = Flash {
+            shell_message,
+            on: Callback::new(|_| {}),
+        };
+        // SAFETY: the name is a static literal.
+        let window =
+            unsafe { Hidden::create(w!("beals-platform-test-flash-taskbar"), &class, flash) }
+                .unwrap();
         TASKBAR_CREATED.set(Some((taskbar_created, |window| {
             REGISTERED.with_borrow_mut(|all| all.push(window));
         })));
-        FLASH.set(Some(Flash {
-            shell_message,
-            on: None,
-        }));
         let send = |msg| {
             // SAFETY: a plain call to this thread's own live window.
             unsafe { SendMessageW(window.hwnd(), msg, None, None) };
@@ -265,16 +236,14 @@ mod tests {
         assert!(REGISTERED.with_borrow(Vec::is_empty), "another message");
         send(taskbar_created);
         assert_eq!(REGISTERED.with_borrow(Clone::clone), [window.hwnd()]);
-        // The app's callback may pump messages, so it can arrive while `FLASH` is borrowed.
+        // The app's callback may pump messages, so it can arrive while the state is borrowed.
         REGISTERED.with_borrow_mut(Vec::clear);
-        FLASH.with_borrow_mut(|_| send(taskbar_created));
+        window.with(|_| send(taskbar_created));
         assert_eq!(
             REGISTERED.with_borrow(Clone::clone),
             [window.hwnd()],
             "while borrowed"
         );
-        FLASH.take();
-        TASKBAR_CREATED.take();
     }
 
     /// Registers a shell-hook window of its own and drops it; reads nothing.
@@ -284,7 +253,7 @@ mod tests {
         let watch = watch_attention(|_| {}).unwrap();
         assert_eq!(watch.backend(), "shellhook");
         let (done, dropped) = mpsc::channel();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             drop(watch);
             let _ = done.send(());
         });

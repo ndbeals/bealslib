@@ -48,6 +48,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Of the apps, only tavo uses the crate (tag `v0.1.9`)**: switching lghub-rs, PCPanel-rs and alt-tab is a separate request (the README shows each).
 - **Not tried with a real Explorer restart:** the flash watch registers its window again on Explorer's `TaskbarCreated` message. Only the message's handling is tested.
 - **Not compiled or run here**: the crate on Linux and macOS (CI covers both), and `live_focus_follows_a_window_the_test_shows` (needs `BEALS_LIVE_FOCUS=1`; agents never set it).
+- **The hidden window ran on Windows only in CI (2026-12-24, pull request 10)**: `platform/windows/hidden.rs`, and the session and flash watches on top of it. Lint and all tests that don't need opt-in passed there. No app has run with it, and the ignored `live_*` tests were not run.
 
 - **Thread priorities** (`docs/research/windows-thread-priorities.md`, 2026-12-23): not run yet are the keyboard hook, elevated
   runs and REALTIME. A person starts them (commands in the report). Then fill in verdicts 7 and 8, and what alt-tab should use. `SendInput` calls are left out on purpose (see the report). Not looked
@@ -63,6 +64,7 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - The focus watch's threads have COM (multithreaded), so `Focused.app.id` is read there. The first read after COM starts is slow, so the hook thread does one as it starts. Other reads of app ids and desktops need a thread that initialised COM itself; one that only shares another thread's multithreaded apartment gets `None`.
 - `beals-instance`'s `platform/windows.rs` is now a test-only helper and its `windows` dependency a dev-dependency.
 - The `session` and `flash` stop is a private message to the watch's own window, not a thread `WM_QUIT`, and not `WM_CLOSE`, which other programs post. A message loop in the app's callback can lose either kind, so every watch also has a flag (`msgloop::Stop`), read after each call.
+- The hidden window (`platform/windows/hidden.rs`) owns what the session and flash watches share: the window and its thread's state, that stop, a callback that panics, and a message that arrives while the callback runs. A watch supplies what it registers the window for and what a message means (`Messages`); a message that can't wait for the callback (`TaskbarCreated`) goes to `Messages::always`.
 
 ## Icons (2026-12-23)
 
@@ -76,13 +78,13 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 ## Review minors, still open
 
 - **Messages and loops**
-  - The flash watch's stop (`4d3f94a`) has no test: starting that watch needs Explorer. It uses the same flag as the other three, which have one.
+  - The flash watch's stop (`4d3f94a`) has a test, on a window that isn't registered with the shell, so it needs no Explorer; the stop, a panicking callback and a drop from inside the callback are tested once, on a plain hidden window.
   - A storm of window events can hold off the stop of a focus or window watch while it lasts: Windows hands hook events over before the `WM_QUIT`. With 1,000 events a second from each of 3 threads a drop took 2 to 10 ms; with about 5,000 in total it hadn't ended after 5 s (both in a test program). Removing the hook at the first skipped event might help; not tried.
   - `Stop` is read after the calls this crate makes. If an app's callback creates a window on the watch's thread and that window's procedure runs a loop that drops the `WM_QUIT`, the drop still hangs (seen in a test program). A second check in `pump_messages`, after `DispatchMessageW`, would cover it.
   - New with `4d3f94a`: when a watch is dropped during its callback, a second `WM_QUIT` can still be waiting while the app's callback is dropped. A dialog or message loop that the app runs in that `Drop` ends at once. Found by reading.
   - `quit()` relies on the `JoinHandle` being alive, which keeps the thread id reserved.
   - `GetMessageW` returning -1 ends the loop silently.
-  - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly.
+  - A message that arrives while the session or flash callback pumps messages gets default handling (a nested `WM_ENDSESSION` would get no hold). Callbacks must return quickly. Tested on a plain hidden window.
   - A callback on the app's own thread (`WindowEventHook`) that panics posts `WM_QUIT` to that thread: the app's loop ends. Kept, and said in the README.
   - While every call of a window event callback lets in another event, `Delivery::deliver` (`hook.rs`) doesn't return to the message loop.
 - **Registration and lists**

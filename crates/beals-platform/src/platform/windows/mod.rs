@@ -7,6 +7,8 @@ mod console;
 mod flash;
 #[cfg(feature = "focus")]
 mod focus;
+#[cfg(feature = "session")]
+mod hidden;
 #[cfg(feature = "windows-list")]
 mod hook;
 #[cfg(feature = "icons")]
