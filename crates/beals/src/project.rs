@@ -75,6 +75,13 @@ pub fn folder_name(dir: &Path) -> Option<String> {
     Some(full.file_name()?.to_str()?.to_owned())
 }
 
+/// `dir` as an absolute path, to show.
+#[must_use]
+pub fn full_path(dir: &Path) -> String {
+    let path = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
+    path.display().to_string()
+}
+
 /// Where a project goes.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Place {

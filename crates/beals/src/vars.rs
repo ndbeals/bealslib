@@ -374,6 +374,15 @@ impl Var {
     }
 }
 
+/// A value as it is typed and shown; [`Var::read`] reads it back.
+pub(crate) fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().map(text_of).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
 /// A variable whose value is missing or fails its schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {

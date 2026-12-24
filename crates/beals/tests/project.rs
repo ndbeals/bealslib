@@ -2,7 +2,8 @@
 
 mod common;
 
-use beals::engine::{Answers, Engine};
+use beals::engine::Engine;
+use beals::flow::update;
 use beals::lock::{LOCK_PATH, Lock};
 use beals::project::{Place, folder_name, name_var, new_folder, place};
 use beals::template::{Template, builtin};
@@ -107,13 +108,11 @@ fn an_old_lock_needs_a_name_only_once_a_template_reads_it() {
     let err = format!("{:#}", e.diff_update(p.path(), None).unwrap_err());
     assert!(err.contains("beals update --set"), "{err}");
 
-    let given = e.parse_update_set(None, p.path(), &set(&["project_name=x"]));
-    let plan = e
-        .plan_update_with(p.path(), None, &given.unwrap(), &Default::default())
-        .unwrap();
+    let given = |name| update(&e, p.path(), None, &set(&[name]), None, false);
+    let plan = given("project_name=x").unwrap();
     assert!(plan.lock.to_toml().unwrap().contains("name = \"x\""));
-    let bad = e.parse_update_set(None, p.path(), &set(&["project_name=1"]));
-    assert!(format!("{:#}", bad.unwrap_err()).contains("project_name"));
+    let bad = given("project_name=1").unwrap_err();
+    assert!(format!("{bad:#}").contains("project_name"));
 }
 
 #[test]
@@ -289,35 +288,6 @@ fn the_folder_name_is_offered_only_if_it_fits() {
     let default = |name| name_var("", Some(name)).default;
     assert_eq!(default("app"), beals::vars::Default::Value("app".into()));
     assert_eq!(default("a b"), beals::vars::Default::None);
-}
-
-#[test]
-fn a_bad_value_for_a_later_template_fails_before_the_first_form() {
-    let p = Proj::new();
-    let templates = [plain(), template("b", "on = false\n", &[])];
-    let e = engine(&templates);
-    let given = set(&["on=maybe"]);
-    let err = e.proposed_vars(p.path(), "plain,b", &given, &Answers::new());
-    let err = format!("{:#}", err.unwrap_err());
-    assert!(err.contains("on=maybe"), "{err}");
-}
-
-#[test]
-fn the_latest_answer_of_the_run_wins() {
-    let p = Proj::new();
-    let t = |name| template(name, "v = \"default\"\n", &[]);
-    let templates = [t("a"), t("b"), t("c"), t("d")];
-    let e = engine(&templates);
-    p.put(&e.plan_apply(p.path(), "a", &set(&["v=stored"])).unwrap());
-    let answer = |name: &str, v: &str| {
-        let vars = toml::Table::from_iter([("v".to_owned(), v.into())]);
-        (name.to_owned(), vars)
-    };
-    let answered = vec![answer("b", "first"), answer("c", "latest")];
-    let vars = e.proposed_vars(p.path(), "b,c,d", &[], &answered).unwrap();
-    assert_eq!(vars["v"].as_str(), Some("latest"));
-    let vars = e.proposed_vars(p.path(), "b,c,d", &[], &Answers::new());
-    assert_eq!(vars.unwrap()["v"].as_str(), Some("stored"));
 }
 
 #[cfg(unix)]

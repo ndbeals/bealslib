@@ -239,8 +239,9 @@ every save has it, and a reset gives it up. There are two ways:
   does all of that, and keeps a text that is refused, with the reason.
 - `SettingField::pending` is for any other control. The control says when it has something, and gets a call to write it and one
   to forget it. For a widget of `beals-widgets` that takes a `PendingInput`, `SettingField::pending_widget` does it, and the
-  widget's handler for a closed window (`on_edit_at_close`, `on_pick_at_close`) has to write too. Both take a name for the
-  part, as `SettingField::id` does, which tells two widgets in one setting's control apart.
+  widget's handler for a closed window (`on_edit_at_close`, `on_pick_at_close`) has to write too.
+
+All of them take a name for the part first, as `SettingField::id` does, which tells two widgets in one setting's control apart.
 
 ```rust
 use beals_config::Value;
@@ -257,7 +258,7 @@ let controls = Controls::new().at("break", |field, window, cx| {
         Some(Value::Int(seconds)) => (seconds / 60).to_string(),
         _ => String::new(),
     };
-    Input::new(&field.text_input(read, show, window, cx))
+    Input::new(&field.text_input("minutes", read, show, window, cx))
 });
 ```
 

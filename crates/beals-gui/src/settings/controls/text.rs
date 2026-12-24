@@ -23,7 +23,7 @@ pub fn password(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyE
 }
 
 pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
-    let input = field.text_area(reader(field.item()), shown, window, cx);
+    let input = field.text_area("input", reader(field.item()), shown, window, cx);
     let title = field.item().title.clone();
     parts::text_area(&input, title, field.read_only(cx), &field.controls)
 }

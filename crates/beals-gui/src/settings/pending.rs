@@ -11,6 +11,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, Subscription, WeakEntity, Window,
 };
 
+use super::form::Anchor;
 use super::{Form, FormEvent, SettingField};
 
 /// Asks every control for its pending input.
@@ -39,14 +40,34 @@ pub struct Pending {
 
 /// What the form knows of a control's pending input.
 pub(super) struct Held {
-    pub at: KeyPath,
+    /// Where the setting that it is for was first drawn. Not the form itself, which an app's control would keep alive.
+    path: KeyPath,
+    /// The innermost item that the setting is in.
+    item: Option<Rc<Anchor>>,
     pub is_pending: Cell<bool>,
+}
+
+impl Held {
+    /// Where its setting is now: an item that it is in can have moved since its control was first drawn. `None` if
+    /// that item is gone.
+    fn now(&self) -> Option<KeyPath> {
+        match &self.item {
+            Some(item) => item.moved(&self.path),
+            None => Some(self.path.clone()),
+        }
+    }
+
+    /// Where it counts as unsaved.
+    pub fn at(&self) -> KeyPath {
+        self.now().unwrap_or_else(|| self.path.clone())
+    }
 }
 
 impl Pending {
     fn new(field: &SettingField, cx: &mut App) -> Pending {
         let held = Rc::new(Held {
-            at: field.item().path.clone(),
+            path: field.item().path.clone(),
+            item: field.inside.last().cloned(),
             is_pending: Cell::new(false),
         });
         let known: Weak<Held> = Rc::downgrade(&held);
@@ -60,8 +81,15 @@ impl Pending {
     /// To be told whenever it begins, and when the form has it or it is given up.
     pub fn set(&self, is_pending: bool, cx: &mut App) {
         if self.held.is_pending.replace(is_pending) != is_pending {
+            // It takes the place of what was refused here, which no longer holds up saving.
+            let refused = self.held.now().filter(|_| is_pending);
             // The save bar shows it. Without the form there is nothing to tell.
-            let _ = self.form.update(cx, |_, cx| cx.notify());
+            let _ = self.form.update(cx, |form, cx| {
+                cx.notify();
+                if let Some(at) = refused {
+                    form.take_back(&at, cx);
+                }
+            });
         }
     }
 
@@ -254,6 +282,10 @@ impl<M: InputModeKind> TextInput<M> {
         new
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.pending.is_set()
+    }
+
     pub fn set_placeholder(
         &mut self,
         placeholder: &'static str,
@@ -287,7 +319,11 @@ impl<M: InputModeKind> TextInput<M> {
                 self.pending.set(is_pending, cx);
             }
             // In a multiline, Enter is a line break.
-            InputEvent::PressEnter { .. } if !M::MULTI_LINE && self.pending.is_set() => {
+            // A refused text isn't pending, but may be taken by now.
+            InputEvent::PressEnter { .. }
+                if !M::MULTI_LINE
+                    && (self.pending.is_set() || self.field.refused(cx).is_some()) =>
+            {
                 self.finish(true, window, cx);
             }
             // Another app coming to the front blurs too, but the input keeps the focus then: what is typed isn't
@@ -314,7 +350,7 @@ impl<M: InputModeKind> TextInput<M> {
             FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
             // With a text for the same value that isn't written yet, it is another control's: the newer one counts.
             FormEvent::Edited(at) if self.field.is_in(at, cx) && self.is_value => {
-                is_pending && self.field.path(cx).as_ref() == Some(at)
+                is_pending && self.field.path().as_ref() == Some(at)
             }
             // A refused text may have gone with the change, and then it mustn't look as if it was still kept.
             FormEvent::Edited(at) if self.field.is_in(at, cx) => !is_pending,
@@ -429,14 +465,18 @@ impl SettingField {
     ///
     /// `read` makes the value of a text, `None` for "not set", or says why it is none: the text is then kept as a refused
     /// one. `show` is the text of a value. Both are kept from the first drawing on.
+    ///
+    /// `part` tells it apart from others in the same setting's control, as with [`SettingField::id`]: two with the same one
+    /// would be one input.
     pub fn text_input(
         &self,
+        part: &'static str,
         read: impl Fn(&str) -> Result<Option<Value>, String> + 'static,
         show: impl Fn(Option<&Value>) -> String + 'static,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<InputState> {
-        let state = window.use_keyed_state(self.state_id("input"), cx, |window, cx| {
+        let state = window.use_keyed_state(self.state_id(part), cx, |window, cx| {
             let input = cx.new(|cx| InputState::new(window, cx));
             TextInput::of_value(self, input, read, show, window, cx)
         });
@@ -446,12 +486,13 @@ impl SettingField {
     /// [`SettingField::text_input`] with several lines, where Enter is a line break.
     pub fn text_area(
         &self,
+        part: &'static str,
         read: impl Fn(&str) -> Result<Option<Value>, String> + 'static,
         show: impl Fn(Option<&Value>) -> String + 'static,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<TextareaState> {
-        let state = window.use_keyed_state(self.state_id("input"), cx, |window, cx| {
+        let state = window.use_keyed_state(self.state_id(part), cx, |window, cx| {
             let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
             TextInput::of_value(self, input, read, show, window, cx)
         });
@@ -744,7 +785,7 @@ mod tests {
             Some(Value::Str(text)) => text.clone(),
             _ => String::new(),
         };
-        Input::new(&field.text_input(read, show, window, cx)).aria_label("Code")
+        Input::new(&field.text_input("code", read, show, window, cx)).aria_label("Code")
     }
 
     /// An app's control that isn't an input: a click picks `next`, and the form isn't told what.
@@ -1125,6 +1166,12 @@ mod tests {
                 if replaces {
                     case.type_in(case.kind.text, cx);
                     left = Some((case.kind.value)());
+                    // The button is on again while the refused one is being corrected.
+                    if page.has("settings:save", cx) {
+                        page.click("settings:save", cx);
+                        page.settle(cx);
+                        assert_eq!(case.saved(), left, "{name}");
+                    }
                 } else {
                     page.form.update(cx, |form, cx| form.discard(cx));
                 }
@@ -1167,13 +1214,27 @@ mod tests {
         });
     }
 
+    /// An app can keep it for longer than the form.
+    #[gpui_kit::test]
+    fn it_does_not_keep_the_form_alive(cx: &mut TestAppContext) {
+        let form = cx.new(|_| crate::settings::Form::new(store("code")));
+        let pending = cx.update(|cx| {
+            let controls = Controls::new();
+            let tree = controls.tree(&form.read(cx).shape().clone());
+            let (_, item) = tree.items().next().expect("a setting");
+            super::Pending::new(&SettingField::new(&form, item, &controls), cx)
+        });
+        let known = form.downgrade();
+        drop(form);
+        cx.update(|_| ());
+        assert!(known.upgrade().is_none());
+        // Nothing to tell.
+        cx.update(|cx| pending.set(true, cx));
+    }
+
     #[gpui_kit::test]
     fn a_form_that_became_read_only_leaves_it(cx: &mut TestAppContext) {
         cases(cx, |case, cx| {
-            // A read-only form draws no input for a new key, and a disabled picker closes its panel.
-            if ["flags", "rules", "tint"].contains(&case.kind.path) {
-                return;
-            }
             let Case { page, name, .. } = case;
             case.type_in(case.kind.text, cx);
             case.set_read_only(true, cx);
@@ -1251,6 +1312,29 @@ mod tests {
                 Some(&Value::List(numbers))
             );
         }
+    }
+
+    /// Each with its own text and state.
+    #[gpui_kit::test]
+    fn two_text_inputs_in_one_control_are_not_one(cx: &mut TestAppContext) {
+        let controls = Controls::new().at("code", |field, window, cx| {
+            let mut input = |part: &'static str, label: &'static str| {
+                let read = |text: &str| Ok(Some(str(text)));
+                let show = |value: Option<&Value>| match value {
+                    Some(Value::Str(text)) => text.clone(),
+                    _ => String::new(),
+                };
+                Input::new(&field.text_input(part, read, show, window, cx)).aria_label(label)
+            };
+            div()
+                .child(input("first", "First"))
+                .child(input("second", "Second"))
+        });
+        let (page, _) = open_store(store("code"), (1200., 2000.), controls, Preset::Live, cx);
+        page.type_into("First", "ab", cx);
+        assert_eq!(page.text("Second", cx), "X");
+        page.press("enter", cx);
+        assert_eq!(page.text("Second", cx), "ab");
     }
 
     /// An app's input that writes when it loses the focus, and that the form knows nothing of.
