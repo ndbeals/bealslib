@@ -10,9 +10,16 @@ use beals_config::{
     ConfigFile, Entry, FileType, KeyRule, MapOptions, MergeRules, Mode, Node, OpenError, OpenFile,
     PatchError, ReadCx, ReadOnly, SaveError, SavedFile, Shape, Value, read_map,
 };
-use beals_files::{Op, TestFs};
+use beals_files::{MemoryFs, Op, RealFs, TestFs};
 
 const LENIENT: Mode = Mode::Lenient { on_problem: None };
+
+/// A daemon moves its open files to another thread.
+const _: () = {
+    const fn is_send_and_sync<T: Send + Sync>() {}
+    is_send_and_sync::<OpenFile<Config, RealFs>>();
+    is_send_and_sync::<OpenFile<Config, MemoryFs>>();
+};
 
 /// An open file, and what the user made of its values.
 struct Page<T> {
@@ -179,6 +186,28 @@ fn a_change_back_to_the_value_read_last_is_saved() {
     assert_eq!(page.file.value().to_value(), page.draft);
     page.save().unwrap();
     assert_eq!(page.text(), "version = 1\ndelay = 1\n");
+}
+
+#[test]
+fn a_value_migrated_after_opening_is_a_draft() {
+    let mut page = Page::<Config>::open("version = 1\ndelay = 1\n");
+    let base = page.file.value().clone();
+    let migrated = Config {
+        delay: 1000,
+        ..base.clone()
+    };
+    page.by_hand("version = 1\ndelay = 1\nenabled = true\n");
+    page.file.save(&base, &migrated).unwrap();
+    assert_eq!(page.text(), "version = 1\ndelay = 1000\nenabled = true\n");
+
+    // As the base it says that the file has it already, so what the file has instead is a hand edit.
+    page.by_hand("version = 1\ndelay = 1\n");
+    let titled = Config {
+        title: "x".to_owned(),
+        ..migrated.clone()
+    };
+    page.file.save(&migrated, &titled).unwrap();
+    assert_eq!(page.text(), "version = 1\ndelay = 1\ntitle = \"x\"\n");
 }
 
 /// Its fields are all optional, so without `by_field` the table is one value.
@@ -410,7 +439,7 @@ fn the_first_save_makes_the_folder_and_file() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("a").join("b").join("config.toml");
     let file = OpenFile::<Config, _>::open(TestFs::new(), &path, Mode::Strict).unwrap();
-    let mut file = file.private();
+    let mut file = file.private().make_folder();
     assert!(!tmp.path().join("a").exists());
     let base = file.value().to_value();
     let draft = Config {
@@ -429,11 +458,27 @@ fn the_first_save_makes_the_folder_and_file() {
     }
 }
 
+/// The user may have mistyped it, or its drive isn't there.
+#[test]
+fn a_missing_folder_is_an_error_unless_asked_for() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("a").join("config.toml");
+    let mut file = OpenFile::<Config, _>::open(TestFs::new(), &path, Mode::Strict).unwrap();
+    let base = file.value().clone();
+    let result = file.save(&base, &base);
+    let Err(SaveError::Io(error)) = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(!tmp.path().join("a").exists());
+}
+
 #[test]
 fn a_file_deleted_with_its_folder_is_made_again_without_its_problems() {
     let start = "version = 1\nenabled = true\ndelay = \"soon\"\n";
     let mut page = Page::<Config>::with_mode(start, LENIENT);
     assert_eq!(page.file.problems().len(), 1);
+    page.file = page.file.make_folder();
     page.set("title", text("x"));
     fs::remove_dir_all(page.path.parent().unwrap()).unwrap();
     page.save().unwrap();

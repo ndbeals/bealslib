@@ -591,8 +591,8 @@ inherits, imports or works out is done by then: the type sees plain values.
 
 With the feature `files`, an `OpenFile` reads and saves one settings file, through a `beals_files::Fs`. It keeps the path,
 the mode, whether the file is `private` and the `rules` of a merge. A save writes only what the program changed, merges
-into a file that was edited by hand meanwhile, and tries again if it changes while saving. It makes a missing file, and
-its folder.
+into a file that was edited by hand meanwhile, and tries again if it changes while saving. It makes a missing
+file, but a missing folder only with `make_folder`.
 
 ```rust
 # use beals_config::{ConfigFile, FileType};
@@ -625,7 +625,8 @@ let text = std::fs::read_to_string(&path).unwrap();
 assert_eq!(Settings::read(&text).unwrap().value.delay_ms, 400);
 ```
 
-- **`base` is what the draft was made from.** That isn't always `OpenFile::value`, which is as the file was last read.
+- **`base` is what the file held when the draft was made from it.** That isn't always `OpenFile::value`, which is as the file
+  was last read. A value that the program migrated after reading is a draft: in the base too, it never reaches the file.
 - **A program that has only a `Value`**, such as a settings page, saves with `save_value`. That refuses a file with an item
   that can't be read (`Entry::Raw`), which `save` keeps.
 - **`load` only reads**, and gives the file's bytes too.

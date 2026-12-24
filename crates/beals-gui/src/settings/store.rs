@@ -89,7 +89,7 @@ impl<T: ConfigFile, F: Fs> FileStore<T, F> {
         } else {
             Mode::Strict
         };
-        let file = OpenFile::open(fs, path, mode)?.rules(RULES);
+        let file = OpenFile::open(fs, path, mode)?.make_folder().rules(RULES);
         Ok(FileStore { file })
     }
 

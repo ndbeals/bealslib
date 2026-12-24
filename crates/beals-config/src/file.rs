@@ -37,7 +37,7 @@ pub enum Mode<'a> {
     /// `on_problem` sees each warning, after [`ConfigFile::clean_diagnostics`], and can make it
     /// an error again, which fails the read. Its message stays as it is.
     Lenient {
-        on_problem: Option<&'a dyn Fn(&Diagnostic) -> OnProblem>,
+        on_problem: Option<&'a (dyn Fn(&Diagnostic) -> OnProblem + Sync)>,
     },
 }
 

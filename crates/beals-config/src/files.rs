@@ -124,10 +124,14 @@ pub fn load<T: ConfigFile>(fs: &impl Fs, path: &Path, mode: &Mode) -> io::Result
 ///
 /// A save writes only what changed from its base to its draft, and keeps everything else in the file. It always starts
 /// from the file as it is then, so what was changed by hand since stays. If the file changes during the save, all of it
-/// is done again, up to three times. A file that was deleted is made again with the whole draft, and its folder too.
+/// is done again, up to three times. A file that was deleted is made again with the whole draft. A missing folder is an
+/// error, unless [`OpenFile::make_folder`] is set.
 ///
-/// The base is what the draft was made from. That can be older than [`OpenFile::value`], which is as the file was last
-/// read: with that as the base, a change back to an old value would be lost.
+/// The base is what the file held when the draft was made from it. That can be older than [`OpenFile::value`], which is as
+/// the file was last read: with that as the base, a change back to an old value would be lost.
+///
+/// What the program itself changed after reading, such as a migrated value, belongs in the draft and not in the base.
+/// Only what differs between the two is a change to save, so what is in both isn't written, also if the file lacks it.
 ///
 /// A save that would write the bytes the file already has leaves it alone: no write and no new
 /// modification time. That includes [`OpenFile::private`]: the permissions of a file that exists are not
@@ -137,6 +141,7 @@ pub struct OpenFile<T, F = RealFs> {
     path: PathBuf,
     mode: Mode<'static>,
     private: bool,
+    makes_folder: bool,
     rules: MergeRules,
     /// The file as it was last read or saved.
     read: Parsed<T>,
@@ -158,16 +163,31 @@ impl<T: ConfigFile, F: Fs> OpenFile<T, F> {
             path,
             mode,
             private: false,
+            makes_folder: false,
             rules: MergeRules::default(),
             read,
         })
     }
 
-    /// Only the user can read the file, and the folder if a save makes it.
+    /// Only the user can read the file, and its folder if a save makes that.
     #[must_use]
     pub fn private(self) -> Self {
         OpenFile {
             private: true,
+            ..self
+        }
+    }
+
+    /// A save makes the file's folder if it is missing, with the folders above it. Not for a folder that the user chose:
+    /// its path may be mistyped, or its drive not there.
+    ///
+    /// The folders belong to the user that the program runs as. For root acting for a user they are that user's only if the
+    /// file system has the owner (`RealFs::with_owner`), and root's otherwise. They get the usual permissions, but with
+    /// [`OpenFile::private`] only the user can open the file's own folder.
+    #[must_use]
+    pub fn make_folder(self) -> Self {
+        OpenFile {
+            makes_folder: true,
             ..self
         }
     }
@@ -218,7 +238,8 @@ impl<T: ConfigFile, F: Fs> OpenFile<T, F> {
         Ok(())
     }
 
-    /// Saves what changed from `base` to `draft`, also beside items that can't be read.
+    /// Saves what changed from `base` to `draft`, also beside items that can't be read. `base` is a value as the file held
+    /// it, such as [`OpenFile::value`] was: a value that was migrated after reading is a draft.
     ///
     /// # Errors
     ///
@@ -274,7 +295,7 @@ impl<T: ConfigFile, F: Fs> OpenFile<T, F> {
                 // What was wrong with it is gone too. Nobody's settings are in it, so all of the draft's go in the new one.
                 self.read.problems.clear();
                 self.read_only = None;
-                let folder = self.path.parent();
+                let folder = self.path.parent().filter(|_| self.makes_folder);
                 if let Some(folder) = folder.filter(|folder| !folder.as_os_str().is_empty()) {
                     self.fs.create_dir(folder, self.private)?;
                 }
