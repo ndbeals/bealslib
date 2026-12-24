@@ -27,7 +27,8 @@
   clicks reach what is under it, and the window or game under it keeps the focus.
 - **The looks in a real window.** The [design pass](2026-12-23-beals-gui-unslop.md) only looked at pictures from the gallery's
   `--shots`: each layout, a problem, unsaved changes, search results, a pane and 480 px wide windows, in the kit's light
-  and dark themes, with a Linux font. Nobody has looked at a real window yet
+  and dark themes, with a Linux font. In a real window (sway in a container, tavo's
+  look) only the widget gallery's page was tried: scrolling, a middle click, dragging a slider. Not looked at
   (`cargo run -p beals-gui --example gallery --all-features`): hover, focus, open menus and tooltips, animations, scrolling and the
   marks in the list meanwhile, dragging the list's width. Nor at Windows' fonts, an app's own theme or long titles.
 - With a screen reader, and by keyboard only.
@@ -66,7 +67,6 @@
 - `SettingsView::show` opens an item inside a list, but focuses the list and not the setting in it.
 - Without the "Advanced" switch (`Preset::Compact`), only a search finds advanced settings.
 - A `Controls::row` is at the end of its section, has no description and is found only by its title and its section's.
-- `Form::save` gives nothing to wait for: ask `is_dirty`, then listen for `FormEvent::Saved` or `SaveFailed`.
 - A secret is no part of `Form::is_dirty` or the save bar, so its row saves it itself.
 - A setting that is a number or a table has no control ("Edited in the file").
 - `SettingField::read` and `write` are only for types without a context.
@@ -74,9 +74,7 @@
   be read isn't in the form and the others have other places there.
 - The colour control takes `#rrggbb` only with the kit's picker, and also 3, 4 and 8 digits and no `#` with
   `Controls::with_widgets`. A pick writes `#rrggbb`, without an alpha.
-- With `Controls::with_widgets`, the sidebar, the tabs, the headings of folding sections and the rows that open a page are still
-  the kit's, in the theme that the app gave it. `beals-widgets` has nothing for the first two, and its `Button` can't hold more
-  than an icon and a label. An app can draw its own with `Layout::Custom`.
+- Without the `widgets` feature a middle click doesn't scroll a page.
 - With `Controls::with_widgets`, parts of the [design pass](2026-12-23-beals-gui-unslop.md) are missing where `beals-widgets`
   draws: titles and the space around rows are the style's, every button but the reset arrow is the style's default size, and in a
   list a problem's mark is right after the name, not at the end of the entry, and the chosen one looks as the style says. A row
@@ -88,7 +86,7 @@
 
 ## Left out on purpose
 
-- **Undo.** alt-tab's settings window has none over its settings; only its rule editors have one, and they stay in the app (see
+- **Undo.** alt-tab's settings window has none over its settings; only its rule editors have one, and it stays in the app (see
   the [migration notes](2026-12-22-beals-gui-migration.md)). `beals-files` has a history for files, which `Form` doesn't use.
 - **Settings that depend on others**, such as one that is off while another is.
 - **Renaming an id that other settings refer to.** The shape doesn't say which do. An app that has such a setting checks it in

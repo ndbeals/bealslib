@@ -14,14 +14,14 @@ use gpui_kit::component::{ActiveTheme, Theme, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Div, Edges, FocusHandle, Global, Hsla, InputEvent, InteractiveElement,
-    IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Role, SharedString,
+    IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, px, transparent_black,
 };
 
 use crate::per_window::per_window;
 use crate::popover::{self, close_others};
 use crate::style::Drawn;
-use crate::{Button, Font, Kind, Surface, style};
+use crate::{Button, Font, Kind, Surface, style, with_middle_scroll};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DialogLook {
@@ -464,10 +464,10 @@ fn card(
 
     // Room for the title, the footer and the margins.
     let body_limit = (window.viewport_size().height - px(160.)).max(px(0.));
-    let body = div()
-        .id("dialog-body")
-        .max_h(body_limit)
-        .overflow_y_scroll();
+    let scroll = window.use_keyed_state("dialog-scroll", cx, |_, _| ScrollHandle::new());
+    let scroll = scroll.read(cx).clone();
+    let body = div().id("dialog-body").max_h(body_limit);
+    let body = with_middle_scroll(body, &scroll, window, cx);
     div()
         .id("dialog-card")
         .test_support()

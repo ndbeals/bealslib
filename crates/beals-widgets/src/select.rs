@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use crate::dialog::{ENTER_AS_KEY, bind_enter_as_key};
 use crate::dimmed::is_dimmed;
+use crate::middle_scroll::with_middle_scroll;
 use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
 use crate::style::{Drawn, focus_ring};
@@ -877,10 +878,9 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .flex_col()
             .when(!is_empty && has_line, |list| list.pt(self.look.divided_top))
             .max_h(most.unwrap_or(self.look.max_height))
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
             .children(rows)
             .when(is_empty, |list| list.child(self.nothing()));
+        let options = with_middle_scroll(options, &scroll, window, cx);
         let options = div()
             .relative()
             .flex()

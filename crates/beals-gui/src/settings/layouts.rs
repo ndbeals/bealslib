@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, container_query, div, px,
+    Styled, Window, container_query, div, px,
 };
 
 pub(super) use self::collapsible::{problem_icon, spoken};
@@ -88,12 +88,12 @@ impl SettingsView {
             let child = child.when(needs_room, |child| child.min_h_full());
             children.push(child.flex_none());
         }
-        let column = scrolled(&page, children);
+        let column = scrolled(&page, children, window, cx);
         let content = with_pane(&page, None, column, window, cx);
         match page.options.layout {
             Layout::Tabs => tabs::above(&page, &self.tabs, content, cx),
             Layout::Collapsible { .. } => content,
-            _ => beside_nav(&page, content, cx),
+            _ => beside_nav(&page, content, window, cx),
         }
     }
 
@@ -195,24 +195,30 @@ impl SettingsView {
             child.when(is_first, |child| child.pt_4())
         });
         let children: Vec<_> = children.collect();
-        scrolled(&page, children).into_any_element()
+        scrolled(&page, children, window, cx).into_any_element()
     }
 }
 
 /// The part of the page that scrolls.
-fn scrolled(page: &Page, children: impl IntoIterator<Item = Div>) -> Div {
+fn scrolled(
+    page: &Page,
+    children: impl IntoIterator<Item = Div>,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
+    #[cfg_attr(not(feature = "widgets"), expect(unused))] cx: &mut App,
+) -> Div {
     let scroll = page.scroll_handle();
+    let area = v_flex().id("settings:page").size_full().children(children);
+    #[cfg(feature = "widgets")]
+    let area = beals_widgets::with_middle_scroll(area, scroll, window, cx);
+    #[cfg(not(feature = "widgets"))]
+    let area = {
+        use gpui_kit::StatefulInteractiveElement;
+        area.overflow_y_scroll().track_scroll(scroll)
+    };
     div()
         .relative()
         .size_full()
-        .child(
-            v_flex()
-                .id("settings:page")
-                .size_full()
-                .overflow_y_scroll()
-                .track_scroll(scroll)
-                .children(children),
-        )
+        .child(area)
         .vertical_scrollbar(scroll)
 }
 
@@ -252,13 +258,13 @@ fn with_pane(
 }
 
 /// The content with the list of sections beside it. The user can drag its width.
-fn beside_nav(page: &Page, content: AnyElement, cx: &App) -> AnyElement {
+fn beside_nav(page: &Page, content: AnyElement, window: &mut Window, cx: &mut App) -> AnyElement {
     let nav = resizable_panel()
         .size(px(220.))
         .size_range(px(160.)..px(360.))
         .fixed()
         // The handle beside it draws the line.
-        .child(page.sidebar(cx).border_0());
+        .child(page.bare_nav(window, cx));
     let content = resizable_panel().child(content);
     let panes = h_resizable("settings:panes");
     let panes = match page.options.sidebar {

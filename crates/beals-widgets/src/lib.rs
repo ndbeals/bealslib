@@ -9,14 +9,18 @@ mod card;
 mod checkbox;
 mod colour;
 mod colour_picker;
+mod diagram;
 mod dialog;
 mod dimmed;
 mod input;
 mod menu;
+mod middle_scroll;
 mod notice;
 mod per_window;
+mod picker;
 mod popover;
 mod rows;
+mod rule_editor;
 mod segmented;
 mod select;
 mod setting_row;
@@ -33,6 +37,7 @@ pub use card::{Card, CardLook};
 pub use checkbox::{Checkbox, CheckboxFace, CheckboxLook};
 pub use colour::{Hsv, Rgba8};
 pub use colour_picker::{ColourLook, ColourPicker};
+pub use diagram::{Diagram, DiagramBox, DiagramLook};
 pub use dialog::{
     Body, Confirm, Dialog, DialogFooter, DialogHandle, DialogHeader, DialogLook, DialogNow, Live,
     close_dialogs, dialog_is_open, open_dialog, without_enter,
@@ -40,8 +45,13 @@ pub use dialog::{
 pub use dimmed::{Dimmed, is_dimmed};
 pub use input::{Input, InputLook, NumberField, TextArea};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
+pub use middle_scroll::with_middle_scroll;
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
+pub use picker::{Picker, PickerItem, PickerLook};
 pub use popover::{Popover, PopoverLook, Side, close_popover, close_popovers};
+pub use rule_editor::{
+    RuleChoice, RuleEdit, RuleEditor, RuleGroup, RuleItem, RuleJoin, RuleRow, RuleValue,
+};
 pub use segmented::{Segment, Segmented, SegmentedLook};
 pub use select::{DotLook, Entry, LineLook, Row, SearchLook, Select, SelectLook};
 pub use setting_row::{Columns, RowLook, SettingRow};

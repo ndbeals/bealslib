@@ -15,11 +15,15 @@ use gpui_kit::{
     Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, WeakEntity, Window, div, point, px,
 };
+#[cfg(feature = "widgets")]
+use gpui_kit::{Div, component::Side};
 
 use super::controls::Row;
 use super::filter::{self, Filter, Found};
 use super::header::header;
 use super::items::Entry;
+#[cfg(feature = "widgets")]
+use super::layouts::spoken;
 use super::layouts::{flat, problem_icon};
 use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
@@ -943,12 +947,92 @@ impl Page {
     }
 
     /// The list of sections. The current one is marked, and a click opens one.
-    pub fn nav(&self, _: &mut Window, cx: &mut Context<SettingsView>) -> AnyElement {
+    pub fn nav(
+        &self,
+        #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
+        cx: &mut Context<SettingsView>,
+    ) -> AnyElement {
+        #[cfg(feature = "widgets")]
+        if self.controls.draws_widgets() {
+            let list = self.widget_nav(window, cx);
+            let line = cx.theme().border;
+            return div()
+                .size_full()
+                .border_color(line)
+                .map(|list| match self.options.sidebar {
+                    Side::Left => list.border_r_1(),
+                    Side::Right => list.border_l_1(),
+                })
+                .child(list)
+                .into_any_element();
+        }
         self.sidebar(cx).into_any_element()
     }
 
-    /// [`Page::nav`], to change its look.
-    pub(super) fn sidebar(&self, cx: &App) -> Sidebar<SidebarMenu> {
+    /// [`Page::nav`] without the line at its side.
+    pub(super) fn bare_nav(
+        &self,
+        #[cfg_attr(not(feature = "widgets"), expect(unused))] window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        #[cfg(feature = "widgets")]
+        if self.controls.draws_widgets() {
+            return self.widget_nav(window, cx).into_any_element();
+        }
+        self.sidebar(cx).border_0().into_any_element()
+    }
+
+    #[cfg(feature = "widgets")]
+    fn widget_nav(&self, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+        let scroll = window.use_keyed_state("settings:nav-scroll", cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        let list = v_flex()
+            .id("settings:nav")
+            .role(Role::Navigation)
+            .aria_label("Sections")
+            .size_full()
+            .p_2p5()
+            .child(self.widget_entries(&self.sections, window, cx));
+        beals_widgets::with_middle_scroll(list, &scroll, window, cx)
+    }
+
+    #[cfg(feature = "widgets")]
+    fn widget_entries(&self, sections: &[Section], window: &mut Window, cx: &mut App) -> Div {
+        let mut list = v_flex().w_full().flex_none().gap_1();
+        for section in sections {
+            let problem = self.mark(section, cx).problem;
+            let title = SharedString::from(section.title.clone());
+            let content = h_flex()
+                .w_full()
+                .gap_2()
+                .children(icon_slot(section, sections))
+                .child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                .children(self.badge(section, window, cx))
+                .children(problem.then(|| problem_icon(&section.id, cx)));
+            let (id, view) = (section.id.clone(), self.view.clone());
+            let entry = super::parts::nav_entry(
+                ElementId::Name(format!("nav:{id}").into()),
+                spoken(&title, 0, problem),
+                self.at == id,
+                content,
+            );
+            list = list.child(entry.w_full().on_click(move |_, window, cx| {
+                let _ = view.update(cx, |view, cx| view.go_to(&id, window, cx));
+            }));
+            if !section.sections.is_empty() {
+                let inside = self.widget_entries(&section.sections, window, cx);
+                let line = cx.theme().border;
+                list = list.child(
+                    div()
+                        .pl_4()
+                        .child(inside.pl_2().border_l_1().border_color(line)),
+                );
+            }
+        }
+        list
+    }
+
+    fn sidebar(&self, cx: &App) -> Sidebar<SidebarMenu> {
         Sidebar::new("settings:nav")
             .side(self.options.sidebar)
             .collapsible(SidebarCollapsible::None)
@@ -1370,6 +1454,30 @@ pub(super) mod tests {
         assert!(bench.has("setting:look.size", cx) && !bench.has("setting:start", cx));
     }
 
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn the_widgets_list_and_tabs_open_sections(cx: &mut TestAppContext) {
+        for (layout, entry) in [
+            (Preset::Pages.into(), "nav"),
+            (Preset::Compact.into(), "tab"),
+        ] {
+            let layout: Options = layout;
+            let (bench, view) = open(Controls::new().with_widgets(), layout, cx);
+            bench.click(&format!("{entry}:look"), cx);
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), "look", "{entry}");
+            let delay = key_path("delay");
+            bench
+                .form
+                .update(cx, |form, cx| form.set(&delay, Value::Int(51), cx));
+            assert!(bench.has("mark:group:", cx) && !bench.has("mark:look", cx));
+            // It also says so.
+            bench.click_label("General, needs attention", cx);
+            bench.settle(cx);
+            assert_eq!(current(&view, cx), "group:", "{entry}");
+        }
+    }
+
     #[gpui_kit::test]
     fn the_list_can_be_at_the_right(cx: &mut TestAppContext) {
         let list_is_left = |side, cx: &mut TestAppContext| {
@@ -1763,6 +1871,18 @@ pub(super) mod tests {
         bench.press("enter", cx);
         let names = ["a", "b"].map(|name| Value::Str(name.into()));
         assert_eq!(bench.get("names", cx), Some(Value::List(names.into())));
+    }
+
+    #[gpui_kit::test]
+    fn a_save_that_is_waited_for_has_what_is_typed(cx: &mut TestAppContext) {
+        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
+        bench.click("control:names", cx);
+        bench.update(cx, |window, cx| window.input("a", cx));
+        cx.update(|cx| super::Form::save_and_wait(&bench.form, cx).detach());
+        bench.settle(cx);
+        assert_eq!(bench.saves(), 1);
+        let names = Value::List(vec![Value::Str("a".into())]);
+        assert_eq!(bench.get("names", cx), Some(names));
     }
 
     #[gpui_kit::test]

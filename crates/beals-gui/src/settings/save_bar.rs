@@ -5,6 +5,7 @@ use gpui_kit::base::TestTextExt;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex};
 use gpui_kit::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div};
 
+use super::form::needs_fixing;
 use super::parts::{Button, Kind};
 use super::row::{danger_text, sentence};
 use super::{SaveMode, SettingsView, Status};
@@ -39,10 +40,6 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     let problem = |message: &str| {
         let text = line(sentence(message).into());
         div().text_color(danger_text(cx)).child(text)
-    };
-    let needs_fixing = |count| match count {
-        1 => "1 setting needs fixing".to_owned(),
-        count => format!("{count} settings need fixing"),
     };
     let link = |path: &KeyPath, text: String| {
         let path = path.clone();

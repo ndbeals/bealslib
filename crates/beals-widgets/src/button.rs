@@ -6,9 +6,9 @@ use gpui_kit::base::{Button as Base, GlobalState, Selectable, TestTextExt};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement,
-    Styled, Window, accesskit::Toggled, div, px,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Window, accesskit::Toggled, div, px,
 };
 
 use crate::dimmed::is_dimmed;
@@ -19,7 +19,7 @@ type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut Look)>;
 
 /// A button that looks as [`Style::button`](crate::Style::button) says.
-#[derive(Clone, IntoElement)]
+#[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: Option<SharedString>,
@@ -28,10 +28,12 @@ pub struct Button {
     size: Kind,
     icon: Option<Icon>,
     end_icon: Option<Icon>,
+    content: Option<AnyElement>,
     icon_color: Option<Hsla>,
     icon_size: Option<Pixels>,
     dot: Option<Hsla>,
     toggled: Option<bool>,
+    expanded: Option<bool>,
     open: bool,
     disabled: bool,
     loading: bool,
@@ -51,10 +53,12 @@ impl Button {
             size: Kind::DEFAULT,
             icon: None,
             end_icon: None,
+            content: None,
             icon_color: None,
             icon_size: None,
             dot: None,
             toggled: None,
+            expanded: None,
             open: false,
             disabled: false,
             loading: false,
@@ -109,6 +113,14 @@ impl Button {
         self
     }
 
+    /// In place of icon and label, over the button's whole width: a row of a list, or a heading that folds. In the
+    /// button's font and text colour. It needs a [`Button::name`].
+    #[must_use]
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
     /// In every state.
     #[must_use]
     pub fn icon_color(mut self, color: Hsla) -> Self {
@@ -133,6 +145,13 @@ impl Button {
     #[must_use]
     pub fn toggled(mut self, on: bool) -> Self {
         self.toggled = Some(on);
+        self
+    }
+
+    /// For a button that shows and hides something, to screen readers: whether that is shown.
+    #[must_use]
+    pub fn expanded(mut self, shown: bool) -> Self {
+        self.expanded = Some(shown);
         self
     }
 
@@ -277,8 +296,11 @@ impl RenderOnce for Button {
             let row = div().flex().items_center();
             row.when(shape.shrinks, |row| row.min_w_0())
         };
-        let content = (dot.is_some() || icon.is_some() || inside.is_some() || label.is_some())
-            .then(|| {
+        let is_filled = self.content.is_some();
+        let has_parts = dot.is_some() || icon.is_some() || inside.is_some() || label.is_some();
+        let content = match self.content {
+            Some(content) => Some(div().flex_1().min_w_0().child(content)),
+            None => has_parts.then(|| {
                 row()
                     .gap(shape.gap)
                     .children(dot)
@@ -286,14 +308,15 @@ impl RenderOnce for Button {
                     .children(icon)
                     .children(label)
                     .children(end_icon)
-            });
+            }),
+        };
 
         let blocked = self.loading && look.loading_blocks;
         // The base button's own line height is the font's size.
         let line = window.text_style().line_height;
         let mut button = Base::new(self.id)
             .line_height(line)
-            .map(|button| match shape.shrinks {
+            .map(|button| match shape.shrinks || is_filled {
                 true => button.flex_shrink(1.).min_w_0(),
                 false => button.flex_none(),
             })
@@ -307,6 +330,7 @@ impl RenderOnce for Button {
             .when_some(self.toggled, |button, on| {
                 button.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
+            .when_some(self.expanded, |button, shown| button.aria_expanded(shown))
             .on_hover(move |over, _, cx| {
                 hovered.update(cx, |hovered, cx| {
                     *hovered = *over;

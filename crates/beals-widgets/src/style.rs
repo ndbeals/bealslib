@@ -11,10 +11,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
-    DialogHeader, DialogLook, DotLook, Hsv, InputLook, LineLook, MenuLook, NoticeLook, NoticeMark,
-    PopoverLook, RowLook, SearchLook, SegmentedLook, SelectLook, SliderLook, SpinnerDraw,
-    SpinnerLook, SwitchFace, SwitchLook, TagLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
+    DialogFooter, DialogHeader, DialogLook, DotLook, Hsv, InputLook, LineLook, MenuLook,
+    NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook, SearchLook, SegmentedLook,
+    SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook, TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -301,6 +301,8 @@ pub struct Style {
     pub notice: Looks<NoticeLook>,
     pub dialog: DialogLook,
     pub colour: ColourLook,
+    pub picker: PickerLook,
+    pub diagram: DiagramLook,
     /// Whether a press on a button, a switch, a checkbox or a tag takes the focus from a text field, whose app may wait
     /// for that to save the text. Also on a disabled button: the text may be what enables it.
     pub press_moves_focus: bool,
@@ -353,6 +355,8 @@ impl Style {
             notice: plain_notices(theme),
             dialog: plain_dialog(theme),
             colour: plain_colour(theme),
+            picker: PickerLook::of(&plain_select(theme), plain_inputs(theme).get(Kind::DEFAULT)),
+            diagram: plain_diagram(theme),
             press_moves_focus: false,
         }
     }
@@ -1215,6 +1219,35 @@ fn plain_colour(theme: &Theme) -> ColourLook {
         preset,
         preset_columns: 4,
         preset_gap: r(4.),
+    }
+}
+
+fn plain_diagram(theme: &Theme) -> DiagramLook {
+    let (c, r) = (&theme.colors, rem(theme));
+    DiagramLook {
+        canvas: Surface {
+            border: Some(c.border),
+            border_width: px(1.),
+            radius: theme.radius,
+            ..Surface::default()
+        },
+        width: r(180.),
+        header: r(28.),
+        row: r(24.),
+        column_gap: r(60.),
+        row_gap: r(16.),
+        margin: r(16.),
+        radius: theme.radius,
+        font: Font {
+            size: Some(r(13.)),
+            ..Font::default()
+        },
+        mono: Some(theme.mono_font_family.clone()),
+        fill: c.background.into(),
+        text: c.foreground,
+        muted: c.muted_foreground,
+        chosen: c.foreground,
+        line: px(2.),
     }
 }
 

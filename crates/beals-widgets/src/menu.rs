@@ -21,6 +21,7 @@ use gpui_kit::{
 };
 
 use crate::around::Around;
+use crate::middle_scroll::with_middle_scroll;
 use crate::popover::tell_later;
 use crate::rows::{Step, by_letter};
 use crate::select::line;
@@ -581,8 +582,6 @@ impl Level {
             .min_w(look.min_width)
             .when_some(look.max_width, Styled::max_w)
             .max_h(most)
-            .overflow_y_scroll()
-            .when_some(scroll.clone(), |menu, scroll| menu.track_scroll(&scroll))
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .when(depth > 0, |menu| {
                 menu.on_mouse_down_out(move |event, _, cx| {
@@ -596,6 +595,10 @@ impl Level {
                 })
             })
             .children(rows);
+        let menu = match &scroll {
+            Some(scroll) => with_middle_scroll(menu, scroll, window, cx),
+            None => menu.overflow_y_scroll(),
+        };
         let place = canvas(
             move |bounds, _, cx| {
                 memory.update(cx, |memory, _| {

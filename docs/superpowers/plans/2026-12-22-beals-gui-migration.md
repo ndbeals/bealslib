@@ -15,8 +15,9 @@ Their widgets: see the notes on [tavo](2026-12-23-beals-widgets-migration-tavo.m
 
 An app keeps its own `gpui-kit` entry at 1.1, so that cargo gives both one version. Start with tavo: smallest step, longest hand-written page.
 
-Every app first moves all its `beals-*` pins to one tag that has `beals-gui`, `beals-widgets` (in no release tag yet) and
-`beals-window-state`.
+Every app first moves all its `beals-*` pins to one tag that has `beals-gui`, `beals-widgets` and
+`beals-window-state`: `v0.3.14` or later. `Form::save_and_wait`, `Picker`, `RuleEditor`, `Diagram`, `with_middle_scroll` and
+the settings pages' list, tabs and headings in the app's look came after `v0.3.14`, so they need the next one.
 
 - Pinned now: tavo `v0.3.11` (`../tavo/Cargo.toml:17-23`), PCPanel-rs `v0.3.2` (`../PCPanel-rs/Cargo.toml:59-66`), alt-tab
   `v0.3.5` (`../alt-tab/Cargo.toml:13-18`).
@@ -90,8 +91,8 @@ come from `labels = { title: ".." }` there; without them they read "Mqtt", "Osc"
   (`settings/mqtt.rs:90`). The form doesn't know a secret: `Form::is_dirty`, the save bar and `Store::save` leave it out, while
   today a changed secret makes the page dirty (`settings/mod.rs:88-90`). So the row saves its secret itself, at once (Replace,
   Clear), or the app keeps a dirty state and a leave check of its own for them.
-- **"Save & proceed"** (`settings/leave.rs:75-91`). `Form::save` returns nothing. Ask `form.is_dirty()` first (nothing unsaved
-  gives no event), then subscribe to the form and wait for `FormEvent::Saved` or `SaveFailed`.
+- **"Save & proceed"** (`settings/leave.rs:75-91`). Wait for `Form::save_and_wait`: `Ok` means all is saved,
+  also what was still being typed, and an `Err` has the reason to show.
 - **The curve and look editors** as controls: `SettingField::read` and `write` are for types that are `FileType` without a
   context; the app's are `FileType<PcPanel>`, so they go through `field.value(cx)` and `field.set(..)`.
 
@@ -111,14 +112,39 @@ come from `labels = { title: ".." }` there; without them they read "Mqtt", "Osc"
 | `appearance.rs` | the theme picker as the control for `appearance.theme`, its sample in `beside` |
 | `cards.rs` (948 lines) | `[[overlay.element]]` as a list with kinds and a detail pane |
 | `switcher_preview.rs`, `scene.rs` | stay, shown in `beside` on Layout and Overlay |
-| `view.rs`, `simple_view.rs`, `diagram_view.rs`, `preview.rs` (shortcuts and rules) | stay, as a control for the shortcuts field |
+| `simple_view.rs`, `diagram_view.rs` | drawn by `beals-widgets`' `RuleEditor` and `Diagram`. What makes their parts from a CEL rule and applies the edits stays, as do the diagram's side panel and keys |
+| `view.rs`, `preview.rs` (shortcuts and rules) | stay, as a control for the shortcuts field |
 
 **One file, one writer.** `[[shortcut]]` is in the same file as the other settings
 (`../alt-tab/crates/alt-tab-core/src/config.rs:77`), so the editors must write through the form (a control for that field,
 `Controls::at`, with `field.set`), or the file has two writers with two unsaved states and two Saves; `SettingsView` has no way to
 add a page of the app's own besides `Layout::Custom`. Only the rule editors have undo
 (`../alt-tab/crates/alt-tab-ui/src/settings/simple_view.rs:37`, `diagram_view.rs:46`; the history is each rule's,
-`../alt-tab/crates/alt-tab-core/src/settings/model.rs:456-470`), and they stay.
+`../alt-tab/crates/alt-tab-core/src/settings/model.rs:456-470`), and it stays: `RuleEditor::on_history` gives
+the keys.
+
+**The rule editors.** From reading, not tried. Tests that look for `simple-..` and `box-<n>` ids need the new ones:
+`NamedChild(<editor's id>, "field 1.0")` and `NamedChild(<diagram's id>, <box's key>)`.
+
+- `simple_view.rs`: `simple::read` gives a `Group`; make a `RuleGroup` of it. `Item::Row` -> `RuleRow` with `ops(&field)` and
+  `op_word` as its `ops`, `Item::Text` -> `RuleItem::Text` (`None` for an empty text). A yes/no or `Current` is a
+  `RuleValue::Choice`; a typed value is a `RuleValue::Text`, with "same as current window" as its choice only for `Is` and `IsNot`.
+  With `Current`, "type a value" must be one of the choices, or the user can't go back.
+- A `RuleEdit` comes with indices (`[1, 0]`), not with the tree's `Path`. Find the item in the `Group` that was drawn, and check that
+  the tree still has it there, as `find` and `row_at` do now. This matters: a typed text is given just before the edit that
+  another button makes, and one such as `a && b` can move the items that the second edit's indices were made for.
+- `set_join`, `add_condition`, `add_group`, `set_field`, `set_op`, `set_value` and `set_text` stay and are called from the one handler.
+- Differs: a row's value comes at every letter, not at Enter or on leaving the field. Join those edits to one undo step, or keep them
+  until then. A number that can't be read goes in `RuleRow::problem`, with the typed text left as `RuleValue::Text`.
+- Stay around the editor: "Matches every window." for an empty rule (ours shows nothing), the notice at the first edit of a
+  rule with line breaks, and why an edit was refused.
+- `diagram_view.rs`: `diagram::layout`, `draw_box`, `edges`, `start_pan`, `pan_to` and `scroll` go. Make a `DiagramBox` for each box:
+  `key` from the path (it comes back in `on_select` and `menu`, so it must be readable again), `title`, `mark` and `color` from
+  `kind_color`, `mono` for what is opaque. `inputs` takes the role alone ("if", "of"): `Diagram` adds the input's title. Replace control
+  characters in titles, as `draw_box` does now.
+- The keys (`ctrl-k`, copy, paste, delete, undo) need the focus: an element with the "Diagram" key context that tracks a
+  `FocusHandle`, and that handle in `Diagram::focus`. The insert menu and the side panel stay beside it.
+- Differs: a box's title is on a light tint of its colour, not on the full colour. The zoom and place can't be read or set.
 
 - **Preview.** `switcher_preview.rs` stays but reads the app's `Model` (`:136`, `:361`): in `beside` it gets the `Form` and must
   read that. `SettingsView::current()` gives a section's id only, and the chosen item of a list can't be read, so the preview's

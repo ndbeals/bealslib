@@ -6,7 +6,10 @@ use beals_widgets::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::slider::SliderState;
-use gpui_kit::{App, AppContext, Div, Entity, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui_kit::{
+    App, AppContext, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
+    TestSupportExt, Window, div, px,
+};
 
 use super::{Look, Paper, group, judge, pcpanel, row, set, state, tavo};
 
@@ -18,11 +21,15 @@ pub struct Fields {
     password: Entity<InputState>,
     off: Entity<InputState>,
     lines: Entity<TextareaState>,
-    slider: Entity<SliderState>,
+    pub slider: Entity<SliderState>,
+    /// Of its own: a state knows where one slider is.
+    dead_slider: Entity<SliderState>,
 }
 
 impl Fields {
     pub fn new(window: &mut Window, cx: &mut App) -> Fields {
+        let mut slider = || cx.new(|_| SliderState::new().default_value(40.));
+        let (slider, dead_slider) = (slider(), slider());
         let mut text = |value: &'static str| {
             cx.new(|cx| {
                 let state = InputState::new(window, cx).placeholder("Placeholder");
@@ -38,7 +45,8 @@ impl Fields {
                 state.default_value("secret")
             }),
             lines: cx.new(|cx| TextareaState::new(window, cx).rows(3)),
-            slider: cx.new(|_| SliderState::new().min(0.).max(100.).default_value(40.)),
+            slider,
+            dead_slider,
         }
     }
 
@@ -92,8 +100,12 @@ impl Fields {
         let slider = |id| Slider::new(id).name("Slider");
         let at = self.slider.read(cx).value().start();
         let sliders = row(paper, "sliders")
-            .child(wide(slider(&self.slider).value_text(format!("{at} %"))))
-            .child(wide(slider(&self.slider).disabled(true)));
+            .child(
+                wide(slider(&self.slider).value_text(format!("{at} %")))
+                    .id("slider")
+                    .test_support(),
+            )
+            .child(wide(slider(&self.dead_slider).disabled(true)));
 
         let on = state("row on", true, window, cx);
         let change = set(&on);

@@ -6,7 +6,33 @@
 - PCPanel-rs's look has parts that the app doesn't: a checkbox (made up from its switch), keyboard focus on its buttons, lists and sliders, and an icon in a text field.
 - A part that a look gives no size is drawn with none, and only the log says so ("can't render at a zero size"). An app that starts to use a new part looks at that part's fields in its style.
 - PCPanel-rs's notice can't have its stronger shadow: gpui-kit 1.1 sets its own on every frame.
+- `Picker`, `RuleEditor` and `Diagram` are used by no app yet. They come from PCPanel-rs's app picker and alt-tab's two rule editors, by reading.
+  In `Diagram` a box's menu needs the mouse, and the app has to handle the arrow keys. A text area of the kit doesn't scroll by a middle click.
 - Stays in the apps: what the migration notes list, and all that knows a device.
+
+## Picker, RuleEditor and Diagram
+
+Added last, with fewer tests than the rest and without a review by anyone else.
+
+- **To fix: the checkboxes of a `Picker` for several are Tab stops that do nothing.** Each row's is a real `Checkbox` without a handler, so
+  Tab goes through all rows, and Space there chooses nothing. The kit's `Checkbox` has `tab_stop(false)`; ours doesn't pass it on. A click
+  on the box itself should go to the row, by reading the kit: no test clicks there.
+- **To fix: `RuleEditor` moves the focus to itself after each edit by a button or a list**, so that undo works. By keyboard the user
+  loses their place and starts from the top.
+- An edit after a typed text has the place that its part had before that text. If the text changes how the rule is split, it can
+  mean another part: the app has to check (see the [migration notes](2026-12-22-beals-gui-migration.md)).
+- A refused text belongs to a place: if a part above it is removed, it can stay at the place, over the next part, if both had the same text.
+- `Diagram`: the wheel over it never scrolls the page. The zoom is a step for each 200 px of wheel, so a fast wheel jumps to an
+  end. A drag that leaves the diagram stops moving it. Nothing resets the zoom or centres it.
+- `Picker` draws every row. The texts of `RuleEditor`, and `Picker`'s "2 selected", are English only.
+- Not tried: the diagram's right-click menu (neither in a test nor by hand), an item's image in a `Picker`, any of the three in a
+  popover or with a screen reader, and by hand the zoom and the PCPanel-rs and plain looks (only seen in pictures).
+
+## The real-window tests aren't in the repo
+
+The gallery was driven in sway in a container, with a scripted pointer, keys and screenshots, on top of the image of `mise run test-wayland`.
+Those scripts were only in a temporary folder. To keep: a Dockerfile (`grim`, `wtype`, Mesa's software Vulkan, `pywayland` for a
+virtual pointer) and about 100 lines of Python.
 
 What the review of the button, switch, popover, select, menu and colour picker found and left as it is. No page of either app
 needs it today, unless it says so.

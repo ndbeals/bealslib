@@ -2,6 +2,7 @@
 
 mod buttons;
 mod colours;
+mod editors;
 mod fields;
 mod messages;
 mod popups;
@@ -13,12 +14,12 @@ mod switches;
 #[path = "../../looks/apps.rs"]
 pub mod looks;
 
-use beals_widgets::{Segment, Segmented};
+use beals_widgets::{Segment, Segmented, with_middle_scroll};
 use fields::Fields;
 use gpui_kit::component::{ActiveTheme, ThemeMode};
 use gpui_kit::{
     App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    Render, ScrollHandle, SharedString, Styled, TestSupportExt, Window, div, px,
 };
 pub use looks::Look;
 use looks::{pcpanel, tavo};
@@ -42,8 +43,9 @@ pub struct Page {
     note: Option<SharedString>,
     /// Of the kit's theme, before an app's was set.
     fonts: [SharedString; 2],
-    fields: Fields,
+    pub fields: Fields,
     settings: Settings,
+    pub scroll: ScrollHandle,
 }
 
 impl Page {
@@ -63,6 +65,7 @@ impl Page {
             fonts,
             fields: Fields::new(window, cx),
             settings: Settings::new(window, cx),
+            scroll: ScrollHandle::new(),
         };
         page.apply(cx);
         page
@@ -126,6 +129,10 @@ impl Render for Page {
                 "fields",
                 self.fields.section(paper, window, cx).into_any_element(),
             ),
+            (
+                "editors",
+                editors::section(paper, window, cx).into_any_element(),
+            ),
             ("messages", messages::section(paper).into_any_element()),
             ("settings", self.settings.section(paper).into_any_element()),
         ];
@@ -144,12 +151,12 @@ impl Render for Page {
             .id("sections")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(28.))
             .p(px(24.))
             .children(shown);
+        let sections = with_middle_scroll(sections, &self.scroll, window, cx);
         div()
             .size_full()
             .flex()
