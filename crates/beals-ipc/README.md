@@ -294,6 +294,10 @@ shutdown.cancel();
   push the socket path over the limit the OS puts on socket addresses (104 bytes on macOS, 108 on
   Linux); `Endpoint::for_instance` and `Endpoint::raw` then fail with an error that names the path
   and the limit. A short `XDG_*` base or a shorter instance name fixes it.
+- **Windows: anyone may take a free pipe name.** So `connect` and `connect_async` check who made the
+  pipe and refuse one that belongs to neither the endpoint's user, SYSTEM nor the Administrators group
+  (an elevated daemon's pipe is that group's), with `ConnectError::Io` of kind `PermissionDenied`,
+  never `NotRunning`. A squatter can still keep the real daemon from binding.
 - **macOS: the socket's mode is set after bind**, so for a short window it is not yet 0600. Another
   user who connects then is still refused: every connection's user id is checked on accept.
 - **Unix: the instance folder should not be writable by other users.** A new one is

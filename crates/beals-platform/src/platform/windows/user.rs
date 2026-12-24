@@ -1,14 +1,18 @@
-//! The current user's SID and elevation (moved from beals-instance).
+//! The current user's SID and elevation (moved from beals-instance), and who owns a kernel object.
 //!
 //! A module that may use `unsafe` (the workspace denies it); every block has a `// SAFETY:` comment.
 #![allow(unsafe_code)]
 
 use std::io;
+use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 
 use windows::Win32::Foundation::{HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
+};
 use windows::Win32::Security::{
-    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION,
+    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{Owned, PWSTR};
@@ -65,11 +69,52 @@ fn current_user_sid() -> io::Result<String> {
     // SAFETY: the call above filled `buf` with a TOKEN_USER (aligned, see above); `buf` outlives
     // every use of `user`, including the SID pointer inside it.
     let user = unsafe { &*buf.as_ptr().cast::<TOKEN_USER>() };
+    // SAFETY: `user.User.Sid` points to a valid SID inside `buf`, which outlives the call.
+    unsafe { sid_text(user.User.Sid) }
+}
 
+/// The SID of the user or group that owns the kernel object `object`: whoever made it, or
+/// `BUILTIN\Administrators` (`S-1-5-32-544`) when an elevated process or SYSTEM did.
+///
+/// Only for this workspace's other crates.
+///
+/// # Errors
+/// The OS error when `object` isn't open for reading its security (`GENERIC_READ` is enough).
+#[doc(hidden)]
+pub fn owner_id(object: BorrowedHandle<'_>) -> io::Result<String> {
+    let mut owner = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `object` is an open handle for the whole call; `owner` and `descriptor` are live
+    // locals the call writes one pointer each to.
+    unsafe {
+        GetSecurityInfo(
+            HANDLE(object.as_raw_handle()),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&raw mut owner),
+            None,
+            None,
+            None,
+            Some(&raw mut descriptor),
+        )
+    }
+    .ok()
+    .map_err(io_error)?;
+    // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
+    let _free_descriptor = unsafe { Owned::new(HLOCAL(descriptor.0)) };
+    // SAFETY: `owner` is null or points to a valid SID inside `descriptor`, freed only on return.
+    unsafe { sid_text(owner) }
+}
+
+/// `sid` as a string; an error for a null one.
+///
+/// # Safety
+/// `sid` is null or points to a valid SID that stays alive during the call.
+unsafe fn sid_text(sid: PSID) -> io::Result<String> {
     let mut text = PWSTR::null();
-    // SAFETY: `user.User.Sid` points to a valid SID inside `buf`; `text` is a live local the
-    // call writes a LocalAlloc'd string pointer to.
-    unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) }.map_err(io_error)?;
+    // SAFETY: `sid` is valid or null (the caller's word), and the call refuses null; `text` is a
+    // live local the call writes a LocalAlloc'd string pointer to.
+    unsafe { ConvertSidToStringSidW(sid, &raw mut text) }.map_err(io_error)?;
     // SAFETY: the call above allocated it with LocalAlloc, and nothing else frees it.
     let _free_text = unsafe { Owned::new(HLOCAL(text.0.cast())) };
     // SAFETY: on success `text` is a valid NUL-terminated wide string, freed only on return.

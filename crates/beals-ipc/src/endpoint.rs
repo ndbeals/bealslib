@@ -30,6 +30,9 @@ pub struct Endpoint {
     /// The user that owns the endpoint; its peers are checked against it.
     #[cfg(unix)]
     pub(crate) user: u32,
+    /// The SID of the user that owns the endpoint; its server is checked against it.
+    #[cfg(windows)]
+    pub(crate) user: String,
     /// Running as root on behalf of another user.
     pub(crate) acting: bool,
 }
@@ -59,6 +62,7 @@ impl Endpoint {
             }
             Ok(Endpoint {
                 address: name.into(),
+                user: home.user_id().to_owned(),
                 acting,
             })
         }
@@ -80,14 +84,14 @@ impl Endpoint {
         }
     }
 
-    /// An endpoint at an exact address, for tests and tools. Windows: a full `\\.\pipe\...`
-    /// path (the prefix in any case; the address uses `pipe` in lower case). Unix: a socket path,
-    /// owned by the effective user.
+    /// An endpoint at an exact address, for tests and tools, owned by the current (Unix: effective)
+    /// user. Windows: a full `\\.\pipe\...` path (the prefix in any case; the address uses `pipe` in
+    /// lower case). Unix: a socket path.
     ///
     /// # Errors
     ///
     /// Fails with `InvalidInput` when `address` is not a usable pipe path (Windows) or socket
-    /// path (Unix).
+    /// path (Unix). Windows: fails too when the user's SID cannot be read.
     pub fn raw(address: impl Into<PathBuf>) -> io::Result<Endpoint> {
         let address = address.into();
         #[cfg(windows)]
@@ -108,6 +112,7 @@ impl Endpoint {
             };
             Ok(Endpoint {
                 address: format!("{PIPE_PREFIX}{name}").into(),
+                user: beals_platform::user_id()?,
                 acting: false,
             })
         }
@@ -151,6 +156,17 @@ fn check_socket_path(path: &Path) -> io::Result<()> {
 #[cfg(unix)]
 pub(crate) fn peer_allowed(peer: u32, user: u32) -> bool {
     peer == user || peer == 0
+}
+
+/// Whether a pipe owned by `owner` was made by `user` or by SYSTEM, or by an administrator: an
+/// elevated daemon's pipe belongs to the Administrators group, not to its user, and a normal
+/// client may not open that daemon's token to see more. As with root on Unix, nothing is lost: an
+/// administrator can reach every user's processes and files anyway.
+#[cfg(windows)]
+pub(crate) fn server_allowed(owner: &str, user: &str) -> bool {
+    const SYSTEM: &str = "S-1-5-18";
+    const ADMINISTRATORS: &str = "S-1-5-32-544";
+    owner == user || owner == SYSTEM || owner == ADMINISTRATORS
 }
 
 /// Why connecting to an endpoint failed.
@@ -267,6 +283,17 @@ mod tests {
         // Any case of the prefix is a pipe path, and the address gets the usual spelling.
         let ep = Endpoint::raw(r"\\.\PIPE\X").unwrap();
         assert_eq!(ep.address(), Path::new(r"\\.\pipe\X"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn server_check() {
+        let me = "S-1-5-21-1-2-3-1001";
+        assert!(server_allowed(me, me));
+        assert!(server_allowed("S-1-5-18", me));
+        assert!(server_allowed("S-1-5-32-544", me)); // an elevated daemon
+        assert!(!server_allowed("S-1-5-21-1-2-3-1002", me));
+        assert!(!server_allowed("S-1-5-32-545", me));
     }
 
     #[test]

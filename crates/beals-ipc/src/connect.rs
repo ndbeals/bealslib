@@ -2,6 +2,8 @@
 
 use crate::{ConnectError, Endpoint};
 use std::io;
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::time::{Duration, Instant};
 
 /// A timeout for [`connect`]: how long it waits for a listener with no free slot (Windows).
@@ -32,21 +34,27 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// [`ConnectError::Busy`] then. macOS and the BSDs refuse the connection instead, which looks the same as
 /// a dead listener: [`ConnectError::NotRunning`].
 ///
-/// Unix: the connection is closed again, with an `Io` error, when the process serving the
-/// endpoint is neither the endpoint's user nor root: whoever can write to the socket's folder can
-/// put a socket of their own there. Other users' daemons are never taken for "not running" or
-/// "access denied".
+/// The connection is closed again, with an `Io` error, when another user serves the endpoint: anyone
+/// may take a free pipe name (Windows), and whoever can write to the socket's folder can put a socket
+/// of their own there (Unix). Allowed are the endpoint's user, and root (Unix) or SYSTEM and
+/// administrators (Windows, where a pipe made by an elevated process belongs to the Administrators
+/// group). Other users' daemons are never taken for "not running" or "access denied".
 ///
 /// # Errors
 ///
 /// Fails with [`ConnectError::NotRunning`] when nothing listens at `endpoint`,
 /// [`ConnectError::AccessDenied`] when the listener refuses this user, [`ConnectError::Busy`]
-/// on a timeout, and [`ConnectError::Io`] for any other I/O error. Unix: that includes a server
-/// of another user (`PermissionDenied`), and a server whose user id cannot be read.
+/// on a timeout, and [`ConnectError::Io`] for any other I/O error. That includes a server
+/// of another user (`PermissionDenied`), and a server whose user cannot be read.
 pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, ConnectError> {
     let stream = open(endpoint, timeout).map_err(map_error)?;
     #[cfg(unix)]
     check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+    #[cfg(windows)]
+    check_server(
+        beals_platform::windows::owner_id(stream.as_handle()),
+        &endpoint.user,
+    )?;
     Ok(stream)
 }
 
@@ -99,6 +107,11 @@ pub async fn connect_async(
     let stream = open_async(endpoint, timeout).await.map_err(map_error)?;
     #[cfg(unix)]
     check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+    #[cfg(windows)]
+    check_server(
+        beals_platform::windows::owner_id(stream.as_handle()),
+        &endpoint.user,
+    )?;
     Ok(stream)
 }
 
@@ -109,13 +122,29 @@ pub async fn connect_async(
 fn check_server(server: io::Result<u32>, user: u32) -> Result<(), ConnectError> {
     let error = match server {
         Ok(uid) if crate::endpoint::peer_allowed(uid, user) => return Ok(()),
-        Ok(_) => io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "the process serving the endpoint belongs to another user",
-        ),
+        Ok(_) => other_user(),
         Err(e) => e,
     };
     Err(ConnectError::Io(error))
+}
+
+/// Refuses a server of another user, by the owner of its pipe; errors as on Unix. Not by its process:
+/// that ID can be another process's by now, and a normal client can't open an elevated one's token.
+#[cfg(windows)]
+fn check_server(owner: io::Result<String>, user: &str) -> Result<(), ConnectError> {
+    let error = match owner {
+        Ok(owner) if crate::endpoint::server_allowed(&owner, user) => return Ok(()),
+        Ok(_) => other_user(),
+        Err(e) => e,
+    };
+    Err(ConnectError::Io(error))
+}
+
+fn other_user() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "the process serving the endpoint belongs to another user",
+    )
 }
 
 #[cfg(windows)]
@@ -296,22 +325,24 @@ pub(crate) mod tests {
         assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
     }
 
-    /// The server is this process, so to a client of another user it is a stranger.
-    #[cfg(unix)]
+    /// The server is this process, so to a client of another user it is a stranger. `None` when
+    /// elevated: every client allows root, and the administrators who own an elevated process's pipe.
     fn stranger(ep: &Endpoint) -> Option<Endpoint> {
-        (rustix::process::geteuid().as_raw() != 0).then(|| Endpoint {
+        (!beals_instance::is_elevated()).then(|| Endpoint {
+            #[cfg(unix)]
             user: ep.user.wrapping_add(1),
+            #[cfg(windows)]
+            user: format!("{}1", ep.user),
             ..ep.clone()
         })
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_server_of_another_user_is_refused() {
         let place = Place::new();
         let ep = place.endpoint("ipc");
         let _listener = bind(&ep, None).unwrap();
-        let Some(other) = stranger(&ep) else { return }; // root is allowed by every client
+        let Some(other) = stranger(&ep) else { return };
         match connect(&other, WITHIN) {
             Err(ConnectError::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::PermissionDenied),
             Err(e) => panic!("{e:?}"),
@@ -319,7 +350,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(all(unix, feature = "tokio"))]
+    #[cfg(feature = "tokio")]
     #[tokio::test]
     async fn a_server_of_another_user_is_refused_async() {
         let place = Place::new();
