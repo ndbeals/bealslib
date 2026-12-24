@@ -21,7 +21,7 @@ have a README):
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
 - `beals-platform`: focus, window lists, session events, attention, icons, processes and this process's
   numbers (mostly Windows only so far, focus and window lists also on Wayland; the calls are the
-  same on every OS), file syncing
+  same on every OS), file syncing; for `beals-files` and `beals-instance`, the rules for root acting for another user
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-timer`: high-resolution async timers for Tokio (Windows, Linux, macOS)
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
