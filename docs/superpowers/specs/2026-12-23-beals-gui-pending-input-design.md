@@ -18,8 +18,10 @@ doesn't have yet. Each rule was fixed one control at a time, and a refused map k
 4. The words are "pending input" and "refused input", also in the code.
 5. **Ctrl+S still takes the focus away for a moment**, after it asked for pending input: an app's input that doesn't plug in writes only
    when it loses the focus. `save_and_wait` has no window, so it misses those, and the README says so.
-6. **Adding, moving or removing an item still drops the refused input of that list or map.** To lift that, the form has to know where each
-   item went, which is another change.
+6. **Adding, moving, renaming or removing an item keeps the refused input of the other items and entries**, at their new places, and that
+   of the list or map itself, such as a new key. Only a removed item's goes. At first all of it was dropped. Now the form is told what
+   happened to an item and knows where each one is (`form/identity.rs`), for the controls, the refused input, the pending input and
+   the list's selection alike. After a reload it finds an item by its id, and one without an id only by its place.
 7. **A colour being picked is pending input**, also a short code such as `#0f0` that is typed without Enter.
 
 ## The rules
@@ -29,7 +31,9 @@ doesn't have yet. Each rule was fixed one control at a time, and a refused map k
   - But a held drag in the colour picker ends when its window is left, because its release never comes.
   - But a control through `SettingField::pending` can't be finished once its window has closed, since what it calls needs one. It counts
     as unsaved, so an app that asks first is right.
-- A reset or a discard gives it up. A reload leaves it alone.
+- A reset or a discard gives it up. A reload leaves it alone, and so does a form that becomes read-only: the input of a new key and an open
+  colour picker stay for as long as they have some.
+- It takes the place of what was refused in its setting, which no longer holds up saving from then on.
 - What differs by control stays: a value is written while typing in `Draft`; a new entry's input is empty after it; a new key that was only
   typed and left doesn't choose its item.
 

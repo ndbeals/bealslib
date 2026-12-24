@@ -5,6 +5,8 @@
 - `beals_config::Labels` no longer has `Eq`, because a hint's step is an `f64`. `PartialEq` stays.
 - A `Labels { .. }` that names every field needs `..Labels::default()`, for the new `hints`. None of alt-tab, tavo and
   PCPanel-rs has one.
+- `SettingField::text_input` and `text_area` take a name for their part first, as `pending` does: two in one setting's
+  control were one input before.
 
 ## Not checked
 
@@ -37,17 +39,12 @@
 ## Known limits
 
 - With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
-- In a list without an `id_key`, an item is known by its place. If the file changes while there is pending input in it (only with
-  `SaveMode::Each`), that can go to the item that is in that place now.
+- In a list without an `id_key`, the form knows where an item is through what its own buttons do, but after a reload only by its
+  place. If the file changes while there is pending input in it (only with `SaveMode::Each`), that can go to the item that is in that
+  place now, and so can refused input.
+- A refused new key keeps its reason when the entry that had its name is removed or renamed. Enter tries it again.
 - With `Controls::with_widgets`, a dropdown or colour picker that is open in a list's item closes when a reload moves the item:
   its state is kept by its place. Text that is typed stays. Known from reading, not from a test.
-- Adding, moving or removing an item drops the refused input of all items in that list, such as "abc" in a number: it
-  belongs to a place, and the places have changed. The settings keep their last good value. In a map it is the same, also when an
-  entry gets another name, and a refused name or new key goes too.
-- A refused name, key or new entry that is typed over still holds up saving until Enter or until its input is left, so the Save button
-  stays off until then. Ctrl+S works.
-- "N unsaved changes" can be off by one after a reload moved an item with pending input: that is counted by the path that it had at the
-  first drawing.
 - An app's own input that uses neither `SettingField::text_input` nor `SettingField::pending` is saved by Ctrl+S and the Save
   button, but not by `Form::save_and_wait`, and `Form::is_dirty` doesn't know of it.
 - What is pending in a control that uses `SettingField::pending` is lost if its window closes: there is no window to finish in
