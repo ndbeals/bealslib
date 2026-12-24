@@ -134,6 +134,10 @@ run = [
 description = "Test beals-platform's Wayland backends on a headless sway and KWin, and its session events on a mock of logind, in Docker"
 run = "sh crates/beals-platform/tests/compositors/run.sh"
 
+[tasks.gui]
+description = "Use and test the galleries of beals-gui and beals-widgets in a real window, on a desktop in Docker: test, open, do, close"
+run = "sh scripts/linux-gui/run.sh"
+
 [tasks.hooks]
 description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.

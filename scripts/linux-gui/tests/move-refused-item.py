@@ -1,0 +1,17 @@
+# app: gallery
+# A refused text goes with its item when that moves.
+UP = (1026, 367)
+click("Pages")
+click("Automation")
+click("Wait 2")
+replace("500", "abc")
+key("Return")
+find("Not a whole number")
+click(UP)
+find("Wait 1")
+find("Not a whole number")
+click("Open 2")
+find("Target")
+click("Wait 1")
+find("abc")
+shot("moved")

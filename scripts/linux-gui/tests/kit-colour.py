@@ -1,0 +1,18 @@
+# app: gallery
+# A short code that is typed in the kit's picker is saved by Ctrl+S, and taken when the panel closes.
+SWATCH, CODE = (707, 412), (850, 806)
+click("Pages")
+click("Appearance")
+click(SWATCH)
+find("Palette")
+replace(CODE, "#0f0")
+find("1 unsaved change")
+key("ctrl+s")
+until(lambda: settings()["look"]["accent"] == "#00ff00", "Ctrl+S saves the code")
+shot("saved")
+replace(CODE, "#f00")
+key("Escape")
+gone("Palette")
+find("The accent is now: #ff0000")
+click("Discard")
+find("The accent is now: #00ff00")

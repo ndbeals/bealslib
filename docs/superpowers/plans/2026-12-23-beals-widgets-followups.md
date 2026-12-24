@@ -30,9 +30,8 @@ Added last, with fewer tests than the rest and without a review by anyone else.
 
 ## The real-window tests aren't in the repo
 
-The gallery was driven in sway in a container, with a scripted pointer, keys and screenshots, on top of the image of `mise run test-wayland`.
-Those scripts were only in a temporary folder. To keep: a Dockerfile (`grim`, `wtype`, Mesa's software Vulkan, `pywayland` for a
-virtual pointer) and about 100 lines of Python.
+The gallery was driven in sway in a container, with a scripted pointer, keys and screenshots. `mise run gui` does that now
+(`scripts/linux-gui/`, and the skill `linux-gui`), with tests that click by text.
 
 What the review of the button, switch, popover, select, menu and colour picker found and left as it is. No page of either app
 needs it today, unless it says so.
