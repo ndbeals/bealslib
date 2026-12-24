@@ -163,7 +163,7 @@ const NOT_SAVABLE: &str = "this config can't be saved as it is: reading it back 
 
 /// A whole file.
 ///
-/// A type from another crate can't be one: `ConfigFile`, `load`, `save` and `patch` have no marker.
+/// A type from another crate can't be one: `ConfigFile`, `load`, `OpenFile` and `patch` have no marker.
 /// Put it in a struct of your own as its only field, with `#[file(flatten)]`.
 #[diagnostic::on_unimplemented(
     note = "if {Self} is from another crate, put it in a local struct as its only field, with `#[file(flatten)]`, and implement `ConfigFile` for that"
@@ -375,46 +375,54 @@ pub(crate) fn read_node<T: ConfigFile>(
     }
 }
 
-/// For [`save`](crate::save): [`rebase`](crate::rebase) onto the file `text` as read in `mode`.
-/// `None` if the result isn't a valid config. In lenient mode, when `rebase` can't read the result
-/// back (it holds raw items), the merged value is patched into `text` and read back from there, so
-/// raw items keep their text; it must read back as merged, with no problem that `text` didn't
-/// have.
+/// For [`OpenFile::save`](crate::OpenFile::save): [`rebase`](crate::rebase) by `rules` onto `current`, which the file
+/// `text` reads as in `mode`. The error is what's wrong with the result, if that isn't a valid config. In lenient
+/// mode, when it can't be read back (it holds raw items), the merged value is patched into `text` and read back from
+/// there, so raw items keep their text; it must read back as merged, with no problem that `text` didn't have.
 #[cfg(feature = "files")]
 pub(crate) fn rebase_text<T: ConfigFile>(
     base: &T,
     draft: &T,
+    current: &Parsed<T>,
     text: &str,
     mode: &Mode,
-) -> Result<Option<(T, Vec<crate::MergeNote>)>, Vec<Diagnostic>> {
-    let (current, opaque) = read_text::<T>(text, mode)?;
-    let rebased = crate::rebase(base, draft, &current.value);
-    // Only a lenient read's raw items need the text: `rebase` reads them back strictly.
-    if rebased.is_some() || matches!(mode, Mode::Strict) {
-        return Ok(rebased);
-    }
+    rules: &crate::MergeRules,
+) -> Result<(T, Vec<crate::MergeNote>), Vec<Diagnostic>> {
     let (base, draft) = (base.to_value(), draft.to_value());
     let old = current.value.to_value();
-    let rules = crate::MergeRules::default();
-    let merged = crate::merge(&base, &draft, &old, &T::shape(), &rules);
+    let merged = crate::merge(&base, &draft, &old, &T::shape(), rules);
+    let diagnostics = match crate::merge::read_back(&merged.value) {
+        Ok(value) => return Ok((value, merged.notes)),
+        Err(diagnostics) => T::clean_diagnostics(diagnostics, false),
+    };
+    // Only a lenient read's raw items need the text: `read_back` is strict.
+    let read = match mode {
+        Mode::Strict => None,
+        Mode::Lenient { .. } => patch_and_read(&merged.value, current, text, mode),
+    };
+    read.map(|value| (value, merged.notes)).ok_or(diagnostics)
+}
+
+/// The lenient part of [`rebase_text`].
+#[cfg(feature = "files")]
+fn patch_and_read<T: ConfigFile>(
+    merged: &Value,
+    current: &Parsed<T>,
+    text: &str,
+    mode: &Mode,
+) -> Option<T> {
     let text = normalize(text);
+    let file = Node::parse(&text).ok()?;
+    let (_, opaque) = read_node::<T>(&file, &text, mode).ok()?;
     // As the type says to patch it. A value that isn't read as it was merged fails the check below.
-    let value = T::from_node(&Node::from_value(&merged.value), &mut ReadCx::lenient(""));
-    let (Some(value), Ok(file)) = (value, Node::parse(&text)) else {
-        return Ok(None);
-    };
-    let Ok((old, new)) = value.values_to_patch(&current.value, &file) else {
-        return Ok(None);
-    };
+    let value = T::from_node(&Node::from_value(merged), &mut ReadCx::lenient(""))?;
+    let (old, new) = value.values_to_patch(&current.value, &file).ok()?;
     let (old, new) = (with_version::<T>(old), with_version::<T>(new));
-    let Ok(patched) = patch_around(&text, &old, &new, &file_shape::<T>(), &opaque, None) else {
-        return Ok(None);
-    };
-    let read = read_text::<T>(&patched, mode).ok().filter(|(read, _)| {
-        read.value.to_value() == merged.value
-            && has_no_new_problems(&read.problems, &current.problems)
-    });
-    Ok(read.map(|(read, _)| (read.value, merged.notes)))
+    let patched = patch_around(&text, &old, &new, &file_shape::<T>(), &opaque, None).ok()?;
+    let (read, _) = read_text::<T>(&patched, mode).ok()?;
+    let is_merged =
+        read.value.to_value() == *merged && has_no_new_problems(&read.problems, &current.problems);
+    is_merged.then_some(read.value)
 }
 
 /// Whether each of `new`'s problems is one of `old`'s, by path and message, counting each old one

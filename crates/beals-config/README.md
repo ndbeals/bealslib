@@ -4,7 +4,7 @@ Comment-preserving TOML settings. A type says what its file looks like (its *sha
 then reads the file with line-numbered problems, patches it without touching anything you didn't
 change, merges hand edits with the program's own, and can describe the shape as a JSON Schema.
 
-Features, all off by default: `json-schema` (`schema_for`), `files` (`load` and `save`),
+Features, all off by default: `json-schema` (`schema_for`), `files` (`load` and `OpenFile`),
 `regex` and `regress` (the two pattern dialects), `pkl` (reading `.pkl` files). The examples here need `json-schema` and
 `files`, so they are only compiled as doc tests with those on.
 
@@ -80,7 +80,7 @@ assert_eq!(parsed.value, SettingsFile { icon: Icon::Lucide, dpi: Dpi { shift: 7 
 - **A field's marker is inferred**, so a type can mix fields with and without one. A derived
   struct, a list, an `Entry`, an `Option`, `flatten` and `#[file(values = ..)]` all take foreign
   types. The built-in types (numbers, `bool`, `String`, `Sides`) only have the `()` marker.
-- **`ConfigFile`, `load`, `save`, `patch`, `rebase` and `schema_for` have no marker**, so a whole
+- **`ConfigFile`, `load`, `OpenFile`, `patch`, `rebase` and `schema_for` have no marker**, so a whole
   file is a local struct, as above, or a newtype, `struct SettingsFile(pub Settings);`, which is its
   one field flattened. Its type description, labels and unknown-key setting are that struct's.
 - **An app has one marker.** Using a type that is described with two markers is `E0283` ("type
@@ -576,11 +576,12 @@ assert_eq!(json["properties"]["delay_ms"]["maximum"], 5000);
 ## Reading Pkl
 
 With the feature `pkl`, `read_pkl` reads a file written in [Pkl](https://pkl-lang.org) as the same type,
-with the same keys, checks and `version`, and `load` does so for a path that ends in `.pkl`. What the file
+with the same keys, checks and `version`, and `load` and `OpenFile` do so for a path that ends in `.pkl`. What the file
 inherits, imports or works out is done by then: the type sees plain values.
 
-- **Such a file is read-only.** `save` gives `SaveError::ReadOnly`: a value can come from a loop or another
-  file, so there may be no one place to change. An app's settings window has to say so.
+- **Such a file is read-only.** A save gives `SaveError::ReadOnly`: a value can come from a loop or another
+  file, so there may be no one place to change. An app's settings window has to say so: `OpenFile::read_only`
+  tells it before a save.
 - **Only a syntax error has a line.** Go by the `path` of any other diagnostic.
 - **Never name a key `default` in a Pkl class.** pklr 7.1 takes it for Pkl's own `default` and drops it
   without an error.
@@ -588,9 +589,10 @@ inherits, imports or works out is done by then: the type sees plain values.
 
 ## Loading and saving files
 
-`load` and `save` (feature `files`) work against a `beals_files::Fs`. `save` writes only what
-the program changed, merges into a file that was edited by hand since it was loaded, and tries
-again if it changes while saving.
+With the feature `files`, an `OpenFile` reads and saves one settings file, through a `beals_files::Fs`. It keeps the path,
+the mode, whether the file is `private` and the `rules` of a merge. A save writes only what the program changed, merges
+into a file that was edited by hand meanwhile, and tries again if it changes while saving. It makes a missing file, and
+its folder.
 
 ```rust
 # use beals_config::{ConfigFile, FileType};
@@ -604,22 +606,26 @@ again if it changes while saving.
 #     fn default() -> Self { Settings { delay_ms: 150, enabled: true } }
 # }
 # impl ConfigFile for Settings { const VERSION: Option<i64> = Some(1); }
-use beals_config::{Mode, load, save};
+use beals_config::{Mode, OpenFile};
 use beals_files::RealFs;
 
 let folder = tempfile::tempdir().unwrap();
 let path = folder.path().join("settings.toml");
 let fs = RealFs::new("example");
-let mode = Mode::Strict;
 
 // A missing file reads as an empty one, so the defaults apply.
-let loaded = load::<Settings>(&fs, &path, &mode).unwrap();
-let base = loaded.read.unwrap().value;
+let mut file = OpenFile::<Settings>::open(fs, &path, Mode::Strict).unwrap();
+let base = file.value().clone();
 
 let mut draft = base.clone();
 draft.delay_ms = 400;
-save(&fs, &path, &base, &draft, loaded.bytes.as_deref(), &mode, false).unwrap();
+file.save(&base, &draft).unwrap();
 
 let text = std::fs::read_to_string(&path).unwrap();
 assert_eq!(Settings::read(&text).unwrap().value.delay_ms, 400);
 ```
+
+- **`base` is what the draft was made from.** That isn't always `OpenFile::value`, which is as the file was last read.
+- **A program that has only a `Value`**, such as a settings page, saves with `save_value`. That refuses a file with an item
+  that can't be read (`Entry::Raw`), which `save` keeps.
+- **`load` only reads**, and gives the file's bytes too.

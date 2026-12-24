@@ -321,6 +321,26 @@ the tags, and `crates/beals-timer` that goes:
   `user_sid` (`instance.rs`, `lib.rs`).
 - `tavo-daemon`: `attach_parent_console` without `windows::`, and a `_` arm for `SessionEvent` in `desktop.rs`.
 
+## Past v0.3.16: beals-config's files
+
+None of the apps uses these yet.
+
+**Stops compiling:** `beals_config::save` and `save_over` are gone. `OpenFile::open(fs, path, mode)` keeps what they were
+given on each call, and has the only loop that reads, merges, writes and tries again:
+
+- `save(&fs, &path, &base, &draft, seen, &mode, private)` is `file.save(&base, &draft)`, with `.private()` after `open` for a
+  private file. `seen` goes: a save reads the file first.
+- `save_over` was for a merge by other rules. That is `.rules(MergeRules { .. })` after `open`, and `file.save_value` for a draft that
+  is a `Value`.
+- `SaveError::ReadOnly` (a `.pkl` file) now says why, `SaveError::Unmergeable` has the diagnostics, and
+  `SaveError::Invalid` is new.
+- The mode is a `Mode<'static>`, so an `on_problem` can't borrow from a function.
+
+**Differs:** a save makes the file's folder if it is missing.
+
+`load` stays, for a program that only reads. `beals_gui::settings::OpenError` is now `beals_config::OpenError`, with the same
+name and variants.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

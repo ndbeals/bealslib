@@ -90,17 +90,20 @@ fn a_failed_evaluation_shows_where_but_no_value() {
 
 #[cfg(feature = "files")]
 #[test]
-fn load_reads_it_and_save_refuses_it() {
-    use beals_config::{SaveError, load, save};
+fn it_opens_and_a_save_refuses_it() {
+    use beals_config::{OpenFile, ReadOnly, SaveError};
     let (_tmp, path) = folder(INHERITS);
     let fs = beals_files::TestFs::new();
-    let loaded = load::<Config>(&fs, &path, &Mode::Strict).unwrap();
-    let base = loaded.read.unwrap().value;
+    let mut file = OpenFile::<Config, _>::open(fs, &path, Mode::Strict).unwrap();
+    assert_eq!(file.read_only(), Some(ReadOnly::Pkl));
+    let base = file.value().clone();
     assert_eq!(base.tools[1].file, "ci.yml");
     let mut draft = base.clone();
     draft.name = "b".to_owned();
-    let seen = loaded.bytes.as_deref();
-    let saved = save(&fs, &path, &base, &draft, seen, &Mode::Strict, false);
-    assert!(matches!(saved, Err(SaveError::ReadOnly)), "{saved:?}");
+    let saved = file.save(&base, &draft);
+    assert!(
+        matches!(saved, Err(SaveError::ReadOnly(ReadOnly::Pkl))),
+        "{saved:?}"
+    );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), INHERITS);
 }
