@@ -120,11 +120,8 @@ impl Picking {
             let picking = picking.clone();
             // The app's, not an entity's: the handler for a closed window comes after what the form said before.
             let events = cx.subscribe(field.form(), move |_, event: &FormEvent, cx| {
-                if let FormEvent::Edited(at) = event
-                    && let Some(picking) = picking.upgrade()
-                    && picking.field.is_in(at, cx)
-                {
-                    picking.follow(cx);
+                if let Some(picking) = picking.upgrade() {
+                    picking.follow(event, cx);
                 }
             });
             Picking {
@@ -136,12 +133,18 @@ impl Picking {
         })
     }
 
-    /// The form was changed here. Another colour than the picker's own is newer than what is being picked, also than a
-    /// short code that isn't typed to its end.
-    fn follow(&self, cx: &mut App) {
+    /// Another colour than the picker's own is newer than what is being picked, also than a short code that isn't typed to
+    /// its end.
+    fn follow(&self, event: &FormEvent, cx: &mut App) {
         let written = self.written.get();
-        if written.is_none() || written != color_of(&self.field, cx) {
-            self.written.set(None);
+        if written.is_some() && written == color_of(&self.field, cx) {
+            return;
+        }
+        // Whatever took it away, such as a discard or the file: the same colour can come again from elsewhere.
+        self.written.set(None);
+        if let FormEvent::Edited(at) = event
+            && self.field.is_in(at, cx)
+        {
             let pending = self.pending.borrow().clone();
             pending.give_up(cx);
         }

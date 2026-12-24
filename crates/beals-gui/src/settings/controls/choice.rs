@@ -860,6 +860,45 @@ mod tests {
         }
     }
 
+    /// Also if it is one that was picked here before, and that a discard or the file took away since.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_newer_colour_wins_over_one_being_picked(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            let value = Colours {
+                accent: "#0000ff".to_owned(),
+            };
+            let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+            page.click("picker:accent", cx);
+            let type_in = |typed: &str, cx: &mut TestAppContext| {
+                let picker = ElementId::Name("picker:accent".into());
+                let hex = ElementId::NamedChild(picker.into(), "hex".into());
+                page.update(cx, |window, cx| window.click(hex, cx));
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input(typed, cx));
+            };
+            type_in("#ff0000", cx);
+            page.press("enter", cx);
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+            page.form.update(cx, |form, cx| match mode {
+                SaveMode::Draft => form.discard(cx),
+                SaveMode::Each => {
+                    let blue = Value::Str("#0000ff".to_owned());
+                    form.reload(Value::Table(vec![("accent".to_owned(), blue)]), cx);
+                }
+            });
+            page.draw(cx);
+            assert_eq!(page.get("accent", cx), text("#0000ff"), "{mode:?}");
+            type_in("#0f0", cx);
+            page.form.update(cx, |form, cx| {
+                form.set(&key_path("accent"), Value::Str("#ff0000".to_owned()), cx);
+            });
+            page.draw(cx);
+            assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{mode:?}");
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+        }
+    }
+
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
     fn a_colour_that_was_given_up_does_not_come_back(cx: &mut TestAppContext) {
