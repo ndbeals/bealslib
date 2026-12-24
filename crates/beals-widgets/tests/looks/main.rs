@@ -12,7 +12,7 @@ use gpui_kit::{
     FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     PlatformInput, Point, Quad, Render, Rgba, Stateful, Styled, TestAppContext, TestSupportExt,
-    Window, WindowOptions, div, px, rgba,
+    VisualTestContext, Window, WindowOptions, div, px, rgba,
 };
 
 mod button;
@@ -123,6 +123,14 @@ impl Bench {
         });
         cx.run_until_parked();
         result.expect("the window is open")
+    }
+
+    /// Brings another window to the front, and then this one again.
+    fn switch_away(&self, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.window, cx).deactivate_window();
+        self.settle(cx);
+        self.update(cx, |window, _| window.activate_window());
+        self.settle(cx);
     }
 
     /// Lets what moves come to rest.

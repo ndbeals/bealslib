@@ -111,6 +111,9 @@ struct Picking {
     given: Cell<Option<Rgba8>>,
     /// It, if the form was changed here in another way since.
     old: Cell<Option<Rgba8>>,
+    /// Whether the form was changed here since the last drawing. A short code that the picker takes as its window closes was
+    /// never given, so `old` can't tell that it is one from before.
+    is_late: Cell<bool>,
     _events: Subscription,
 }
 
@@ -125,11 +128,13 @@ impl Picking {
                     && own.is_in(at, cx)
                 {
                     picking.old.set(picking.given.get());
+                    picking.is_late.set(true);
                 }
             });
             Picking {
                 given: Cell::new(None),
                 old: Cell::new(None),
+                is_late: Cell::new(false),
                 _events: events,
             }
         })
@@ -151,6 +156,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         Picking::new(field, cx)
     });
     let new = picking.read(cx).clone();
+    new.is_late.set(false);
     let (chosen, closed) = (new.clone(), new.clone());
     let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
     let picker = ColourPicker::new(field.id("picker"), value)
@@ -170,7 +176,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
         })
         // Also in a draft, which can outlive the window.
         .on_pick_at_close(move |color, cx| {
-            if closed.old.get() != Some(color) {
+            if closed.old.get() != Some(color) && !closed.is_late.get() {
                 write(&last, color, cx);
             }
         });

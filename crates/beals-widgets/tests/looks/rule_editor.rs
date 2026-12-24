@@ -263,6 +263,19 @@ fn nothing_is_left_to_ask_for_after_enter_or_a_blur(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn another_window_in_front_does_not_give_a_waiting_text(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.bench.switch_away(cx);
+    assert!(scene.edits().is_empty());
+    assert_eq!(told.take(), [true]);
+    // The field has the focus again.
+    scene.type_text("d", cx);
+    scene.blur(cx);
+    assert_eq!(scene.edits(), [(vec![1, 0], text("a > bcd"))]);
+}
+
+#[gpui_kit::test]
 fn a_text_that_is_given_up_is_the_rules_again(cx: &mut TestAppContext) {
     let (unfinished, told) = unfinished();
     let scene = Scene::typing(&unfinished, cx);

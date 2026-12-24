@@ -864,8 +864,8 @@ mod tests {
         }
         for mode in [SaveMode::Draft, SaveMode::Each] {
             for by in [By::Discard, By::Set, By::Reset] {
-                for (typed, at_once) in [(false, false), (true, false), (false, true), (true, true)]
-                {
+                let typed = [None, Some("#00ff00"), Some("#0f0")];
+                for (typed, at_once) in typed.into_iter().flat_map(|t| [(t, false), (t, true)]) {
                     let value = Colours {
                         accent: "#ff0000".to_owned(),
                     };
@@ -876,12 +876,13 @@ mod tests {
                         ElementId::NamedChild(picker.into(), name.to_owned().into())
                     };
                     page.update(cx, |window, cx| {
-                        let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
-                        window.pointer_down(part.center(), MouseButton::Left, cx);
+                        let part = if typed.is_some() { "hex" } else { "hue" };
+                        let at = window.find(id(part)).bounds().center();
+                        window.pointer_down(at, MouseButton::Left, cx);
                     });
-                    if typed {
+                    if let Some(typed) = typed {
                         page.press("ctrl-a", cx);
-                        page.update(cx, |window, cx| window.input("#00ff00", cx));
+                        page.update(cx, |window, cx| window.input(typed, cx));
                     }
                     let form = page.form.clone();
                     let give_up = move |cx: &mut gpui_kit::App| {
@@ -909,10 +910,12 @@ mod tests {
                     cx.run_until_parked();
                     let wanted = match by {
                         By::Discard => "#ff0000",
+                        // Only a reset or a discard gives up a short code, which the form never had.
+                        By::Set if typed == Some("#0f0") && !at_once => "#00ff00",
                         By::Set => "#0000ff",
                         By::Reset => "",
                     };
-                    let case = format!("{mode:?} {by:?} typed: {typed} at once: {at_once}");
+                    let case = format!("{mode:?} {by:?} typed: {typed:?} at once: {at_once}");
                     assert_eq!(page.get("accent", cx), text(wanted), "{case}");
                 }
             }

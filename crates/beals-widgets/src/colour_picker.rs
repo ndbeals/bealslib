@@ -73,7 +73,7 @@ pub struct ColourLook {
     pub hex: Look,
     /// Of a `#` before the field. Else it is in the text.
     pub hex_sign: Option<TextLook>,
-    /// Whether Enter takes a short one, such as "f80", too.
+    /// Whether a short one, such as "f80", is taken too, at Enter or when the field is left.
     pub short_hex: bool,
     /// The red, green and blue.
     pub channel: Look,
@@ -284,9 +284,6 @@ impl Holds for Memory {
         let Some(part) = self.edit.part else {
             return;
         };
-        if part == Part::Hex && self.short_hex {
-            self.take_short(window, cx);
-        }
         self.finish(window, cx);
         self.edit.paused = self.edit.by_pointer.then_some(part);
     }
@@ -306,15 +303,14 @@ impl Memory {
             self.edit.hsv = before;
         }
         let hex = cx.new(|cx| InputState::new(window, cx));
-        let typed = cx.subscribe_in(&hex, window, |this, _, event, window, cx| match event {
+        let typed = cx.subscribe_in(&hex, window, |this, hex, event, window, cx| match event {
             InputEvent::Change => this.typed(window, cx),
+            // Another window coming to the front blurs too, but the field keeps the focus then: what is typed isn't done
+            // yet.
+            InputEvent::Blur if hex.focus_handle(cx).is_focused(window) => {}
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 // Not a drag that took the focus from it.
                 if this.edit.part == Some(Part::Hex) {
-                    let enter = matches!(event, InputEvent::PressEnter { .. });
-                    if enter && this.short_hex {
-                        this.take_short(window, cx);
-                    }
                     this.finish(window, cx);
                 }
             }
@@ -403,12 +399,16 @@ impl Memory {
         self.write_hex(window, cx);
     }
 
-    /// A colour typed in full was taken when it was.
-    fn take_short(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(color) = self.edit.typed(&self.hex(cx), false) {
+    /// Takes a short colour from the field, if there is one: only the end of the typing tells that it isn't half of one. One
+    /// in full was taken when it was typed.
+    fn take_short(&mut self, cx: &App) -> bool {
+        let is_typing = self.short_hex && self.edit.part == Some(Part::Hex);
+        let color = is_typing.then(|| self.edit.typed(&self.hex(cx), false));
+        let color = color.flatten();
+        if let Some(color) = color {
             self.edit.set(color);
-            self.change(window, cx);
         }
+        color.is_some()
     }
 
     fn pick(&self, color: Option<Rgba8>, window: &Window, cx: &mut App) {
@@ -426,6 +426,9 @@ impl Memory {
     /// The window closed. Whatever else takes the picker away closes its panel first.
     fn drop_out(&mut self, cx: &mut App) {
         if let Some(handler) = self.on_pick_at_close.clone() {
+            if self.take_short(cx) {
+                self.edit.give_out();
+            }
             let (color, on_its_way) = (self.edit.finish(), self.on_its_way.clone());
             // After `on_pick` got one that is on its way, if there is still a window.
             cx.defer(move |cx| {
@@ -438,6 +441,9 @@ impl Memory {
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.take_short(cx) {
+            self.change(window, cx);
+        }
         let color = self.edit.finish();
         self.pick(color, window, cx);
         self.write_hex(window, cx);

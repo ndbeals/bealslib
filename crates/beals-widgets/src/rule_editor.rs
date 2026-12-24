@@ -8,8 +8,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Context, Div, ElementId, Entity, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString, Styled,
-    Subscription, TestSupportExt, Window, div, px, rems,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce,
+    SharedString, Styled, Subscription, TestSupportExt, Window, div, px, rems,
 };
 
 use crate::unfinished::{Holding, Holds, connect};
@@ -212,7 +212,7 @@ impl Memory {
         {
             let state = cx.new(|cx| InputState::new(window, cx).default_value(text.clone()));
             let at = path.to_vec();
-            let typed = cx.subscribe_in(&state, window, move |memory, _, event, window, cx| {
+            let typed = cx.subscribe_in(&state, window, move |memory, state, event, window, cx| {
                 let now = match event {
                     InputEvent::Change => !waits,
                     InputEvent::PressEnter { .. } => {
@@ -222,7 +222,9 @@ impl Memory {
                         }
                         waits
                     }
-                    InputEvent::Blur => waits,
+                    // Another window coming to the front blurs too, but the field keeps the focus then: what is typed
+                    // isn't done yet.
+                    InputEvent::Blur => waits && !state.focus_handle(cx).is_focused(window),
                     InputEvent::Focus => false,
                 };
                 if now {
