@@ -3,11 +3,12 @@
 hk = "2.18.0"
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 # The same: replaces the one from before hk, which an update would otherwise leave in place.
-run_windows = "hk install --mise"
+run_windows = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"

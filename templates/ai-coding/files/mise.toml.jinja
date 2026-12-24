@@ -9,9 +9,10 @@ uv = "0.14.0"
 hk = "2.18.0"
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.

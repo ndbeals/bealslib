@@ -52,9 +52,10 @@ SCCACHE_CLIENT_SIDE = "1"
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.build]
 description = "Build the whole workspace"

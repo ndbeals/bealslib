@@ -1,0 +1,7 @@
+import "hk:/Config.pkl"
+
+// Keeps the merge commits of `git pull` out of main; merges of branches pass.
+hooks = Map("pre-push", Map("pull-merges", new Config.Step {
+  check = "sh .githooks/check-pull-merges.sh"
+  stdin = "{{ '{{hook_stdin}}' }}"
+}))
