@@ -179,6 +179,10 @@ fn reap(child: Option<Child>) {
 
 /// Connects to the daemon, spawning it detached first when it is not running.
 ///
+/// A daemon that exits with [`EXIT_ALREADY_RUNNING`] found another one, which is starting or still
+/// stopping. It is started again until one can be reached or `opts.timeout` ends. That takes a child to
+/// watch, so a daemon that a hook starts [elsewhere](Started::Elsewhere) isn't started again.
+///
 /// # Errors
 ///
 /// Fails when the first connect fails for any reason but "not running", when the daemon
@@ -197,17 +201,21 @@ pub async fn connect_or_start<D: Daemon>(
         Err(Connect::Failed(e)) => return Err(StartError::Connect(e)),
     }
     let exe = daemon_exe(&opts.exe, opts.explicit_exe.as_deref()).map_err(exe_error)?;
-    let mut cmd = daemon_command(instance, &exe);
-    let started = match opts.hook {
-        Some(hook) => hook(cmd),
-        None => spawn_detached(&mut cmd).map(Started::Child),
-    }
-    .map_err(StartError::Spawn)?;
-    // Without a child (started elsewhere) there is nothing to watch but the connection.
-    let mut child = match started {
-        Started::Child(c) => Some(c),
-        Started::Elsewhere => None,
+    let start = || {
+        let mut cmd = daemon_command(instance, &exe);
+        let started = match opts.hook {
+            Some(hook) => hook(cmd),
+            None => spawn_detached(&mut cmd).map(Started::Child),
+        };
+        // Without a child (started elsewhere) there is nothing to watch but the connection.
+        match started {
+            Ok(Started::Child(child)) => Ok(Some(child)),
+            Ok(Started::Elsewhere) => Ok(None),
+            Err(e) => Err(StartError::Spawn(e)),
+        }
     };
+    let mut child = start()?;
+    let mut found_another = false;
     let log_dir = || home.paths(instance).map_or_default(|p| p.log_dir);
     let deadline = Instant::now() + opts.timeout;
     let mut delay = Duration::from_millis(50);
@@ -218,11 +226,16 @@ pub async fn connect_or_start<D: Daemon>(
             reap(child);
             return Ok(c);
         }
-        // Report a daemon that died at startup now rather than at the deadline. Exiting with
-        // "already running" means another start won the race: keep connecting to that one.
+        // Another daemon was running and still can't be reached: it is starting, or on its way out. In
+        // the second case it takes a new one, which ends again at once in the first.
+        if std::mem::take(&mut found_another) && Instant::now() < deadline {
+            child = start()?;
+        }
+        // Report a daemon that died at startup now rather than at the deadline.
         if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
             child = None;
-            if status.code() != Some(EXIT_ALREADY_RUNNING) {
+            found_another = status.code() == Some(EXIT_ALREADY_RUNNING);
+            if !found_another {
                 return Err(StartError::Exited {
                     code: status.code(),
                     log_dir: log_dir(),

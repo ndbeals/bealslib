@@ -211,6 +211,37 @@ async fn a_lost_start_race_still_connects() {
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
+/// A daemon that is still stopping holds its lock, but can't be reached: the start waits for it and then
+/// brings up a new one.
+#[tokio::test]
+async fn a_start_while_another_daemon_stops_brings_up_a_new_one() {
+    let t = TestInstance::new();
+    let stopping = acquire(&t.paths(), STEM).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        drop(stopping);
+    });
+    let starts = AtomicU32::new(0);
+    let hook = |mut cmd: std::process::Command| {
+        starts.fetch_add(1, Ordering::Relaxed);
+        spawn_detached(&mut cmd).map(Started::Child)
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    o.timeout = WAIT;
+    let client = connect_or_start(&t.daemon, &home(), &t.instance, &o)
+        .await
+        .unwrap();
+    release.join().unwrap();
+    assert_eq!(
+        ensure_compatible(&t.daemon, &client, "0.1.0")
+            .await
+            .unwrap(),
+        "0.1.0"
+    );
+    assert!(starts.load(Ordering::Relaxed) > 1);
+}
+
 /// The loser of a start race is a second daemon process: run one while the first holds the lock.
 #[tokio::test]
 async fn a_second_daemon_exits_with_the_already_running_code() {
