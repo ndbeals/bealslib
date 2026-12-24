@@ -787,7 +787,6 @@ mod tests {
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
     fn a_save_that_is_waited_for_has_the_colour_being_picked(cx: &mut TestAppContext) {
-        let mut wrong = Vec::new();
         for mode in [SaveMode::Draft, SaveMode::Each] {
             for (typed, wanted) in [
                 (None, "#00ffff"),
@@ -812,29 +811,12 @@ mod tests {
                     page.press("ctrl-a", cx);
                     page.update(cx, |window, cx| window.input(typed, cx));
                 }
-                let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
-                let (task, says) = (
-                    cx.update(|cx| crate::settings::Form::save_and_wait(&page.form, cx)),
-                    answer.clone(),
-                );
-                cx.spawn(async move |_| {
-                    let result = task.await;
-                    *says.borrow_mut() = Some(result);
-                })
-                .detach();
-                page.settle(cx);
-                let answer = answer.take();
-                let has = page.get("accent", cx);
-                let saves = page.saves();
-                if answer == Some(Ok(())) && (has != text(wanted) || saves != 1) {
-                    wrong.push((mode, typed, answer, has, saves));
-                }
+                let case = format!("{mode:?} typed: {typed:?}");
+                assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{case}");
+                assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                assert_eq!(page.saves(), 1, "{case}");
             }
         }
-        assert!(
-            wrong.is_empty(),
-            "(mode, typed, answer, in the form, saves): {wrong:#?}"
-        );
     }
 
     /// There is no release then, and no window for a handler.
