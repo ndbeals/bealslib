@@ -783,6 +783,60 @@ mod tests {
         }
     }
 
+    /// With the picker's panel still open: a slider that is held, a whole colour that is typed, and a short one.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_save_that_is_waited_for_has_the_colour_being_picked(cx: &mut TestAppContext) {
+        let mut wrong = Vec::new();
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for (typed, wanted) in [
+                (None, "#00ffff"),
+                (Some("#00ff00"), "#00ff00"),
+                (Some("#0f0"), "#00ff00"),
+            ] {
+                let value = Colours {
+                    accent: "#ff0000".to_owned(),
+                };
+                let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+                page.click("picker:accent", cx);
+                let id = |name: &str| {
+                    let picker = ElementId::Name("picker:accent".into());
+                    ElementId::NamedChild(picker.into(), name.to_owned().into())
+                };
+                page.update(cx, |window, cx| {
+                    let part = if typed.is_some() { "hex" } else { "hue" };
+                    let at = window.find(id(part)).bounds().center();
+                    window.pointer_down(at, MouseButton::Left, cx);
+                });
+                if let Some(typed) = typed {
+                    page.press("ctrl-a", cx);
+                    page.update(cx, |window, cx| window.input(typed, cx));
+                }
+                let answer = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let (task, says) = (
+                    cx.update(|cx| crate::settings::Form::save_and_wait(&page.form, cx)),
+                    answer.clone(),
+                );
+                cx.spawn(async move |_| {
+                    let result = task.await;
+                    *says.borrow_mut() = Some(result);
+                })
+                .detach();
+                page.settle(cx);
+                let answer = answer.take();
+                let has = page.get("accent", cx);
+                let saves = page.saves();
+                if answer == Some(Ok(())) && (has != text(wanted) || saves != 1) {
+                    wrong.push((mode, typed, answer, has, saves));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "(mode, typed, answer, in the form, saves): {wrong:#?}"
+        );
+    }
+
     /// There is no release then, and no window for a handler.
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
@@ -917,7 +971,7 @@ mod tests {
 
     /// A press on a control need not take the focus from an input, so the input would keep its text to itself.
     #[gpui_kit::test]
-    fn what_is_typed_is_saved_with_the_next_change(cx: &mut TestAppContext) {
+    fn pending_input_is_saved_with_the_next_change(cx: &mut TestAppContext) {
         type Act = fn(&Page, &mut TestAppContext);
         let acts: [(&str, Act); 7] = [
             ("on", |page, cx| page.click("control:on", cx)),
@@ -959,9 +1013,9 @@ mod tests {
         }
     }
 
-    /// The reset is about what is typed too.
+    /// The reset is about what is pending too.
     #[gpui_kit::test]
-    fn a_reset_does_not_bring_back_what_is_typed(cx: &mut TestAppContext) {
+    fn a_reset_does_not_bring_back_pending_input(cx: &mut TestAppContext) {
         for controls in both() {
             let value = Writing {
                 count: 5,

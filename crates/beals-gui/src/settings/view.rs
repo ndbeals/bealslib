@@ -25,6 +25,7 @@ use super::items::Entry;
 #[cfg(feature = "widgets")]
 use super::layouts::spoken;
 use super::layouts::{flat, problem_icon};
+use super::pending::FinishPending;
 use super::row::{Around, extra_row, icon_slot, next_row, row_with};
 use super::save_bar::save_bar;
 use super::search::Query;
@@ -573,10 +574,12 @@ impl SettingsView {
         }
     }
 
-    /// Saves, with what is typed but not entered yet.
+    /// Saves, with what is pending.
     pub(super) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form.update(cx, |_, cx| cx.emit(FinishPending));
         let focused = window.focused(cx);
-        // An input writes when it loses the focus, which GPUI only tells it with the next frame.
+        // For an app's input that the form can't ask: it writes when it loses the focus, which GPUI only tells it with the
+        // next frame.
         window.focus(&self.focus, cx);
         cx.on_next_frame(window, move |_, window, cx| {
             cx.on_next_frame(window, move |view, window, cx| {
@@ -1857,7 +1860,7 @@ pub(super) mod tests {
     }
 
     #[gpui_kit::test]
-    fn ctrl_s_saves_what_is_typed_but_not_entered(cx: &mut TestAppContext) {
+    fn ctrl_s_saves_pending_input_and_gives_the_focus_back(cx: &mut TestAppContext) {
         let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
         bench.click("control:names", cx);
         bench.update(cx, |window, cx| window.input("a", cx));
@@ -1871,18 +1874,6 @@ pub(super) mod tests {
         bench.press("enter", cx);
         let names = ["a", "b"].map(|name| Value::Str(name.into()));
         assert_eq!(bench.get("names", cx), Some(Value::List(names.into())));
-    }
-
-    #[gpui_kit::test]
-    fn a_save_that_is_waited_for_has_what_is_typed(cx: &mut TestAppContext) {
-        let (bench, _) = open(Controls::new(), Preset::Desktop, cx);
-        bench.click("control:names", cx);
-        bench.update(cx, |window, cx| window.input("a", cx));
-        cx.update(|cx| super::Form::save_and_wait(&bench.form, cx).detach());
-        bench.settle(cx);
-        assert_eq!(bench.saves(), 1);
-        let names = Value::List(vec![Value::Str("a".into())]);
-        assert_eq!(bench.get("names", cx), Some(names));
     }
 
     #[gpui_kit::test]

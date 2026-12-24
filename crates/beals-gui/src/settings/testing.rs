@@ -3,13 +3,15 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use beals_config::{FileType, Shape, Value};
+use beals_config::{
+    Field, FileType, KeyRule, Labels, Layout, MapOptions, Presence, Shape, TableShape, Value,
+};
 use gpui_kit::component::v_flex;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Styled, Task, TestAppContext, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    ParentElement, Pixels, Render, Styled, Task, TestAppContext, VisualTestContext, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 
 use super::row::row;
@@ -25,6 +27,34 @@ pub fn both() -> Vec<Controls> {
         #[cfg(feature = "widgets")]
         Controls::new().with_widgets(),
     ]
+}
+
+// ---- Shapes that the derive can't make ----
+
+pub fn field(name: &'static str, shape: Shape, presence: Presence) -> Field {
+    Field {
+        name,
+        doc: String::new(),
+        shape,
+        presence,
+        labels: Labels::default(),
+        layout: Layout::Auto,
+    }
+}
+
+pub fn table(fields: Vec<Field>) -> Shape {
+    Shape::Table(TableShape {
+        fields,
+        ..TableShape::default()
+    })
+}
+
+pub fn map(value: Shape) -> Shape {
+    Shape::Map {
+        keys: KeyRule::ID,
+        value: Box::new(value),
+        options: MapOptions::default(),
+    }
 }
 
 /// Keeps every value that was saved.
@@ -281,6 +311,28 @@ impl Page {
     pub fn blur(&self, cx: &mut TestAppContext) {
         self.update(cx, |window, cx| window.blur(cx));
         self.draw(cx);
+    }
+
+    /// Brings another window to the front, and then this one again.
+    pub fn switch_away(&self, cx: &mut TestAppContext) {
+        VisualTestContext::from_window(self.window, cx).deactivate_window();
+        self.settle(cx);
+        self.update(cx, |window, _| window.activate_window());
+        self.settle(cx);
+    }
+
+    /// What [`Form::save_and_wait`] answers.
+    pub fn save_and_wait(&self, cx: &mut TestAppContext) -> Option<Result<(), String>> {
+        let answer = Rc::new(RefCell::new(None));
+        let says = answer.clone();
+        let task = cx.update(|cx| Form::save_and_wait(&self.form, cx));
+        cx.spawn(async move |_| {
+            let result = task.await;
+            *says.borrow_mut() = Some(result.map_err(|message| message.to_string()));
+        })
+        .detach();
+        self.settle(cx);
+        answer.take()
     }
 
     /// The text that the input or the dropdown with this label shows.

@@ -13,8 +13,8 @@ use std::rc::Rc;
 use beals_config::{FileType, Hints, KeyPath, Node, Presence, ReadCx, Seg, Shape, Value};
 use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedString, Window};
 
-use super::form::WriteTyped;
 use super::items::{Entry, entries, id_of};
+use super::pending::FinishPending;
 use super::values::{at, child_at, is_same_setting, resolved};
 use super::view::find;
 use super::{Descriptions, Form, Item, Problem, SaveMode, Section, Tree, TreeOptions};
@@ -655,7 +655,7 @@ impl SettingField {
     }
 
     /// Where the setting is now. `None` if an item that it was in is gone.
-    fn path(&self, cx: &App) -> Option<KeyPath> {
+    pub(super) fn path(&self, cx: &App) -> Option<KeyPath> {
         let mut path = self.item.path.clone();
         for anchor in &self.inside {
             let list = KeyPath(path.0[..anchor.depth].to_vec());
@@ -666,7 +666,7 @@ impl SettingField {
     }
 
     /// Whether a change at `at` is one of this setting.
-    fn is_in(&self, at: &KeyPath, cx: &App) -> bool {
+    pub(super) fn is_in(&self, at: &KeyPath, cx: &App) -> bool {
         let path = self.path(cx);
         let path = path.as_ref().unwrap_or(&self.item.path);
         path.0.starts_with(&at.0)
@@ -690,11 +690,11 @@ impl SettingField {
         }
     }
 
-    /// A press on a control need not take the focus, so another input can still have a text that it writes when it is
-    /// left. The user has gone on, so it is saved with this change.
-    fn write_typed(&self, cx: &mut App) {
+    /// A press on a control need not take the focus, so another one can still have pending input. The user has gone on,
+    /// so it is saved with this change.
+    fn finish_others(&self, cx: &mut App) {
         if !self.writes_at_once(cx) {
-            self.form.update(cx, |_, cx| cx.emit(WriteTyped));
+            self.form.update(cx, |_, cx| cx.emit(FinishPending));
         }
     }
 
@@ -730,13 +730,13 @@ impl SettingField {
 
     pub fn set(&self, value: Value, cx: &mut App) {
         self.change(cx, |form, path, cx| form.set(path, value, cx));
-        self.write_typed(cx);
+        self.finish_others(cx);
     }
 
     /// Takes an optional setting out: "Not set".
     pub fn clear(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.clear(path, cx));
-        self.write_typed(cx);
+        self.finish_others(cx);
     }
 
     /// The value as a `V`. `None` if there is none, or it isn't one.
@@ -760,6 +760,22 @@ impl SettingField {
         self.change(cx, |form, path, cx| form.refuse(path, text, message, cx));
     }
 
+    /// The text that was refused for this setting itself, not for one inside it, with the reason.
+    pub(super) fn refused(&self, cx: &App) -> Option<Problem> {
+        let path = self.path(cx)?;
+        let mut problems = self.form.read(cx).problems().iter();
+        problems
+            .find(|problem| problem.path == path && problem.text.is_some())
+            .cloned()
+    }
+
+    /// Forgets a refused text: it was replaced or deleted.
+    pub(super) fn take_back(&self, cx: &mut App) {
+        if self.refused(cx).is_some() {
+            self.change(cx, |form, path, cx| form.take_back(path, cx));
+        }
+    }
+
     #[must_use]
     pub fn problem(&self, cx: &App) -> Option<Problem> {
         self.form.read(cx).problem(&self.path(cx)?).cloned()
@@ -773,7 +789,7 @@ impl SettingField {
 
     pub fn reset(&self, cx: &mut App) {
         self.change(cx, |form, path, cx| form.reset(path, cx));
-        self.write_typed(cx);
+        self.finish_others(cx);
     }
 
     /// Whether it can't be changed. A control then only shows it.

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::pin::pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::task::{Poll, Waker};
 
 use beals_config::{
@@ -13,6 +13,7 @@ use beals_config::{
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
 
 use super::items::{id_of, plain};
+use super::pending::{Held, after_pending};
 use super::values::{Child, at, child_at, is_same_setting, put, resolved, tag_of};
 use super::{Failure, Store, Stored};
 
@@ -96,6 +97,8 @@ pub struct Form {
     /// A setting inside a list that a page is to open. The list's control takes it when it is drawn.
     pub(super) asked: Option<KeyPath>,
     waiting: Vec<Rc<RefCell<Answer>>>,
+    /// The controls that can have pending input.
+    held: Vec<Weak<Held>>,
 }
 
 /// How a save went, for one who waits for it.
@@ -106,23 +109,6 @@ struct Answer {
 }
 
 impl EventEmitter<FormEvent> for Form {}
-
-/// Asks every input for what is typed and not written yet.
-pub(super) struct WriteTyped;
-
-impl EventEmitter<WriteTyped> for Form {}
-
-/// Changes a list after its inputs wrote what is typed: a click on a button is no blur for them, and once the items
-/// have moved, a text would go to the item that is in its place then.
-pub(super) fn after_typed(
-    form: &Entity<Form>,
-    cx: &mut App,
-    change: impl FnOnce(&mut App) + 'static,
-) {
-    form.update(cx, |_, cx| cx.emit(WriteTyped));
-    // Behind the event, and what the inputs do on it.
-    cx.defer(change);
-}
 
 impl Form {
     pub fn new(store: impl Store) -> Self {
@@ -145,6 +131,7 @@ impl Form {
             rejected: Vec::new(),
             asked: None,
             waiting: Vec::new(),
+            held: Vec::new(),
         };
         form.check();
         form
@@ -279,10 +266,51 @@ impl Form {
         &self.unsaved
     }
 
-    /// Whether there is something to save, or a text that was refused.
+    /// Whether there is something to save, a text that was refused, or pending input: what the user typed or picked, but
+    /// hasn't entered yet.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        !self.unsaved.is_empty() || self.problems.iter().any(|problem| problem.text.is_some())
+        !self.unsaved.is_empty()
+            || self.problems.iter().any(|problem| problem.text.is_some())
+            || self.held().next().is_some()
+    }
+
+    pub(super) fn hold(&mut self, held: Weak<Held>) {
+        self.held.retain(|held| held.strong_count() > 0);
+        self.held.push(held);
+    }
+
+    /// The controls that have pending input now.
+    fn held(&self) -> impl Iterator<Item = Rc<Held>> {
+        let held = self.held.iter().filter_map(Weak::upgrade);
+        held.filter(|held| held.is.get())
+    }
+
+    /// How many settings are unsaved, with those that have pending input.
+    pub(super) fn count_unsaved(&self) -> usize {
+        let is_new = |held: &Rc<Held>| {
+            let mut unsaved = self.unsaved.iter();
+            !unsaved.any(|path| is_within(path, &held.at) || is_within(&held.at, path))
+        };
+        self.unsaved.len() + self.held().filter(is_new).count()
+    }
+
+    /// Forgets the refused text of the setting at `path`: the user gave it up.
+    pub(super) fn take_back(&mut self, path: &KeyPath, cx: &mut Context<Self>) {
+        let count = self.problems.len();
+        self.problems
+            .retain(|problem| problem.path != *path || problem.text.is_none());
+        if self.problems.len() == count {
+            return;
+        }
+        self.check();
+        if matches!(self.status, Status::Failed(_)) {
+            self.status = Status::Idle;
+        }
+        cx.notify();
+        if self.mode == SaveMode::Each {
+            self.send(cx);
+        }
     }
 
     /// The draft is what is saved again.
@@ -309,13 +337,13 @@ impl Form {
         self.send(cx);
     }
 
-    /// As [`Form::save`], also with what is typed and not entered yet, and says how it went. `Ok` if all that the form
+    /// As [`Form::save`], also with pending input, and says how it went. `Ok` if all that the form
     /// had is saved, also if there was nothing to save. Else why not: it is still in the form. The save goes on if the
     /// task is dropped.
     pub fn save_and_wait(form: &Entity<Form>, cx: &mut App) -> Task<Result<(), SharedString>> {
         let answer = Rc::new(RefCell::new(Answer::default()));
         let (waiting, saved) = (answer.clone(), form.clone());
-        after_typed(form, cx, move |cx| {
+        after_pending(form, cx, move |cx| {
             saved.update(cx, |form, cx| {
                 form.waiting.push(waiting);
                 form.save(cx);
