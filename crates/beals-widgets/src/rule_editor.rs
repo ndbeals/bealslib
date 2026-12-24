@@ -7,12 +7,13 @@ use gpui_kit::component::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString, Styled, Subscription,
-    TestSupportExt, Window, div, px, rems,
+    AnyElement, AnyWindowHandle, App, AppContext, Context, Div, ElementId, Entity, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, RenderOnce, SharedString, Styled,
+    Subscription, TestSupportExt, Window, div, px, rems,
 };
 
-use crate::{Button, Card, Entry, Input, Kind, Select, style};
+use crate::unfinished::{Holding, Holds, connect};
+use crate::{Button, Card, Entry, Input, Kind, Select, Unfinished, style};
 
 /// What a list of a [`RuleEditor`] offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,7 +89,8 @@ pub enum RuleEdit {
     Field(SharedString),
     Op(SharedString),
     Choice(SharedString),
-    /// At every letter. For a [`RuleItem::Text`] at Enter, when the field loses the focus, and before another edit.
+    /// At every letter. For a [`RuleItem::Text`] at Enter, when the field loses the focus, before another edit, and at
+    /// [`Unfinished::finish`].
     Text(SharedString),
     Remove,
 }
@@ -105,6 +107,7 @@ pub struct RuleEditor {
     fields: Rc<[RuleChoice]>,
     on_edit: OnEdit,
     on_history: Option<OnHistory>,
+    unfinished: Option<Unfinished>,
 }
 
 impl RuleEditor {
@@ -120,7 +123,16 @@ impl RuleEditor {
             fields: fields.into(),
             on_edit: Rc::new(on_edit),
             on_history: None,
+            unfinished: None,
         }
+    }
+
+    /// For the text of a [`RuleItem::Text`] that waits for Enter. With it, the text is also given if the editor isn't drawn
+    /// any more, but not if its window closes.
+    #[must_use]
+    pub fn unfinished(mut self, unfinished: &Unfinished) -> Self {
+        self.unfinished = Some(unfinished.clone());
+        self
     }
 
     /// At Ctrl+Z, and with `true` at Ctrl+Y and Ctrl+Shift+Z. While a text field has the focus, they are the field's.
@@ -140,7 +152,18 @@ struct Field {
     sent: Option<SharedString>,
     /// Whether what is typed is given at Enter only.
     waits: bool,
+    /// Whether what is typed is given up. It is there until the next drawing.
+    given_up: bool,
     _typed: Subscription,
+}
+
+impl Field {
+    /// What is typed, if the app doesn't have it.
+    fn news(&self, cx: &App) -> Option<SharedString> {
+        let text = self.state.read(cx).value();
+        let is_new = text != self.given && self.sent.as_ref() != Some(&text);
+        (is_new && !self.given_up).then_some(text)
+    }
 }
 
 struct Memory {
@@ -148,6 +171,28 @@ struct Memory {
     focus: FocusHandle,
     fields: HashMap<Vec<usize>, Field>,
     on_edit: OnEdit,
+    holding: Holding,
+}
+
+impl Holds for Memory {
+    fn holding(&mut self) -> &mut Holding {
+        &mut self.holding
+    }
+
+    fn holds(&self, cx: &App) -> bool {
+        let mut fields = self.fields.values();
+        fields.any(|field| field.waits && field.news(cx).is_some())
+    }
+
+    fn give_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.give_waiting(window, cx);
+    }
+
+    fn forget(&mut self) {
+        for field in self.fields.values_mut().filter(|field| field.waits) {
+            field.given_up = true;
+        }
+    }
 }
 
 impl Memory {
@@ -183,20 +228,22 @@ impl Memory {
                 if now {
                     memory.give(&at, window, cx);
                 }
+                memory.tell_later(cx);
             });
             let field = Field {
                 state,
                 given: text.clone(),
                 sent: None,
                 waits,
+                given_up: false,
                 _typed: typed,
             };
             self.fields.insert(path.to_vec(), field);
         }
         let field = self.fields.get_mut(path).expect("it was just made");
-        if field.given != *text {
+        if field.given != *text || field.given_up {
             field.given = text.clone();
-            field.sent = None;
+            (field.sent, field.given_up) = (None, false);
             if field.state.read(cx).value() != *text {
                 let text = text.clone();
                 field
@@ -208,29 +255,46 @@ impl Memory {
     }
 
     /// Tells what is typed there, if the rule doesn't have it.
-    fn give(&mut self, path: &[usize], window: &mut Window, cx: &mut Context<Memory>) {
+    fn give(&mut self, path: &[usize], window: &Window, cx: &mut App) {
         let Some(field) = self.fields.get_mut(path) else {
             return;
         };
-        let text = field.state.read(cx).value();
-        if text != field.given && field.sent.as_ref() != Some(&text) {
+        if let Some(text) = field.news(cx) {
             field.sent = Some(text.clone());
             let (on_edit, path) = (self.on_edit.clone(), path.to_vec());
-            // The caller may draw this one again at once.
-            window.defer(cx, move |window, cx| {
+            let call = move |window: &mut Window, cx: &mut App| {
                 on_edit(&path, RuleEdit::Text(text), window, cx);
-            });
+            };
+            self.holding.calls.later(call, window, cx);
         }
     }
 
-    /// Before one that a button or a list makes: first what waits for Enter. The keys go on working here, as a press on
-    /// those gives the focus to nothing, and what has it may go.
-    fn before_edit(&mut self, window: &mut Window, cx: &mut Context<Memory>) {
+    /// Tells what waits for Enter.
+    fn give_waiting(&mut self, window: &Window, cx: &mut App) {
         let waiting = self.fields.iter().filter(|(_, field)| field.waits);
         let paths: Vec<_> = waiting.map(|(path, _)| path.clone()).collect();
         for path in paths {
             self.give(&path, window, cx);
         }
+    }
+
+    /// The editor isn't drawn any more: no field loses the focus then.
+    fn drop_out(&mut self, window: AnyWindowHandle, cx: &mut App) {
+        if self.holding.is_watched() {
+            // An error is a window that closed.
+            _ = window.update(cx, |_, window, cx| {
+                self.give_waiting(window, cx);
+                self.holding.calls.run(window, cx);
+            });
+        }
+        self.holding.drop_out(cx);
+    }
+
+    /// Before one that a button or a list makes: first what waits for Enter. The keys go on working here, as a press on
+    /// those gives the focus to nothing, and what has it may go.
+    fn before_edit(&mut self, window: &mut Window, cx: &mut Context<Memory>) {
+        self.give_waiting(window, cx);
+        self.tell_later(cx);
         // After a list that closes has given it back.
         let focus = self.focus.clone();
         window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -462,10 +526,16 @@ fn with_problem(line: Div, problem: Option<&SharedString>, cx: &App) -> AnyEleme
 impl RenderOnce for RuleEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_edit = self.on_edit.clone();
-        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| Memory {
-            focus: cx.focus_handle(),
-            fields: HashMap::new(),
-            on_edit,
+        let memory = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+            let window = window.window_handle();
+            cx.on_release(move |memory: &mut Memory, cx| memory.drop_out(window, cx))
+                .detach();
+            Memory {
+                focus: cx.focus_handle(),
+                fields: HashMap::new(),
+                on_edit,
+                holding: Holding::default(),
+            }
         });
         // Not told: nothing is drawn from it.
         memory.update(cx, |memory, _| memory.on_edit = self.on_edit);
@@ -480,6 +550,7 @@ impl RenderOnce for RuleEditor {
         memory.update(cx, |memory, _| {
             memory.fields.retain(|path, _| drawn.contains(path))
         });
+        connect(&memory, self.unfinished, cx);
         div()
             .id(self.id)
             .track_focus(&memory.read(cx).focus)

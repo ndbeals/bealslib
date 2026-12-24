@@ -1,10 +1,11 @@
 //! The editor of rules.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use beals_widgets::{
     RuleChoice, RuleEdit, RuleEditor, RuleGroup, RuleItem, RuleJoin, RuleRow, RuleValue, Style,
+    Unfinished,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
@@ -18,6 +19,8 @@ struct Scene {
     bench: Bench,
     rule: Rc<RefCell<RuleGroup>>,
     edits: Edits,
+    /// The app shows another page.
+    gone: Rc<Cell<bool>>,
 }
 
 fn choices(names: &[&'static str]) -> Vec<RuleChoice> {
@@ -40,10 +43,11 @@ fn typed(text: &'static str) -> RuleItem {
 impl Scene {
     /// "Mail", and in a group of its own a part that is only text.
     fn new(cx: &mut TestAppContext) -> Scene {
-        let text = RuleItem::Text {
-            text: Some("a > b".into()),
-            problem: None,
-        };
+        Scene::with(None, cx)
+    }
+
+    fn with(unfinished: Option<Unfinished>, cx: &mut TestAppContext) -> Scene {
+        let text = part("a > b");
         let group = |join, items| RuleGroup {
             join,
             fixed: false,
@@ -52,7 +56,8 @@ impl Scene {
         let inside = RuleItem::Group(group(RuleJoin::Any, vec![text]));
         let rule = group(RuleJoin::All, vec![typed("Mail"), inside]);
         let (rule, edits) = (Rc::new(RefCell::new(rule)), Edits::default());
-        let (shown, said) = (rule.clone(), edits.clone());
+        let gone = Rc::new(Cell::new(false));
+        let (shown, said, left) = (rule.clone(), edits.clone(), gone.clone());
         let build = move || {
             let (rule, said) = (shown.borrow().clone(), said.clone());
             let fields = choices(&["title", "app"]);
@@ -64,10 +69,40 @@ impl Scene {
                 let edit = RuleEdit::Text(if redo { "redo" } else { "undo" }.into());
                 history.borrow_mut().push((Vec::new(), edit));
             });
-            div().w(px(700.)).child(editor)
+            let editor = match &unfinished {
+                Some(unfinished) => editor.unfinished(unfinished),
+                None => editor,
+            };
+            div().w(px(700.)).children((!left.get()).then_some(editor))
         };
         let bench = open(Style::plain(&Theme::default()), build, cx);
-        Scene { bench, rule, edits }
+        Scene {
+            bench,
+            rule,
+            edits,
+            gone,
+        }
+    }
+
+    /// The same, with "c" typed at the end of the text.
+    fn typing(unfinished: &Unfinished, cx: &mut TestAppContext) -> Scene {
+        let scene = Scene::with(Some(unfinished.clone()), cx);
+        scene.click("value 1.0", cx);
+        scene.bench.press("end", cx);
+        scene.type_text("c", cx);
+        assert!(scene.edits().is_empty());
+        scene
+    }
+
+    fn redraw(&self, cx: &mut TestAppContext) {
+        self.bench.update(cx, |window, _| window.refresh());
+        self.bench.settle(cx);
+    }
+
+    fn blur(&self, cx: &mut TestAppContext) {
+        let field = self.bench.field.clone();
+        self.bench.update(cx, |window, cx| window.focus(&field, cx));
+        self.bench.settle(cx);
     }
 
     fn click(&self, name: &'static str, cx: &mut TestAppContext) {
@@ -88,6 +123,23 @@ impl Scene {
 
 fn text(text: &str) -> RuleEdit {
     RuleEdit::Text(SharedString::from(text.to_owned()))
+}
+
+/// One that has no lists.
+fn part(text: &'static str) -> RuleItem {
+    RuleItem::Text {
+        text: Some(text.into()),
+        problem: None,
+    }
+}
+
+type Told = Rc<RefCell<Vec<bool>>>;
+
+fn unfinished() -> (Unfinished, Told) {
+    let told = Told::default();
+    let to = told.clone();
+    let unfinished = Unfinished::default().on_change(move |is, _| to.borrow_mut().push(is));
+    (unfinished, told)
 }
 
 #[gpui_kit::test]
@@ -167,4 +219,103 @@ fn parts_are_added_and_removed_in_their_group(cx: &mut TestAppContext) {
         scene.click(name, cx);
         assert_eq!(scene.edits(), [(path, edit)], "{name}");
     }
+}
+
+#[gpui_kit::test]
+fn a_waiting_text_is_given_when_the_app_asks(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.type_text("d", cx);
+    assert_eq!(told.take(), [true]);
+    let given = scene.bench.update(cx, |window, cx| {
+        unfinished.finish(window, cx);
+        // At once: the app saves next.
+        (scene.edits(), told.take())
+    });
+    assert_eq!(given, (vec![(vec![1, 0], text("a > bcd"))], vec![false]));
+    // It is given once, also if the app turned it down.
+    scene
+        .bench
+        .update(cx, |window, cx| unfinished.finish(window, cx));
+    scene.blur(cx);
+    assert!(scene.edits().is_empty() && told.take().is_empty());
+}
+
+#[gpui_kit::test]
+fn nothing_is_left_to_ask_for_after_enter_or_a_blur(cx: &mut TestAppContext) {
+    for enter in [true, false] {
+        let (unfinished, told) = unfinished();
+        let scene = Scene::typing(&unfinished, cx);
+        match enter {
+            true => scene.bench.press("enter", cx),
+            false => scene.blur(cx),
+        }
+        assert_eq!(scene.edits(), [(vec![1, 0], text("a > bc"))]);
+        assert_eq!(told.take(), [true, false]);
+        scene
+            .bench
+            .update(cx, |window, cx| unfinished.finish(window, cx));
+        // Nor when the page goes.
+        scene.gone.set(true);
+        scene.redraw(cx);
+        assert!(scene.edits().is_empty() && told.take().is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn a_text_that_is_given_up_is_the_rules_again(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.bench.update(cx, |_, cx| unfinished.give_up(cx));
+    assert_eq!(told.take(), [true, false]);
+    scene.bench.settle(cx);
+    scene.blur(cx);
+    assert!(scene.edits().is_empty());
+    // The field works on, from the rule's text.
+    scene.click("value 1.0", cx);
+    scene.bench.press("end", cx);
+    scene.type_text("!", cx);
+    scene.bench.press("enter", cx);
+    assert_eq!(scene.edits(), [(vec![1, 0], text("a > b!"))]);
+    assert_eq!(told.take(), [true, false]);
+}
+
+#[gpui_kit::test]
+fn a_new_text_from_the_app_leaves_nothing_unfinished(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.rule.borrow_mut().items[1] = part("c > d");
+    scene.redraw(cx);
+    assert_eq!(told.take(), [true, false]);
+    assert!(scene.edits().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_waiting_text_is_not_lost_with_its_page(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.gone.set(true);
+    scene.redraw(cx);
+    assert_eq!(scene.edits(), [(vec![1, 0], text("a > bc"))]);
+    assert_eq!(told.take(), [true, false]);
+
+    // One that is given up is.
+    let scene = Scene::typing(&unfinished, cx);
+    scene.bench.update(cx, |window, cx| {
+        unfinished.give_up(cx);
+        scene.gone.set(true);
+        window.refresh();
+    });
+    scene.bench.settle(cx);
+    assert!(scene.edits().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_window_that_closes_takes_a_waiting_text_with_it(cx: &mut TestAppContext) {
+    let (unfinished, told) = unfinished();
+    let scene = Scene::typing(&unfinished, cx);
+    scene.bench.update(cx, |window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(scene.edits().is_empty());
+    assert_eq!(told.take(), [true, false]);
 }

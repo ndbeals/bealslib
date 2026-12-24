@@ -37,10 +37,10 @@ fn small() -> Button {
 | `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
 | `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
 | `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
-| `ColourPicker` | with opacity and presets if wanted |
+| `ColourPicker` | with opacity and presets if wanted. Takes an `Unfinished` |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |
 | `Picker` | one or several of a long list, by searching it: apps, audio devices. For a popover or a page |
-| `RuleEditor`, `Diagram` | a rule as nested groups of conditions, and as boxes that feed each other. They know no rule language: the app makes their parts from its rule and applies the edits |
+| `RuleEditor`, `Diagram` | a rule as nested groups of conditions, and as boxes that feed each other. They know no rule language: the app makes their parts from its rule and applies the edits. The editor takes an `Unfinished` |
 | `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |
 | `with_middle_scroll` | an area that scrolls, also by a middle click. Dialogs, lists and menus have it |
 | `Dimmed` | a part that is faded as a whole: what is disabled in it isn't faded twice |
@@ -55,3 +55,12 @@ fn small() -> Button {
   desktop and `-narrow`, and the two apps' looks are dark only.
 - Empty on macOS, like `beals-gui`. On Linux it needs `libfontconfig-dev` and
   `libxkbcommon-dev` to build (Debian's names).
+
+**What the user hasn't finished.** A text in a `RuleEditor` can wait for Enter, and a colour is chosen at the end of a drag or of typing.
+An app that saves meanwhile passes an `Unfinished` at each drawing (`.unfinished(&unfinished)`):
+
+- `on_change` tells whether there is something now, to show it as unsaved.
+- `finish` gives it to the widget's own handlers, which have run when it returns. A colour picker stays open, and a held drag goes on.
+- `give_up` forgets it, and the widget shows the app's value again.
+
+With it, a rule's text that waits is also given when the editor isn't drawn any more, but not when its window closes.

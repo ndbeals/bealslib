@@ -20,7 +20,10 @@ use gpui_kit::{
 use crate::dimmed::is_dimmed;
 use crate::popover::tell_later;
 use crate::style::{Drawn, focus_ring};
-use crate::{Face, FocusRing, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, style};
+use crate::unfinished::{Holding, Holds, connect};
+use crate::{
+    Face, FocusRing, Hsv, Look, Popover, Rgba8, Side, State, Surface, TextLook, Unfinished, style,
+};
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
 type PickAtClose = Rc<dyn Fn(Rgba8, &mut App)>;
@@ -102,9 +105,13 @@ struct Edit {
     awaited: Vec<Option<Rgba8>>,
     /// What runs now.
     part: Option<Part>,
+    /// A drag that ended for the app only: the button is still down, and the next move goes on with it.
+    paused: Option<Part>,
     by_pointer: bool,
     /// Whether the running one gave out a colour.
     changed: bool,
+    /// Whether the caller's next value counts, whatever it is.
+    given_up: bool,
 }
 
 impl Edit {
@@ -118,8 +125,10 @@ impl Edit {
             last: value,
             awaited: Vec::new(),
             part: None,
+            paused: None,
             by_pointer: false,
             changed: false,
+            given_up: false,
         }
     }
 
@@ -137,13 +146,14 @@ impl Edit {
         if self.awaited.last() == Some(&value) {
             self.awaited.clear();
         }
-        if self.part.is_some() || self.last == value || self.awaited.contains(&value) {
+        let is_known = self.last == value || self.awaited.contains(&value);
+        if self.part.is_some() || (is_known && !self.given_up) {
             return false;
         }
         // Else another one, which the app made of it.
         self.awaited.clear();
         self.set(value.unwrap_or(BLACK));
-        self.last = value;
+        (self.last, self.given_up) = (value, false);
         true
     }
 
@@ -156,7 +166,12 @@ impl Edit {
         if self.part != Some(part) {
             (self.part, self.changed) = (Some(part), false);
         }
-        self.by_pointer = by_pointer;
+        (self.by_pointer, self.paused) = (by_pointer, None);
+    }
+
+    /// Whether `part` is what runs, or would with the next move.
+    fn runs(&self, part: Part) -> bool {
+        self.part.or(self.paused) == Some(part)
     }
 
     /// Where the cursor of `part` is, as fractions of its width and height.
@@ -195,8 +210,15 @@ impl Edit {
 
     /// Ends what runs. The colour that it chose, if it did.
     fn finish(&mut self) -> Option<Rgba8> {
+        self.paused = None;
         let ran = self.part.take().is_some();
         (ran && std::mem::take(&mut self.changed)).then(|| self.color())
+    }
+
+    /// Ends what runs, without a colour.
+    fn give_up(&mut self) {
+        (self.part, self.paused, self.changed) = (None, None, false);
+        self.given_up = true;
     }
 
     /// Nothing for a colour that isn't set.
@@ -246,6 +268,32 @@ struct Memory {
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
+    holding: Holding,
+}
+
+impl Holds for Memory {
+    fn holding(&mut self) -> &mut Holding {
+        &mut self.holding
+    }
+
+    fn holds(&self, _: &App) -> bool {
+        self.edit.part.is_some()
+    }
+
+    fn give_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(part) = self.edit.part else {
+            return;
+        };
+        if part == Part::Hex && self.short_hex {
+            self.take_short(window, cx);
+        }
+        self.finish(window, cx);
+        self.edit.paused = self.edit.by_pointer.then_some(part);
+    }
+
+    fn forget(&mut self) {
+        self.edit.give_up();
+    }
 }
 
 impl Memory {
@@ -277,7 +325,7 @@ impl Memory {
             let focus = cx.focus_handle();
             // Leaving the window ends an edit too: its release never comes.
             events.push(cx.on_focus_out(&focus, window, move |this, _, window, cx| {
-                if this.edit.part == Some(part) {
+                if this.edit.runs(part) {
                     this.finish(window, cx);
                 }
             }));
@@ -321,7 +369,8 @@ impl Memory {
     /// Gives the colour to the app, once this is free again: its handler may draw or close the picker.
     fn change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(color), Some(handler)) = (self.edit.give_out(), self.on_change.clone()) {
-            window.defer(cx, move |window, cx| handler(color, window, cx));
+            let call = move |window: &mut Window, cx: &mut App| handler(color, window, cx);
+            self.holding.calls.later(call, window, cx);
         }
         cx.notify();
     }
@@ -329,6 +378,7 @@ impl Memory {
     fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.hex(cx);
         self.edit.start(Part::Hex, false);
+        self.tell_later(cx);
         if let Some(color) = self.edit.typed(&text, true) {
             self.edit.set(color);
             self.change(window, cx);
@@ -347,6 +397,7 @@ impl Memory {
             self.finish(window, cx);
         }
         self.edit.start(part, by_pointer);
+        self.tell_later(cx);
         self.edit.move_to(part, to);
         self.change(window, cx);
         self.write_hex(window, cx);
@@ -364,31 +415,33 @@ impl Memory {
         if let (Some(handler), Some(color)) = (self.on_pick.clone(), color) {
             let on_its_way = self.on_its_way.clone();
             on_its_way.set(Some(color));
-            window.defer(cx, move |window, cx| {
+            let call = move |window: &mut Window, cx: &mut App| {
                 on_its_way.set(None);
                 handler(color, window, cx);
-            });
+            };
+            self.holding.calls.later(call, window, cx);
         }
     }
 
     /// The window closed. Whatever else takes the picker away closes its panel first.
     fn drop_out(&mut self, cx: &mut App) {
-        let Some(handler) = self.on_pick_at_close.clone() else {
-            return;
-        };
-        let (color, on_its_way) = (self.edit.finish(), self.on_its_way.clone());
-        // After `on_pick` got one that is on its way, if there is still a window.
-        cx.defer(move |cx| {
-            if let Some(color) = color.or(on_its_way.take()) {
-                handler(color, cx);
-            }
-        });
+        if let Some(handler) = self.on_pick_at_close.clone() {
+            let (color, on_its_way) = (self.edit.finish(), self.on_its_way.clone());
+            // After `on_pick` got one that is on its way, if there is still a window.
+            cx.defer(move |cx| {
+                if let Some(color) = color.or(on_its_way.take()) {
+                    handler(color, cx);
+                }
+            });
+        }
+        self.holding.drop_out(cx);
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let color = self.edit.finish();
         self.pick(color, window, cx);
         self.write_hex(window, cx);
+        self.tell_later(cx);
         cx.notify();
     }
 
@@ -405,6 +458,7 @@ impl Memory {
             self.pick(Some(self.edit.color()), window, cx);
         }
         self.write_hex(window, cx);
+        self.tell_later(cx);
     }
 }
 
@@ -439,6 +493,7 @@ pub struct ColourPicker {
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
     on_open_change: Option<OnOpenChange>,
+    unfinished: Option<Unfinished>,
     change: Option<Change>,
 }
 
@@ -458,6 +513,7 @@ impl ColourPicker {
             on_pick: None,
             on_pick_at_close: None,
             on_open_change: None,
+            unfinished: None,
             change: None,
         }
     }
@@ -501,9 +557,9 @@ impl ColourPicker {
         self
     }
 
-    /// Given a colour when it is chosen: at the end of a drag, a key press or typing, and a preset. Also if the picker
-    /// isn't drawn any more in the middle of that, but not if its window closes: see
-    /// [`ColourPicker::on_pick_at_close`].
+    /// Given a colour when it is chosen: at the end of a drag, a key press or typing, a preset, and at
+    /// [`Unfinished::finish`]. Also if the picker isn't drawn any more in the middle of that, but not if its window closes:
+    /// see [`ColourPicker::on_pick_at_close`].
     #[must_use]
     pub fn on_pick(mut self, handler: impl Fn(Rgba8, &mut Window, &mut App) + 'static) -> Self {
         self.on_pick = Some(Rc::new(handler));
@@ -525,6 +581,13 @@ impl ColourPicker {
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_open_change = Some(Rc::new(handler));
+        self
+    }
+
+    /// For the colour that is being dragged or typed. The panel stays open when the app asks for it, and a drag can go on.
+    #[must_use]
+    pub fn unfinished(mut self, unfinished: &Unfinished) -> Self {
+        self.unfinished = Some(unfinished.clone());
         self
     }
 
@@ -562,6 +625,7 @@ impl RenderOnce for ColourPicker {
                 on_change: None,
                 on_pick: None,
                 on_pick_at_close: None,
+                holding: Holding::default(),
             }
         });
         let shown = memory.update(cx, |memory, cx| {
@@ -577,6 +641,7 @@ impl RenderOnce for ColourPicker {
             }
             memory.edit.last.map(|_| memory.edit.color())
         });
+        connect(&memory, self.unfinished, cx);
 
         let filled = self.label.is_some();
         let trigger = Trigger {
@@ -1075,8 +1140,7 @@ impl Drawing {
                 let moved = memory.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     let edit = &moved.read(cx).edit;
-                    if phase != DispatchPhase::Bubble || edit.part != Some(part) || !edit.by_pointer
-                    {
+                    if phase != DispatchPhase::Bubble || !edit.runs(part) || !edit.by_pointer {
                         return;
                     }
                     moved.update(cx, |memory, cx| match event.pressed_button {
@@ -1091,7 +1155,7 @@ impl Drawing {
                     let edit = &memory.read(cx).edit;
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
-                        && edit.part == Some(part)
+                        && edit.runs(part)
                         && edit.by_pointer
                     {
                         memory.update(cx, |memory, cx| memory.finish(window, cx));
