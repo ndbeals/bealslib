@@ -397,9 +397,10 @@ mod tests {
         const NAME: PCWSTR = w!("beals-platform-test-class");
         const ERROR_CLASS_ALREADY_EXISTS: i32 = 1410;
         let (other, ours) = (Mutex::new(false), Mutex::new(false));
-        // SAFETY: the name is a static literal.
-        let create =
-            |registered| unsafe { Hidden::create(NAME, registered, Plain(Callback::new(|_| {}))) };
+        let create = |registered| {
+            // SAFETY: the name is a static literal.
+            unsafe { Hidden::create(NAME, registered, Plain(Callback::new(|_| {}))) }
+        };
         drop(create(&other).unwrap());
         let failed = create(&ours).err().unwrap();
         assert_eq!(failed.raw_os_error(), Some(ERROR_CLASS_ALREADY_EXISTS));

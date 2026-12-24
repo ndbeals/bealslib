@@ -160,6 +160,7 @@ pub(super) mod tests {
     }
 
     /// Drops `watch` on another thread; fails if that takes 2 s.
+    #[cfg(feature = "session")]
     pub(in super::super) fn drops_within_2s(watch: Watch) {
         let (done, dropped) = mpsc::channel();
         thread::spawn(move || {
