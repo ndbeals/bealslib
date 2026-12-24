@@ -7,8 +7,7 @@ known limits. What is open in one crate is in that crate's file: [template files
 
 ## To check by hand
 
-- [ ] **v0.4.0 was still being built and tested** when the session ended (`Test` and `Release` on GitHub). The last six commits before it had
-  no CI run of their own. One of them (`0b6e2e2`, with `2f49704`) changes the colour picker of `beals-gui`, and was built on Linux only.
+- [x] **v0.4.0 is out**: its `Test` and `Release` runs on GitHub passed, the colour picker's change on Windows included.
 - [ ] **Restart Explorer on Windows** while an app watches for taskbar flashes. The hidden window (`hidden.rs`) passed its tests in CI, but no app has
   run with it.
 - [ ] **The branch `windows-vm` isn't merged**: a Windows desktop in a VM, for tests like the ones here. It is another session's. It conflicts with
@@ -25,7 +24,9 @@ known limits. What is open in one crate is in that crate's file: [template files
 - [ ] **On Wayland, an app panics when a window closes with a popup open** (a dropdown, a menu, a colour picker). Found by those tests, and
   it happens each time. It is in `gpui-fast-linux` 0.1.24, the newest: `drop_window` borrows the client's state, and hiding the popup
   borrows it again (`fast/composition/wayland.rs:181`). What is still to be saved then is lost. The gallery waits two frames after a click in its question;
-  closing it with a popup open and nothing unsaved still panics. Not reported to gpui-fast yet.
+  closing it with a popup open and nothing unsaved still panics. A fix is under review as
+  longbridge/gpui-fast#307 (that repository takes no issues). Once a release has it: raise the version here, close with a popup open to see
+  that it holds, and take out the wait in the gallery and the limit in the `beals-gui` README.
 - [ ] **CI doesn't run them.** They need Docker and take about a minute after the build.
 - [x] **The lost click was the driver's**, not the debug build's. It made its mouse at the start but sent that only with the first move, so
   to the app the mouse was plugged in at that moment, and the press came before the app listened to it: the log of the protocol has the
@@ -46,8 +47,6 @@ known limits. What is open in one crate is in that crate's file: [template files
 ## Loose ends
 
 - [ ] **`mise` tasks set no limit on build jobs.** With 60 cores and 15 GB a full build ran out of memory once. By hand: `CARGO_BUILD_JOBS=6`.
-- [ ] **The upgrade notes for v0.4.0 have `beals-config` only.** What else apps will notice (colour picker, rule editor, picker for several, `beals
-  update`) is in the table of the report.
+- [x] **The upgrade notes for v0.4.0** have the widgets, the settings pages and the templates too.
 - [ ] **The gallery's 100 pictures were not compared again** after the last merges and the colour picker's fix.
-- [ ] To clean up: the worktree `wayland-kde` and its branch (merged; its `target` has 14 GB), the Docker image `beals-gui-sway` (`beals-linux-gui` takes its
-  place), and the branches `dependabot/cargo/trybuild-1.0.128` and `toml_edit-0.25.22spec-1.1.0` on GitHub (their pull requests are merged).
+- [x] Cleaned up: the worktree `wayland-kde` and its branch, the Docker image `beals-gui-sway`, and the two merged dependabot branches on GitHub.

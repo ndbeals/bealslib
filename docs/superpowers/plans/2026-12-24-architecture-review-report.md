@@ -19,10 +19,9 @@ the Windows work came with pull request 10.
 
 1. **Restart Explorer once** on Windows, while an app watches for taskbar flashes: the watch should still work after it. Nothing else can
    test that.
-2. **Before the next release:** `beals-config` has breaking changes, so the version has to say so. The
-   [upgrade notes](2026-12-17-upgrade-notes.md) have them under "Past v0.3.16".
 
-Done since: the test as real root passed, and the settings pages were tried in a real window.
+Done since: the test as real root passed, the settings pages were tried in a real window, and v0.4.0 is out, with its breaking
+changes in the [upgrade notes](2026-12-17-upgrade-notes.md).
 
 ## What the apps will notice
 

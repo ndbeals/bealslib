@@ -355,6 +355,47 @@ value as it was read as `base`: then it also stays beside a hand edit. tavo and 
 `load` stays, for a program that only reads. `beals_gui::settings::OpenError` is now `beals_config::OpenError`, with the same
 name and variants.
 
+## In v0.4.0: the widgets and settings pages
+
+No app uses these two crates yet, so nothing breaks today. For the moves in
+[beals-gui-migration](2026-12-22-beals-gui-migration.md) and the `beals-widgets-migration` plans:
+
+**New:** *pending input*, what a user typed or picked that the app doesn't have yet (`GLOSSARY.md`).
+
+- `beals_widgets::PendingInput`, passed to `RuleEditor` and `ColourPicker` with `.pending(&pending)`: `on_change` tells of it,
+  `finish` gives it to the widget's handlers, `give_up` forgets it. An app that saves while a user types needs it.
+- `RuleEditor::on_edit_at_close`, for what was typed when the window closed: the usual handler needs a window.
+- `SettingField::text_input`, `text_area`, `pending` and `pending_widget`: an app's own control on a settings page takes part in
+  saving and in a reset. Each takes a name for its part first.
+
+**Differs, widgets:**
+
+- `ColourPicker` takes a short code such as `#0f0` when its field is left or the panel closes, not only at Enter.
+- Another window coming to the front no longer finishes what is half typed in `ColourPicker` and `RuleEditor`.
+- `RuleEditor` with a `PendingInput` also gives its waiting text when it isn't drawn any more. Before an app cancels, or removes the
+  rule, it calls `give_up`.
+- `RuleEditor` leaves the focus where it is after an edit by keyboard, so Tab goes on from there.
+- The checkboxes in a `Picker` for several are no Tab stops.
+
+**Differs, settings pages:**
+
+- `Form::is_dirty` counts pending input, so an app that asks before it closes asks more often.
+- A refused map key holds up a save, as a refused number does. Before, `Form::save_and_wait` said that all was saved without it.
+- Adding, moving, renaming or removing an item keeps what was refused in the others.
+
+## In v0.4.0: projects that use the templates
+
+Run `beals update` with nothing uncommitted, and commit the result. Then run `mise run hooks` once per clone.
+
+- **The `pre-push` hook refuses a `main` into which `git pull` merged,** and `mise run hooks` now makes pulls rebase. Merging a branch
+  into `main` is still fine.
+- **A release stops if `origin`'s `main` has commits that yours lacks,** before anything is changed, and `main` and the tag are pushed
+  together or not at all.
+- **A file that moved from one template to another is updated again.** If it moved to an earlier one, `beals update` used to skip it for
+  good; the next update puts that right, so it may change files that had stood still. A file that you deleted stays deleted, but not if
+  the template that gives it up is updated alone, before the one that takes it over.
+- **`beals update --set`** can set one name in two templates that give it different types.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
