@@ -49,8 +49,8 @@ Found while building and reviewing `crates/beals-platform` (plan: `2026-12-15-be
 - **Not tried with a real Explorer restart:** the flash watch registers its window again on Explorer's `TaskbarCreated` message. Only the message's handling is tested.
 - **Not compiled or run here**: the crate on Linux and macOS (CI covers both), and `live_focus_follows_a_window_the_test_shows` (needs `BEALS_LIVE_FOCUS=1`; agents never set it).
 
-- **Thread priorities** (`docs/research/windows-thread-priorities.md`, 2026-12-23): not run yet are `SendInput` and the hook, elevated
-  runs and REALTIME. A person starts them (commands in the report). Then fill in verdicts 7 and 8 and the `cb8d840` figures. Not looked
+- **Thread priorities** (`docs/research/windows-thread-priorities.md`, 2026-12-23): not run yet are the keyboard hook, elevated
+  runs and REALTIME. A person starts them (commands in the report). Then fill in verdicts 7 and 8, and what alt-tab should use. `SendInput` calls are left out on purpose (see the report). Not looked
   into: the rare waits of up to seconds for a posted message, which no priority prevents.
 
 ## Rulings and shortcuts

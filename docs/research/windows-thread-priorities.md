@@ -6,7 +6,7 @@ for `Urgency` in `beals-platform`. Measured on 2026-12-23 on **one PC**; full ta
 
 Each statement is marked **[M]** measured here, **[D]** documented by Microsoft, or **[I]** inferred.
 
-**Not run yet** (a person must start them, see [Run it again](#run-it-again)): `SendInput` and the keyboard hook,
+**Not run yet** (a person must start them, see [Run it again](#run-it-again)): the keyboard hook,
 elevated runs, REALTIME.
 
 ## In short
@@ -156,7 +156,9 @@ timer itself fires in steps of about 1 ms. Only differences between settings mea
 
 ## The figures in commit `cb8d840`
 
-- **"17% over 1 ms with MMCSS, 0.5% with `TIME_CRITICAL`"**: that was `SendInput` calls, which are not run yet. For wake-ups the
+- **"17% over 1 ms with MMCSS, 0.5% with `TIME_CRITICAL`"**: **not reproduced.** That was `SendInput` calls, a poor
+  measure of priority: a call also waits for other apps' keyboard hooks. [D] Windows waits up to 1 s for one. In a trial with such apps
+  running and load at 15, the one call timed per setting took 1.0 to 3.0 s at all four settings. [M] That a hook caused it is [I]. For wake-ups the
   figures here are 15.96% and 0.00% (event, `full`), so the MMCSS figure is plausible. The code of
   the first test is lost.
 - **"`SystemResponsiveness` (20% by default)"**: 20 is the value on this PC. [D] It is the share of CPU guaranteed to low-priority
@@ -237,7 +239,7 @@ $bench = "target/release/examples/priority_bench.exe"
 
 & $bench plan baseline      # 12 min: the match for `elevated`
 
-# Sends a harmless key release and hooks the keyboard: 36 min. Close apps with their own keyboard hook first, and
+# Sends a harmless key release and hooks the keyboard: 20 min, more if runs stall. Close apps with their own keyboard hook first, and
 # don't type: under the heaviest loads keys can be late.
 $env:BEALS_LIVE_INPUT = "1"; & $bench plan input; $env:BEALS_LIVE_INPUT = $null
 & $bench realtime           # at once: what REALTIME gives without admin rights
