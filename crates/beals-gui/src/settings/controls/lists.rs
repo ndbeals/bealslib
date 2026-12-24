@@ -763,7 +763,10 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
         };
         anchors.push(anchor.clone());
         let child = entry_field(field, &entry, &anchor);
-        let row = row_with(&child, Around::default(), window, cx);
+        // What its control keeps is this entry's, and not that of one that was here under the same key and is gone.
+        let row = window.with_id(Rc::as_ptr(&anchor).addr(), |window| {
+            row_with(&child, Around::default(), window, cx)
+        });
         let remove = (rules.remove && !read_only).then(|| {
             let field = field.clone();
             Button::new(child.id("remove"), Part::Ghost, &field.controls)
@@ -1893,6 +1896,43 @@ mod tests {
             let held_up = Some(Err("1 setting needs fixing".to_owned()));
             assert_eq!(page.save_and_wait(cx), held_up, "{button}");
         }
+    }
+
+    /// As when an app clears it and sets it again, or after two reloads while the window is hidden.
+    #[gpui_kit::test]
+    fn an_entry_that_went_and_came_back_before_the_next_frame_is_drawn_anew(
+        cx: &mut TestAppContext,
+    ) {
+        let shape = table(vec![field(
+            "names",
+            map(String::shape()),
+            Presence::Required,
+        )]);
+        let text = |text: &str| Value::Str(text.to_owned());
+        let names = |b: &str| {
+            let entries = vec![("a".into(), text("one")), ("b".into(), text(b))];
+            Value::Table(vec![("names".into(), Value::Table(entries))])
+        };
+        let store = Memory::of(names("two"), shape);
+        let (page, _) = open_store(store, WIDE, Controls::new(), Preset::Desktop, cx);
+        // A reload by itself leaves what is being typed, and the focus.
+        page.type_into("a", "five", cx);
+        page.form
+            .update(cx, |form, cx| form.reload(names("three"), cx));
+        page.settle(cx);
+        assert_eq!(page.text("a", cx), "five");
+        page.press("enter", cx);
+        assert_eq!(page.get("names.a", cx), Some(text("five")));
+        let a = key_path("names.a");
+        page.form.update(cx, |form, cx| {
+            form.clear(&a, cx);
+            form.set(&a, text("seven"), cx);
+        });
+        page.settle(cx);
+        assert_eq!(page.text("a", cx), "seven");
+        page.type_into("a", "eight", cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("names.a", cx), Some(text("eight")));
     }
 
     /// Nothing is pending then, but its reason may be gone.
