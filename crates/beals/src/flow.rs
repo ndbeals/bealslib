@@ -8,7 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::engine::{AllDecisions, Answers, Engine, NeedsVars, Plan, TemplateConflict};
 use crate::merge::Note;
 use crate::project::{self, NAME_VAR, Place};
-use crate::vars::Var;
+use crate::vars::{self, Var};
 
 /// Variables to ask for, as one form.
 pub struct Questions<'a> {
@@ -230,8 +230,14 @@ fn ask_needed(
         values: needs.vars.clone(),
         dir,
     })?;
-    // One left as it was is this template's own value, not an answer for the others.
-    given.retain(|name, value| needs.vars.get(name) != Some(value));
+    // One left as it was, or hidden in the end, is no answer for the other templates.
+    let mut hidden = Vec::new();
+    for var in &t.vars {
+        if !vars::is_visible(var, &given, dir)? {
+            hidden.push(var.name.as_str());
+        }
+    }
+    given.retain(|name, value| needs.vars.get(name) != Some(value) && !hidden.contains(&name));
     answered.extend(given.keys().map(|name| (name.clone(), t.name.clone())));
     Ok(given)
 }

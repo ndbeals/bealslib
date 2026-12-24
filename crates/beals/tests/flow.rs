@@ -279,6 +279,11 @@ fn a_new_project_gets_a_folder_only_once_it_has_a_name() {
     execute(&DISK, &done.dir, &done.plan).unwrap();
     assert_eq!(p.read("app/a.txt"), "x\n");
 
+    // What is wrong with --set comes before the name is asked for.
+    let (set, script) = (pairs(&["nope=1"]), Script::new([]));
+    let err = error(flow::apply(&e, "a", None, p.path(), &set, Some(&script)));
+    assert!(err.contains("unknown variable nope"), "{err}");
+
     // With nobody to ask it needs a folder.
     let err = error(flow::apply(&e, "a", None, p.path(), &[], None));
     assert!(err.contains("pass a folder"), "{err}");
@@ -383,6 +388,39 @@ fn an_answer_that_hides_an_invalid_value_leaves_the_other_templates_theirs() {
     let plan = update(&p, &v2, &[], &script).unwrap();
     assert_eq!(script.asked(), ["a: license=true holder=\"T\""]);
     assert_eq!(text(&plan, "b", "holder"), Some("Bob"));
+
+    // Nor is one that was typed first, and then hidden, an answer.
+    let script = Script::new([Fill("holder = 'Ted'\nlicense = false")]);
+    let plan = update(&p, &v2, &[], &script).unwrap();
+    script.asked();
+    assert_eq!(text(&plan, "b", "holder"), Some("Bob"));
+}
+
+#[test]
+fn update_of_one_template_sets_only_its_values() {
+    let vars = "v = \"old\"\n";
+    let templates = [
+        template("a", &format!("{vars}only_a = 1\n"), &[]),
+        template("b", vars, &[]),
+    ];
+    let p = applied(&templates, &[&[], &[]]);
+    let e = engine(&templates);
+    let run = |set| {
+        let script = Script::new([]);
+        flow::update(
+            &e,
+            p.path(),
+            Some("b"),
+            &pairs(&[set]),
+            Some(&script),
+            false,
+        )
+    };
+    let plan = run("v=new").unwrap();
+    assert_eq!(text(&plan, "a", "v"), Some("old"));
+    assert_eq!(text(&plan, "b", "v"), Some("new"));
+    let err = error(run("only_a=2"));
+    assert!(err.contains("unknown variable only_a (known: v)"), "{err}");
 }
 
 #[test]
