@@ -43,4 +43,4 @@ doesn't have yet. Each rule was fixed one control at a time, and a refused map k
 
 - Root no longer tells the number in another user's private file that was put in place of the PID file (`beals-instance`). The lock file is
   as before, because refusing it would hide a daemon that runs.
-- Two bugs of `beals diff` and `beals update` were found and not fixed: [follow-ups](../plans/2026-12-23-beals-template-file-followups.md).
+- Two bugs of `beals diff` and `beals update` were found, and fixed after it: [follow-ups](../plans/2026-12-23-beals-template-file-followups.md).
