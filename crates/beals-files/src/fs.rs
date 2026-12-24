@@ -287,6 +287,7 @@ pub trait Fs: Send + 'static {
 pub struct RealFs {
     app: &'static str,
     owner: Option<(u32, u32)>,
+    refuses_links: bool,
     /// Besides root, the uid whose symlinks are followed when acting for another user (tests set
     /// their own; see `beals_platform::acting_for_user`).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -299,6 +300,7 @@ impl RealFs {
         RealFs {
             app,
             owner: None,
+            refuses_links: false,
             trust: 0,
         }
     }
@@ -324,9 +326,34 @@ impl RealFs {
     pub const fn with_owner(self, owner: Option<(u32, u32)>) -> RealFs {
         RealFs { owner, ..self }
     }
+
+    /// With `true`, every call fails with `PermissionDenied` for a path that is a symbolic link or a junction, or is
+    /// reached through one in the program's own folders, as [`links::check`](crate::links::check) says with the name
+    /// given to [`RealFs::new`]. For a program that runs as administrator in folders that belong to the user:
+    ///
+    /// ```
+    /// # let is_elevated = false;
+    /// let fs = beals_files::RealFs::new("myapp").refusing_links(is_elevated);
+    /// ```
+    ///
+    /// The user's own links there, such as those of a dotfile manager, are refused too.
+    #[must_use]
+    pub const fn refusing_links(self, refuses_links: bool) -> RealFs {
+        RealFs {
+            refuses_links,
+            ..self
+        }
+    }
 }
 
 impl RealFs {
+    fn check_links(&self, path: &Path) -> io::Result<()> {
+        if self.refuses_links {
+            crate::links::check(self.app, path)?;
+        }
+        Ok(())
+    }
+
     /// Acting for another user (Unix): see `for_user`.
     #[cfg(unix)]
     fn for_user(&self) -> Option<crate::for_user::ForUser> {
@@ -343,6 +370,7 @@ impl RealFs {
 
 impl Fs for RealFs {
     fn read(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.read(path);
@@ -351,6 +379,7 @@ impl Fs for RealFs {
     }
 
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        self.check_links(dir)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.list(dir, false);
@@ -359,6 +388,7 @@ impl Fs for RealFs {
     }
 
     fn list_folders(&self, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        self.check_links(dir)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.list(dir, true);
@@ -367,6 +397,7 @@ impl Fs for RealFs {
     }
 
     fn metadata(&self, path: &Path) -> io::Result<Option<Meta>> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.metadata(path);
@@ -379,6 +410,7 @@ impl Fs for RealFs {
     }
 
     fn read_range(&self, path: &Path, offset: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.read_range(path, offset, len);
@@ -391,6 +423,7 @@ impl Fs for RealFs {
     }
 
     fn create_dir(&self, dir: &Path, private: bool) -> io::Result<()> {
+        self.check_links(dir)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.create_dir(dir, private);
@@ -441,6 +474,7 @@ impl Fs for RealFs {
         new: Option<&[u8]>,
         private: bool,
     ) -> io::Result<Replaced> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.replace(path, expected, new, private);
@@ -454,6 +488,8 @@ impl Fs for RealFs {
     }
 
     fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.check_links(from)?;
+        self.check_links(to)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.rename_new(from, to);
@@ -469,6 +505,7 @@ impl Fs for RealFs {
     }
 
     fn set_times(&self, path: &Path, times: Times) -> io::Result<()> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.set_times(path, times);
@@ -487,6 +524,7 @@ impl Fs for RealFs {
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
+        self.check_links(path)?;
         #[cfg(unix)]
         if let Some(user) = self.for_user() {
             return user.remove(path);

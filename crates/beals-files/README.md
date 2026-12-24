@@ -60,6 +60,11 @@ Root reads a file of someone else's only if it has one name and everybody may re
 file of root's, linked or moved into the user's folder, is refused); writes only ever go to a new
 temporary file that root makes and gives to the user.
 
+Running as administrator on Windows, in the user's own folders: pass `beals_instance::is_elevated()` to
+`RealFs::refusing_links`. A junction takes no rights to make, so any program of the user's could otherwise lead a save
+to a folder that only an administrator may write to. Before something else writes there, such as a log, call
+`links::check_folder` for its folder. Both look for links just before the use, so a link made in between is followed.
+
 ## The rest of `Fs`
 
 | | |

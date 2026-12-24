@@ -25,6 +25,7 @@ mod for_user;
 mod fs;
 #[cfg(feature = "history")]
 mod history;
+pub mod links;
 #[cfg(feature = "memory")]
 mod memory;
 mod platform;
