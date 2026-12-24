@@ -314,7 +314,7 @@ or is a console, never when it is redirected.
 ## What was built differently
 
 - `Watch` is `Sync`, so an app can keep it in `Arc` state.
-- The session and flash watches stop with a private message to their own window, the others with a thread
+- The session and flash watches stop with a private message to their own window (`hidden.rs`), the others with a thread
   `WM_QUIT` (`msgloop::quit`). A message loop in the app's callback can lose either, so `msgloop::Stop`
   also sets a flag, and the thread ends its loop if that is set when a callback returns.
 - `Process::query` opens without the right to end the process; only `Process::open` asks for it.
