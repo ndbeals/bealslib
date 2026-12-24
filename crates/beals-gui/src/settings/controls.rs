@@ -5,7 +5,7 @@ mod lists;
 mod tags;
 mod text;
 #[cfg(feature = "widgets")]
-mod widgets;
+pub(super) mod widgets;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +15,7 @@ use gpui_kit::{AnyElement, App, Context, ElementId, Entity, IntoElement, SharedS
 
 use super::form::{Anchor, ItemChange};
 use super::items::{Entry, entries};
+use super::parts;
 use super::pending::FinishPending;
 use super::values::{at, child_at, is_same_setting, resolved};
 use super::view::find;
@@ -467,7 +468,7 @@ impl ShapeKind {
 
 /// The controls that the crate has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Switch,
     /// Not set, on or off.
     OptionalSwitch,
@@ -543,10 +544,7 @@ impl Kind {
     }
 
     fn draw(self, field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
-        #[cfg(feature = "widgets")]
-        if field.controls.draws_widgets()
-            && let Some(control) = widgets::draw(self, field, window, cx)
-        {
+        if let Some(control) = parts::control(self, field, window, cx) {
             return control;
         }
         match self {
@@ -630,7 +628,7 @@ impl SettingField {
     }
 
     /// Whether a change at `at` is one of this setting.
-    pub(super) fn is_in(&self, at: &KeyPath, _: &App) -> bool {
+    pub(super) fn is_in(&self, at: &KeyPath) -> bool {
         let path = self.path();
         let path = path.as_ref().unwrap_or(&self.item.path);
         path.0.starts_with(&at.0)

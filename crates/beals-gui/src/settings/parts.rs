@@ -26,9 +26,10 @@ use gpui_kit::{
 #[cfg(feature = "widgets")]
 use gpui_kit::{Div, Pixels, Role, px};
 
-use super::Controls;
+use super::controls::Kind as ControlKind;
 use super::layouts::{problem_icon, spoken};
 use super::row::{Descriptions, danger_text};
+use super::{Controls, SettingField};
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -463,6 +464,21 @@ impl RenderOnce for Field {
             .w_full()
             .into_any_element()
     }
+}
+
+/// The control of a setting, if `beals-widgets` has one for it. Else it is one of the kit's, or made of the parts here.
+#[cfg_attr(not(feature = "widgets"), expect(unused_variables))]
+pub fn control(
+    kind: ControlKind,
+    field: &SettingField,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    #[cfg(feature = "widgets")]
+    if field.controls.draws_widgets() {
+        return super::controls::widgets::draw(kind, field, window, cx);
+    }
+    None
 }
 
 pub fn checkbox(

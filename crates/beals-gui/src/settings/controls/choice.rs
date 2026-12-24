@@ -860,6 +860,71 @@ mod tests {
         }
     }
 
+    /// As with a text that is typed.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_being_picked_stays_when_the_table_around_it_changes(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Look {
+            #[file(custom = "colour")]
+            accent: String,
+            size: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            look: Look,
+        }
+        let page = Page::open(
+            &App::default(),
+            SaveMode::Each,
+            Controls::new().with_widgets(),
+            cx,
+        );
+        page.click("picker:look.accent", cx);
+        let picker = ElementId::Name("picker:look.accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.update(cx, |window, cx| window.input("#0f0", cx));
+        let look = Look {
+            size: 3,
+            ..Look::default()
+        };
+        page.form.update(cx, |form, cx| {
+            form.set(&key_path("look"), look.to_value(), cx);
+        });
+        page.draw(cx);
+        assert_eq!(page.save_and_wait(cx), Some(Ok(())));
+        assert_eq!(page.get("look.accent", cx), text("#00ff00"));
+    }
+
+    /// The picker is on for as long as its setting has pending input, also that of the text beside it.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_picker_shows_the_forms_colour_if_that_takes_none(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store).save_mode(SaveMode::Each));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        page.type_into("Accent", "#0000ff", cx);
+        is_read_only.set(true);
+        page.form.update(cx, |form, cx| {
+            let same = form.saved().clone();
+            form.reload(same, cx);
+        });
+        page.draw(cx);
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff00", cx));
+        page.press("enter", cx);
+        page.draw(cx);
+        page.update(cx, |window, _| window.find_by_label("Colour #FF0000"));
+    }
+
     /// Also if it is one that was picked here before, and that a discard or the file took away since.
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]

@@ -134,7 +134,7 @@ impl Picking {
     }
 
     /// Another colour than the picker's own is newer than what is being picked, also than a short code that isn't typed to
-    /// its end.
+    /// its end. As for a text input, only a change of exactly this setting counts.
     fn follow(&self, event: &FormEvent, cx: &mut App) {
         let written = self.written.get();
         if written.is_some() && written == color_of(&self.field, cx) {
@@ -143,14 +143,31 @@ impl Picking {
         // Whatever took it away, such as a discard or the file: the same colour can come again from elsewhere.
         self.written.set(None);
         if let FormEvent::Edited(at) = event
-            && self.field.is_in(at, cx)
+            && self.field.path().as_ref() == Some(at)
         {
-            let pending = self.pending.borrow().clone();
-            pending.give_up(cx);
+            self.give_up(cx);
+        }
+    }
+
+    fn give_up(&self, cx: &mut App) {
+        let pending = self.pending.borrow().clone();
+        pending.give_up(cx);
+    }
+
+    /// The colour is chosen.
+    fn pick(&self, color: Rgba8, cx: &mut App) {
+        if self.field.read_only(cx) {
+            // The form takes none, so the picker shows the form's again.
+            self.give_up(cx);
+        } else if !self.field.writes_at_once(cx) {
+            self.write(color, cx);
         }
     }
 
     fn write(&self, color: Rgba8, cx: &mut App) {
+        if self.field.read_only(cx) {
+            return;
+        }
         self.written.set(Some(color));
         let text = format!("#{}", color.hex(false).to_lowercase());
         self.field.set(Value::Str(text), cx);
@@ -183,11 +200,7 @@ fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
                 picking.write(color, cx);
             }
         })
-        .on_pick(move |color, _, cx| {
-            if !picked.field.writes_at_once(cx) {
-                picked.write(color, cx);
-            }
-        })
+        .on_pick(move |color, _, cx| picked.pick(color, cx))
         // Also in a draft, which can outlive the window.
         .on_pick_at_close(move |color, cx| last.write(color, cx));
     h_flex()

@@ -123,7 +123,7 @@ impl Last {
                 cx.subscribe(field.form(), move |_, event: &FormEvent, cx| {
                     if let FormEvent::Restored(at) = event
                         && let Some(last) = restores.upgrade()
-                        && own.is_in(at, cx)
+                        && own.is_in(at)
                         && let Some((_, give_up)) = last.calls.take()
                     {
                         give_up(cx);
@@ -347,13 +347,13 @@ impl<M: InputModeKind> TextInput<M> {
         let is_pending = self.pending.is_set();
         // Whether even a focused input is overwritten.
         let is_forced = match event {
-            FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
+            FormEvent::Restored(at) if self.field.is_in(at) => true,
             // With a text for the same value that isn't written yet, it is another control's: the newer one counts.
-            FormEvent::Edited(at) if self.field.is_in(at, cx) && self.is_value => {
+            FormEvent::Edited(at) if self.field.is_in(at) && self.is_value => {
                 is_pending && self.field.path().as_ref() == Some(at)
             }
             // A refused text may have gone with the change, and then it mustn't look as if it was still kept.
-            FormEvent::Edited(at) if self.field.is_in(at, cx) => !is_pending,
+            FormEvent::Edited(at) if self.field.is_in(at) => !is_pending,
             FormEvent::Reloaded(_) => false,
             _ => return,
         };
@@ -523,7 +523,7 @@ impl SettingField {
                 ),
                 cx.subscribe(self.form(), |this: &mut PendingControl, _, event, cx| {
                     if let FormEvent::Restored(at) = event
-                        && this.own.field.is_in(at, cx)
+                        && this.own.field.is_in(at)
                     {
                         this.own.give_up(cx);
                     }
