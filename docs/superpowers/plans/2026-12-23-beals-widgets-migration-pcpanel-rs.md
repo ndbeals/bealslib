@@ -19,7 +19,7 @@ Paths without a crate are under `../PCPanel-rs/crates/pcpanel-gui/src/`. Counts 
 
 `tooltip`, `Spinner`; `Button`, `IconButton`; `Switch`, `Segmented`; `Card`, `SettingRow`, `Banner`, `Tag`; `Popover`, `Select`, `Menu`, `ColourPicker`; `Slider`, `Input`, `Notice`, `Dialog`. One step per commit.
 
-Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`, `history_buttons.rs`, `status_dot.rs`, `micro_label.rs`.
+`app_picker.rs` becomes `Picker`. Left in `../PCPanel-rs`: `bottom_bar.rs`, `connection_badge.rs`, `history_buttons.rs`, `status_dot.rs`, `micro_label.rs`.
 
 ## tooltip
 
@@ -100,7 +100,7 @@ Left in `../PCPanel-rs`: `app_picker.rs`, `bottom_bar.rs`, `connection_badge.rs`
 - Not when the window itself closes: there is no window left for the handler. With a popover open at that moment, the undo step stays open in the daemon, and the next edit can join it. Send a checkpoint when the window closes too, from an `on_window_should_close` of the app's own, which `beals-window-state` leaves free (the one at `window_state.rs:107` goes with the move to it): in `on_window_closed` (`main.rs:128`) the app already quits [read in the code, not tried; nor whether the app has the same gap today, or the daemon ends the step itself when the app goes].
 - An app that closes a popover itself and also makes a checkpoint there gets two: `lighting/mod.rs:233`, `lighting/control_lighting.rs:142`, `control/mod.rs:145,387`. That is so now too, and a second one only ends a run of edits that has ended. Keep the app's own: it also counts when nothing was open. Don't add one beside an `.open(false)`.
 - A press outside only closes it, as now: the look has `PopoverLook::blocks`.
-- `app_picker.rs` stays in the app and takes its query from `Popovers`, as does `assignments/picker.rs`. Give them an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for them. Until then `Popovers` and `search_field` stay.
+- `app_picker.rs` becomes `Picker`, which has its own search field: `.bare().focused()` in a `Popover`. `assignments/picker.rs` stays and takes its query from `Popovers`. Give it an `InputState` of their own (pass it to `Popover::focus`), or keep the app popover for it. Until then `Popovers` and `search_field` stay.
 - In a kit dialog, Escape and Enter behave as now: Escape closes only the popover, and Enter does not confirm the dialog.
 - Tests: all that ask `Popovers` (`is_open`, `any_open`, `open`, `toggle`), in `widgets`, `advanced`, `assignments`, `control`, `home`, `lighting`, `settings` and `shell`. Also `widgets/tests.rs:858` (the dialog case). The id `popover-panel` goes.
 

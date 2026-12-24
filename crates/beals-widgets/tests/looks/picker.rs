@@ -1,0 +1,91 @@
+//! The picker.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use beals_widgets::{Picker, PickerItem, Style};
+use gpui_kit::component::Theme;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, ParentElement, SharedString, Styled, TestAppContext, div, px};
+
+use crate::{Bench, open, pcpanel, tavo};
+
+type Said = Rc<RefCell<Vec<SharedString>>>;
+
+fn items() -> Vec<PickerItem> {
+    let item = |key: &'static str, label: &'static str| PickerItem::new(key, label);
+    vec![
+        item("spotify.exe", "Spotify"),
+        item("discord.exe", "Discord"),
+        item("steam.exe", "Steam"),
+    ]
+}
+
+fn row(key: &'static str) -> ElementId {
+    ElementId::NamedChild(std::sync::Arc::new("picker".into()), key.into())
+}
+
+fn picker(style: Style, many: bool, cx: &mut TestAppContext) -> (Bench, Said) {
+    let said = Said::default();
+    let says = said.clone();
+    let build = move || {
+        let picker = Picker::new("picker", items()).focused();
+        let (chosen, says) = (says.borrow().clone(), says.clone());
+        let picker = picker.selected(chosen);
+        let picker = match many {
+            true => picker.on_change(move |keys, _, _| *says.borrow_mut() = keys),
+            false => picker.on_pick(move |key, _, _| *says.borrow_mut() = vec![key]),
+        };
+        div().w(px(300.)).child(picker)
+    };
+    let bench = open(style, build, cx);
+    bench.settle(cx);
+    (bench, said)
+}
+
+#[gpui_kit::test]
+fn a_search_finds_labels_and_keys_and_enter_takes_the_first(cx: &mut TestAppContext) {
+    let (bench, said) = picker(Style::plain(&Theme::default()), false, cx);
+    let shown = |cx: &mut TestAppContext| {
+        ["spotify.exe", "discord.exe", "steam.exe"]
+            .map(|key| bench.update(cx, |window, _| window.try_find(row(key)).is_some()))
+    };
+    // Nothing is taken before a search or a key.
+    bench.press("enter", cx);
+    assert!(said.borrow().is_empty());
+    // It has the focus at once.
+    bench.update(cx, |window, cx| window.input("DISC", cx));
+    bench.settle(cx);
+    assert_eq!(shown(cx), [false, true, false]);
+    bench.press("enter", cx);
+    assert_eq!(*said.borrow(), ["discord.exe"]);
+    for _ in 0..4 {
+        bench.press("backspace", cx);
+    }
+    bench.update(cx, |window, cx| window.input(".exe", cx));
+    bench.settle(cx);
+    assert_eq!(shown(cx), [true; 3]);
+    for key in ["down", "down", "down", "enter"] {
+        bench.press(key, cx);
+    }
+    assert_eq!(*said.borrow(), ["steam.exe"]);
+}
+
+#[gpui_kit::test]
+fn several_are_added_and_taken_out(cx: &mut TestAppContext) {
+    for style in [tavo::style(), pcpanel::style()] {
+        let (bench, said) = picker(style, true, cx);
+        for key in ["steam.exe", "spotify.exe", "steam.exe"] {
+            bench.update(cx, |window, cx| window.click(row(key), cx));
+            bench.update(cx, |window, _| window.refresh());
+        }
+        assert_eq!(*said.borrow(), ["spotify.exe"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_row_has_pcpanels_size(cx: &mut TestAppContext) {
+    let (bench, _) = picker(pcpanel::style(), false, cx);
+    // Its tile of 28 and 10 above and below, inside the border.
+    assert_eq!(bench.size(row("steam.exe"), cx), (298., 48.));
+}

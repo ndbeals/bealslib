@@ -2,6 +2,7 @@
 
 mod buttons;
 mod colours;
+mod editors;
 mod fields;
 mod messages;
 mod popups;
@@ -127,6 +128,10 @@ impl Render for Page {
             (
                 "fields",
                 self.fields.section(paper, window, cx).into_any_element(),
+            ),
+            (
+                "editors",
+                editors::section(paper, window, cx).into_any_element(),
             ),
             ("messages", messages::section(paper).into_any_element()),
             ("settings", self.settings.section(paper).into_any_element()),
