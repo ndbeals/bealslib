@@ -1,7 +1,7 @@
 # app: widget-gallery
 # The texts of a rule are taken when they are left and at Enter, as the diagram below shows. A checkbox picks its row.
 click("Plain")
-scroll_to("rule editor", (12, 500))
+scroll_to("Pickers and rules", (12, 500))
 click(beside("Firefox", 759))
 find("2 selected")
 replace("Mail", "Inbox")

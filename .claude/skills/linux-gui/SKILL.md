@@ -44,5 +44,5 @@ scrolling, drags, the wheel, the kit's own widgets.
 - A control without a text (a switch, a swatch, an arrow): `beside("Its label", x)`, or a point read from a picture. Name such points
   at the top of the test.
 - OCR garbles dim or small text, and joins or splits words at times. Compare with `see()`, and choose a clearer text nearby.
-- Off the screen: `scroll_to`. In `widget-gallery` scroll at the left edge, `(12, 500)`, as widgets under the pointer scroll themselves.
+- Off the screen: `scroll_to` a heading. In `widget-gallery` scroll at the left edge, `(12, 500)`, as widgets under the pointer scroll themselves.
 - A failed test leaves `failed.png`, `app.log` and `sway.log` in `target/linux-gui/<test>/`.

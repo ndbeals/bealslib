@@ -23,6 +23,8 @@ from proto.wlr_virtual_pointer_unstable_v1 import ZwlrVirtualPointerManagerV1
 from pywayland.client import Display
 
 WIDTH, HEIGHT, SCALE = 1280, 900, 2
+# How far a notch of the wheel moves a page.
+NOTCH = 117
 SOCKET = "/tmp/driver.sock"
 _BUTTONS = {"left": 0x110, "right": 0x111, "middle": 0x112}
 
@@ -238,12 +240,14 @@ def scroll(notches, place=None):
 
 
 def scroll_to(text, place=(640, 450), step=4):
-    """Scrolls what is under a place, down from its top, until a text is on the screen."""
+    """Scrolls what is under a place, down from its top, to a text, which is then near the top of the window if the page
+    is long enough. Take a clear one, such as a heading."""
     scroll(-10000, place)
     before = None
     # A caret or something else that moves makes the end of the page look new each time.
     for _ in range(60):
-        if _places(text):
+        if places := _places(text):
+            scroll((places[0][1] - 150) / NOTCH)
             return find(text)
         now = _still()
         if now == before:
