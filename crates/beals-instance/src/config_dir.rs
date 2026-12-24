@@ -80,9 +80,11 @@ impl Home {
     /// Picks the config folder, without creating it.
     ///
     /// The default instance uses `flag`, else `<PREFIX>_CONFIG_DIR` (when not empty), else the
-    /// app's default config folder. When acting for another user the variable is ignored too: it
-    /// belongs to the invoker's (root's) environment. Any other instance uses `config` inside its own instance
-    /// folder and ignores the variable, so a test daemon can't reach the real config through an
+    /// app's default config folder. When acting for another user the variable is ignored: it
+    /// belongs to the invoker's (root's) environment. So it is in an elevated process (an
+    /// administrator, or root on Unix), as the one that names the daemon is: the user's other programs
+    /// can set it, and the app would write there with rights they don't have. Any other instance uses
+    /// `config` inside its own instance folder and ignores the variable, so a test daemon can't reach the real config through an
     /// inherited variable. It accepts an explicit `flag`, unless that's a real folder (see
     /// `choose_config_dir`). An explicit `flag` is made absolute.
     ///
@@ -97,23 +99,24 @@ impl Home {
         paths: &Paths,
         flag: Option<&Path>,
     ) -> Result<ConfigDir, ConfigDirError> {
-        self.config_dir_with(instance, paths, flag, |var| std::env::var_os(var))
+        let elevated = crate::is_elevated();
+        self.config_dir_with(instance, paths, flag, elevated, |var| std::env::var_os(var))
     }
 
-    /// [`Home::config_dir`] with the environment passed in.
+    /// [`Home::config_dir`] with the elevation and the environment passed in.
     pub(crate) fn config_dir_with(
         &self,
         instance: &Instance,
         paths: &Paths,
         flag: Option<&Path>,
+        elevated: bool,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<ConfigDir, ConfigDirError> {
         let app = self.app();
         let var = format!("{}_CONFIG_DIR", app.env_prefix);
-        let env = match self.owner() {
-            Some(_) => None,
-            None => env(&var),
-        };
+        // For another instance the variable only names a folder to stay out of, so it still counts.
+        let ignored = self.owner().is_some() || (elevated && instance.is_default());
+        let env = if ignored { None } else { env(&var) };
         choose_config_dir(
             instance,
             &paths.instance_dir,

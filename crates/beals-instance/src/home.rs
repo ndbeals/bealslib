@@ -552,14 +552,16 @@ mod tests {
         assert_eq!(paths.instance_dir, data);
         assert_eq!(paths.log_dir, data.join("logs"));
         let config = home
-            .config_dir_with(&default, &paths, None, no_env)
+            .config_dir_with(&default, &paths, None, false, no_env)
             .unwrap();
         assert_eq!(config.path, tmp.path().join("roaming").join("app"));
 
         let work = Instance::new("work").unwrap();
         let paths = home.paths(&work).unwrap();
         assert_eq!(paths.instance_dir, data.join("instances").join("work"));
-        let config = home.config_dir_with(&work, &paths, None, no_env).unwrap();
+        let config = home
+            .config_dir_with(&work, &paths, None, false, no_env)
+            .unwrap();
         assert_eq!(config.path, paths.instance_dir.join("config"));
     }
 
@@ -572,7 +574,7 @@ mod tests {
         let paths = home.paths(&work).unwrap();
         let roaming = tmp.path().join("roaming");
         let real = roaming.join("app");
-        let choose = |flag: &Path| home.config_dir_with(&work, &paths, Some(flag), no_env);
+        let choose = |flag: &Path| home.config_dir_with(&work, &paths, Some(flag), false, no_env);
         for flag in [
             real.clone(),
             real.join("profiles"),
@@ -612,13 +614,43 @@ mod tests {
         let env = |var: &str| (var == "T_CONFIG_DIR").then(|| custom.clone().into_os_string());
         let me = Instance::default_instance();
 
-        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        let got = home.config_dir_with(&me, &paths, None, false, env).unwrap();
         assert_eq!((got.path, got.custom), (custom.clone(), true));
         home.owner = Some(Owner { uid: 1, gid: 1 });
-        let got = home.config_dir_with(&me, &paths, None, env).unwrap();
+        let got = home.config_dir_with(&me, &paths, None, false, env).unwrap();
         assert_eq!(
             (got.path, got.custom),
             (home.config_base().to_owned(), false)
+        );
+    }
+
+    /// The user's other programs can set the variable, and the app would write there as admin.
+    #[test]
+    fn an_elevated_process_ignores_the_config_dir_variable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = test_home(tmp.path());
+        let paths = Paths::for_dir(tmp.path().join("i"));
+        let custom = tmp.path().join("custom");
+        let env = |var: &str| (var == "T_CONFIG_DIR").then(|| custom.clone().into_os_string());
+        let me = Instance::default_instance();
+
+        let got = home.config_dir_with(&me, &paths, None, true, env).unwrap();
+        assert_eq!(
+            (got.path, got.custom),
+            (home.config_base().to_owned(), false)
+        );
+        let flag = tmp.path().join("flag");
+        let got = home
+            .config_dir_with(&me, &paths, Some(&flag), true, env)
+            .unwrap();
+        assert_eq!((got.path, got.custom), (flag, true));
+
+        // It still names a real folder: that of the user's own, not elevated, default instance.
+        let other = Instance::new("test-1").unwrap();
+        let got = home.config_dir_with(&other, &paths, Some(&custom), true, env);
+        assert!(
+            matches!(got, Err(crate::ConfigDirError::ProtectedDir { .. })),
+            "{got:?}"
         );
     }
 

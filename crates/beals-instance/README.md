@@ -38,6 +38,8 @@ let running = probe(&paths, "lghubd")?;             // is anyone holding it? (ne
 - `ConfigDirError` messages come from the app's parameters: `NoHome` names `<PREFIX>_CONFIG_DIR`
   (`LGHUB_CONFIG_DIR`), and `ProtectedDir` lists the app's `protected` names ("its profiles
   folder", "its a and b folders").
+- An elevated process (an administrator, or root on Unix) ignores `<PREFIX>_CONFIG_DIR`, since the user's
+  other programs can set it: give it a `--config-dir` flag to use another folder.
 - A non-default instance keeps its config inside its own folder and refuses a `--config-dir` that
   is, or contains a protected folder of, the real config.
 
