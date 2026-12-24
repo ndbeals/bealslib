@@ -56,6 +56,7 @@ pub struct Checkbox {
     label: Option<SharedString>,
     name: Option<SharedString>,
     disabled: bool,
+    tab_stop: bool,
     on_change: Option<OnChange>,
 }
 
@@ -68,6 +69,7 @@ impl Checkbox {
             label: None,
             name: None,
             disabled: false,
+            tab_stop: true,
             on_change: None,
         }
     }
@@ -95,6 +97,13 @@ impl Checkbox {
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// For one that only shows what its row is, which the keys work on.
+    #[must_use]
+    pub(crate) fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
 
@@ -161,6 +170,7 @@ impl RenderOnce for Checkbox {
                 CheckboxState::Unchecked
             })
             .disabled(disabled)
+            .tab_stop(self.tab_stop)
             .track_focus(&focus)
             .relative()
             .flex()

@@ -360,7 +360,8 @@ impl RenderOnce for Picker {
                                 format!("{}+box", item.key).into(),
                             );
                             let label = item.label.clone();
-                            Some(Checkbox::new(id, chosen).name(label).into_any_element())
+                            let mark = Checkbox::new(id, chosen).name(label).tab_stop(false);
+                            Some(mark.into_any_element())
                         }
                         false => look.check.clone().filter(|_| chosen).map(|(path, side)| {
                             Icon::empty().path(path).size(side).into_any_element()

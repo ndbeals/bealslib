@@ -84,6 +84,18 @@ fn several_are_added_and_taken_out(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_checkbox_is_a_part_of_its_row(cx: &mut TestAppContext) {
+    let (bench, said) = picker(Style::plain(&Theme::default()), true, cx);
+    bench.update(cx, |window, cx| window.click(row("steam.exe+box"), cx));
+    assert_eq!(*said.borrow(), ["steam.exe"]);
+    // Tab doesn't stop at it, so the search field has the keys again.
+    bench.press("tab", cx);
+    bench.update(cx, |window, cx| window.input("disc", cx));
+    bench.settle(cx);
+    assert!(bench.update(cx, |window, _| window.try_find(row("steam.exe")).is_none()));
+}
+
+#[gpui_kit::test]
 fn a_row_has_pcpanels_size(cx: &mut TestAppContext) {
     let (bench, _) = picker(pcpanel::style(), false, cx);
     // Its tile of 28 and 10 above and below, inside the border.
