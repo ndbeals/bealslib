@@ -925,6 +925,38 @@ mod tests {
         page.update(cx, |window, _| window.find_by_label("Colour #FF0000"));
     }
 
+    /// A draft takes a colour while it is typed, but not while the form is read-only.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_typed_in_a_read_only_form_is_written_once_it_can_be(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        let set_read_only = |on: bool, cx: &mut TestAppContext| {
+            is_read_only.set(on);
+            page.form.update(cx, |form, cx| {
+                let same = form.saved().clone();
+                form.reload(same, cx);
+            });
+            page.draw(cx);
+        };
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff0", cx));
+        set_read_only(true, cx);
+        page.update(cx, |window, cx| window.input("0", cx));
+        assert_eq!(page.get("accent", cx), text("#ff0000"));
+        set_read_only(false, cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("accent", cx), text("#00ff00"));
+    }
+
     /// Also if it is one that was picked here before, and that a discard or the file took away since.
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]

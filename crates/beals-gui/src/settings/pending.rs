@@ -554,6 +554,9 @@ impl SettingField {
     /// [`SettingField::pending`] for a widget of `beals-widgets` that takes a [`PendingInput`](beals_widgets::PendingInput),
     /// such as its `RuleEditor`. Each widget in the setting's control needs a `part` of its own. If the window closes, the
     /// widget's handler for that writes: `on_edit_at_close` or `on_pick_at_close`.
+    ///
+    /// A widget that gives something at Enter does so in a read-only form too, which takes nothing. Its handler asks
+    /// [`SettingField::read_only`] first and then calls `give_up`, so that the widget shows the form's value again.
     #[cfg(feature = "widgets")]
     pub fn pending_widget(
         &self,

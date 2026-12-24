@@ -159,7 +159,8 @@ impl Picking {
         if self.field.read_only(cx) {
             // The form takes none, so the picker shows the form's again.
             self.give_up(cx);
-        } else if !self.field.writes_at_once(cx) {
+        } else if color_of(&self.field, cx) != Some(color) {
+            // While typing or dragging, a form that was read-only then didn't take it.
             self.write(color, cx);
         }
     }

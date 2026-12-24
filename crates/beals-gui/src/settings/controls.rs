@@ -772,6 +772,7 @@ impl SettingField {
     }
 
     /// Whether one of its controls has pending input.
+    #[cfg(feature = "widgets")]
     pub(super) fn has_pending(&self, cx: &App) -> bool {
         let path = self.path();
         path.is_some_and(|path| self.form.read(cx).has_pending(&path))

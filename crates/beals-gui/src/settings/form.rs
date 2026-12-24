@@ -308,6 +308,7 @@ impl Form {
     }
 
     /// Whether a control of the setting at `path` has pending input.
+    #[cfg(feature = "widgets")]
     pub(super) fn has_pending(&self, path: &KeyPath) -> bool {
         self.held().any(|held| held.at() == *path)
     }
