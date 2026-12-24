@@ -11,6 +11,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, EventEmitter, Focusable, Subscription, WeakEntity, Window,
 };
 
+use super::form::Anchor;
 use super::{Form, FormEvent, SettingField};
 
 /// Asks every control for its pending input.
@@ -39,23 +40,34 @@ pub struct Pending {
 
 /// What the form knows of a control's pending input.
 pub(super) struct Held {
-    /// The setting that it is for.
-    field: SettingField,
+    /// Where the setting that it is for was first drawn. Not the form itself, which an app's control would keep alive.
+    path: KeyPath,
+    /// The innermost item that the setting is in.
+    item: Option<Rc<Anchor>>,
     pub is_pending: Cell<bool>,
 }
 
 impl Held {
-    /// Where its setting is now: an item that it is in can have moved since its control was first drawn.
+    /// Where its setting is now: an item that it is in can have moved since its control was first drawn. `None` if
+    /// that item is gone.
+    fn now(&self) -> Option<KeyPath> {
+        match &self.item {
+            Some(item) => item.moved(&self.path),
+            None => Some(self.path.clone()),
+        }
+    }
+
+    /// Where it counts as unsaved.
     pub fn at(&self) -> KeyPath {
-        let path = self.field.path();
-        path.unwrap_or_else(|| self.field.item().path.clone())
+        self.now().unwrap_or_else(|| self.path.clone())
     }
 }
 
 impl Pending {
     fn new(field: &SettingField, cx: &mut App) -> Pending {
         let held = Rc::new(Held {
-            field: field.clone(),
+            path: field.item().path.clone(),
+            item: field.inside.last().cloned(),
             is_pending: Cell::new(false),
         });
         let known: Weak<Held> = Rc::downgrade(&held);
@@ -69,12 +81,15 @@ impl Pending {
     /// To be told whenever it begins, and when the form has it or it is given up.
     pub fn set(&self, is_pending: bool, cx: &mut App) {
         if self.held.is_pending.replace(is_pending) != is_pending {
-            // The save bar shows it. Without the form there is nothing to tell.
-            let _ = self.form.update(cx, |_, cx| cx.notify());
             // It takes the place of what was refused here, which no longer holds up saving.
-            if is_pending {
-                self.held.field.take_back(cx);
-            }
+            let refused = self.held.now().filter(|_| is_pending);
+            // The save bar shows it. Without the form there is nothing to tell.
+            let _ = self.form.update(cx, |form, cx| {
+                cx.notify();
+                if let Some(at) = refused {
+                    form.take_back(&at, cx);
+                }
+            });
         }
     }
 
@@ -238,7 +253,11 @@ impl<M: InputModeKind> TextInput<M> {
                 self.pending.set(is_pending, cx);
             }
             // In a multiline, Enter is a line break.
-            InputEvent::PressEnter { .. } if !M::MULTI_LINE && self.pending.is_set() => {
+            // A refused text isn't pending, but may be taken by now.
+            InputEvent::PressEnter { .. }
+                if !M::MULTI_LINE
+                    && (self.pending.is_set() || self.field.refused(cx).is_some()) =>
+            {
                 self.finish(true, window, cx);
             }
             // Another app coming to the front blurs too, but the input keeps the focus then: what is typed isn't
@@ -1083,6 +1102,24 @@ mod tests {
             page.blur(cx);
             assert_eq!((case.now(cx), page.saves()), (before, 0), "{name}");
         });
+    }
+
+    /// An app can keep it for longer than the form.
+    #[gpui_kit::test]
+    fn it_does_not_keep_the_form_alive(cx: &mut TestAppContext) {
+        let form = cx.new(|_| crate::settings::Form::new(store("code")));
+        let pending = cx.update(|cx| {
+            let controls = Controls::new();
+            let tree = controls.tree(&form.read(cx).shape().clone());
+            let (_, item) = tree.items().next().expect("a setting");
+            super::Pending::new(&SettingField::new(&form, item, &controls), cx)
+        });
+        let known = form.downgrade();
+        drop(form);
+        cx.update(|_| ());
+        assert!(known.upgrade().is_none());
+        // Nothing to tell.
+        cx.update(|cx| pending.set(true, cx));
     }
 
     #[gpui_kit::test]

@@ -585,7 +585,7 @@ pub struct SettingField {
     pub(super) controls: Controls,
     level: Level,
     /// The items it is in, the outermost first. The form keeps track of them.
-    inside: Vec<Rc<Anchor>>,
+    pub(super) inside: Vec<Rc<Anchor>>,
     pub(super) look: Look,
     /// Where the problems are that the rows inside this one show, in the frame that is drawn now.
     pub(super) said: Rc<RefCell<Vec<KeyPath>>>,
@@ -622,13 +622,11 @@ impl SettingField {
 
     /// Where the setting is now. `None` if an item that it was in is gone.
     pub(super) fn path(&self) -> Option<KeyPath> {
-        let mut path = self.item.path.clone();
         // The innermost one knows where those around it are too.
-        if let Some(anchor) = self.inside.last() {
-            let item = anchor.path()?;
-            path.0[..item.0.len()].clone_from_slice(&item.0);
+        match self.inside.last() {
+            Some(anchor) => anchor.moved(&self.item.path),
+            None => Some(self.item.path.clone()),
         }
-        Some(path)
     }
 
     /// Whether a change at `at` is one of this setting.

@@ -508,11 +508,18 @@ impl Form {
         }
         // Only what is inside can move, and a setting has no items in it.
         let before = self.has_items_in(path).then(|| self.get(path));
-        self.put(path, value, matches!(event, FormEvent::Restored(_)));
+        let is_reset = matches!(event, FormEvent::Restored(_));
+        let gone = path.0.split_last().filter(|_| value.is_none());
+        self.put(path, value, is_reset);
         self.problems
             .retain(|problem| !is_within(&problem.path, path));
-        if let Some(before) = before {
-            self.find_items(path, before.as_ref(), true);
+        if let Some((last, list)) = gone {
+            // It is gone with what was in it, and in a list those after it are one nearer.
+            let gone = ItemChange::Removed(last.clone());
+            self.told(&KeyPath(list.to_vec()), &gone);
+        } else if let Some(before) = before {
+            // Only a reset gives an item its old id back.
+            self.find_items(path, before.as_ref(), is_reset);
         }
         self.rejected
             .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
@@ -722,7 +729,9 @@ impl Form {
     fn take(&mut self, merged: Merged) -> Vec<String> {
         let before = std::mem::replace(&mut self.draft, merged.value);
         // A refused text goes where its item went.
-        self.find_items(&KeyPath::default(), Some(&before), false);
+        if before != self.draft {
+            self.find_items(&KeyPath::default(), Some(&before), false);
+        }
         self.check();
         merged.notes.iter().map(note_text).collect()
     }

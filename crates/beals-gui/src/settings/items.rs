@@ -315,16 +315,13 @@ pub(super) fn duplicate(value: &Value, at: &Seg, rules: &Rules) -> Value {
     }
 }
 
-/// Without the entry, or with `shipped` in its place.
-pub(super) fn remove(value: &Value, at: &Seg, shipped: Option<&Value>) -> Value {
+/// Without the entry.
+pub(super) fn remove(value: &Value, at: &Seg) -> Value {
     let mut value = value.clone();
     match (&mut value, at) {
-        (Value::List(items), Seg::Index(index)) if *index < items.len() => match shipped {
-            Some(shipped) => items[*index] = shipped.clone(),
-            None => {
-                items.remove(*index);
-            }
-        },
+        (Value::List(items), Seg::Index(index)) if *index < items.len() => {
+            items.remove(*index);
+        }
         (Value::Table(entries), Seg::Key(key)) => entries.retain(|(name, _)| name != key),
         _ => {}
     }
@@ -927,10 +924,7 @@ mod tests {
         assert_eq!(ids(&unset), ["new"]);
         let copied = duplicate(&value, &Seg::Index(0), &allows);
         assert_eq!(ids(&copied), ["main", "main-2", "game"]);
-        assert_eq!(ids(&remove(&value, &Seg::Index(0), None)), ["game"]);
-        let changed = Value::List(vec![profile("main", 9)]);
-        let reset = remove(&changed, &Seg::Index(0), Some(&profile("main", 1)));
-        assert_eq!(reset, Value::List(shipped()));
+        assert_eq!(ids(&remove(&value, &Seg::Index(0))), ["game"]);
         assert_eq!(ids(&shift(&value, 0, true)), ["game", "main"]);
         assert_eq!(ids(&shift(&value, 1, false)), ["game", "main"]);
         assert_eq!(shift(&value, 0, false), value);
@@ -958,7 +952,7 @@ mod tests {
         });
         let copied = duplicate(&value, &key("a"), &rules(&listed, &value));
         assert_eq!(keys(&copied), ["a", "c", "b"]);
-        assert_eq!(keys(&remove(&value, &key("a"), None)), ["b"]);
+        assert_eq!(keys(&remove(&value, &key("a"))), ["b"]);
         let renamed = rename(&shape, &value, "a", "c").unwrap();
         assert_eq!(keys(&renamed), ["c", "b"]);
         assert_eq!(rename(&shape, &value, "a", "a"), Ok(value.clone()));

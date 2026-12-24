@@ -3,7 +3,7 @@
 //! The form is told what its own controls do to an item ([`Form::set_items`]). After anything else (a reload, a reset, a
 //! discard, a list that is set as a whole) it finds each one again by itself: a map's entry by its key, and a list's item
 //! by its id. An item without an id is known by its place then, so it can't be told from another one that a reload put
-//! there.
+//! there. What is cleared ([`Form::clear`]) is gone, and in a list those after it are one nearer.
 
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -32,6 +32,14 @@ impl Anchor {
     /// Where the item is now. `None` if it is gone.
     pub fn path(&self) -> Option<KeyPath> {
         self.path.borrow().clone()
+    }
+
+    /// Where `path`, a setting that was drawn in the item, is now. `None` if the item is gone.
+    pub fn moved(&self, path: &KeyPath) -> Option<KeyPath> {
+        let item = self.path()?;
+        let mut path = path.clone();
+        path.0[..item.0.len()].clone_from_slice(&item.0);
+        Some(path)
     }
 
     /// Its index or key now.
@@ -106,6 +114,14 @@ impl Form {
             return;
         }
         self.put(path, Some(value), false);
+        self.told(path, change);
+        self.rejected
+            .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
+        self.changed(Some(FormEvent::Edited(path.clone())), cx);
+    }
+
+    /// Moves what the form knows inside the list or map at `path` to where `change` put it.
+    pub(super) fn told(&mut self, path: &KeyPath, change: &ItemChange) {
         let depth = path.0.len();
         self.follow(|at| match at.0.get(depth) {
             Some(seg) if is_within(at, path) => {
@@ -115,9 +131,6 @@ impl Form {
             }
             _ => Some(at.clone()),
         });
-        self.rejected
-            .retain(|p| !is_within(&p.path, path) && !is_within(path, &p.path));
-        self.changed(Some(FormEvent::Edited(path.clone())), cx);
     }
 
     /// Whether the form keeps track of an item inside what is at `path`.
@@ -165,7 +178,8 @@ impl Form {
 /// gone, or the item or entry that it was in.
 ///
 /// `in_place`: an item whose id is gone is the one in its place, if the list is as long as it was and that one has an id
-/// that is new: a reset or a discard gave it its old id back. Not after a reload, where it is another item.
+/// that is new: a reset or a discard gave it its old id back. Not after a reload, where it is another item. The same for
+/// a map's entry and its key.
 fn found(
     shape: &Shape,
     before: &Value,
@@ -184,27 +198,41 @@ fn found(
         };
         let (outer, inner) = path.0.split_at_mut(index);
         let shape = child_at(shape, now, outer).map(|child| child.shape.for_value(list));
-        let id_key = match shape {
-            Some(Shape::List { id_key, .. }) => id_key,
-            Some(Shape::Map { .. }) => None,
-            _ => continue,
-        };
         let new = at(now, outer)?;
-        if let (Some(id_key), Value::List(was), Value::List(items)) = (id_key, list, new)
-            && let Seg::Index(place) = inner[0]
-            && let Some(id) = id_of(item, id_key)
-        {
-            let its_id = |item: &Value| id_of(item, id_key);
-            let is_it = |item: &&Value| its_id(item).as_ref() == Some(&id);
-            let nth = was.iter().take(place).filter(is_it).count();
-            let mut same = items.iter().enumerate().filter(|(_, item)| is_it(item));
-            let same_place = || {
-                let here = items.get(place).and_then(its_id)?;
-                let is_new = was.iter().all(|item| its_id(item).as_ref() != Some(&here));
-                (in_place && is_new && was.len() == items.len()).then_some(place)
-            };
-            let to = same.nth(nth).map(|(to, _)| to).or_else(same_place)?;
-            inner[0] = Seg::Index(to);
+        match (&shape, list, new) {
+            (Some(Shape::List { id_key, .. }), Value::List(was), Value::List(items)) => {
+                if let Some(id_key) = id_key
+                    && let Seg::Index(place) = inner[0]
+                    && let Some(id) = id_of(item, id_key)
+                {
+                    let its_id = |item: &Value| id_of(item, id_key);
+                    let is_it = |item: &&Value| its_id(item).as_ref() == Some(&id);
+                    let nth = was.iter().take(place).filter(is_it).count();
+                    let mut same = items.iter().enumerate().filter(|(_, item)| is_it(item));
+                    let same_place = || {
+                        let here = items.get(place).and_then(its_id)?;
+                        let is_new = was.iter().all(|item| its_id(item).as_ref() != Some(&here));
+                        (in_place && is_new && was.len() == items.len()).then_some(place)
+                    };
+                    let to = same.nth(nth).map(|(to, _)| to).or_else(same_place)?;
+                    inner[0] = Seg::Index(to);
+                }
+            }
+            (Some(Shape::Map { .. }), Value::Table(was), Value::Table(entries)) => {
+                if let Seg::Key(key) = &inner[0]
+                    && entries.iter().all(|(name, _)| name != key)
+                {
+                    let place = was.iter().position(|(name, _)| name == key)?;
+                    let (here, _) = entries.get(place)?;
+                    let is_new = was.iter().all(|(name, _)| name != here);
+                    if !(in_place && is_new && was.len() == entries.len()) {
+                        return None;
+                    }
+                    inner[0] = Seg::Key(here.clone());
+                }
+            }
+            (Some(Shape::List { .. } | Shape::Map { .. }), ..) => {}
+            _ => continue,
         }
         at(new, &inner[..1])?;
     }
@@ -340,7 +368,7 @@ mod tests {
 
                 let items = form.get(&at).unwrap();
                 let first = Seg::Index(0);
-                let without = items::remove(&items, &first, None);
+                let without = items::remove(&items, &first);
                 form.set_items(&at, without, &ItemChange::Removed(first), cx);
                 let left = [
                     format!("{list}[1]"),
@@ -364,7 +392,7 @@ mod tests {
             let swapped = items::shift(&form.get(&profiles).unwrap(), 0, true);
             form.set_items(&profiles, swapped, &ItemChange::Swapped(0), cx);
             let first = Seg::Index(0);
-            let without = items::remove(&form.get(&rules).unwrap(), &first, None);
+            let without = items::remove(&form.get(&rules).unwrap(), &first);
             form.set_items(&rules, without, &ItemChange::Removed(first), cx);
             let entries = form.get(&flags).unwrap();
             let renamed = items::rename(&map(Shape::Bool), &entries, "two", "three").unwrap();
@@ -383,7 +411,7 @@ mod tests {
 
             // Only that of an item that is removed goes.
             let first = Seg::Index(0);
-            let without = items::remove(&form.get(&profiles).unwrap(), &first, None);
+            let without = items::remove(&form.get(&profiles).unwrap(), &first);
             form.set_items(&profiles, without, &ItemChange::Removed(first), cx);
             assert_eq!(refused(form), ["rules[1].limit", "flags.three", "flags"]);
             // And all of a list that is set as a whole: each item has a new value then.
@@ -450,6 +478,49 @@ mod tests {
         }
     }
 
+    /// A key is to an entry what an id is to an item.
+    #[gpui_kit::test]
+    fn an_entry_with_a_new_key_is_the_same_after_a_discard_but_not_after_a_reload(
+        cx: &mut TestAppContext,
+    ) {
+        for reloads in [false, true] {
+            three(cx).update(cx, |form, cx| {
+                let entry = form.anchor(&path("flags.two"));
+                if reloads {
+                    form.reload(settings(&["a", "b", "c"], &[1, 2, 3], &["one", "x"]), cx);
+                } else {
+                    let flags = key_path("flags");
+                    let entries = form.get(&flags).unwrap();
+                    let renamed = items::rename(&map(Shape::Bool), &entries, "two", "x").unwrap();
+                    let told = ItemChange::Renamed("two".into(), "x".into());
+                    form.set_items(&flags, renamed, &told, cx);
+                    assert_eq!(places(std::slice::from_ref(&entry)), ["flags.x"]);
+                    form.discard(cx);
+                }
+                let place = if reloads { "gone" } else { "flags.two" };
+                assert_eq!(places(&[entry]), [place]);
+            });
+        }
+    }
+
+    /// As by an app's own button. What is typed for one of them must not make it again, or reach the next one.
+    #[gpui_kit::test]
+    fn an_entry_or_item_that_is_cleared_is_gone_and_the_later_ones_are_nearer(
+        cx: &mut TestAppContext,
+    ) {
+        three(cx).update(cx, |form, cx| {
+            let known = ["flags.one", "flags.two", "rules.0", "rules.1", "profiles.2"];
+            let known = known.map(|at| form.anchor(&path(at)));
+            refuse(form, "rules.1.limit", cx);
+            for at in ["flags.one", "rules.0", "profiles.0"] {
+                form.clear(&path(at), cx);
+            }
+            let left = ["gone", "flags.two", "gone", "rules[0]", "profiles[1]"];
+            assert_eq!(places(&known), left);
+            assert_eq!(refused(form), ["rules[0].limit"]);
+        });
+    }
+
     /// Not told, as by an app's own control or a reset: its items are found by their ids.
     #[gpui_kit::test]
     fn a_list_that_is_set_as_a_whole_keeps_its_items_apart(cx: &mut TestAppContext) {
@@ -462,6 +533,12 @@ mod tests {
             assert_eq!(places(&known), ["profiles[2]", "profiles[0]"]);
             form.set(&path("profiles.0.level"), Value::Int(4), cx);
             assert_eq!(places(&known), ["profiles[2]", "profiles[0]"]);
+            // Another id in a place is another item: only a reset or a discard gives an item its old id back.
+            let Value::Table(all) = settings(&["c", "new", "x"], &[], &[]) else {
+                panic!("a table");
+            };
+            form.set(&key_path("profiles"), all[0].1.clone(), cx);
+            assert_eq!(places(&known), ["gone", "profiles[0]"]);
         });
     }
 }

@@ -420,7 +420,7 @@ fn entry(
     match what {
         1 => {
             let removed = Some(ItemChange::Removed(seg.clone()));
-            whole(items::remove(value, &seg, None), removed)
+            whole(items::remove(value, &seg), removed)
         }
         2 if is_map => {
             let to = *free.first()?;

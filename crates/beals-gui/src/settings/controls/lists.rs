@@ -1,6 +1,7 @@
 //! Lists and maps of tables, each with the settings of the chosen item beside them; maps of single values; and one
 //! table of several kinds.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use beals_config::{Hints, KeyPath, Presence, Seg, Shape, Value};
@@ -520,7 +521,7 @@ impl Shown<'_> {
             }
             None => button("remove", bin(), "Remove").on_click(self.edit(
                 |list, at| {
-                    let after = items::remove(list, at, None);
+                    let after = items::remove(list, at);
                     Some((after, ItemChange::Removed(at.clone())))
                 },
                 move |list, after, before, at| {
@@ -736,14 +737,31 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
     rules.add &= options.add;
     rules.remove &= options.remove;
     let read_only = field.read_only(cx);
+    // Kept from one frame to the next, so that only a new entry is looked for among all that the form knows.
+    let kept = window.use_keyed_state(field.state_id("entries"), cx, |_, _| {
+        Vec::<Rc<Anchor>>::new()
+    });
+    let here = field.path();
+    // Not those of another item's map, which was drawn in this place before.
+    let own = |anchor: &Rc<Anchor>| {
+        let mut path = anchor.path()?;
+        let Seg::Key(key) = path.0.pop()? else {
+            return None;
+        };
+        (Some(path) == here).then(|| (key, anchor.clone()))
+    };
+    let mut known: HashMap<String, Rc<Anchor>> = kept.read(cx).iter().filter_map(own).collect();
+    let mut anchors = Vec::new();
     let mut rows = Vec::new();
     for entry in entries(item, &value) {
         let Seg::Key(key) = entry.at.clone() else {
             continue;
         };
-        let Some(anchor) = field.anchor(&entry.at, cx) else {
+        let anchor = known.remove(&key).or_else(|| field.anchor(&entry.at, cx));
+        let Some(anchor) = anchor else {
             continue;
         };
+        anchors.push(anchor.clone());
         let child = entry_field(field, &entry, &anchor);
         let row = row_with(&child, Around::default(), window, cx);
         let remove = (rules.remove && !read_only).then(|| {
@@ -756,7 +774,7 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
                     after_pending(&field.form().clone(), cx, move |cx| {
                         if let Some(map) = field.value(cx) {
                             let key = Seg::Key(key);
-                            let map = items::remove(&map, &key, None);
+                            let map = items::remove(&map, &key);
                             field.set_items(map, &ItemChange::Removed(key), cx);
                         }
                     });
@@ -770,6 +788,7 @@ pub fn pairs(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElem
                 .children(remove),
         );
     }
+    kept.update(cx, |kept, _| *kept = anchors);
     let add = rules
         .add
         .then(|| add_key(field, &rules, |_, _| {}, window, cx));
@@ -1874,6 +1893,24 @@ mod tests {
             let held_up = Some(Err("1 setting needs fixing".to_owned()));
             assert_eq!(page.save_and_wait(cx), held_up, "{button}");
         }
+    }
+
+    /// Nothing is pending then, but its reason may be gone.
+    #[gpui_kit::test]
+    fn enter_tries_a_refused_key_again(cx: &mut TestAppContext) {
+        let (page, _) = open_store(refusing(), WIDE, Controls::new(), Preset::Desktop, cx);
+        page.type_into("Add to All", "one", cx);
+        page.press("enter", cx);
+        // The entry that has this name.
+        click(&page, "remove:all", cx);
+        assert_eq!(page.get("all.one", cx), None);
+        assert_eq!(page.text("Add to All", cx), "one");
+        page.click_label("Add to All", cx);
+        page.press("enter", cx);
+        page.settle(cx);
+        assert!(page.get("all.one", cx).is_some());
+        assert_eq!(refused(&page, cx), [""; 0]);
+        assert_eq!(page.save_and_wait(cx), Some(Ok(())));
     }
 
     #[gpui_kit::test]
