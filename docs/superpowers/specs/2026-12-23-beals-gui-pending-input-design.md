@@ -1,0 +1,37 @@
+# beals-gui: pending input
+
+2026-12-23. Decided with the owner. The words are in the [glossary](../../../GLOSSARY.md). Code: `crates/beals-gui/src/settings/pending.rs`.
+
+## Intent
+
+Text, tags, map keys and the colour picker each had their own copy of the rules for what the user typed or picked and the form
+doesn't have yet. Each rule was fixed one control at a time, and a refused map key or a colour being picked was lost while
+`Form::save_and_wait` answered `Ok`. One module has the rules now, and a control only says how its input becomes a change.
+
+## Decisions
+
+1. **A refused map key holds up saving**, as a refused number or tag does: `Draft` doesn't save until it is fixed, `Each` saves the
+   others and says so. That is one rule for every refused input. The form keeps it with its reason, and it comes back with its page.
+2. **Pending input counts as unsaved**, in `Form::is_dirty` and in the save bar, so that an app that asks before it closes does ask.
+3. **The way in is public.** One for text inputs, of one line or several: the app says how a text becomes a value or why it is
+   refused, and the crate does the rest. One for any other control. The colour picker and `RuleEditor` of `beals-widgets` use the second.
+4. The words are "pending input" and "refused input", also in the code.
+5. **Ctrl+S still takes the focus away for a moment**, after it asked for pending input: an app's input that doesn't plug in writes only
+   when it loses the focus. `save_and_wait` has no window, so it misses those, and the README says so.
+6. **Adding, moving or removing an item still drops the refused input of that list or map.** To lift that, the form has to know where each
+   item went, which is another change.
+7. **A colour being picked is pending input**, also a short code such as `#0f0` that is typed without Enter.
+
+## The rules
+
+- It is finished on Enter (not in several lines), when the input is left, before a save, before a change that moves or replaces what
+  has inputs, and when the control goes: its page changed or its window closed. Another window in front finishes nothing.
+- A reset or a discard gives it up. A reload leaves it alone.
+- What differs by control stays: a value is written while typing in `Draft`; a new entry's input is empty after it; a new key that was only
+  typed and left doesn't choose its item.
+
+## In the same work
+
+- Root no longer tells the number in another user's private file that was put in place of the PID file (`beals-instance`). The lock file is
+  as before, because refusing it would hide a daemon that runs.
+- Two bugs of `beals diff` and `beals update` were found and not fixed: [follow-ups](../plans/2026-12-23-beals-template-file-followups.md).
