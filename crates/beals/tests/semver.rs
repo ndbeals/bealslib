@@ -357,7 +357,7 @@ fn cli_release_prints_the_tag_and_the_push_line() {
     );
     assert_eq!(
         stdout(&out),
-        "v0.1.1\npush with: git push origin main v0.1.1\n"
+        "v0.1.1\npush with: git push --atomic origin main v0.1.1\n"
     );
 }
 
@@ -393,6 +393,30 @@ fn cli_release_push_sends_main_and_the_tag_to_origin() {
         at(&["rev-parse", "main"]),
         git_out(&p, &["rev-parse", "HEAD"])
     );
+}
+
+#[test]
+fn cli_release_push_refuses_when_origin_is_ahead() {
+    let p = repo();
+    let remote = Proj::new();
+    remote.git(&["init", "-q", "--bare"]);
+    p.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
+    // Pushed by another clone: this one has never fetched the commit.
+    let other = Proj::new();
+    let url = p.path().to_str().unwrap();
+    other.git(&["clone", "-q", url, "."]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "theirs"];
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.com"];
+    other.git(&[&who[..], &["-c", "commit.gpgsign=false"], &commit].concat());
+    other.git(&["push", "-q", remote.path().to_str().unwrap(), "main"]);
+    let before = snapshot(&p);
+    for dry in [&[][..], &["-n"]] {
+        let out = beals(&[dry, &["semver", "release", "patch", url, "--push"]].concat());
+        assert_eq!(out.status.code(), Some(2));
+        assert!(stderr(&out).contains("git pull"), "{}", stderr(&out));
+        assert_eq!(snapshot(&p), before);
+    }
+    assert_eq!(git_out(&remote, &["tag"]), "");
 }
 
 #[test]
@@ -596,6 +620,9 @@ fn dry_run_set_refuses_a_read_only_manifest() {
 #[test]
 fn cli_review_without_a_terminal_does_not_set_or_release() {
     let p = repo();
+    let remote = Proj::new();
+    remote.git(&["init", "-q", "--bare"]);
+    p.git(&["remote", "add", "origin", remote.path().to_str().unwrap()]);
     let before = snapshot(&p);
     let dir = p.path().to_str().unwrap();
     for args in [
