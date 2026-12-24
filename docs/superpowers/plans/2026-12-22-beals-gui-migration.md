@@ -90,8 +90,8 @@ come from `labels = { title: ".." }` there; without them they read "Mqtt", "Osc"
   (`settings/mqtt.rs:90`). The form doesn't know a secret: `Form::is_dirty`, the save bar and `Store::save` leave it out, while
   today a changed secret makes the page dirty (`settings/mod.rs:88-90`). So the row saves its secret itself, at once (Replace,
   Clear), or the app keeps a dirty state and a leave check of its own for them.
-- **"Save & proceed"** (`settings/leave.rs:75-91`). `Form::save` returns nothing. Ask `form.is_dirty()` first (nothing unsaved
-  gives no event), then subscribe to the form and wait for `FormEvent::Saved` or `SaveFailed`.
+- **"Save & proceed"** (`settings/leave.rs:75-91`). Wait for `Form::save_and_wait`: `Ok` means all is saved,
+  also what was still being typed, and an `Err` has the reason to show.
 - **The curve and look editors** as controls: `SettingField::read` and `write` are for types that are `FileType` without a
   context; the app's are `FileType<PcPanel>`, so they go through `field.value(cx)` and `field.set(..)`.
 
@@ -111,14 +111,16 @@ come from `labels = { title: ".." }` there; without them they read "Mqtt", "Osc"
 | `appearance.rs` | the theme picker as the control for `appearance.theme`, its sample in `beside` |
 | `cards.rs` (948 lines) | `[[overlay.element]]` as a list with kinds and a detail pane |
 | `switcher_preview.rs`, `scene.rs` | stay, shown in `beside` on Layout and Overlay |
-| `view.rs`, `simple_view.rs`, `diagram_view.rs`, `preview.rs` (shortcuts and rules) | stay, as a control for the shortcuts field |
+| `simple_view.rs`, `diagram_view.rs` | drawn by `beals-widgets`' `RuleEditor` and `Diagram`. What makes their parts from a CEL rule and applies the edits stays, as do the diagram's side panel and keys |
+| `view.rs`, `preview.rs` (shortcuts and rules) | stay, as a control for the shortcuts field |
 
 **One file, one writer.** `[[shortcut]]` is in the same file as the other settings
 (`../alt-tab/crates/alt-tab-core/src/config.rs:77`), so the editors must write through the form (a control for that field,
 `Controls::at`, with `field.set`), or the file has two writers with two unsaved states and two Saves; `SettingsView` has no way to
 add a page of the app's own besides `Layout::Custom`. Only the rule editors have undo
 (`../alt-tab/crates/alt-tab-ui/src/settings/simple_view.rs:37`, `diagram_view.rs:46`; the history is each rule's,
-`../alt-tab/crates/alt-tab-core/src/settings/model.rs:456-470`), and they stay.
+`../alt-tab/crates/alt-tab-core/src/settings/model.rs:456-470`), and it stays: `RuleEditor::on_history` gives
+the keys.
 
 - **Preview.** `switcher_preview.rs` stays but reads the app's `Model` (`:136`, `:361`): in `beside` it gets the `Form` and must
   read that. `SettingsView::current()` gives a section's id only, and the chosen item of a list can't be read, so the preview's

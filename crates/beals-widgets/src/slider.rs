@@ -55,7 +55,8 @@ struct Pointer {
     pressed: bool,
 }
 
-/// Over the kit's `SliderState`, for one value. As wide as what it is in.
+/// Over the kit's `SliderState`, for one value. As wide as what it is in. Two on one page need a state each: it
+/// knows where its slider is, and a press or drag counts from there.
 #[derive(Clone, IntoElement)]
 pub struct Slider {
     state: Entity<SliderState>,

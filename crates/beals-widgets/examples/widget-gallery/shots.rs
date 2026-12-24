@@ -16,8 +16,8 @@ use gpui_kit::{
 use super::page::looks::{Icons, Look, PICTURES, load_fonts};
 use super::page::{self, Page};
 
-const SECTIONS: [&str; 7] = [
-    "buttons", "switches", "popups", "colours", "fields", "messages", "settings",
+const SECTIONS: [&str; 8] = [
+    "buttons", "switches", "popups", "colours", "fields", "editors", "messages", "settings",
 ];
 
 type Act = fn(&mut Window, &mut App);

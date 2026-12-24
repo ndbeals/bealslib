@@ -12,8 +12,9 @@ use beals_widgets::{close_dialogs, dialog_is_open};
 use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ElementId, Hsla, TestAppContext, Window,
-    WindowBounds, WindowOptions, point, px, rgb, size,
+    AnyWindowHandle, App, AppContext, Bounds, ElementId, Entity, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PlatformInput, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
+    rgb, size,
 };
 use page::Page;
 
@@ -34,9 +35,10 @@ fn update<R>(
     result.expect("the window is open")
 }
 
-#[gpui_kit::test]
-fn every_section_in_every_look(cx: &mut TestAppContext) {
+fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Page>) {
     let opened = Rc::new(RefCell::new(None));
+    let page = Rc::new(RefCell::new(None));
+    let shown = page.clone();
     cx.update(|cx| {
         gpui_kit::init(cx);
         page::init(cx);
@@ -48,8 +50,10 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
             ))),
             ..WindowOptions::default()
         };
-        let task = gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| Page::new(&["tavo"], window, cx))
+        let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            let page = cx.new(|cx| Page::new(&["tavo"], window, cx));
+            *shown.borrow_mut() = Some(page.clone());
+            page
         });
         let opened = opened.clone();
         cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
@@ -58,6 +62,46 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let window = opened.take().expect("the window opened").0;
     update(window, cx, |window, _| window.activate_window());
+    (window, page.take().expect("it has a page"))
+}
+
+#[gpui_kit::test]
+fn the_slider_can_be_dragged(cx: &mut TestAppContext) {
+    let (window, page) = open(cx);
+    let slider = update(window, cx, |window, _| window.find("slider").bounds());
+    let value = |cx: &mut TestAppContext| {
+        let slider = page.read_with(cx, |page, _| page.fields.slider.clone());
+        slider.read_with(cx, |state, _| state.value().end())
+    };
+    let at = |x| slider.origin + point(px(x), slider.size.height / 2.);
+    let (button, click_count) = (MouseButton::Left, 1);
+    let to = |x| {
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: at(x),
+            pressed_button: Some(button),
+            ..MouseMoveEvent::default()
+        })
+    };
+    let down = PlatformInput::MouseDown(MouseDownEvent {
+        button,
+        position: at(20.),
+        click_count,
+        ..MouseDownEvent::default()
+    });
+    let mut values = Vec::new();
+    for event in [down, to(40.), to(80.)] {
+        update(window, cx, |window, cx| {
+            window.dispatch_event(event, cx);
+        });
+        values.push(value(cx));
+    }
+    // The first move only starts the drag.
+    assert!(0. < values[0] && values[0] < values[2], "{values:?}");
+}
+
+#[gpui_kit::test]
+fn every_section_in_every_look(cx: &mut TestAppContext) {
+    let (window, _) = open(cx);
 
     let plain = cx.update(|cx| cx.theme().colors.background);
     let looks: [(_, _, Hsla); 3] = [

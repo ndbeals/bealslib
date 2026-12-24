@@ -1,11 +1,11 @@
 //! PCPanel-rs's look, which is the original Java app's, from the numbers in its widgets and its dark palette.
 
 use beals_widgets::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
-    DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind, LineLook, Look,
-    Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook,
-    SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
-    SwitchLook, TagLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
+    DialogFooter, DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind,
+    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook,
+    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
+    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -148,6 +148,8 @@ pub fn style() -> Style {
     style.banner = Looks::new(hint(p));
     style.notice = toasts(p);
     style.dialog = dialog(p);
+    style.picker = picker(p);
+    style.diagram = diagram(p, style.diagram);
     style
 }
 
@@ -1076,5 +1078,107 @@ fn dialog(p: &Palette) -> DialogLook {
         },
         cancel: Kind::GHOST,
         confirm: Kind::PRIMARY,
+    }
+}
+
+fn picker(p: &Palette) -> PickerLook {
+    let pad = |vertical: f32, side: f32| Edges {
+        top: px(vertical),
+        right: px(side),
+        bottom: px(vertical),
+        left: px(side),
+    };
+    let font = |family: &'static str, size: f32| Font {
+        family: Some(family.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    // No box: the line under it is the picker's.
+    let mut search = inputs(p).get(Kind::DEFAULT).clone();
+    search.field.shape.height = Some(px(20.));
+    search.field.shape.padding = Edges::default();
+    search.field.shape.border = Edges::default();
+    search.field.shape.focus = None;
+    search.field.shape.gap = px(9.);
+    search.field.shape.icon = px(15.);
+    search.field.rest.fill = None;
+    search.field.rest.icon = Some(p.text_3);
+    let mut row = Look::default();
+    row.shape.padding = pad(10., 13.);
+    row.shape.gap = px(11.);
+    row.shape.font = font(UI_FONT, 13.5);
+    row.rest.text = Some(p.text_1);
+    row.rest.cursor = Some(CursorStyle::PointingHand);
+    row.hover.fill = Some(gpui_kit::white().opacity(0.02).into());
+    row.selected.fill = Some(p.accent_tint_soft.into());
+    PickerLook {
+        surface: Surface {
+            fill: Some(p.input.into()),
+            text: Some(p.text_1),
+            border: Some(p.line),
+            border_width: px(1.),
+            radius: px(12.),
+            ..Surface::default()
+        },
+        search,
+        search_icon: Some("icons/search.svg".into()),
+        search_margin: pad(11., 13.),
+        line: Some(rgb(0x1e2129).into()),
+        count: Surface {
+            fill: Some(p.accent_tint.into()),
+            text: Some(p.accent_fg),
+            radius: px(999.),
+            padding: pad(3., 8.),
+            font: font(MONO_FONT, 10.),
+            ..Surface::default()
+        },
+        // The app has none: the menus' row under the pointer.
+        keys: Face {
+            fill: Some(p.line.into()),
+            ..Face::default()
+        },
+        row,
+        max_height: px(260.),
+        tile: px(28.),
+        tile_radius: px(7.),
+        tile_font: Font {
+            size: Some(px(12.)),
+            ..Font::default()
+        },
+        detail: TextLook {
+            font: font(MONO_FONT, 9.5),
+            color: Some(p.text_3),
+            ..TextLook::default()
+        },
+        check: Some(("icons/check.svg".into(), px(14.))),
+        empty: TextLook {
+            font: font(UI_FONT, 12.5),
+            color: Some(p.text_3),
+            padding: pad(18., 18.),
+        },
+    }
+}
+
+/// The app has no diagram: its cards, on the page.
+fn diagram(p: &Palette, plain: DiagramLook) -> DiagramLook {
+    DiagramLook {
+        canvas: Surface {
+            border: Some(p.line),
+            border_width: px(1.),
+            radius: px(12.),
+            ..Surface::default()
+        },
+        radius: px(9.),
+        font: Font {
+            family: Some(UI_FONT.into()),
+            size: Some(px(13.)),
+            ..Font::default()
+        },
+        mono: Some(MONO_FONT.into()),
+        fill: p.panel.into(),
+        text: p.text_1,
+        muted: p.text_2,
+        chosen: p.accent,
+        ..plain
     }
 }

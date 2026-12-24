@@ -1,11 +1,11 @@
 //! tavo's look, from the numbers in its widgets and its built-in dark theme.
 
 use beals_widgets::{
-    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DialogFooter,
-    DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, Hsv, InputLook, Kind, LineLook, Look,
-    Looks, MenuLook, NoticeLook, NoticeMark, PopoverLook, RowLook, SearchLook, SegmentedLook,
-    SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style, Surface, SwitchFace,
-    SwitchLook, TagLook, TextLook,
+    BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
+    DialogFooter, DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, Hsv, InputLook, Kind,
+    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook,
+    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
+    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -167,6 +167,8 @@ pub fn style() -> Style {
     style.banner = Looks::new(banner(p));
     style.notice = notices(p);
     style.dialog = dialog(p);
+    style.picker = picker(p);
+    style.diagram = diagram(p, style.diagram);
     style
 }
 
@@ -1214,5 +1216,46 @@ fn dialog(p: &Palette) -> DialogLook {
         },
         cancel: Kind::DEFAULT,
         confirm: Kind::PRIMARY,
+    }
+}
+
+/// The app has none: as its selects.
+fn picker(p: &Palette) -> PickerLook {
+    let (selects, inputs) = (selects(p), inputs(p));
+    PickerLook {
+        count: Surface {
+            text: Some(p.muted_text),
+            padding: across(6.),
+            font: Font {
+                size: Some(px(12.25)),
+                ..Font::default()
+            },
+            ..Surface::default()
+        },
+        search_icon: Some("icons/search.svg".into()),
+        search_margin: Edges {
+            bottom: px(4.),
+            ..Edges::default()
+        },
+        ..PickerLook::of(selects.get(Kind::DEFAULT), inputs.get(Kind::DEFAULT))
+    }
+}
+
+/// The app has none: its panels, on the page.
+fn diagram(p: &Palette, plain: DiagramLook) -> DiagramLook {
+    DiagramLook {
+        canvas: Surface {
+            border: Some(p.border),
+            border_width: px(1.),
+            radius: px(8.),
+            ..Surface::default()
+        },
+        radius: px(6.),
+        mono: Some(MONO_FONT.into()),
+        fill: p.frame.into(),
+        text: p.text,
+        muted: p.list_text,
+        chosen: p.accent,
+        ..plain
     }
 }

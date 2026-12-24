@@ -6,6 +6,8 @@
 - PCPanel-rs's look has parts that the app doesn't: a checkbox (made up from its switch), keyboard focus on its buttons, lists and sliders, and an icon in a text field.
 - A part that a look gives no size is drawn with none, and only the log says so ("can't render at a zero size"). An app that starts to use a new part looks at that part's fields in its style.
 - PCPanel-rs's notice can't have its stronger shadow: gpui-kit 1.1 sets its own on every frame.
+- `Picker`, `RuleEditor` and `Diagram` are used by no app yet. They come from PCPanel-rs's app picker and alt-tab's two rule editors, by reading.
+  In `Diagram` a box's menu needs the mouse, and the app has to handle the arrow keys. A text area of the kit doesn't scroll by a middle click.
 - Stays in the apps: what the migration notes list, and all that knows a device.
 
 What the review of the button, switch, popover, select, menu and colour picker found and left as it is. No page of either app

@@ -8,7 +8,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
-| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. The sidebar, the tabs, the headings of folding sections and the rows that open a page stay the kit's and follow its theme; `Layout::Custom` draws others |
+| `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. A middle click then scrolls a page too |
 
 ## Settings from a config struct
 
@@ -90,7 +90,8 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
   not shown, with a warning in the log.
 - `SettingsView::show` opens the page of a setting and focuses it.
 - `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
-- Before a window closes, the app asks `Form::is_dirty` whether something is unsaved.
+- Before a window closes, the app asks `Form::is_dirty` whether something is unsaved. For "Save and close",
+  `Form::save_and_wait` also saves what is still being typed, and says whether all is saved or why not.
 
 Every layout can have a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
 search finds a setting by the starts of the words in its title, description, key, `keywords`, choices, group and sections.

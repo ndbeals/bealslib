@@ -39,9 +39,14 @@ fn small() -> Button {
 | `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
 | `ColourPicker` | with opacity and presets if wanted |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |
+| `Picker` | one or several of a long list, by searching it: apps, audio devices. For a popover or a page |
+| `RuleEditor`, `Diagram` | a rule as nested groups of conditions, and as boxes that feed each other. They know no rule language: the app makes their parts from its rule and applies the edits |
 | `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |
+| `with_middle_scroll` | an area that scrolls, also by a middle click. Dialogs, lists and menus have it |
 | `Dimmed` | a part that is faded as a whole: what is disabled in it isn't faded twice |
 
+- `Button::content` holds any element in place of the icon and label.
+- Each `Slider` needs a state of its own: the kit keeps the slider's place in it.
 - An app that sets no style calls `init`, and the widgets follow the kit's theme.
 - A `Kind` is a name, so an app adds its own: `const QUIET: Kind = Kind("quiet")`.
 - Two whole styles are in `examples/looks/`. To see them and the plain one: `cargo run -p beals-widgets --example widget-gallery`

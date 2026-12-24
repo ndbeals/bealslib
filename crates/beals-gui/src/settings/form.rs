@@ -1,13 +1,16 @@
 //! One place that holds, checks, resets and saves the settings, for every control and layout.
 
+use std::cell::RefCell;
+use std::future::poll_fn;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use beals_config::{
     Conflicts, Deletions, KeyPath, MergeNote, MergeRules, Merged, NoteKind, Presence, Seg, Shape,
     Value, changed_paths, check_field, merge,
 };
-use gpui_kit::{App, Context, Entity, EventEmitter, SharedString};
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
 
 use super::items::{id_of, plain};
 use super::values::{Child, at, child_at, is_same_setting, put, resolved, tag_of};
@@ -92,6 +95,14 @@ pub struct Form {
     read_only: Option<String>,
     /// A setting inside a list that a page is to open. The list's control takes it when it is drawn.
     pub(super) asked: Option<KeyPath>,
+    waiting: Vec<Rc<RefCell<Answer>>>,
+}
+
+/// How a save went, for one who waits for it.
+#[derive(Default)]
+struct Answer {
+    result: Option<Result<(), SharedString>>,
+    waker: Option<Waker>,
 }
 
 impl EventEmitter<FormEvent> for Form {}
@@ -133,6 +144,7 @@ impl Form {
             discarded: false,
             rejected: Vec::new(),
             asked: None,
+            waiting: Vec::new(),
         };
         form.check();
         form
@@ -297,6 +309,57 @@ impl Form {
         self.send(cx);
     }
 
+    /// As [`Form::save`], also with what is typed and not entered yet, and says how it went. `Ok` if all that the form
+    /// had is saved, also if there was nothing to save. Else why not: it is still in the form. The save goes on if the
+    /// task is dropped.
+    pub fn save_and_wait(form: &Entity<Form>, cx: &mut App) -> Task<Result<(), SharedString>> {
+        let answer = Rc::new(RefCell::new(Answer::default()));
+        let (waiting, saved) = (answer.clone(), form.clone());
+        after_typed(form, cx, move |cx| {
+            saved.update(cx, |form, cx| {
+                form.waiting.push(waiting);
+                form.save(cx);
+                form.answer();
+            });
+        });
+        cx.spawn(async move |_| {
+            poll_fn(|task| {
+                let mut answer = answer.borrow_mut();
+                match answer.result.take() {
+                    Some(result) => Poll::Ready(result),
+                    None => {
+                        answer.waker = Some(task.waker().clone());
+                        Poll::Pending
+                    }
+                }
+            })
+            .await
+        })
+    }
+
+    /// Tells those who wait, unless a save still runs.
+    fn answer(&mut self) {
+        let result = match (&self.read_only, &self.status) {
+            (_, Status::Saving) => return,
+            (Some(reason), _) => Err(reason.clone().into()),
+            (_, Status::Failed(message)) => Err(message.clone()),
+            // With `SaveMode::Each` the others were saved without them.
+            (_, Status::Idle) => self.needs_fixing().map_or(Ok(()), Err),
+        };
+        for answer in self.waiting.drain(..) {
+            let mut answer = answer.borrow_mut();
+            answer.result = Some(result.clone());
+            if let Some(waker) = answer.waker.take() {
+                waker.wake();
+            }
+        }
+    }
+
+    fn needs_fixing(&self) -> Option<SharedString> {
+        let count = self.problems.iter().filter(|p| p.blocks).count();
+        (count > 0).then(|| needs_fixing(count).into())
+    }
+
     fn send(&mut self, cx: &mut Context<Self>) {
         if self.read_only.is_some() {
             return;
@@ -308,10 +371,8 @@ impl Form {
         let sent = match self.mode {
             SaveMode::Each => self.without_problems(),
             SaveMode::Draft => {
-                match self.problems.iter().filter(|p| p.blocks).count() {
-                    0 => {}
-                    1 => return self.failed("1 setting needs fixing".into(), cx),
-                    n => return self.failed(format!("{n} settings need fixing").into(), cx),
+                if let Some(message) = self.needs_fixing() {
+                    return self.failed(message, cx);
                 }
                 self.draft.clone()
             }
@@ -592,6 +653,7 @@ impl Form {
         if std::mem::take(&mut self.again) {
             self.send(cx);
         }
+        self.answer();
     }
 
     fn failed(&mut self, message: SharedString, cx: &mut Context<Self>) {
@@ -619,6 +681,13 @@ impl Form {
     /// What changed from `base` to `draft`, on top of what is saved now.
     fn merged(&self, base: &Value, draft: &Value) -> Merged {
         merge(base, draft, &self.saved, &self.shape, &RULES)
+    }
+}
+
+pub(super) fn needs_fixing(count: usize) -> String {
+    match count {
+        1 => "1 setting needs fixing".to_owned(),
+        count => format!("{count} settings need fixing"),
     }
 }
 
@@ -1278,6 +1347,67 @@ mod tests {
         a_second(cx);
         assert_eq!(bench.saves(), 2);
         assert_eq!(bench.unsaved(cx), [""; 0]);
+    }
+
+    #[gpui_kit::test]
+    fn a_save_can_be_waited_for(cx: &mut TestAppContext) {
+        type Said = Rc<RefCell<Vec<Result<(), gpui_kit::SharedString>>>>;
+        let ask = |bench: &Bench, cx: &mut TestAppContext| -> Said {
+            let said = Said::default();
+            let (task, says) = (
+                cx.update(|cx| Form::save_and_wait(&bench.form, cx)),
+                said.clone(),
+            );
+            cx.spawn(async move |_| {
+                let result = task.await;
+                says.borrow_mut().push(result);
+            })
+            .detach();
+            cx.run_until_parked();
+            said
+        };
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            let bench = Bench::new(mode, cx);
+            assert_eq!(*ask(&bench, cx).borrow(), [Ok(())], "nothing to save");
+            bench.set("delay", 9, cx);
+            let (first, second) = (ask(&bench, cx), ask(&bench, cx));
+            assert!(first.borrow().is_empty(), "it still runs");
+            a_second(cx);
+            a_second(cx);
+            assert_eq!(
+                (&*first.borrow(), &*second.borrow()),
+                (&vec![Ok(())], &vec![Ok(())])
+            );
+
+            bench.set("delay", 99, cx);
+            bench.set("enabled", true, cx);
+            let refused = ask(&bench, cx);
+            a_second(cx);
+            assert_eq!(*refused.borrow(), [Err("1 setting needs fixing".into())]);
+
+            bench.set("delay", 10, cx);
+            a_second(cx);
+            bench.set("name", "you", cx);
+            bench.shared.borrow_mut().fail = Some(Failure {
+                message: "the disk is full".into(),
+                problems: Vec::new(),
+            });
+            let failed = ask(&bench, cx);
+            a_second(cx);
+            a_second(cx);
+            if mode == SaveMode::Draft {
+                assert_eq!(*failed.borrow(), [Err("the disk is full".into())]);
+            }
+        }
+        let shared = Shared {
+            read_only: true,
+            ..Shared::default()
+        };
+        let bench = Bench {
+            form: cx.new(|_| Form::new(Fake(Rc::new(RefCell::new(shared))))),
+            ..Bench::new(SaveMode::Draft, cx)
+        };
+        assert_eq!(*ask(&bench, cx).borrow(), [Err("look only".into())]);
     }
 
     #[gpui_kit::test]
