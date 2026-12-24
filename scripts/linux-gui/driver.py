@@ -43,14 +43,15 @@ def _connect():
     registry.dispatcher["global"] = add
     display.roundtrip()
     pointer = found[ZwlrVirtualPointerManagerV1].create_virtual_pointer(found[WlSeat])
+    # Sent now, or the first move plugs the mouse in, and the app misses the click behind it.
+    display.roundtrip()
     return display, pointer
 
 
 def _acted():
-    """After a click or a text. A hand leaves the app this time too, and it loses what comes faster."""
+    """After a click or a text: a picture of what it did has to wait for that."""
     global _last_act
     _last_act = time.monotonic()
-    time.sleep(0.15)
 
 
 def _sent():
