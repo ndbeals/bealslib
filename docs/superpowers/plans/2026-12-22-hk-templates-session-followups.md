@@ -13,8 +13,9 @@ file of their own there. `mise run hooks` turns the hooks on, once per clone.
   `hk.pkl` with the template's (its one check, commit subjects, is in `ai-coding`).
 - **Don't apply v0.3.5's templates.** That release has the half-done version: the task is called `hk-install`, the path
   guard isn't on hk, and with both `rust` and `ai-coding` the second one records `hk.pkl` as skipped. A later update
-  keeps it skipped, and says so every time, because `TemplateFile::skipped` looks at the old skips before it looks for an
-  identical file (`crates/beals/src/template_file.rs`). Swapping the two checks fixes it.
+  kept it skipped, and said so every time, because the old skips were looked at before an identical file was looked for.
+  Fixed on 2026-12-24 in `TemplateFile::skipped` (`crates/beals/src/template_file.rs`): such a skip ends, and the file is both
+  templates'.
 - **A project whose path guard is from before hk** gets a conflict on `tasks.hooks` in `mise.toml` if it also has
   `ai-coding` or `rust`: it must end up as the template's. Delete the old `.githooks/pre-commit` and
   `pre-push` by hand. Until `mise run hooks` is run again, only CI checks paths there.
