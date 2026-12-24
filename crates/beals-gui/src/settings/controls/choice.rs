@@ -249,16 +249,7 @@ pub fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
                 write_colour(field, *colour, cx);
             }
         },
-        |state, value, window, cx| {
-            let colour = value.and_then(colour_of);
-            // Left alone when it is the same: setting it again would lose the hue of a grey under a drag.
-            if state.value().map(hex) != colour.map(hex) {
-                match colour {
-                    Some(colour) => state.set_value(colour, window, cx),
-                    None => state.clear_value(window, cx),
-                }
-            }
-        },
+        |state, value, window, cx| show_colour(state, value.and_then(colour_of), window, cx),
     );
     let code = code(field, &state, window, cx);
     // The kit's picker can't be disabled, so a read-only one has none, unless there is still a code in it.
@@ -298,8 +289,19 @@ fn code(
         };
         // The picker shows what was typed until it is told otherwise.
         let (left, restored) = (picker.clone(), picker.clone());
-        let is_own = field.clone();
+        let (is_own, picked) = (field.clone(), field.clone());
         let events = [
+            // A colour of the palette or a slider is newer than a code that wasn't entered. The form has it by now, or is
+            // read-only: then the picker goes back to the form's.
+            cx.subscribe_in(
+                picker,
+                window,
+                move |code: &mut TextInput<_>, picker, _, window, cx| {
+                    code.refresh(window, cx);
+                    let colour = picked.value(cx).as_ref().and_then(colour_of);
+                    picker.update(cx, |picker, cx| show_colour(picker, colour, window, cx));
+                },
+            ),
             cx.subscribe_in(&input, window, move |_, input, event, window, cx| {
                 let is_left = !input.focus_handle(cx).is_focused(window);
                 if matches!(event, InputEvent::Blur) && is_left {
@@ -323,6 +325,21 @@ fn write_colour(field: &SettingField, colour: Hsla, cx: &mut App) {
     // Enter is told by the picker and by its input, and would be saved twice.
     if !field.read_only(cx) && field.value(cx).as_ref() != Some(&value) {
         field.set(value, cx);
+    }
+}
+
+fn show_colour(
+    picker: &mut ColorPickerState,
+    colour: Option<Hsla>,
+    window: &mut Window,
+    cx: &mut Context<ColorPickerState>,
+) {
+    // Left alone when it is the same: setting it again would lose the hue of a grey under a drag.
+    if picker.value().map(hex) != colour.map(hex) {
+        match colour {
+            Some(colour) => picker.set_value(colour, window, cx),
+            None => picker.clear_value(window, cx),
+        }
     }
 }
 
@@ -536,11 +553,11 @@ mod tests {
     use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{ElementId, Entity, MouseButton, Pixels, Point, TestAppContext, point, px, rgb};
 
-    use super::{Kept, colour, hex, number, rounded};
-    use crate::settings::testing::{Page, both};
-    use crate::settings::{Controls, SaveMode, key_path};
+    use super::{Kept, colour, hex, kit_picker, number, rounded};
     #[cfg(feature = "widgets")]
-    use crate::settings::{Form, SettingField, testing::Memory};
+    use crate::settings::SettingField;
+    use crate::settings::testing::{Memory, Page, both};
+    use crate::settings::{Controls, Form, SaveMode, key_path};
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
     enum Mode {
@@ -799,6 +816,59 @@ mod tests {
             });
         });
         assert_eq!(page.get("accent", cx), text("#112233"));
+    }
+
+    /// The kit's picker, where a slider tells of its step before the input is told that it was left.
+    #[gpui_kit::test]
+    fn a_pick_is_newer_than_the_code_that_was_typed(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for is_read_only in [false, true] {
+                let store = Memory::new(&Colours {
+                    accent: "#ff0000".to_owned(),
+                });
+                let read_only = store.is_read_only.clone();
+                let form = gpui_kit::AppContext::new(cx, |_| Form::new(store).save_mode(mode));
+                let seen: Rc<RefCell<Option<Entity<ColorPickerState>>>> = Rc::default();
+                let keep = seen.clone();
+                let controls = Controls::new().at("accent", move |field, window, cx| {
+                    let drawn = colour(field, window, cx);
+                    *keep.borrow_mut() = Some(kit_picker(field, window, cx));
+                    drawn
+                });
+                let page = Page::with_form(form, controls, cx);
+                let picker = seen.borrow().clone().expect("the picker was drawn");
+                page.update(cx, |_, cx| {
+                    picker.update(cx, |picker, cx| picker.set_open(true, cx))
+                });
+                page.settle(cx);
+                page.update(cx, |window, cx| {
+                    let input = picker.read(cx).hex_input().clone();
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                });
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input("#0f0", cx));
+                if is_read_only {
+                    read_only.set(true);
+                    page.form.update(cx, |form, cx| {
+                        let same = form.saved().clone();
+                        form.reload(same, cx);
+                    });
+                    page.draw(cx);
+                }
+                page.update(cx, |window, cx| {
+                    picker.update(cx, |picker, cx| {
+                        picker.update_color(rgb(0x0011_2233).into(), window, cx);
+                    });
+                });
+                let now = if is_read_only { "#ff0000" } else { "#112233" };
+                assert_eq!(page.get("accent", cx), text(now), "{mode:?}");
+                page.update(cx, |window, cx| window.blur(cx));
+                page.settle(cx);
+                assert_eq!(page.get("accent", cx), text(now), "{mode:?}, left");
+                let shown = picker.read_with(cx, |picker, _| picker.value().map(hex));
+                assert_eq!(shown.as_deref(), Some(now), "{mode:?}");
+            }
+        }
     }
 
     #[cfg(feature = "widgets")]

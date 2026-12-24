@@ -364,7 +364,7 @@ impl<M: InputModeKind> TextInput<M> {
     }
 
     /// Shows the refused text, or else what the form has. What is pending is given up.
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let refused = self.field.refused(cx).and_then(|problem| problem.text);
         let text = refused.unwrap_or_else(|| (self.show)(cx));
         self.replace(text, window, cx);

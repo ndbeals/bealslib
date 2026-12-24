@@ -1,5 +1,6 @@
 # app: gallery
-# A short code that is typed in the kit's picker is saved by Ctrl+S, and taken when the panel closes.
+# A short code that is typed in the kit's picker is saved by Ctrl+S, and taken when the panel closes. A colour that is
+# clicked after it is newer.
 SWATCH, CODE = (707, 412), (850, 806)
 click("Pages")
 click("Appearance")
@@ -7,6 +8,7 @@ click(SWATCH)
 find("Palette")
 replace(CODE, "#0f0")
 find("1 unsaved change")
+hover((716, 600))  # A colour of the palette, which the picker then shows. Pointing at it chooses nothing.
 key("ctrl+s")
 until(lambda: settings()["look"]["accent"] == "#00ff00", "Ctrl+S saves the code")
 shot("saved")
@@ -16,3 +18,9 @@ gone("Palette")
 find("The accent is now: #ff0000")
 click("Discard")
 find("The accent is now: #00ff00")
+click(SWATCH)
+replace(CODE, "#00f")
+click((716, 500))
+gone("Palette")
+gone("The accent is now: #0000ff")
+gone("The accent is now: #00ff00")
