@@ -370,6 +370,22 @@ fn update_asks_for_what_is_missing_and_shares_only_what_was_answered() {
 }
 
 #[test]
+fn an_answer_that_hides_an_invalid_value_leaves_the_other_templates_theirs() {
+    let v1 = ["a", "b"].map(|name| template(name, "holder = \"\"\n", &[]));
+    let p = applied(&v1, &[&["holder=T"], &["holder=Bob"]]);
+    let strict =
+        "license = true\n[vars.holder]\ntype = \"string\"\nminLength = 3\nwhen = \"license\"\n";
+    let v2 = [
+        template("a", strict, &[]),
+        template("b", "holder = \"\"\n", &[]),
+    ];
+    let script = Script::new([Fill("license = false")]);
+    let plan = update(&p, &v2, &[], &script).unwrap();
+    assert_eq!(script.asked(), ["a: license=true holder=\"T\""]);
+    assert_eq!(text(&plan, "b", "holder"), Some("Bob"));
+}
+
+#[test]
 fn update_asks_for_a_name_once_a_template_reads_it() {
     let p = applied(&[template("a", "", &[])], &[&[]]);
     let file = [("a.txt.jinja", "{{ project_name }} {{ v }}\n")];

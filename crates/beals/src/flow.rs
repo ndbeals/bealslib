@@ -230,10 +230,8 @@ fn ask_needed(
         values: needs.vars.clone(),
         dir,
     })?;
-    // The others are this template's own values, and no answer for another template.
-    given.retain(|name, value| {
-        needs.problems.iter().any(|p| &p.name == name) || needs.vars.get(name) != Some(value)
-    });
+    // One left as it was is this template's own value, not an answer for the others.
+    given.retain(|name, value| needs.vars.get(name) != Some(value));
     answered.extend(given.keys().map(|name| (name.clone(), t.name.clone())));
     Ok(given)
 }
