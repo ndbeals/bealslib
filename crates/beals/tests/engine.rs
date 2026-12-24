@@ -1,12 +1,11 @@
 mod common;
 
-use beals::engine::{AllDecisions, Answers, Engine, NeedsVars};
+use beals::engine::{AllDecisions, Engine, NeedsVars};
+use beals::flow::update;
 use beals::lock::{LOCK_PATH, Lock};
 use beals::merge::{Choice, NoteKind};
 use beals::template::{Template, builtin};
-use beals::tui::resolve::{ResolveOutcome, Resolver};
 use common::{Proj, tpl};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn set() -> Vec<String> {
     vec!["holder=Test".to_owned()]
@@ -317,12 +316,15 @@ fn update_set_overrides_stored() {
         templates: &t,
         version: "0.1.0",
     };
-    let set = engine
-        .parse_update_set(None, p.path(), &["gui=true".to_owned()])
-        .unwrap();
-    let plan = engine
-        .plan_update_with(p.path(), None, &set, &AllDecisions::new())
-        .unwrap();
+    let plan = update(
+        &engine,
+        p.path(),
+        None,
+        &["gui=true".to_owned()],
+        None,
+        false,
+    )
+    .unwrap();
     assert_eq!(plan.writes[GUI_TEMPLATE], "base\ngui\n");
     assert_eq!(plan.lock.templates["a"].vars["gui"].as_bool(), Some(true));
 }
@@ -335,17 +337,21 @@ fn update_set_unknown_name_errors() {
         templates: &t,
         version: "0.1.0",
     };
-    let err = engine
-        .parse_update_set(None, p.path(), &["nope=1".to_owned()])
-        .unwrap_err();
+    let err = update(&engine, p.path(), None, &["nope=1".to_owned()], None, false).unwrap_err();
     let message = format!("{err:#}");
     assert!(
         message.contains("nope") && message.contains("gui"),
         "{message}"
     );
-    let err = engine
-        .parse_update_set(None, p.path(), &["gui=maybe".to_owned()])
-        .unwrap_err();
+    let err = update(
+        &engine,
+        p.path(),
+        None,
+        &["gui=maybe".to_owned()],
+        None,
+        false,
+    )
+    .unwrap_err();
     assert!(format!("{err:#}").contains("gui"), "{err:#}");
 }
 
@@ -387,42 +393,17 @@ fn update_new_var_is_fixed_by_set() {
         templates: &v2,
         version: "0.1.0",
     };
-    let set = engine
-        .parse_update_set(None, p.path(), &["name=Bob".to_owned()])
-        .unwrap();
-    let plan = engine
-        .plan_update_with(p.path(), None, &set, &AllDecisions::new())
-        .unwrap();
+    let plan = update(
+        &engine,
+        p.path(),
+        None,
+        &["name=Bob".to_owned()],
+        None,
+        false,
+    )
+    .unwrap();
     assert_eq!(plan.writes[GUI_TEMPLATE], "base\nBob\n");
     assert_eq!(plan.lock.templates["a"].vars["name"].as_str(), Some("Bob"));
-}
-
-#[test]
-fn proposed_vars_are_defaults_over_set_without_validation() {
-    let p = Proj::new();
-    let v2 = with_new_var();
-    let engine = Engine {
-        templates: &v2,
-        version: "0.1.0",
-    };
-    // `name=` fails minLength: plan_apply refuses it, the form's starting values keep it.
-    let err = engine
-        .plan_apply(p.path(), "a", &["name=".to_owned()])
-        .unwrap_err();
-    assert!(format!("{err:#}").contains("name"), "{err:#}");
-    let vars = engine
-        .proposed_vars(p.path(), "a", &["name=".to_owned()], &Answers::new())
-        .unwrap();
-    assert_eq!(vars["name"].as_str(), Some(""));
-    let vars = engine
-        .proposed_vars(p.path(), "a", &["gui=true".to_owned()], &Answers::new())
-        .unwrap();
-    assert_eq!(vars["gui"].as_bool(), Some(true));
-    assert!(!vars.contains_key("name"));
-    let err = engine
-        .plan_apply_vars(p.path(), None, vec![("a".to_owned(), vars)])
-        .unwrap_err();
-    assert!(err.downcast_ref::<NeedsVars>().is_some());
 }
 
 fn plain(name: &str, files: &[(&str, &str)]) -> Template {
@@ -647,176 +628,6 @@ fn plan_conflicts_list_all_undecided() {
     // Nothing decided: the files are as before this change.
     assert!(plan.writes["CLAUDE.md"].contains("<<<<<<< yours"));
     assert!(!plan.writes.contains_key("x.toml"));
-}
-
-#[test]
-fn replan_with_resolver_decisions_exits_clean() {
-    let p = Proj::new();
-    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
-    let v1 = [plain(
-        "a",
-        &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")],
-    )];
-    let engine = Engine {
-        templates: &v1,
-        version: "0.1.0",
-    };
-    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
-    p.write("CLAUDE.md", &body("mine"));
-    p.write("x.toml", "k = 9\n");
-    p.git_init();
-    p.commit();
-    let v2 = [plain(
-        "a",
-        &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")],
-    )];
-    let engine = Engine {
-        templates: &v2,
-        version: "0.2.0",
-    };
-    let first = engine.plan_update(p.path(), None).unwrap();
-    assert!(first.notes.iter().any(|n| n.kind == NoteKind::Conflict));
-
-    // The resolver, as a person would drive it: template for every conflict, then Enter.
-    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
-    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-    for _ in &first.conflicts {
-        assert!(resolver.key(key('t')).is_none());
-        assert!(resolver.key(key('n')).is_none());
-    }
-    let Some(ResolveOutcome::Done(all)) =
-        resolver.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
-    else {
-        panic!("expected Done")
-    };
-    let none = toml::Table::new();
-    let plan = engine
-        .plan_update_with(p.path(), None, &none, &all)
-        .unwrap();
-    assert!(
-        plan.notes.iter().all(|n| n.kind != NoteKind::Conflict),
-        "{:?}",
-        plan.notes
-    );
-    assert_eq!(plan.writes["CLAUDE.md"], body("theirs"));
-    assert_eq!(plan.writes["x.toml"], "k = 3\n");
-    // The decisions changed what is written, not what was read.
-    plan.ensure_same_files(&first).unwrap();
-}
-
-/// Decisions made on one plan must not settle the conflicts of another made from other files.
-#[test]
-fn decisions_for_a_file_that_changed_meanwhile_are_refused() {
-    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
-    for (changed, change) in [("CLAUDE.md", 0), ("x.toml", 1), (LOCK_PATH, 2)] {
-        let p = Proj::new();
-        let v1 = [plain(
-            "a",
-            &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")],
-        )];
-        let engine = Engine {
-            templates: &v1,
-            version: "0.1.0",
-        };
-        p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
-        p.write("CLAUDE.md", &body("mine"));
-        p.write("x.toml", "k = 9\n");
-        p.git_init();
-        p.commit();
-        let v2 = [plain(
-            "a",
-            &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")],
-        )];
-        let engine = Engine {
-            templates: &v2,
-            version: "0.2.0",
-        };
-        let first = engine.plan_update(p.path(), None).unwrap();
-        assert!(!first.conflicts.is_empty());
-
-        // Any edit counts, whether or not it shifts the ids.
-        match change {
-            0 => p.write("CLAUDE.md", &format!("zero\n{}", body("mine"))),
-            1 => std::fs::remove_file(p.path().join("x.toml")).unwrap(),
-            _ => p.write(LOCK_PATH, &format!("{}# edited\n", p.read(LOCK_PATH))),
-        }
-        let none = toml::Table::new();
-        let second = engine
-            .plan_update_with(p.path(), None, &none, &AllDecisions::new())
-            .unwrap();
-
-        let err = format!("{:#}", second.ensure_same_files(&first).unwrap_err());
-        assert!(err.contains("nothing written"), "{err}");
-        for f in ["CLAUDE.md", "x.toml", LOCK_PATH] {
-            assert_eq!(err.contains(f), f == changed, "{f}: {err}");
-        }
-    }
-}
-
-#[test]
-fn undecided_conflicts_keep_their_notes_after_the_resolver() {
-    let p = Proj::new();
-    let body = |two: &str| format!("1\n{two}\n3\n4\n5\n6\n7\n8\n");
-    let v1 = [plain(
-        "a",
-        &[("CLAUDE.md", &body("2")), ("x.toml", "k = 1\n")],
-    )];
-    let engine = Engine {
-        templates: &v1,
-        version: "0.1.0",
-    };
-    p.put(&engine.plan_apply(p.path(), "a", &[]).unwrap());
-    p.write("CLAUDE.md", &body("mine"));
-    p.write("x.toml", "k = 9\n");
-    p.git_init();
-    p.commit();
-    let v2 = [plain(
-        "a",
-        &[("CLAUDE.md", &body("theirs")), ("x.toml", "k = 3\n")],
-    )];
-    let engine = Engine {
-        templates: &v2,
-        version: "0.2.0",
-    };
-    let first = engine.plan_update(p.path(), None).unwrap();
-    let key = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
-    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-    let none = toml::Table::new();
-    let conflicts = |plan: &beals::engine::Plan| {
-        let mut paths: Vec<_> = plan
-            .notes
-            .iter()
-            .filter(|n| n.kind == NoteKind::Conflict)
-            .map(|n| n.path.clone())
-            .collect();
-        paths.sort();
-        paths
-    };
-
-    // Enter at once: nothing was decided, so both conflicts still report, as with --no-tui.
-    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
-    let Some(ResolveOutcome::Done(all)) = resolver.key(enter) else {
-        panic!("expected Done")
-    };
-    let plan = engine
-        .plan_update_with(p.path(), None, &none, &all)
-        .unwrap();
-    assert_eq!(conflicts(&plan), ["CLAUDE.md", "x.toml"]);
-    assert_eq!(plan.writes.get("CLAUDE.md"), first.writes.get("CLAUDE.md"));
-    assert!(!plan.writes.contains_key("x.toml"));
-
-    // Deciding only the key leaves the hunk's conflict.
-    let mut resolver = Resolver::new(first.conflicts.clone(), first.notes.clone());
-    resolver.key(key('n'));
-    resolver.key(key('t'));
-    let Some(ResolveOutcome::Done(all)) = resolver.key(enter) else {
-        panic!("expected Done")
-    };
-    let plan = engine
-        .plan_update_with(p.path(), None, &none, &all)
-        .unwrap();
-    assert_eq!(conflicts(&plan), ["CLAUDE.md"]);
-    assert_eq!(plan.writes["x.toml"], "k = 3\n");
 }
 
 fn gui_template_with_required(extra: &str) -> Template {

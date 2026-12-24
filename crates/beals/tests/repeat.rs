@@ -3,6 +3,7 @@
 mod common;
 
 use beals::engine::{Engine, NeedsVars, Plan, execute};
+use beals::flow::update;
 use beals::lock::Lock;
 use beals::merge::NoteKind;
 use beals::template::Template;
@@ -175,10 +176,15 @@ fn update_refuses_to_set_them_and_does_not_check_them() {
     p.git_init();
     p.put(&apply(&p, &templates, &["mods=core"]).unwrap());
     for pair in ["mods=core,ipc", "pattern={{ m }}"] {
-        let e = engine(&templates)
-            .parse_update_set(None, p.path(), &[pair.to_owned()])
-            .unwrap_err()
-            .to_string();
+        let set = [pair.to_owned()];
+        let e = error(update(
+            &engine(&templates),
+            p.path(),
+            None,
+            &set,
+            None,
+            false,
+        ));
         assert!(e.contains("only apply") && e.contains("cargo new"), "{e}");
     }
     // A newer template that no longer allows the stored names.

@@ -22,7 +22,8 @@ What was left on 2026-12-22, after [the plan](2026-12-22-beals-project-name.md) 
   (test step 912 s), Windows was at 25 minutes of testing with a 30-minute limit, macOS got no runner. The second had not
   started. No sccache hit rate was read: it is only in the job logs. The comparison in
   [the rust-ci follow-ups](2026-12-22-rust-ci-session-followups.md) is still to be made.
-- **The name form in `update`** has never run on a terminal. Neither it nor `ask_place` in `main.rs` has an automated test.
+- **The name form in `update`** has never run on a terminal. Done: it and `ask_place`, now in `flow.rs`, are tested with a
+  scripted user (`tests/flow.rs`).
 - **The forms after the last fixes.** `apply` was driven through a real terminal on Linux once, before the name rule got its
   readable text and the "project folder" line moved to after the last form.
 - **Windows and macOS:** nothing here was run there.
@@ -39,6 +40,8 @@ What was left on 2026-12-22, after [the plan](2026-12-22-beals-project-name.md) 
   forms come later, so little is lost.
 - `exists(...)` in a default does not see files that an earlier template in the same command will write.
 - A hidden file such as `.DS_Store` makes a folder count as not empty.
+- `update --set` reads a value as the first template's type and turns that into the type of the others, so a number written
+  `007` is `7` for a template that wants text. `apply` reads what was typed for each template.
 - The name in the lock is not checked when it is read, so one edited by hand can be invalid.
 - `upgrade-deps` holds back sccache 0.23 and uv 0.10 and later, because `^` treats each 0.x as breaking. It reports them;
   someone has to raise them by hand.
