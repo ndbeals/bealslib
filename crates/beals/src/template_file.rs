@@ -15,6 +15,34 @@ use crate::merge::{
 use crate::once::{Once, without_given};
 use crate::template::Template;
 
+/// What passes between the templates of one update, besides what the lock has of each.
+#[derive(Default)]
+pub(crate) struct Between {
+    /// The last render of each file that a template lets go of: it goes with the file.
+    released: BTreeMap<String, String>,
+    /// The new renders of each JSON file, with the template of each.
+    coming: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl Between {
+    /// Takes in the new render of `template`, and what its last one had of the files it lets go of.
+    pub(crate) fn add(
+        &mut self,
+        template: &str,
+        files: &BTreeMap<String, String>,
+        gone: BTreeMap<String, String>,
+    ) {
+        self.released.extend(gone);
+        // Only a JSON merge removes what another template may still list.
+        for (path, text) in files {
+            if Kind::of(path) == Kind::Json {
+                let renders = self.coming.entry(path.clone()).or_default();
+                renders.push((template.to_owned(), text.clone()));
+            }
+        }
+    }
+}
+
 /// One file that a template renders, with what the lock knows of it.
 pub(crate) struct TemplateFile<'a> {
     path: &'a str,
@@ -31,6 +59,8 @@ pub(crate) struct TemplateFile<'a> {
     was_skipped: bool,
     /// The other templates that have the file, each with its render.
     others: Vec<(&'a str, &'a str)>,
+    /// What the other templates of this update render it as, also those whose turn is yet to come.
+    coming: Vec<&'a str>,
 }
 
 /// What an update does with a file.
@@ -48,29 +78,37 @@ pub(crate) enum Update {
 impl<'a> TemplateFile<'a> {
     /// The file at `path` that `t` renders as `new`. `base` and `skipped` are what the lock has of the
     /// template's last render, and `lock` has the other templates as they are at its turn: updated,
-    /// if they come before it. `released` has the last render of each file that a template lets go
-    /// of: a file that moves to this one is then updated and merged as it was for the other.
+    /// if they come before it. A file that another template lets go of is updated and merged as it
+    /// was for that one, and an item of a JSON list stays if a template yet to come lists it.
     pub(crate) fn of(
         t: &'a Template,
         lock: &'a Lock,
         base: &'a BTreeMap<String, String>,
-        released: &'a BTreeMap<String, String>,
+        between: &'a Between,
         skipped: &[String],
         path: &'a str,
         new: &'a str,
     ) -> Self {
         let others = lock.templates.iter().filter(|(name, _)| **name != t.name);
+        let coming = between.coming.get(path).into_iter().flatten();
         TemplateFile {
             path,
             kind: Kind::of(path),
             tag: t.tag_key(path),
             once: t.once.get(path),
-            old: base.get(path).or(released.get(path)).map(String::as_str),
+            old: base
+                .get(path)
+                .or(between.released.get(path))
+                .map(String::as_str),
             had: base.contains_key(path),
             new,
             was_skipped: skipped.iter().any(|skipped| skipped == path),
             others: others
                 .filter_map(|(name, a)| Some((name.as_str(), a.files.get(path)?.as_str())))
+                .collect(),
+            coming: coming
+                .filter(|(name, _)| *name != t.name)
+                .map(|(_, text)| text.as_str())
                 .collect(),
         }
     }
@@ -177,7 +215,8 @@ impl<'a> TemplateFile<'a> {
         Ok(match self.kind {
             Kind::Toml => merge_toml(path, old, ours, new, decisions)?,
             Kind::Json => {
-                let others: Vec<&str> = self.others.iter().map(|(_, text)| *text).collect();
+                let others = self.others.iter().map(|(_, text)| *text);
+                let others: Vec<&str> = others.chain(self.coming.iter().copied()).collect();
                 merge_json(path, self.tag, old, ours, new, decisions, &others)?
             }
             Kind::Lines => merge_lines(path, old, ours, new),

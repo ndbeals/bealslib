@@ -1065,6 +1065,46 @@ fn a_file_that_moves_to_another_template_is_updated_as_before() {
     }
 }
 
+/// `c` drops a JSON file in the version in which `a` and `d` start to ship one half of it each.
+#[test]
+fn a_json_file_that_two_templates_take_over_keeps_the_items_of_both() {
+    let p = Proj::new();
+    let hooks = |tags: &[&str]| {
+        let items: Vec<String> = tags
+            .iter()
+            .map(|tag| format!("{{\"_tag\": \"{tag}\", \"m\": 1}}"))
+            .collect();
+        format!("{{\n  \"hooks\": [{}]\n}}\n", items.join(", "))
+    };
+    let (both, h1, h2) = (hooks(&["h1", "h2"]), hooks(&["h1"]), hooks(&["h2"]));
+    let v1 = [
+        plain("a", &[("a.txt", "a\n")]),
+        plain("c", &[("c.txt", "c\n"), ("s.json", &both)]),
+        plain("d", &[("d.txt", "d\n")]),
+    ];
+    let engine = Engine {
+        templates: &v1,
+        version: "0.1.0",
+    };
+    p.put(&engine.plan_apply(p.path(), "a,c,d", &[]).unwrap());
+    p.git_init();
+    p.commit();
+
+    let v2 = [
+        plain("a", &[("a.txt", "a\n"), ("s.json", &h1)]),
+        plain("c", &[("c.txt", "c\n")]),
+        plain("d", &[("d.txt", "d\n"), ("s.json", &h2)]),
+    ];
+    let plan = Engine {
+        templates: &v2,
+        version: "0.2.0",
+    }
+    .plan_update(p.path(), None)
+    .unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes);
+    assert_eq!(kinds(&plan), [(NoteKind::Removed, "s.json")]);
+}
+
 #[test]
 fn a_deleted_file_stays_deleted_when_it_moves_to_another_template() {
     for from in [0, 1] {

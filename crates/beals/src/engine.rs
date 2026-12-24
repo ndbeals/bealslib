@@ -16,7 +16,7 @@ use crate::merge::{Conflict, Decisions, Note, NoteKind, Text};
 use crate::project::{self, BEALS_VAR, NAME_VAR};
 use crate::project_files::{ProjectFiles, exists, on_disk};
 use crate::template::{Template, read_set};
-use crate::template_file::{TemplateFile, Update};
+use crate::template_file::{Between, TemplateFile, Update};
 use crate::vars::{self, Problem};
 
 /// The real files. A dry run passes a [`DryRun`](crate::dry_run::DryRun) instead.
@@ -78,8 +78,7 @@ struct Draft<'a> {
     notes: Vec<Note>,
     conflicts: Vec<TemplateConflict>,
     lock: Lock,
-    /// The last render of each file that a template lets go of in this plan.
-    released: BTreeMap<String, String>,
+    between: Between,
 }
 
 impl<'a> Draft<'a> {
@@ -89,7 +88,7 @@ impl<'a> Draft<'a> {
             notes: Vec::new(),
             conflicts: Vec::new(),
             lock,
-            released: BTreeMap::new(),
+            between: Between::default(),
         }
     }
 
@@ -363,8 +362,8 @@ impl Engine<'_> {
         let mut plan = Draft::new(files, lock);
         self.raise_pin(&mut plan)?;
         // Each template sees the writes planned by those before it.
-        let (renders, released) = self.renders(dir, &names, set, &mut plan.lock)?;
-        plan.released = released;
+        let (renders, between) = self.renders(dir, &names, set, &mut plan.lock)?;
+        plan.between = between;
         for render in renders {
             let own = decisions.get(&render.t.name).cloned().unwrap_or_default();
             self.plan_template(render, &own, &mut plan)?;
@@ -453,7 +452,7 @@ impl Engine<'_> {
     pub fn diff(&self, dir: &Path, only: Option<&str>) -> Result<String> {
         let (mut lock, names) = self.applied(self.load(dir)?, dir, only)?;
         let renders = self.renders(dir, &names, &toml::Table::new(), &mut lock);
-        let (renders, released) = renders.map_err(for_diff)?;
+        let (renders, between) = renders.map_err(for_diff)?;
         let mut out = String::new();
         for Render { t, files, .. } in renders {
             let mut old = lock.templates.remove(&t.name).expect("listed above");
@@ -461,7 +460,7 @@ impl Engine<'_> {
             for (path, new) in files {
                 check_path(&path)?;
                 let file =
-                    TemplateFile::of(t, &lock, &old.files, &released, &old.skipped, &path, &new);
+                    TemplateFile::of(t, &lock, &old.files, &between, &old.skipped, &path, &new);
                 if file.skipped().is_some() {
                     continue;
                 }
@@ -587,31 +586,30 @@ impl Engine<'_> {
     /// Renders the applied templates `names`, in that order: each with its stored values, `set` and
     /// the values of those before it as an update leaves them. In `lock` each one gets its new values
     /// and lets go of the files it no longer ships, so that a template before it can take one over.
-    /// The last render of each such file is returned too: it goes with the file.
+    /// What passes between them is returned too.
     fn renders(
         &self,
         dir: &Path,
         names: &[String],
         set: &toml::Table,
         lock: &mut Lock,
-    ) -> Result<(Vec<Render<'_>>, BTreeMap<String, String>)> {
+    ) -> Result<(Vec<Render<'_>>, Between)> {
         let mut renders = Vec::new();
-        let mut released = BTreeMap::new();
+        let mut between = Between::default();
         for name in names {
             let t = self.find(name)?;
             let mut old = lock.templates.remove(name).expect("listed above");
             let vars = stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
             let render = self.render(dir, t, &vars, lock, &old.files)?;
             let last = std::mem::take(&mut old.files).into_iter();
-            let (kept, gone): (_, BTreeMap<_, _>) =
-                last.partition(|(path, _)| render.files.contains_key(path));
+            let (kept, gone) = last.partition(|(path, _)| render.files.contains_key(path));
             old.files = kept;
-            released.extend(gone);
+            between.add(name, &render.files, gone);
             old.vars = render.vars.clone();
             lock.templates.insert(name.clone(), old);
             renders.push(render);
         }
-        Ok((renders, released))
+        Ok((renders, between))
     }
 
     /// The repeated folders of `t`, as [`Template::render_repeated`] gives them; [`NeedsVars`] if there
@@ -686,8 +684,8 @@ impl Engine<'_> {
                 });
                 continue;
             };
-            let released = &plan.released;
-            let file = TemplateFile::of(t, &plan.lock, &base, released, &old_skipped, path, new);
+            let between = &plan.between;
+            let file = TemplateFile::of(t, &plan.lock, &base, between, &old_skipped, path, new);
             match file.update(decisions, || plan.files.read(path))? {
                 Update::Skip(note) => {
                     plan.notes.push(note);
