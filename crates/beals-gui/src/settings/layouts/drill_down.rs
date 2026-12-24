@@ -47,7 +47,7 @@ impl SettingsView {
                 false => child.pt_6(),
             }
         });
-        let column = scrolled(&page, children);
+        let column = scrolled(&page, children, window, cx);
         let way = current.map(|section| way(&page, section, self.controls(), cx));
         with_pane(&page, way, column, window, cx)
     }

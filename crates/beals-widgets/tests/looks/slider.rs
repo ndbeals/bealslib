@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use beals_widgets::{Slider, Style};
 use gpui_kit::base::slider::SliderState;
+use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Bounds, Entity, InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -106,6 +107,28 @@ fn sliders_take_presses_and_keys(cx: &mut TestAppContext) {
         window.click_at("dead", point(px(20.), px(7.)), cx);
     });
     assert_eq!((value(&live, cx), value(&dead, cx)), (10., 50.));
+}
+
+#[gpui_kit::test]
+fn a_drag_moves_the_thumb_from_anywhere_on_it(cx: &mut TestAppContext) {
+    for style in [
+        tavo::style(),
+        pcpanel::style(),
+        Style::plain(&Theme::default()),
+    ] {
+        let (bench, [live, _]) = sliders(style, cx);
+        let start = bounds("live", &bench, cx).origin + point(px(0.), px(7.));
+        // On the thumb, then on the track.
+        for (from, to) in [(100., 160.), (30., 120.)] {
+            bench.drag(
+                start + point(px(from), px(0.)),
+                start + point(px(to), px(0.)),
+                cx,
+            );
+            let value = live.read_with(cx, |state, _| state.value().end());
+            assert_eq!(value, to / 2.);
+        }
+    }
 }
 
 #[gpui_kit::test]

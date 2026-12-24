@@ -10,8 +10,9 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, Div, ElementId,
     FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
-    ParentElement, Pixels, PlatformInput, Quad, Render, Rgba, Stateful, Styled, TestAppContext,
-    TestSupportExt, Window, WindowOptions, div, px, rgba,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    PlatformInput, Point, Quad, Render, Rgba, Stateful, Styled, TestAppContext, TestSupportExt,
+    Window, WindowOptions, div, px, rgba,
 };
 
 mod button;
@@ -21,6 +22,7 @@ mod colour_picker;
 mod dialog;
 mod input;
 mod menu;
+mod middle_scroll;
 mod notice;
 mod plain;
 mod popover;
@@ -173,6 +175,37 @@ impl Bench {
 
     fn press(&self, key: &str, cx: &mut TestAppContext) {
         self.update(cx, |window, cx| window.press(key, cx));
+    }
+
+    /// Presses the left button at `from` and lets go at `to`, with a frame after each move.
+    fn drag(&self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut TestAppContext) {
+        let (button, click_count) = (MouseButton::Left, 1);
+        let moves = [from, from + (to - from) / 2., to].map(|position| {
+            let pressed_button = (position != from).then_some(button);
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                pressed_button,
+                ..MouseMoveEvent::default()
+            })
+        });
+        let [over, half, whole] = moves;
+        let down = PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            click_count,
+            ..MouseDownEvent::default()
+        });
+        let up = PlatformInput::MouseUp(MouseUpEvent {
+            button,
+            position: to,
+            click_count,
+            ..MouseUpEvent::default()
+        });
+        for event in [over, down, half, whole, up] {
+            self.update(cx, |window, cx| {
+                window.dispatch_event(event, cx);
+            });
+        }
     }
 
     /// Holds the key down for some repeats, then lets go.

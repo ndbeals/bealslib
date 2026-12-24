@@ -13,6 +13,7 @@ mod dialog;
 mod dimmed;
 mod input;
 mod menu;
+mod middle_scroll;
 mod notice;
 mod per_window;
 mod popover;
@@ -40,6 +41,7 @@ pub use dialog::{
 pub use dimmed::{Dimmed, is_dimmed};
 pub use input::{Input, InputLook, NumberField, TextArea};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
+pub use middle_scroll::with_middle_scroll;
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
 pub use popover::{Popover, PopoverLook, Side, close_popover, close_popovers};
 pub use segmented::{Segment, Segmented, SegmentedLook};
