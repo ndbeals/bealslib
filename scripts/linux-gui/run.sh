@@ -21,7 +21,7 @@ build() { # an app
     widget-gallery) crate=beals-widgets ;;
     *) echo "no app '$1': gallery or widget-gallery"; exit 2 ;;
     esac
-    (cd "$root" && cargo build -q -p "$crate" --example "$1" --all-features)
+    (cd "$root" && cargo build -q --target-dir target -p "$crate" --example "$1" --all-features)
 }
 
 start() { # a name for its folder, an app, then docker's own arguments
@@ -30,12 +30,13 @@ start() { # a name for its folder, an app, then docker's own arguments
     rm -rf "${out:?}/$name"
     mkdir -p "$out/$name"
     docker run --rm --init --network none --user "$(id -u):$(id -g)" -v "$here:/gui:ro" -v "$out/$name:/out" \
-        -v "$root/target/debug/examples/$app:/app:ro" "$@" beals-linux-gui
+        -v "$root/target/debug/examples/$app:/app:ro" "$@" "$image"
 }
 
 app_of() { sed -n 's/^# app: //p' "$here/tests/$1.py"; }
 
-image() { docker build -q -t beals-linux-gui "$here" >/dev/null; }
+# By its id: another checkout may give the name to an image of its own.
+image() { image=$(docker build -q -t beals-linux-gui "$here") && export image; }
 
 command=${1:-}
 [ $# -eq 0 ] || shift

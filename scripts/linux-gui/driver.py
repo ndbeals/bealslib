@@ -241,12 +241,16 @@ def scroll_to(text, place=(640, 450), step=4):
     """Scrolls what is under a place, down from its top, until a text is on the screen."""
     scroll(-10000, place)
     before = None
-    while not _places(text):
+    # A caret or something else that moves makes the end of the page look new each time.
+    for _ in range(60):
+        if _places(text):
+            return find(text)
         now = _still()
-        assert now != before, f"{text!r} is not on this page"
+        if now == before:
+            break
         before = now
         scroll(step)
-    return find(text)
+    raise AssertionError(f"{text!r} is not on this page")
 
 
 def type_text(text):
