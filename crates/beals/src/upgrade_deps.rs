@@ -10,10 +10,11 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use semver::Version;
 
 use crate::deps::{Dep, Target, locate, pick, render};
-use crate::engine::{DISK, Engine, execute, exists};
+use crate::engine::{DISK, Engine, execute};
 use crate::git;
 use crate::lock::{LOCK_PATH, Lock};
 use crate::merge::{NoteKind, Text};
+use crate::project_files::exists;
 use crate::semver::{NO_HOOKS, Worktree, checked, ensure_clean, output, run};
 use crate::template::{Template, from_dir};
 

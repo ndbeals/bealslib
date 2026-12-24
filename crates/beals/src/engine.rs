@@ -14,6 +14,7 @@ use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock, Project};
 use crate::merge::{Conflict, Decisions, Note, NoteKind, Text};
 use crate::project::{self, BEALS_VAR, NAME_VAR};
+use crate::project_files::{ProjectFiles, exists, on_disk};
 use crate::template::{Template, read_set};
 use crate::template_file::{TemplateFile, Update};
 use crate::vars::{self, Problem};
@@ -69,6 +70,36 @@ fn ensure_unchanged(changed: &[&str]) -> Result<()> {
         changed.join(", ")
     );
     Ok(())
+}
+
+/// A plan while it is made.
+struct Draft<'a> {
+    files: ProjectFiles<'a>,
+    notes: Vec<Note>,
+    conflicts: Vec<TemplateConflict>,
+    lock: Lock,
+}
+
+impl<'a> Draft<'a> {
+    fn new(files: ProjectFiles<'a>, lock: Lock) -> Self {
+        Draft {
+            files,
+            notes: Vec::new(),
+            conflicts: Vec::new(),
+            lock,
+        }
+    }
+
+    fn done(self) -> Plan {
+        let (writes, seen) = self.files.done();
+        Plan {
+            writes,
+            notes: self.notes,
+            conflicts: self.conflicts,
+            lock: self.lock,
+            seen,
+        }
+    }
 }
 
 /// A conflict and the template whose merge found it.
@@ -225,18 +256,12 @@ impl Engine<'_> {
             .iter()
             .map(|(name, _)| self.find(name))
             .collect::<Result<Vec<_>>>()?;
-        let (mut lock, lock_bytes) = self.start_apply(dir, &templates)?;
+        let (mut lock, files) = self.start_apply(dir, &templates)?;
         if let Some(name) = name {
             lock.project = Some(Project { name });
         }
-        let mut plan = Plan {
-            writes: BTreeMap::new(),
-            notes: Vec::new(),
-            conflicts: Vec::new(),
-            lock,
-            seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
-        };
-        self.raise_pin(dir, &mut plan)?;
+        let mut plan = Draft::new(files, lock);
+        self.raise_pin(&mut plan)?;
         let none = Decisions::new();
         // Each template sees the writes planned by those before it.
         for (t, (_, vars)) in templates.into_iter().zip(answers) {
@@ -244,28 +269,32 @@ impl Engine<'_> {
             ensure_valid(t, &vars, problems)?;
             let repeated = self.repeated(t, &vars, &plan.lock)?;
             let render = self.render(dir, t, &vars, &plan.lock, &BTreeMap::new())?;
-            self.plan_template(dir, render, &none, &mut plan)?;
+            self.plan_template(render, &none, &mut plan)?;
             plan_repeated(dir, repeated, &mut plan)?;
         }
-        Ok(plan)
+        Ok(plan.done())
     }
 
-    /// The project's lock, if `templates` can be applied to `dir`, with its bytes (read first, so a
-    /// lock changed in between is refused, not missed).
-    fn start_apply(&self, dir: &Path, templates: &[&Template]) -> Result<(Lock, Option<Vec<u8>>)> {
+    /// The project's lock, if `templates` can be applied to `dir`, with its files as a plan sees them
+    /// (opened first, so a lock changed in between is refused, not missed).
+    fn start_apply<'d>(
+        &self,
+        dir: &'d Path,
+        templates: &[&Template],
+    ) -> Result<(Lock, ProjectFiles<'d>)> {
         ensure!(
             !dir.exists() || dir.is_dir(),
             "{} is not a directory",
             dir.display()
         );
-        let lock_bytes = on_disk(dir, LOCK_PATH)?;
+        let files = ProjectFiles::open(dir)?;
         let lock = self.load(dir)?.unwrap_or_default();
         for t in templates {
             if lock.templates.contains_key(&t.name) {
                 bail!("{} is already applied; use update", t.name);
             }
         }
-        Ok((lock, lock_bytes))
+        Ok((lock, files))
     }
 
     /// Plans bringing the applied templates (or just `only`) up to this beals's version.
@@ -316,27 +345,21 @@ impl Engine<'_> {
         decisions: &AllDecisions,
     ) -> Result<Plan> {
         // Before the lock is parsed, so a lock changed in between is refused, not missed.
-        let lock_bytes = on_disk(dir, LOCK_PATH)?;
+        let files = ProjectFiles::open(dir)?;
         let (mut lock, names) = self.applied(dir, only)?;
         if let Some(name) = set.get(NAME_VAR).and_then(toml::Value::as_str) {
             lock.project = Some(Project {
                 name: name.to_owned(),
             });
         }
-        let mut plan = Plan {
-            writes: BTreeMap::new(),
-            notes: Vec::new(),
-            conflicts: Vec::new(),
-            lock,
-            seen: BTreeMap::from([(LOCK_PATH.to_owned(), lock_bytes)]),
-        };
-        self.raise_pin(dir, &mut plan)?;
+        let mut plan = Draft::new(files, lock);
+        self.raise_pin(&mut plan)?;
         // Each template sees the writes planned by those before it.
         for render in self.renders(dir, &names, set, &mut plan.lock)? {
             let own = decisions.get(&render.t.name).cloned().unwrap_or_default();
-            self.plan_template(dir, render, &own, &mut plan)?;
+            self.plan_template(render, &own, &mut plan)?;
         }
-        Ok(plan)
+        Ok(plan.done())
     }
 
     /// Types and checks `name=value` pairs for `update`: each by the first selected applied template
@@ -492,11 +515,11 @@ impl Engine<'_> {
     /// Plans raising the beals that the project's `mise.toml` pins to this one, if it is older: it would
     /// refuse the lock this plan writes. Before any merge, so a pin edited by hand is no conflict; for the
     /// same reason a pin in the old form gets the new one, also at this version.
-    fn raise_pin(&self, dir: &Path, plan: &mut Plan) -> Result<()> {
-        let Some(bytes) = on_disk(dir, MISE_PATH)? else {
+    fn raise_pin(&self, plan: &mut Draft<'_>) -> Result<()> {
+        let Some(bytes) = plan.files.read(MISE_PATH)? else {
             return Ok(());
         };
-        let Some(text) = Text::decode(bytes.clone()) else {
+        let Some(text) = Text::decode(bytes) else {
             return Ok(());
         };
         let ours = Version::parse(self.version)?;
@@ -519,8 +542,7 @@ impl Engine<'_> {
         if let Some(value) = value {
             let mut body = text.body.clone();
             body.replace_range(range, &value);
-            plan.seen.insert(MISE_PATH.to_owned(), Some(bytes));
-            write(dir, &mut plan.writes, MISE_PATH, text.encode(&body))?;
+            plan.files.write(MISE_PATH, text.encode(&body))?;
         }
         Ok(())
     }
@@ -615,10 +637,9 @@ impl Engine<'_> {
     /// in `plan.lock`.
     fn plan_template(
         &self,
-        dir: &Path,
         render: Render<'_>,
         decisions: &Decisions,
-        plan: &mut Plan,
+        plan: &mut Draft<'_>,
     ) -> Result<()> {
         let Render {
             t,
@@ -643,24 +664,14 @@ impl Engine<'_> {
                 continue;
             };
             let file = TemplateFile::of(t, &plan.lock, &base, &old_skipped, path, new);
-            let ours = || {
-                let bytes = current(dir, &plan.writes, path)?;
-                if !plan.writes.contains_key(path) {
-                    // The first look wins, so a change made while planning shows up in `execute`.
-                    plan.seen
-                        .entry(path.clone())
-                        .or_insert_with(|| bytes.clone());
-                }
-                Ok(bytes)
-            };
-            match file.update(decisions, ours)? {
+            match file.update(decisions, || plan.files.read(path))? {
                 Update::Skip(note) => {
                     plan.notes.push(note);
                     skipped.push(path.clone());
                     continue;
                 }
                 Update::Leave(note) => plan.notes.extend(note),
-                Update::Write => write(dir, &mut plan.writes, path, new.clone())?,
+                Update::Write => plan.files.write(path, new.clone())?,
                 Update::Merge(merged, out) => {
                     plan.notes.extend(merged.notes);
                     let conflicts = merged.conflicts.into_iter();
@@ -670,7 +681,7 @@ impl Engine<'_> {
                             conflict,
                         }));
                     if let Some(out) = out {
-                        write(dir, &mut plan.writes, path, out)?;
+                        plan.files.write(path, out)?;
                     }
                 }
             }
@@ -828,33 +839,6 @@ fn folder_writable(path: &Path) -> std::io::Result<()> {
     })
 }
 
-/// True if a file is at `path`, false if nothing is. Errors on anything that must not be written
-/// to or through: a link, a directory at `path`, a file where a parent directory goes.
-pub(crate) fn exists(dir: &Path, path: &str) -> Result<bool> {
-    let mut at = dir.to_path_buf();
-    let mut parts = path.split('/').peekable();
-    while let Some(part) = parts.next() {
-        at.push(part);
-        match std::fs::symlink_metadata(&at) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e).with_context(|| format!("reading {}", at.display())),
-            Ok(meta) => {
-                ensure!(
-                    !meta.is_symlink(),
-                    "{path}: will not write through the link {}",
-                    at.display()
-                );
-                if parts.peek().is_some() {
-                    ensure!(meta.is_dir(), "{path}: {} is not a directory", at.display());
-                } else {
-                    ensure!(meta.is_file(), "{path} is not a file");
-                }
-            }
-        }
-    }
-    Ok(true)
-}
-
 /// The values to render `t` with for an applied template: those stored that it still declares, the
 /// starting values for declared variables the lock lacks, and `set` over both.
 fn stored_vars(
@@ -912,15 +896,15 @@ fn shared<'a>(t: &Template, answers: impl Iterator<Item = &'a toml::Table>) -> t
 fn plan_repeated(
     dir: &Path,
     folders: BTreeMap<String, BTreeMap<String, String>>,
-    plan: &mut Plan,
+    plan: &mut Draft<'_>,
 ) -> Result<()> {
     for (folder, files) in folders {
         check_path(&folder)?;
         // Ignoring case, as some disks do.
         let inside = format!("{folder}/").to_lowercase();
         if plan
-            .writes
-            .keys()
+            .files
+            .written()
             .any(|path| path.to_lowercase().starts_with(&inside))
             || !is_free(&dir.join(&folder))?
         {
@@ -933,8 +917,7 @@ fn plan_repeated(
         }
         for (path, text) in files {
             check_path(&path)?;
-            write(dir, &mut plan.writes, &path, text)?;
-            plan.seen.insert(path, None);
+            plan.files.write(&path, text)?;
         }
     }
     Ok(())
@@ -1001,38 +984,5 @@ pub(crate) fn check_path(path: &str) -> Result<()> {
         plain && !path.eq_ignore_ascii_case(LOCK_PATH),
         "{path:?} is not a plain path inside the project"
     );
-    Ok(())
-}
-
-/// The file as the plan would leave it: a planned write, else the disk. None if absent.
-fn current(dir: &Path, writes: &BTreeMap<String, String>, path: &str) -> Result<Option<Vec<u8>>> {
-    match writes.get(path) {
-        Some(text) => Ok(Some(text.clone().into_bytes())),
-        None => on_disk(dir, path),
-    }
-}
-
-/// The file as the disk holds it. None if absent.
-fn on_disk(dir: &Path, path: &str) -> Result<Option<Vec<u8>>> {
-    let full = dir.join(path);
-    match std::fs::metadata(&full) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {path}")),
-        Ok(meta) => ensure!(meta.is_file(), "{path} is not a file"),
-    }
-    std::fs::read(&full)
-        .map(Some)
-        .with_context(|| format!("reading {path}"))
-}
-
-/// Plans a write, refusing one that execute could not carry out.
-fn write(
-    dir: &Path,
-    writes: &mut BTreeMap<String, String>,
-    path: &str,
-    text: String,
-) -> Result<()> {
-    exists(dir, path)?;
-    writes.insert(path.to_owned(), text);
     Ok(())
 }

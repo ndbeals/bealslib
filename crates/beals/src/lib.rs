@@ -9,6 +9,7 @@ pub mod manifest;
 pub mod merge;
 pub mod once;
 pub mod project;
+mod project_files;
 pub mod repeat;
 pub mod semver;
 mod table;
