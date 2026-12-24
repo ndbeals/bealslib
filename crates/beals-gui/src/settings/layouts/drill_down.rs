@@ -161,10 +161,7 @@ fn way(
         steps.push(button.into_any_element());
     }
     // A button without a border has its icon in line with the page, else its border.
-    #[cfg(feature = "widgets")]
-    let is_bordered = controls.draws_widgets() && parts::ghost_reach(cx).is_none();
-    #[cfg(not(feature = "widgets"))]
-    let is_bordered = false;
+    let is_bordered = parts::ghost_has_border(controls, cx);
     let line = h_flex()
         .w_full()
         .max_w(page.options.content_width)

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use beals_widgets::{ColourPicker, Rgba8, Style};
+use beals_widgets::{ColourPicker, PendingInput, Rgba8, Style};
 use gpui_kit::component::Theme;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -29,18 +29,39 @@ struct Picking {
     value: Rc<Cell<Rgba8>>,
     /// Whether it comes back at once.
     echoes: Rc<Cell<bool>>,
+    /// It logs "?" when there is something, and "." when there isn't any more.
+    pending: PendingInput,
 }
 
 impl Picking {
     fn new(style: Style, alpha: bool, cx: &mut TestAppContext) -> Picking {
+        Picking::with(style, alpha, false, cx)
+    }
+
+    /// With a [`PendingInput`].
+    fn watched(style: Style, cx: &mut TestAppContext) -> Picking {
+        Picking::with(style, false, true, cx)
+    }
+
+    fn with(style: Style, alpha: bool, watched: bool, cx: &mut TestAppContext) -> Picking {
         let log = Log::default();
         let (value, echoes) = (Rc::new(Cell::new(RED)), Rc::new(Cell::new(true)));
+        let told = log.clone();
+        let pending = PendingInput::default().on_change(move |is, _| {
+            told.borrow_mut().push(if is { "?" } else { "." }.into());
+        });
         let build = {
             let (log, value, echoes) = (log.clone(), value.clone(), echoes.clone());
+            let pending = pending.clone();
             move || {
                 let (changed, picked) = (log.clone(), log.clone());
                 let (set, echoes) = (value.clone(), echoes.clone());
-                ColourPicker::new("pick", value.get())
+                let picker = ColourPicker::new("pick", value.get());
+                let picker = match watched {
+                    true => picker.pending(&pending),
+                    false => picker,
+                };
+                picker
                     .alpha(alpha)
                     .presets([Rgba8::rgb(0, 0, 255), Rgba8::rgb(0, 255, 0)])
                     .on_change(move |color, window, _| {
@@ -61,6 +82,7 @@ impl Picking {
             log,
             value,
             echoes,
+            pending,
         };
         picking.click("pick", cx);
         picking
@@ -120,6 +142,28 @@ impl Picking {
     fn comes_back(&self, value: Rgba8, cx: &mut TestAppContext) {
         self.value.set(value);
         self.bench.update(cx, |window, _| window.refresh());
+    }
+
+    /// What is logged by the time the app goes on.
+    fn finish(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.bench.update(cx, |window, cx| {
+            self.pending.finish(Some(window), cx);
+            self.log.take()
+        })
+    }
+
+    /// Types it in place of what is in the field.
+    fn retyped(&self, text: &str, cx: &mut TestAppContext) {
+        self.click(part("hex"), cx);
+        self.bench.press("ctrl-a", cx);
+        self.typed(text, cx);
+    }
+
+    fn hex_text(&self, cx: &mut TestAppContext) -> String {
+        self.bench.update(cx, |window, _| {
+            let hex = window.find_all_by_role(Role::TextInput);
+            hex[0].value().unwrap_or_default().to_owned()
+        })
     }
 
     fn typed(&self, text: &str, cx: &mut TestAppContext) {
@@ -310,13 +354,17 @@ fn typed_colours(cx: &mut TestAppContext) {
     assert_eq!(*picking.log.borrow(), ["~00FF00FF"]);
     picking.bench.press("enter", cx);
     assert_eq!(picking.log.take(), ["~00FF00FF", "=00FF00FF"]);
-    // A short one only by Enter: it may be half of one.
-    for leave in ["shift-tab", "escape"] {
+    // A short one only when the field is left: it may be half of one.
+    for (leave, short, full) in [
+        ("shift-tab", "ff6", "FFFF66FF"),
+        ("escape", "#f60", "FF6600FF"),
+    ] {
         hex(cx);
-        picking.typed("ff6", cx);
-        picking.bench.press(leave, cx);
+        picking.typed(short, cx);
         assert!(picking.log.borrow().is_empty(), "{leave}");
-        assert_eq!(picking.shown(cx), color(0x00ff00ff).into());
+        picking.bench.press(leave, cx);
+        let log = [format!("~{full}"), format!("={full}")];
+        assert_eq!(picking.log.take(), log, "{leave}");
     }
     picking.click("pick", cx);
     hex(cx);
@@ -393,12 +441,15 @@ fn an_app_hears_of_the_panel(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_preset_replaces_what_was_being_typed(cx: &mut TestAppContext) {
-    let picking = Picking::new(plain(), false, cx);
-    picking.click(part("hex"), cx);
-    picking.bench.press("ctrl-a", cx);
-    picking.typed("00ff00", cx);
-    picking.click(part("preset-0000FF"), cx);
-    assert_eq!(picking.picks(), ["=0000FFFF"]);
+    for typed in ["00ff00", "0f0"] {
+        let picking = Picking::new(plain(), false, cx);
+        picking.retyped(typed, cx);
+        // A frame comes between the press and the release, which would tell the field that it lost the focus.
+        let at = picking.at("preset-0000FF", 0.5, 0.5, cx);
+        picking.down(at, cx);
+        picking.up(at, cx);
+        assert_eq!(picking.picks(), ["=0000FFFF"], "{typed}");
+    }
 }
 
 #[gpui_kit::test]
@@ -498,7 +549,7 @@ fn a_colour_is_not_lost_with_its_picker(cx: &mut TestAppContext) {
             ["00FF00"],
             "{closes}"
         );
-        assert!(left_while(typed("0f0"), closes, cx).is_empty(), "{closes}");
+        assert_eq!(left_while(typed("0f0"), closes, cx), ["00FF00"], "{closes}");
         assert_eq!(left_while(dragged, closes, cx).len(), 1, "{closes}");
         assert!(left_while(typed("12345"), closes, cx).is_empty());
         assert!(left_while(|_, _| {}, closes, cx).is_empty());
@@ -575,12 +626,12 @@ fn a_colour_that_is_not_set(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn tavos_picker_takes_no_short_colour(cx: &mut TestAppContext) {
     for (style, takes) in [(tavo::style(), false), (pcpanel::style(), true)] {
-        let picking = Picking::new(style, false, cx);
-        picking.click(part("hex"), cx);
-        picking.bench.press("ctrl-a", cx);
-        picking.typed("0f0", cx);
-        picking.bench.press("enter", cx);
-        assert_eq!(picking.picks().len(), usize::from(takes));
+        for leave in ["enter", "shift-tab", "escape"] {
+            let picking = Picking::new(style.clone(), false, cx);
+            picking.retyped("0f0", cx);
+            picking.bench.press(leave, cx);
+            assert_eq!(picking.picks().len(), usize::from(takes), "{leave}");
+        }
     }
 }
 
@@ -632,4 +683,191 @@ fn the_keys_and_the_pointer_end_only_their_own(cx: &mut TestAppContext) {
     assert!(picking.picks().is_empty());
     key(false, cx);
     assert_eq!(picking.picks().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_typed_colour_is_given_when_the_app_asks(cx: &mut TestAppContext) {
+    let picking = Picking::watched(plain(), cx);
+    picking.retyped("00ff00", cx);
+    assert_eq!(picking.log.take(), ["?", "~00FF00FF"]);
+    assert_eq!(picking.finish(cx), ["=00FF00FF", "."]);
+    // Once.
+    assert!(picking.finish(cx).is_empty());
+    picking.bench.press("enter", cx);
+    picking.bench.press("escape", cx);
+    assert!(picking.log.take().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_short_colour_is_given_when_the_app_asks(cx: &mut TestAppContext) {
+    let picking = Picking::watched(plain(), cx);
+    picking.retyped("#0f0", cx);
+    assert_eq!(picking.log.take(), ["?"]);
+    assert_eq!(picking.finish(cx), ["~00FF00FF", "=00FF00FF", "."]);
+    // The panel is still open, with the colour in full.
+    assert_eq!(picking.hex_text(cx), "#00FF00");
+    // No colour: the field has the last one again.
+    picking.retyped("12345", cx);
+    assert_eq!(picking.log.take(), ["?"]);
+    assert_eq!(picking.finish(cx), ["."]);
+    assert_eq!(picking.hex_text(cx), "#00FF00");
+    // As at Enter, where a look takes no short ones.
+    let picking = Picking::watched(tavo::style(), cx);
+    picking.retyped("0f0", cx);
+    picking.log.take();
+    assert_eq!(picking.finish(cx), ["."]);
+}
+
+#[gpui_kit::test]
+fn nothing_is_left_to_ask_for_once_a_colour_is_picked(cx: &mut TestAppContext) {
+    let picking = Picking::watched(plain(), cx);
+    picking.retyped("0f0", cx);
+    picking.bench.press("enter", cx);
+    assert_eq!(picking.log.take(), ["?", "~00FF00FF", "=00FF00FF", "."]);
+    // A preset in place of what is typed.
+    picking.retyped("12345", cx);
+    picking.click(part("preset-0000FF"), cx);
+    let log = picking.log.take();
+    assert_eq!(log.first().map(String::as_str), Some("?"));
+    assert_eq!(log.last().map(String::as_str), Some("."));
+    assert!(picking.finish(cx).is_empty());
+}
+
+/// A drag ends then: its release never comes.
+#[gpui_kit::test]
+fn another_window_in_front_ends_a_drag_and_not_typing(cx: &mut TestAppContext) {
+    for typed in ["00ff00", "0f0"] {
+        let picking = Picking::watched(plain(), cx);
+        picking.retyped(typed, cx);
+        picking.bench.switch_away(cx);
+        assert!(picking.is_open(cx), "{typed}");
+        let log = picking.log.take();
+        assert!(!log.iter().any(|line| line == "."), "{typed}: {log:?}");
+        assert!(
+            !log.iter().any(|line| line.starts_with('=')),
+            "{typed}: {log:?}"
+        );
+        picking.bench.press("shift-tab", cx);
+        assert_eq!(picking.picks(), ["=00FF00FF"], "{typed}");
+    }
+    let picking = Picking::watched(plain(), cx);
+    picking.down(picking.at("hue", 0.5, 0.5, cx), cx);
+    picking.bench.switch_away(cx);
+    let log = picking.log.take();
+    assert_eq!(log.last().map(String::as_str), Some("."), "{log:?}");
+    assert_eq!(log.iter().filter(|line| line.starts_with('=')).count(), 1);
+}
+
+#[gpui_kit::test]
+fn a_held_drag_is_given_and_goes_on(cx: &mut TestAppContext) {
+    let picking = Picking::watched(plain(), cx);
+    let at = |x: f32, cx: &mut TestAppContext| picking.at("hue", x, 0.5, cx);
+    let (first, second, third) = (at(0.5, cx), at(0.25, cx), at(0.75, cx));
+    picking.down(first, cx);
+    assert_eq!(picking.log.take()[0], "?");
+    let given = picking.finish(cx);
+    assert_eq!((given.len(), &*given[1]), (2, "."), "{given:?}");
+    assert!(given[0].starts_with('='));
+    // Asked again before it moves.
+    assert!(picking.finish(cx).is_empty());
+    picking.drag(second, true, cx);
+    let log = picking.log.take();
+    assert!(log.contains(&"?".to_owned()) && log.iter().any(|line| line.starts_with('~')));
+    picking.up(second, cx);
+    let log = picking.log.take();
+    assert_eq!((log.len(), &*log[1]), (2, "."), "{log:?}");
+    assert_ne!(log[0], given[0]);
+    // Let go where it was given: nothing more, and the drag is over.
+    picking.down(first, cx);
+    picking.finish(cx);
+    picking.up(first, cx);
+    picking.drag(third, true, cx);
+    assert!(picking.log.take().is_empty());
+}
+
+#[gpui_kit::test]
+fn a_colour_that_is_given_up_is_the_apps_again(cx: &mut TestAppContext) {
+    // Half a colour, a short one, and a whole one that the app didn't pass back.
+    for typed in ["12345", "0f0", "00ff00"] {
+        let picking = Picking::watched(plain(), cx);
+        picking.echoes.set(false);
+        picking.retyped(typed, cx);
+        picking.log.take();
+        picking
+            .bench
+            .update(cx, |_, cx| picking.pending.give_up(cx));
+        assert_eq!(picking.log.take(), ["."], "{typed}");
+        assert_eq!(picking.hex_text(cx), "#FF0000", "{typed}");
+        assert_eq!(picking.shown(cx), color(0xff0000ff).into(), "{typed}");
+        picking.bench.press("enter", cx);
+        picking.bench.press("escape", cx);
+        picking.bench.update(cx, |window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(picking.log.take().is_empty(), "{typed}");
+    }
+    // A drag ends with it.
+    let picking = Picking::watched(plain(), cx);
+    picking.echoes.set(false);
+    let (at, on) = (
+        picking.at("hue", 0.5, 0.5, cx),
+        picking.at("hue", 0.25, 0.5, cx),
+    );
+    picking.down(at, cx);
+    picking.log.take();
+    picking
+        .bench
+        .update(cx, |_, cx| picking.pending.give_up(cx));
+    picking.drag(on, true, cx);
+    picking.up(on, cx);
+    assert_eq!(picking.log.take(), ["."]);
+    assert_eq!(picking.shown(cx), color(0xff0000ff).into());
+}
+
+#[gpui_kit::test]
+fn a_closed_panel_or_window_holds_no_colour(cx: &mut TestAppContext) {
+    let picking = Picking::watched(plain(), cx);
+    picking.retyped("00ff00", cx);
+    picking.log.take();
+    picking.bench.press("escape", cx);
+    assert_eq!(picking.log.take(), ["=00FF00FF", "."]);
+    picking.click("pick", cx);
+    picking.retyped("0000ff", cx);
+    picking.log.take();
+    picking.bench.update(cx, |window, _| window.remove_window());
+    cx.run_until_parked();
+    assert_eq!(picking.log.take(), ["."]);
+}
+
+/// Where an app can save for the last time. The window's widgets are still there then.
+#[gpui_kit::test]
+fn a_colour_is_given_once_to_an_app_that_asks_as_the_window_closes(cx: &mut TestAppContext) {
+    for typed in ["00ff00", "0f0"] {
+        let (log, given, pending) = (Log::default(), Log::default(), PendingInput::default());
+        let build = {
+            let (log, pending) = (log.clone(), pending.clone());
+            move || {
+                let last = log.clone();
+                ColourPicker::new("pick", RED)
+                    .pending(&pending)
+                    .on_pick_at_close(move |color, _| last.borrow_mut().push(color.hex(false)))
+            }
+        };
+        let bench = open(plain(), build, cx);
+        bench.update(cx, |window, cx| window.click("pick", cx));
+        bench.update(cx, |window, cx| window.click(part("hex"), cx));
+        bench.press("ctrl-a", cx);
+        bench.update(cx, |window, cx| window.input(typed, cx));
+        let (from, to) = (log.clone(), given.clone());
+        cx.update(|cx| {
+            let closed = cx.on_window_closed(move |cx, _| {
+                pending.finish(None, cx);
+                to.borrow_mut().append(&mut from.borrow_mut());
+            });
+            closed.detach();
+        });
+        bench.update(cx, |window, _| window.remove_window());
+        cx.run_until_parked();
+        assert_eq!(given.take(), ["00FF00"], "{typed}");
+        assert!(log.take().is_empty(), "{typed}");
+    }
 }

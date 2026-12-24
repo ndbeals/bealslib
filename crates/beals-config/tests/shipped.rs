@@ -379,7 +379,7 @@ fn a_schema_refuses_shipped_items_without_an_id_key() {
 /// shipped one.
 #[cfg(feature = "files")]
 mod lenient {
-    use beals_config::{Entry, Mode, load, save};
+    use beals_config::{Entry, Mode, OpenFile};
     use beals_files::RealFs;
 
     use super::*;
@@ -435,13 +435,12 @@ mod lenient {
         let by_hand = "\n[[items]]\nid = \"y\"\ncount = 2\n";
         std::fs::write(&path, text).unwrap();
         let fs = RealFs::new("example");
-        let loaded = load::<Mixed>(&fs, &path, &mode).unwrap();
-        let base = loaded.read.unwrap().value;
+        let mut file = OpenFile::<Mixed>::open(fs, &path, mode).unwrap();
+        let base = file.value().clone();
         let mut draft = base.clone();
         draft.curves[1].gain = 9;
         std::fs::write(&path, format!("{text}{by_hand}")).unwrap();
-        let seen = loaded.bytes.as_deref();
-        save(&fs, &path, &base, &draft, seen, &mode, false).unwrap();
+        file.save(&base, &draft).unwrap();
 
         let saved = std::fs::read_to_string(&path).unwrap();
         let listed = "id = \"linear\" # mine\ngain = 1\n";

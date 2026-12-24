@@ -72,7 +72,6 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
             .when(!doc.is_empty(), |toggle| toggle.tooltip(one_line(doc)))
     });
     let names: Vec<&'static str> = choices.iter().map(|(choice, _)| *choice).collect();
-    let optional = field.item().presence == Presence::Optional;
     let writer = field.clone();
     ToggleGroup::new(field.id("control"))
         .segmented()
@@ -82,12 +81,20 @@ pub fn segmented(field: &SettingField, _: &mut Window, cx: &mut App) -> AnyEleme
         .accessibility_label(field.item().title.clone())
         .children(toggles)
         // A click on the chosen one leaves none on.
-        .on_click(move |on, _, cx| match on.iter().position(|on| *on) {
-            Some(index) => writer.set(Value::Str(names[index].to_owned()), cx),
-            None if optional => writer.clear(cx),
-            None => {}
+        .on_click(move |on, _, cx| {
+            let index = on.iter().position(|on| *on);
+            choose(&writer, index.map(|index| names[index].to_owned()), cx);
         })
         .into_any_element()
+}
+
+/// After a click on a segment: `None` if it is the chosen one, which clears an optional setting.
+pub(super) fn choose(field: &SettingField, new: Option<String>, cx: &mut App) {
+    match new {
+        Some(choice) => field.set(Value::Str(choice), cx),
+        None if field.item().presence == Presence::Optional => field.clear(cx),
+        None => {}
+    }
 }
 
 /// A checkbox for each choice of a list. A list that they can't show is edited as tags.
@@ -783,6 +790,42 @@ mod tests {
         }
     }
 
+    /// With the picker's panel still open: a slider that is held, a whole colour that is typed, and a short one.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_save_that_is_waited_for_has_the_colour_being_picked(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            for (typed, wanted) in [
+                (None, "#00ffff"),
+                (Some("#00ff00"), "#00ff00"),
+                (Some("#0f0"), "#00ff00"),
+            ] {
+                let value = Colours {
+                    accent: "#ff0000".to_owned(),
+                };
+                let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+                page.click("picker:accent", cx);
+                let id = |name: &str| {
+                    let picker = ElementId::Name("picker:accent".into());
+                    ElementId::NamedChild(picker.into(), name.to_owned().into())
+                };
+                page.update(cx, |window, cx| {
+                    let part = if typed.is_some() { "hex" } else { "hue" };
+                    let at = window.find(id(part)).bounds().center();
+                    window.pointer_down(at, MouseButton::Left, cx);
+                });
+                if let Some(typed) = typed {
+                    page.press("ctrl-a", cx);
+                    page.update(cx, |window, cx| window.input(typed, cx));
+                }
+                let case = format!("{mode:?} typed: {typed:?}");
+                assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{case}");
+                assert_eq!(page.get("accent", cx), text(wanted), "{case}");
+                assert_eq!(page.saves(), 1, "{case}");
+            }
+        }
+    }
+
     /// There is no release then, and no window for a handler.
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
@@ -817,6 +860,142 @@ mod tests {
         }
     }
 
+    /// As with a text that is typed.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_being_picked_stays_when_the_table_around_it_changes(cx: &mut TestAppContext) {
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct Look {
+            #[file(custom = "colour")]
+            accent: String,
+            size: i64,
+        }
+        #[derive(Clone, Debug, Default, PartialEq, FileType)]
+        struct App {
+            look: Look,
+        }
+        let page = Page::open(
+            &App::default(),
+            SaveMode::Each,
+            Controls::new().with_widgets(),
+            cx,
+        );
+        page.click("picker:look.accent", cx);
+        let picker = ElementId::Name("picker:look.accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.update(cx, |window, cx| window.input("#0f0", cx));
+        let look = Look {
+            size: 3,
+            ..Look::default()
+        };
+        page.form.update(cx, |form, cx| {
+            form.set(&key_path("look"), look.to_value(), cx);
+        });
+        page.draw(cx);
+        assert_eq!(page.save_and_wait(cx), Some(Ok(())));
+        assert_eq!(page.get("look.accent", cx), text("#00ff00"));
+    }
+
+    /// The picker is on for as long as its setting has pending input, also that of the text beside it.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_picker_shows_the_forms_colour_if_that_takes_none(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store).save_mode(SaveMode::Each));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        page.type_into("Accent", "#0000ff", cx);
+        is_read_only.set(true);
+        page.form.update(cx, |form, cx| {
+            let same = form.saved().clone();
+            form.reload(same, cx);
+        });
+        page.draw(cx);
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff00", cx));
+        page.press("enter", cx);
+        page.draw(cx);
+        page.update(cx, |window, _| window.find_by_label("Colour #FF0000"));
+    }
+
+    /// A draft takes a colour while it is typed, but not while the form is read-only.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_colour_typed_in_a_read_only_form_is_written_once_it_can_be(cx: &mut TestAppContext) {
+        let store = Memory::new(&Colours {
+            accent: "#ff0000".to_owned(),
+        });
+        let is_read_only = store.is_read_only.clone();
+        let form = gpui_kit::AppContext::new(cx, |_| Form::new(store));
+        let page = Page::with_form(form, Controls::new().with_widgets(), cx);
+        let set_read_only = |on: bool, cx: &mut TestAppContext| {
+            is_read_only.set(on);
+            page.form.update(cx, |form, cx| {
+                let same = form.saved().clone();
+                form.reload(same, cx);
+            });
+            page.draw(cx);
+        };
+        page.click("picker:accent", cx);
+        let picker = ElementId::Name("picker:accent".into());
+        let hex = ElementId::NamedChild(picker.into(), "hex".into());
+        page.update(cx, |window, cx| window.click(hex, cx));
+        page.press("ctrl-a", cx);
+        page.update(cx, |window, cx| window.input("#00ff0", cx));
+        set_read_only(true, cx);
+        page.update(cx, |window, cx| window.input("0", cx));
+        assert_eq!(page.get("accent", cx), text("#ff0000"));
+        set_read_only(false, cx);
+        page.press("enter", cx);
+        assert_eq!(page.get("accent", cx), text("#00ff00"));
+    }
+
+    /// Also if it is one that was picked here before, and that a discard or the file took away since.
+    #[cfg(feature = "widgets")]
+    #[gpui_kit::test]
+    fn a_newer_colour_wins_over_one_being_picked(cx: &mut TestAppContext) {
+        for mode in [SaveMode::Draft, SaveMode::Each] {
+            let value = Colours {
+                accent: "#0000ff".to_owned(),
+            };
+            let page = Page::open(&value, mode, Controls::new().with_widgets(), cx);
+            page.click("picker:accent", cx);
+            let type_in = |typed: &str, cx: &mut TestAppContext| {
+                let picker = ElementId::Name("picker:accent".into());
+                let hex = ElementId::NamedChild(picker.into(), "hex".into());
+                page.update(cx, |window, cx| window.click(hex, cx));
+                page.press("ctrl-a", cx);
+                page.update(cx, |window, cx| window.input(typed, cx));
+            };
+            type_in("#ff0000", cx);
+            page.press("enter", cx);
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+            page.form.update(cx, |form, cx| match mode {
+                SaveMode::Draft => form.discard(cx),
+                SaveMode::Each => {
+                    let blue = Value::Str("#0000ff".to_owned());
+                    form.reload(Value::Table(vec![("accent".to_owned(), blue)]), cx);
+                }
+            });
+            page.draw(cx);
+            assert_eq!(page.get("accent", cx), text("#0000ff"), "{mode:?}");
+            type_in("#0f0", cx);
+            page.form.update(cx, |form, cx| {
+                form.set(&key_path("accent"), Value::Str("#ff0000".to_owned()), cx);
+            });
+            page.draw(cx);
+            assert_eq!(page.save_and_wait(cx), Some(Ok(())), "{mode:?}");
+            assert_eq!(page.get("accent", cx), text("#ff0000"), "{mode:?}");
+        }
+    }
+
     #[cfg(feature = "widgets")]
     #[gpui_kit::test]
     fn a_colour_that_was_given_up_does_not_come_back(cx: &mut TestAppContext) {
@@ -828,8 +1007,8 @@ mod tests {
         }
         for mode in [SaveMode::Draft, SaveMode::Each] {
             for by in [By::Discard, By::Set, By::Reset] {
-                for (typed, at_once) in [(false, false), (true, false), (false, true), (true, true)]
-                {
+                let typed = [None, Some("#00ff00"), Some("#0f0")];
+                for (typed, at_once) in typed.into_iter().flat_map(|t| [(t, false), (t, true)]) {
                     let value = Colours {
                         accent: "#ff0000".to_owned(),
                     };
@@ -840,12 +1019,13 @@ mod tests {
                         ElementId::NamedChild(picker.into(), name.to_owned().into())
                     };
                     page.update(cx, |window, cx| {
-                        let part = window.find(id(if typed { "hex" } else { "hue" })).bounds();
-                        window.pointer_down(part.center(), MouseButton::Left, cx);
+                        let part = if typed.is_some() { "hex" } else { "hue" };
+                        let at = window.find(id(part)).bounds().center();
+                        window.pointer_down(at, MouseButton::Left, cx);
                     });
-                    if typed {
+                    if let Some(typed) = typed {
                         page.press("ctrl-a", cx);
-                        page.update(cx, |window, cx| window.input("#00ff00", cx));
+                        page.update(cx, |window, cx| window.input(typed, cx));
                     }
                     let form = page.form.clone();
                     let give_up = move |cx: &mut gpui_kit::App| {
@@ -876,7 +1056,7 @@ mod tests {
                         By::Set => "#0000ff",
                         By::Reset => "",
                     };
-                    let case = format!("{mode:?} {by:?} typed: {typed} at once: {at_once}");
+                    let case = format!("{mode:?} {by:?} typed: {typed:?} at once: {at_once}");
                     assert_eq!(page.get("accent", cx), text(wanted), "{case}");
                 }
             }
@@ -917,7 +1097,7 @@ mod tests {
 
     /// A press on a control need not take the focus from an input, so the input would keep its text to itself.
     #[gpui_kit::test]
-    fn what_is_typed_is_saved_with_the_next_change(cx: &mut TestAppContext) {
+    fn pending_input_is_saved_with_the_next_change(cx: &mut TestAppContext) {
         type Act = fn(&Page, &mut TestAppContext);
         let acts: [(&str, Act); 7] = [
             ("on", |page, cx| page.click("control:on", cx)),
@@ -959,9 +1139,9 @@ mod tests {
         }
     }
 
-    /// The reset is about what is typed too.
+    /// The reset is about what is pending too.
     #[gpui_kit::test]
-    fn a_reset_does_not_bring_back_what_is_typed(cx: &mut TestAppContext) {
+    fn a_reset_does_not_bring_back_pending_input(cx: &mut TestAppContext) {
         for controls in both() {
             let value = Writing {
                 count: 5,

@@ -26,7 +26,10 @@ impl Drop for InstanceLock {
 /// How [`Folder::open`] opens a file.
 #[derive(Debug, Clone, Copy)]
 enum Access {
+    /// Read, for what is in it.
     Read,
+    /// Read, only for the lock on it.
+    Look,
     /// Read and write, created if missing.
     Lock,
     /// Write, created if missing, emptied (acting for another user: always made new).
@@ -39,7 +42,7 @@ enum Access {
 struct Folder {
     paths: Paths,
     #[cfg(unix)]
-    fd: Option<rustix::fd::OwnedFd>,
+    fd: Option<beals_platform::acting_for_user::CheckedDir>,
 }
 
 impl Folder {
@@ -59,40 +62,30 @@ impl Folder {
     }
 
     /// Opens `name`, never through a symlink. Acting for another user, root writes only a file of
-    /// theirs or one it makes now and gives them at once (see `platform::unix::regular` and
-    /// `create_for`): the PID file is always made new, and a lock file that is someone else's is
-    /// refused. Either way it must be a regular file (a FIFO would block root).
+    /// theirs or one it makes now and gives them at once (see `beals_platform::acting_for_user`):
+    /// the PID file is always made new, and a lock file that is someone else's is refused. Either
+    /// way it must be a regular file (a FIFO would block root).
     fn open(&self, name: &str, access: Access) -> io::Result<File> {
         let path = self.paths.instance_dir.join(name);
-        // `fd` is `Some` exactly when `owner` is (see `Paths::open_dir`).
         #[cfg(unix)]
-        if let (Some(dir), Some(owner)) = (&self.fd, self.paths.owner) {
-            use crate::platform::nofollow::open_in;
-            use crate::platform::unix::{create_for, regular};
-            use rustix::fs::{Mode, OFlags};
-
-            let existing = |flags: OFlags, write: bool| -> io::Result<File> {
-                // NONBLOCK: opening a FIFO must not wait for a writer (regular files ignore it).
-                let flags = flags | OFlags::NONBLOCK;
-                let file = open_in(dir, name.as_ref(), flags, Mode::empty(), &path)?;
-                regular(&file, &path, write, owner.uid)?;
-                Ok(file)
-            };
+        if let Some(dir) = &self.fd {
+            let mode = rustix::fs::Mode::from_raw_mode(0o666);
             return match access {
-                Access::Read => existing(OFlags::RDONLY, false),
+                Access::Read => dir.open_to_read(name.as_ref()),
+                Access::Look => dir.look_at_lock(name.as_ref()),
                 // Only the lock's holder gets here, so what has the name is stale or planted.
                 Access::Pid => match self.remove(name) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                    _ => create_for(dir, name.as_ref(), OFlags::WRONLY, owner, &path),
+                    _ => dir.create_for_user(name.as_ref(), mode),
                 },
                 Access::Lock => {
                     let deadline = Instant::now() + ACQUIRE_RETRY;
                     loop {
-                        match create_for(dir, name.as_ref(), OFlags::RDWR, owner, &path) {
+                        match dir.create_for_user(name.as_ref(), mode) {
                             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                             made => break made,
                         }
-                        match existing(OFlags::RDWR, true) {
+                        match dir.open_to_write(name.as_ref()) {
                             // Another start may have made it and be about to hand it over.
                             Err(_) if Instant::now() < deadline => {
                                 std::thread::sleep(Duration::from_millis(5));
@@ -105,7 +98,7 @@ impl Folder {
         }
         let mut opts = OpenOptions::new();
         match access {
-            Access::Read => opts.read(true),
+            Access::Read | Access::Look => opts.read(true),
             Access::Lock => opts.read(true).write(true).create(true).truncate(false),
             Access::Pid => opts.write(true).create(true).truncate(true),
         };
@@ -123,8 +116,9 @@ impl Folder {
 
     /// The PID in `name`, if it exists and parses.
     fn read_pid(&self, name: &str) -> Option<u32> {
+        let mut file = self.open(name, Access::Read).ok()?;
         let mut text = String::new();
-        io::Read::read_to_string(&mut self.open(name, Access::Read).ok()?, &mut text).ok()?;
+        io::Read::read_to_string(&mut file, &mut text).ok()?;
         text.trim().parse().ok()
     }
 }
@@ -315,7 +309,7 @@ fn acquire_within(
 /// As [`probe`]: the I/O error, a missing file included.
 #[doc(hidden)]
 pub fn open_lock_file(paths: &Paths, stem: &str) -> io::Result<File> {
-    Folder::new(paths)?.open(&lock_name(stem), Access::Read)
+    Folder::new(paths)?.open(&lock_name(stem), Access::Look)
 }
 
 /// Checks whether the lock is held without keeping it.
@@ -388,7 +382,7 @@ mod tests {
 
     /// A lock file that can't be given to the user is removed, and a lock file that is someone
     /// else's is refused, never written or given away (the owner rule itself is tested in
-    /// `platform::unix`).
+    /// beals-platform's `acting_for_user`).
     #[cfg(unix)]
     #[test]
     fn failed_hand_over_leaves_no_pid_file() {
@@ -600,6 +594,51 @@ mod tests {
             paths.owner = paths.owner.map(|o| crate::Owner { uid: uid + 1, ..o });
             assert_eq!(read_pid(&paths, "appd"), None);
         }
+    }
+
+    /// Paths of someone else's, as root has when it acts for a user: this process's files are not theirs.
+    #[cfg(unix)]
+    fn for_someone_else(paths: &Paths) -> Paths {
+        let mut paths = paths.clone();
+        paths.owner = Some(crate::Owner {
+            uid: rustix::process::geteuid().as_raw() + 1,
+            gid: rustix::process::getegid().as_raw(),
+        });
+        paths
+    }
+
+    #[cfg(unix)]
+    fn make_private(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// A private file of root's that the user moved to the PID file's name: its number isn't told.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_pid_file_of_someone_elses_is_not_read() {
+        let (_t, paths) = temp_dir();
+        std::fs::write(pid_file(&paths, "appd"), "4242").unwrap();
+        make_private(&pid_file(&paths, "appd"));
+        assert_eq!(read_pid(&for_someone_else(&paths), "appd"), None);
+    }
+
+    /// The lock file of a daemon started as plain root with a tight umask: whoever acts for the user
+    /// still sees that it is held.
+    #[cfg(unix)]
+    #[test]
+    fn a_private_lock_file_of_someone_elses_still_shows_its_holder() {
+        let (_t, paths) = temp_dir();
+        let _held = acquire(&paths, "appd").unwrap();
+        make_private(&lock_file(&paths, "appd"));
+        let theirs = for_someone_else(&paths);
+        let state = probe(&theirs, "appd");
+        assert!(matches!(state, Ok(LockState::Held { .. })), "{state:?}");
+        let lock = acquire(&theirs, "appd");
+        assert!(
+            matches!(lock, Err(LockError::AlreadyRunning { .. })),
+            "{lock:?}"
+        );
     }
 
     #[cfg(unix)]

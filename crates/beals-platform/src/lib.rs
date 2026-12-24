@@ -57,6 +57,9 @@ pub use focus::{FocusFilter, Focused, focused, watch_focus};
 pub use icons::{Icon, app_icon, default_icon, exe_icon, window_icon};
 #[cfg(feature = "session")]
 pub use idle::idle_time;
+#[cfg(unix)]
+#[doc(hidden)]
+pub use platform::acting_for_user;
 #[cfg(windows)]
 pub use platform::windows;
 #[cfg(feature = "priority")]

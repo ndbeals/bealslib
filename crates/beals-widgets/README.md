@@ -37,10 +37,10 @@ fn small() -> Button {
 | `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
 | `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
 | `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
-| `ColourPicker` | with opacity and presets if wanted |
+| `ColourPicker` | with opacity and presets if wanted. Takes a `PendingInput` |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |
 | `Picker` | one or several of a long list, by searching it: apps, audio devices. For a popover or a page |
-| `RuleEditor`, `Diagram` | a rule as nested groups of conditions, and as boxes that feed each other. They know no rule language: the app makes their parts from its rule and applies the edits |
+| `RuleEditor`, `Diagram` | a rule as nested groups of conditions, and as boxes that feed each other. They know no rule language: the app makes their parts from its rule and applies the edits. The editor takes a `PendingInput` |
 | `SettingRow`, `Card`, `Banner`, `Tag`, `Spinner` | what a page is made of |
 | `with_middle_scroll` | an area that scrolls, also by a middle click. Dialogs, lists and menus have it |
 | `Dimmed` | a part that is faded as a whole: what is disabled in it isn't faded twice |
@@ -55,3 +55,15 @@ fn small() -> Button {
   desktop and `-narrow`, and the two apps' looks are dark only.
 - Empty on macOS, like `beals-gui`. On Linux it needs `libfontconfig-dev` and
   `libxkbcommon-dev` to build (Debian's names).
+
+**Pending input.** A text in a `RuleEditor` can wait for Enter, and a colour is chosen at the end of a drag or of typing.
+An app that saves meanwhile passes a `PendingInput` at each drawing (`.pending(&pending)`):
+
+- `on_change` tells whether there is something now, to show it as unsaved.
+- `finish` gives it to the widget's own handlers, which have run when it returns. A colour picker stays open, and a held drag goes on.
+  It takes the window, or `None` if that has closed.
+- `give_up` forgets it, and the widget shows the app's value again.
+
+What is pending is also given when the widget isn't drawn any more, by a `RuleEditor` only with a `PendingInput`. So an app that cancels,
+or removes the rule, calls `give_up` first. If the window closes, there is none left for the usual handlers:
+`RuleEditor::on_edit_at_close` and `ColourPicker::on_pick_at_close` get it then.

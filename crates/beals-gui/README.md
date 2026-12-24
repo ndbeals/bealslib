@@ -90,8 +90,9 @@ A preset is where to start, and any option can be changed: `Options { sidebar: S
   not shown, with a warning in the log.
 - `SettingsView::show` opens the page of a setting and focuses it.
 - `settings::init(cx)` binds the keys: Ctrl+S saves, Ctrl+F searches, Escape ends the search.
-- Before a window closes, the app asks `Form::is_dirty` whether something is unsaved. For "Save and close",
-  `Form::save_and_wait` also saves what is still being typed, and says whether all is saved or why not.
+- Before a window closes, the app asks `Form::is_dirty` whether something is unsaved. Pending input, which is typed or picked
+  but not entered yet, counts too. For "Save and close", `Form::save_and_wait` also saves that, and says whether all is
+  saved or why not.
 
 Every layout can have a search, a switch for the settings marked `advanced` and one to see only what isn't at its default. A
 search finds a setting by the starts of the words in its title, description, key, `keywords`, choices, group and sections.
@@ -231,6 +232,36 @@ In a list, an item is called by the field that `item_title = ".."` names in the 
 Text and numbers are written while typing with `SaveMode::Draft`, and on Enter or on leaving the input with `SaveMode::Each`.
 An input that has the focus is never overwritten, but for a reset or a discard.
 
+An app's own control that keeps something to itself until the user is done tells the form of it, so that it counts as unsaved,
+every save has it, and a reset gives it up. There are two ways:
+
+- `SettingField::text_input` (`text_area` for several lines) gives the state of a text input, to draw with any widget for it. It
+  does all of that, and keeps a text that is refused, with the reason.
+- `SettingField::pending` is for any other control. The control says when it has something, and gets a call to write it and one
+  to forget it. For a widget of `beals-widgets` that takes a `PendingInput`, `SettingField::pending_widget` does it, and the
+  widget's handler for a closed window (`on_edit_at_close`, `on_pick_at_close`) has to write too.
+
+All of them take a name for the part first, as `SettingField::id` does, which tells two widgets in one setting's control apart.
+
+```rust
+use beals_config::Value;
+use beals_gui::settings::Controls;
+use gpui_kit::component::input::Input;
+
+// Seconds in the file, minutes on the page.
+let controls = Controls::new().at("break", |field, window, cx| {
+    let read = |text: &str| match text.trim().parse::<u16>() {
+        Ok(minutes) => Ok(Some(Value::Int(i64::from(minutes) * 60))),
+        Err(_) => Err("not a number of minutes".to_owned()),
+    };
+    let show = |value: Option<&Value>| match value {
+        Some(Value::Int(seconds)) => (seconds / 60).to_string(),
+        _ => String::new(),
+    };
+    Input::new(&field.text_input("minutes", read, show, window, cx))
+});
+```
+
 ### Limits
 
 - There is no undo, and a setting can't depend on another one. A type's own check (`Store::check`) can say what doesn't go
@@ -239,6 +270,8 @@ An input that has the focus is never overwritten, but for a reset or a discard.
 - The texts are English only.
 - All rows of a page are drawn at once. For many hundreds, use a layout with pages.
 - A colour picker writes at each step of its sliders, also with `SaveMode::Each`.
+- An app's own input that uses neither `text_input` nor `pending` and writes when it loses the focus is saved by Ctrl+S and the
+  Save button, which take the focus away for a moment, but not by `Form::save_and_wait`. `Form::is_dirty` doesn't know of it.
 
 ## Colours that read
 

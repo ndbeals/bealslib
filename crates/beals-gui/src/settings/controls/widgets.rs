@@ -1,17 +1,19 @@
 //! The controls drawn with `beals-widgets`. They write when the others do.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use beals_config::{Presence, Value};
-use beals_widgets::{ColourPicker, Rgba8, Row, Segment, Segmented, Select, Slider, Switch};
+use beals_config::Value;
+use beals_widgets::{
+    ColourPicker, PendingInput, Rgba8, Row, Segment, Segmented, Select, Slider, Switch,
+};
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Styled,
     Subscription, Window, div,
 };
 
-use super::choice::{choices, one_line, picks, sliding};
+use super::choice::{choices, choose, one_line, picks, sliding};
 use super::{Kind, SettingField};
 use crate::settings::form::FormEvent;
 use crate::settings::tree::words;
@@ -29,7 +31,7 @@ pub fn draw(
         Kind::Segmented => segmented(field, cx),
         Kind::Colour => colour(field, window, cx),
         Kind::Slider => slider(field, window, cx),
-        // The rest asks `Controls::draws_widgets` where it is drawn, or has nothing to draw.
+        // `settings::parts` draws the rest with them, or there is nothing to draw.
         _ => return None,
     })
 }
@@ -83,15 +85,13 @@ fn segmented(field: &SettingField, cx: &App) -> AnyElement {
         segment.tooltip = Some(one_line(doc)).filter(|doc| !doc.is_empty());
         segment
     });
-    let optional = field.item().presence == Presence::Optional;
     let (writer, chosen) = (field.clone(), value.clone());
     Segmented::new(field.id("control"), segments, value)
         .name(field.item().title.clone())
         .disabled(field.read_only(cx))
-        .on_change(move |value, _, cx| match chosen.as_ref() == Some(&value) {
-            true if optional => writer.clear(cx),
-            true => {}
-            false => writer.set(Value::Str(value), cx),
+        .on_change(move |value, _, cx| {
+            let new = (chosen.as_ref() != Some(&value)).then_some(value);
+            choose(&writer, new, cx);
         })
         .into_any_element()
 }
@@ -105,74 +105,105 @@ fn slider(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement
     div().w_64().max_w_full().child(slider).into_any_element()
 }
 
-/// A colour that is being picked.
+/// What the picker needs besides its value.
 struct Picking {
-    /// The last one that the picker gave.
-    given: Cell<Option<Rgba8>>,
-    /// It, if the form was changed here in another way since.
-    old: Cell<Option<Rgba8>>,
+    field: SettingField,
+    /// The colour that was written here last, until the form has another.
+    written: Cell<Option<Rgba8>>,
+    pending: RefCell<PendingInput>,
     _events: Subscription,
 }
 
 impl Picking {
     fn new(field: &SettingField, cx: &mut App) -> Rc<Picking> {
         Rc::new_cyclic(|picking: &Weak<Picking>| {
-            let (picking, own) = (picking.clone(), field.clone());
+            let picking = picking.clone();
             // The app's, not an entity's: the handler for a closed window comes after what the form said before.
             let events = cx.subscribe(field.form(), move |_, event: &FormEvent, cx| {
-                if let FormEvent::Restored(at) | FormEvent::Edited(at) = event
-                    && let Some(picking) = picking.upgrade()
-                    && own.is_in(at, cx)
-                {
-                    picking.old.set(picking.given.get());
+                if let Some(picking) = picking.upgrade() {
+                    picking.follow(event, cx);
                 }
             });
             Picking {
-                given: Cell::new(None),
-                old: Cell::new(None),
+                field: field.clone(),
+                written: Cell::new(None),
+                pending: RefCell::default(),
                 _events: events,
             }
         })
+    }
+
+    /// Another colour than the picker's own is newer than what is being picked, also than a short code that isn't typed to
+    /// its end. As for a text input, only a change of exactly this setting counts.
+    fn follow(&self, event: &FormEvent, cx: &mut App) {
+        let written = self.written.get();
+        if written.is_some() && written == color_of(&self.field, cx) {
+            return;
+        }
+        // Whatever took it away, such as a discard or the file: the same colour can come again from elsewhere.
+        self.written.set(None);
+        if let FormEvent::Edited(at) = event
+            && self.field.path().as_ref() == Some(at)
+        {
+            self.give_up(cx);
+        }
+    }
+
+    fn give_up(&self, cx: &mut App) {
+        let pending = self.pending.borrow().clone();
+        pending.give_up(cx);
+    }
+
+    /// The colour is chosen.
+    fn pick(&self, color: Rgba8, cx: &mut App) {
+        if self.field.read_only(cx) {
+            // The form takes none, so the picker shows the form's again.
+            self.give_up(cx);
+        } else if color_of(&self.field, cx) != Some(color) {
+            // While typing or dragging, a form that was read-only then didn't take it.
+            self.write(color, cx);
+        }
+    }
+
+    fn write(&self, color: Rgba8, cx: &mut App) {
+        if self.field.read_only(cx) {
+            return;
+        }
+        self.written.set(Some(color));
+        let text = format!("#{}", color.hex(false).to_lowercase());
+        self.field.set(Value::Str(text), cx);
+    }
+}
+
+fn color_of(field: &SettingField, cx: &App) -> Option<Rgba8> {
+    match field.value(cx) {
+        Some(Value::Str(text)) => Rgba8::parse_hex(&text),
+        _ => None,
     }
 }
 
 /// The text input of any text, with the picker before it.
 fn colour(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     let input = super::text::text(field, window, cx);
-    let value = match field.value(cx) {
-        Some(Value::Str(text)) => Rgba8::parse_hex(&text),
-        _ => None,
-    };
-    let write = |field: &SettingField, color: Rgba8, cx: &mut App| {
-        let text = format!("#{}", color.hex(false).to_lowercase());
-        field.set(Value::Str(text), cx);
-    };
     let picking = window.use_keyed_state(field.state_id("picking"), cx, |_, cx| {
         Picking::new(field, cx)
     });
-    let new = picking.read(cx).clone();
-    let (chosen, closed) = (new.clone(), new.clone());
-    let (dragged, picked, last) = (field.clone(), field.clone(), field.clone());
-    let picker = ColourPicker::new(field.id("picker"), value)
-        .disabled(field.read_only(cx))
+    let picking = picking.read(cx).clone();
+    let pending = field.pending_widget("picker", window, cx);
+    picking.pending.replace(pending.clone());
+    let (picked, last) = (picking.clone(), picking.clone());
+    let picker = ColourPicker::new(field.id("picker"), color_of(field, cx))
+        .pending(&pending)
+        // Disabled, it would close its panel and lose what is being picked.
+        .disabled(field.read_only(cx) && !field.has_pending(cx))
         .on_change(move |color, _, cx| {
-            new.given.set(Some(color));
-            new.old.set(None);
-            if dragged.writes_at_once(cx) {
-                write(&dragged, color, cx);
+            if picking.field.writes_at_once(cx) {
+                picking.write(color, cx);
             }
         })
-        .on_pick(move |color, _, cx| {
-            if !picked.writes_at_once(cx) && chosen.old.get() != Some(color) {
-                write(&picked, color, cx);
-            }
-        })
+        .on_pick(move |color, _, cx| picked.pick(color, cx))
         // Also in a draft, which can outlive the window.
-        .on_pick_at_close(move |color, cx| {
-            if closed.old.get() != Some(color) {
-                write(&last, color, cx);
-            }
-        });
+        .on_pick_at_close(move |color, cx| last.write(color, cx));
     h_flex()
         .gap_2()
         .child(div().id(per_form(field)).child(picker))

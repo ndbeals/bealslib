@@ -16,6 +16,7 @@ mod input;
 mod menu;
 mod middle_scroll;
 mod notice;
+mod pending;
 mod per_window;
 mod picker;
 mod popover;
@@ -47,6 +48,7 @@ pub use input::{Input, InputLook, NumberField, TextArea};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use middle_scroll::with_middle_scroll;
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};
+pub use pending::PendingInput;
 pub use picker::{Picker, PickerItem, PickerLook};
 pub use popover::{Popover, PopoverLook, Side, close_popover, close_popovers};
 pub use rule_editor::{

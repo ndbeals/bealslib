@@ -162,3 +162,100 @@ fn diff_update_shows_only_what_the_templates_changed() {
     let (_, conflict) = diff("[tools]\nx = \"5\"\n", "[tools]\ny = \"2\"\n");
     assert!(conflict);
 }
+
+/// Applies `a`, then `b`, from `v1`. Then what `diff` and `diff_update` say with `v2` (each a template's
+/// files), for both and for only `b`, and what `diff` says for both once the update is done.
+fn before_and_after_an_update(
+    v1: [&[(&str, &str)]; 2],
+    v2: [&[(&str, &str)]; 2],
+) -> [(&'static str, String); 5] {
+    let templates = |[a, b]: [&[(&str, &str)]; 2]| [tpl("a", a), tpl("b", b)];
+    let (v1, v2) = (templates(v1), templates(v2));
+    let p = Proj::new();
+    applied(&p, &v1);
+    let engine = Engine {
+        templates: &v2,
+        version: "0.1.0",
+    };
+    let mine = |only| engine.diff(p.path(), only).unwrap();
+    let update = |only| engine.diff_update(p.path(), only).unwrap().0;
+    let before = [mine(None), mine(Some("b")), update(None), update(Some("b"))];
+    p.put(&engine.plan_update(p.path(), None).unwrap());
+    let [both, only_b, update, update_b] = before;
+    [
+        ("mine", both),
+        ("mine, only b", only_b),
+        ("update", update),
+        ("update, only b", update_b),
+        ("mine, after the update", mine(None)),
+    ]
+}
+
+#[test]
+fn diff_leaves_out_a_newly_shipped_file_that_another_template_owns() {
+    let said = before_and_after_an_update(
+        [&[("x.txt", "from a\n")], &[("b.txt", "b\n")]],
+        [
+            &[("x.txt", "from a\n")],
+            &[("b.txt", "b\n"), ("x.txt", "from b\n")],
+        ],
+    );
+    let wrong: Vec<_> = said.iter().filter(|(_, diff)| !diff.is_empty()).collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The first one writes it and owns it, so the second one's is no difference of the project's.
+#[test]
+fn diff_shows_a_file_that_two_templates_newly_ship_only_for_the_one_that_will_own_it() {
+    let said = before_and_after_an_update(
+        [&[("a.txt", "a\n")], &[("b.txt", "b\n")]],
+        [
+            &[("a.txt", "a\n"), ("x.txt", "from a\n")],
+            &[("b.txt", "b\n"), ("x.txt", "from b\n")],
+        ],
+    );
+    let [(_, mine), _, (_, update), _, (_, after)] = &said;
+    assert!(
+        update.contains("+from a") && !update.contains("from b"),
+        "{update}"
+    );
+    assert_eq!(after, "");
+    assert!(mine.contains("-from a"), "{mine}");
+    assert!(!mine.contains("from b"), "{mine}");
+}
+
+/// `a` stops shipping the file in the version in which `b` starts to.
+#[test]
+fn diff_and_update_agree_on_a_file_that_moves_to_another_template() {
+    let said = before_and_after_an_update(
+        [
+            &[("a.txt", "a\n"), ("x.txt", "from a\n")],
+            &[("b.txt", "b\n")],
+        ],
+        [
+            &[("a.txt", "a\n")],
+            &[("b.txt", "b\n"), ("x.txt", "from b\n")],
+        ],
+    );
+    let [_, _, (_, update), _, (_, after)] = &said;
+    assert!(update.contains("-from a\n+from b\n"), "{update}");
+    assert_eq!(after, "");
+}
+
+/// The same the other way round: `b`, which is updated last, stops shipping it.
+#[test]
+fn diff_and_update_agree_on_a_file_that_moves_to_an_earlier_template() {
+    let said = before_and_after_an_update(
+        [
+            &[("a.txt", "a\n")],
+            &[("b.txt", "b\n"), ("x.txt", "from b\n")],
+        ],
+        [
+            &[("a.txt", "a\n"), ("x.txt", "from a\n")],
+            &[("b.txt", "b\n")],
+        ],
+    );
+    let [_, _, (_, update), _, (_, after)] = &said;
+    assert!(update.contains("-from b\n+from a\n"), "{update}");
+    assert_eq!(after, "");
+}

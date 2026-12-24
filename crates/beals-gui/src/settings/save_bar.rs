@@ -78,7 +78,7 @@ pub(super) fn save_bar(view: &SettingsView, cx: &mut Context<SettingsView>) -> O
     if !form.is_dirty() && blocking.is_empty() && failure.is_none() {
         return None;
     }
-    let unsaved = form.unsaved().len();
+    let unsaved = form.count_unsaved();
     let saving = *form.status() == Status::Saving;
     let mut failure = failure;
     let left = match blocking.first() {

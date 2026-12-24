@@ -2,17 +2,15 @@
 
 use beals_config::KeyPath;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, rems,
+    SharedString, Styled, Window, div,
 };
 
 use super::controls::{Controls, Row};
-use super::parts::{Button, Kind};
+use super::parts::{Button, Kind, Title, frame};
 use super::{Section, SettingField};
 
 /// Where a page shows the descriptions of its settings.
@@ -215,126 +213,6 @@ pub(super) fn icon_slot(section: &Section, siblings: &[Section]) -> Option<Icon>
         None => return None,
     };
     Some(icon.small())
-}
-
-struct Title {
-    /// Without one, the description is in its place.
-    text: Option<SharedString>,
-    icon: Option<Icon>,
-    doc: SharedString,
-    descriptions: Descriptions,
-    advanced: bool,
-}
-
-fn frame(
-    id: ElementId,
-    title: Title,
-    reset: Option<Button>,
-    control: AnyElement,
-    wide: bool,
-    #[cfg_attr(not(feature = "widgets"), expect(unused))] controls: &Controls,
-    cx: &App,
-) -> impl ParentElement + IntoElement {
-    let Title {
-        text,
-        icon,
-        doc,
-        descriptions,
-        advanced,
-    } = title;
-    let is_untitled = text.is_none();
-    let shown = |descriptions_of| descriptions == descriptions_of && !doc.is_empty();
-    let muted = cx.theme().muted_foreground;
-    let tooltip = shown(Descriptions::Tooltip).then(|| {
-        let doc = doc.clone();
-        div()
-            .id("description")
-            .text_color(muted)
-            .child(Icon::new(IconName::Info).small())
-            .map(|icon| {
-                #[cfg(feature = "widgets")]
-                if controls.draws_widgets() {
-                    return icon.tooltip(beals_widgets::tooltip(doc));
-                }
-                icon.tooltip(move |window, cx| Tooltip::new(doc.clone()).build(window, cx))
-            })
-    });
-    let row = v_flex().id(id).test_support().w_full();
-    #[cfg(feature = "widgets")]
-    if controls.draws_widgets()
-        && let Some(text) = text.clone()
-    {
-        use beals_widgets::{Kind, SettingRow, Tag, style};
-        let words = SettingRow::new(text)
-            .when_some(icon, SettingRow::icon)
-            .when_some(tooltip, SettingRow::beside)
-            .when(advanced, |words| {
-                let mark = Tag::new(Kind::DEFAULT, "Advanced").test_text("Advanced");
-                words.beside(mark)
-            })
-            .when_some(reset, SettingRow::beside)
-            .when(shown(Descriptions::Below), |words| words.hint(doc));
-        let padding = style(cx).row.padding;
-        // Such a look leaves the space between rows to what they are in. PCPanel-rs's are 14 apart.
-        let bare = padding.top + padding.bottom == gpui_kit::px(0.);
-        let row = row.when(bare, |row| row.py(gpui_kit::px(7.)));
-        if !wide {
-            // It can get narrower than what is in it, as in the kit's row.
-            return row.child(words.control(div().min_w_0().child(control)));
-        }
-        let control = div().w_full().child(control);
-        let control = control.pl(padding.left).pr(padding.right);
-        // As far under the words as in the kit's row, if the look has no space of its own.
-        let control = control.pb(padding.bottom).when(bare, Styled::pt_3);
-        return row.child(words).child(control);
-    }
-    let below = shown(Descriptions::Below).then(|| {
-        let line = div().min_w_0().text_color(muted).child(doc.clone());
-        line.test_text(doc).into_any_element()
-    });
-    let (first, second) = match text {
-        Some(text) => {
-            let line = div().min_w_0().font_medium().child(text.clone());
-            (Some(line.test_text(text).into_any_element()), below)
-        }
-        None => (below, None),
-    };
-    let is_only_doc = first.is_some() && is_untitled;
-    let starts_empty = first.is_none() && tooltip.is_none() && !advanced;
-    let is_empty = starts_empty && reset.is_none();
-    // Its icon is in line with the page.
-    let reset = reset.map(|reset| div().when(starts_empty, Styled::ml_neg_1).child(reset));
-    let line = h_flex()
-        .gap_2()
-        .children(icon.map(|icon| icon.small().flex_none()))
-        .children(first)
-        .children(tooltip)
-        .when(advanced, |line| {
-            let mark = Tag::secondary().small().child("Advanced");
-            line.child(mark.test_text("Advanced"))
-        })
-        .children(reset);
-    let words = v_flex().min_w_0().text_sm().child(line).children(second);
-    let row = row.py_3().gap_1();
-    // As near to the heading as a section's own description.
-    let row = row.when(is_only_doc, |row| row.pt_0());
-    if wide {
-        let column = v_flex().w_full().gap_3();
-        let column = column.when(!is_empty, |column| column.child(words));
-        row.child(column.child(div().w_full().child(control)))
-    } else {
-        // A basis and not a minimum width, as the place for the row can be narrower.
-        let words = words.flex_grow_1().flex_shrink_1().flex_basis(rems(12.));
-        row.child(
-            h_flex()
-                .w_full()
-                .flex_wrap()
-                .gap_x_4()
-                .gap_y_2()
-                .child(words)
-                .child(div().min_w_0().max_w_full().child(control)),
-        )
-    }
 }
 
 /// A doc comment for a page: its lines joined, with its paragraphs apart.

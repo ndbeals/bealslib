@@ -1,23 +1,18 @@
 //! Inputs for texts and numbers.
 
+use std::rc::Rc;
+
 use beals_config::{Presence, Shape, Value};
-use gpui_kit::base::input::InputBaseState;
 use gpui_kit::base::step_value;
 use gpui_kit::component::input::{
-    InputEvent, InputMode, InputModeKind, InputState, MaskPattern, NumberInput, NumberInputEvent,
-    NumberStep, Textarea, TextareaState,
+    InputMode, InputState, MaskPattern, NumberInputEvent, NumberStep,
 };
-use gpui_kit::component::{ActiveTheme, Disableable};
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled,
-    Subscription, Window, div,
-};
+use gpui_kit::{AnyElement, App, AppContext, IntoElement, ParentElement, Styled, Window, div};
 
 use super::SettingField;
-use crate::settings::form::WriteTyped;
-use crate::settings::parts::Field;
-use crate::settings::{Form, FormEvent, Item};
+use crate::settings::Item;
+use crate::settings::parts::{self, Field};
+use crate::settings::pending::TextInput;
 
 pub fn text(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     line(field, false, window, cx)
@@ -28,22 +23,9 @@ pub fn password(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyE
 }
 
 pub fn multiline(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
-        let input = cx.new(|cx| TextareaState::new(window, cx).rows(4));
-        Editor::new(field.clone(), input, window, cx)
-    });
-    #[cfg(feature = "widgets")]
-    if field.controls.draws_widgets() {
-        return beals_widgets::TextArea::new(&state.read(cx).input)
-            .name(field.item().title.clone())
-            .disabled(field.read_only(cx))
-            .into_any_element();
-    }
-    Textarea::new(&state.read(cx).input)
-        .aria_label(field.item().title.clone())
-        .disabled(field.read_only(cx))
-        .w_full()
-        .into_any_element()
+    let input = field.text_area("input", reader(field.item()), shown, window, cx);
+    let title = field.item().title.clone();
+    parts::text_area(&input, title, field.read_only(cx), &field.controls)
 }
 
 pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -64,49 +46,24 @@ pub fn number(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEle
         let steps = cx.subscribe_in(
             &input,
             window,
-            move |this: &mut Editor<InputMode>,
-                  input,
+            move |this: &mut TextInput<InputMode>,
+                  _,
                   NumberInputEvent::Step(action): &NumberInputEvent,
                   window,
                   cx| {
-                let Some(next) = step_value(&this.text, *action, step, min, max) else {
-                    return;
-                };
-                this.text.clone_from(&next);
-                input.update(cx, |input, cx| input.set_value(next, window, cx));
-                this.write(cx);
+                if let Some(next) = step_value(&this.text, *action, step, min, max) {
+                    this.enter(next, window, cx);
+                }
             },
         );
-        let mut editor = Editor::new(field.clone(), input, window, cx);
-        editor.subscriptions.push(steps);
-        editor
+        let mut input = TextInput::of_value(field, input, reader(item), shown, window, cx);
+        input.subscriptions.push(steps);
+        input
     });
-    #[cfg(feature = "widgets")]
-    if field.controls.draws_widgets() {
-        // For the arrow keys and what a screen reader is told. Neither app has buttons for the steps.
-        let input = &state.read(cx).input;
-        let shown = beals_widgets::NumberField::new(input)
-            .disabled(field.read_only(cx))
-            .when_some(item.hints.unit, beals_widgets::NumberField::unit);
-        return gpui_kit::base::NumberInput::new(input)
-            .accessibility_label(item.title.clone())
-            .disabled(field.read_only(cx))
-            .stepper(false)
-            .input(shown)
-            .w_40()
-            .max_w_full()
-            .into_any_element();
-    }
-    let muted = cx.theme().muted_foreground;
-    NumberInput::new(&state.read(cx).input)
-        .accessibility_label(item.title.clone())
-        .disabled(field.read_only(cx))
-        .when_some(item.hints.unit, |input, unit| {
-            input.suffix(div().text_sm().text_color(muted).child(unit))
-        })
-        .w_40()
-        .max_w_full()
-        .into_any_element()
+    let input = state.read(cx).input.clone();
+    let (title, unit) = (item.title.clone(), item.hints.unit);
+    let disabled = field.read_only(cx);
+    parts::number_field(&input, title, unit, disabled, &field.controls, cx)
 }
 
 /// The number or text that `text` is for this shape, or why it is none.
@@ -130,7 +87,7 @@ pub(super) fn parse(shape: &Shape, text: &str) -> Result<Value, String> {
 fn line(field: &SettingField, password: bool, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
         let input = cx.new(|cx| InputState::new(window, cx).masked(password));
-        Editor::new(field.clone(), input, window, cx)
+        TextInput::of_value(field, input, reader(field.item()), shown, window, cx)
     });
     let title = field.item().title.clone();
     let input = Field::new(
@@ -187,166 +144,29 @@ pub(super) fn float_text(number: f64) -> String {
     }
 }
 
-/// What the input shows: the refused text, or else the form's value.
-fn shown(field: &SettingField, cx: &App) -> String {
-    if let Some(text) = field.problem(cx).and_then(|problem| problem.text) {
-        return text;
+/// What makes the setting's value of an input's text.
+fn reader(item: &Rc<Item>) -> impl Fn(&str) -> Result<Option<Value>, String> + 'static {
+    let item = item.clone();
+    move |text| {
+        let is_number = matches!(item.shape, Shape::Int(_) | Shape::Float(_));
+        let is_empty = text.is_empty() || is_number && text.trim().is_empty();
+        if is_empty && item.presence == Presence::Optional {
+            return Ok(None);
+        }
+        if is_empty && is_number {
+            return Err("enter a number".to_owned());
+        }
+        parse(&item.shape, text).map(Some)
     }
-    match field.value(cx) {
-        Some(Value::Str(text)) => text,
+}
+
+/// What the input shows of a value.
+fn shown(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::Str(text)) => text.clone(),
         Some(Value::Int(number)) => number.to_string(),
-        Some(Value::Float(number)) => float_text(number),
+        Some(Value::Float(number)) => float_text(*number),
         _ => String::new(),
-    }
-}
-
-/// An input's state, for as long as its control is drawn.
-struct Editor<M: InputModeKind> {
-    field: SettingField,
-    input: Entity<InputBaseState<M>>,
-    /// The input's text: the input may be gone when it is written.
-    text: String,
-    /// Whether the user's text is still to be written.
-    typed: bool,
-    subscriptions: Vec<Subscription>,
-}
-
-impl<M: InputModeKind> Editor<M> {
-    fn new(
-        field: SettingField,
-        input: Entity<InputBaseState<M>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let item = field.item();
-        let placeholder = match item.presence {
-            Presence::Optional => "Not set",
-            _ => item.hints.placeholder.unwrap_or_default(),
-        };
-        input.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx)
-        });
-        let form: Entity<Form> = field.form().clone();
-        let subscriptions = vec![
-            cx.subscribe_in(&input, window, Self::on_input),
-            cx.subscribe_in(&form, window, Self::follow),
-            cx.subscribe(&form, |this: &mut Self, _, _: &WriteTyped, cx| {
-                if this.typed {
-                    this.write(cx);
-                }
-            }),
-            // A dropped input has no blur: the page changed, or the window closed.
-            cx.on_release(|this: &mut Self, cx| {
-                if this.typed {
-                    this.write(cx);
-                }
-            }),
-        ];
-        let mut editor = Editor {
-            field,
-            input,
-            text: String::new(),
-            typed: false,
-            subscriptions,
-        };
-        editor.show(window, cx);
-        editor
-    }
-
-    fn on_input(
-        &mut self,
-        input: &Entity<InputBaseState<M>>,
-        event: &InputEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            InputEvent::Change => {
-                self.text = input.read(cx).value().to_string();
-                self.typed = true;
-                if self.field.writes_at_once(cx) {
-                    self.write(cx);
-                }
-            }
-            // In a multiline, Enter is a line break.
-            InputEvent::PressEnter { .. } if !M::MULTI_LINE && self.typed => self.write(cx),
-            // Another app coming to the front blurs too, but the input keeps the focus then: what is typed isn't
-            // done yet.
-            InputEvent::Blur if self.input.focus_handle(cx).is_focused(window) => {}
-            InputEvent::Blur if self.typed => self.write(cx),
-            // Untouched: the value may have been reloaded meanwhile.
-            InputEvent::Blur => self.show(window, cx),
-            _ => {}
-        }
-    }
-
-    /// Keeps up with the form. Never writes to it, or the two would go round.
-    fn follow(
-        &mut self,
-        _: &Entity<Form>,
-        event: &FormEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Whether even a focused input is overwritten.
-        let forced = match event {
-            FormEvent::Restored(at) if self.field.is_in(at, cx) => true,
-            // With a text that isn't written yet, it is another control's: the newer one counts.
-            FormEvent::Edited(at) if self.field.is_in(at, cx) => {
-                self.typed && self.field.path(cx).as_ref() == Some(at)
-            }
-            FormEvent::Reloaded(_) => false,
-            _ => return,
-        };
-        if forced || !self.input.focus_handle(cx).is_focused(window) {
-            self.show(window, cx);
-        }
-    }
-
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.text = shown(&self.field, cx);
-        self.typed = false;
-        // Setting the same text would only move the cursor.
-        if self.input.read(cx).value().as_str() != self.text {
-            let text = self.text.clone();
-            self.input
-                .update(cx, |input, cx| input.set_value(text, window, cx));
-        }
-    }
-
-    fn write(&mut self, cx: &mut App) {
-        self.typed = false;
-        let field = &self.field;
-        let item = field.item();
-        let number = matches!(item.shape, Shape::Int(_) | Shape::Float(_));
-        let empty = if number {
-            self.text.trim().is_empty()
-        } else {
-            self.text.is_empty()
-        };
-        let value = if empty && item.presence == Presence::Optional {
-            None
-        } else {
-            let parsed = match empty && number {
-                true => Err("enter a number".to_owned()),
-                false => parse(&item.shape, &self.text),
-            };
-            match parsed {
-                Ok(value) => Some(value),
-                Err(message) => return field.refuse(self.text.clone(), message, cx),
-            }
-        };
-        // The form's own value again would be a needless save, unless a refused text has to go.
-        let refused = field
-            .problem(cx)
-            .is_some_and(|problem| problem.text.is_some());
-        if !refused && value == field.value(cx) {
-            return;
-        }
-        match value {
-            Some(value) => field.set(value, cx),
-            None => field.clear(cx),
-        }
     }
 }
 
@@ -358,8 +178,7 @@ mod tests {
     use beals_config::{FileType, Shape, StrRule, Value};
     use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use gpui_kit::{
-        AppContext, Context, Entity, IntoElement, Render, Role, TestAppContext, VisualTestContext,
-        Window,
+        AppContext, Context, Entity, IntoElement, Render, Role, TestAppContext, Window,
     };
 
     use super::{float_text, limits, parse, step};
@@ -485,37 +304,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn with_each_it_writes_on_enter_on_leaving_and_when_taken_off(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = open(controls, SaveMode::Each, cx);
-            page.type_into("Name", "you", cx);
-            assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
-            page.press("enter", cx);
-            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
-            page.blur(cx);
-            assert_eq!(page.saves(), 1);
-            page.type_into("Delay", "7", cx);
-            assert_eq!(page.saves(), 1);
-            page.blur(cx);
-            assert_eq!(
-                (page.get("delay", cx), page.saves()),
-                (Some(Value::Int(7)), 2)
-            );
-            page.type_into("Name", "they", cx);
-            page.show(false, cx);
-            assert_eq!((page.get("name", cx), page.saves()), (name("they"), 3));
-        }
-    }
-
-    /// Brings another window to the front, and then this one again.
-    fn switch_away(page: &Page, cx: &mut TestAppContext) {
-        VisualTestContext::from_window(page.window, cx).deactivate_window();
-        page.settle(cx);
-        page.update(cx, |window, _| window.activate_window());
-        page.settle(cx);
-    }
-
-    #[gpui_kit::test]
     fn another_window_in_front_does_not_rewrite_a_typed_number(cx: &mut TestAppContext) {
         for controls in both() {
             #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -524,23 +312,10 @@ mod tests {
             }
             let page = Page::open(&Ratio::default(), SaveMode::Draft, controls.clone(), cx);
             page.type_into("Ratio", "1.", cx);
-            switch_away(&page, cx);
+            page.switch_away(cx);
             assert_eq!(only_input(&page, cx), "1.");
             page.update(cx, |window, cx| window.input("5", cx));
             assert_eq!(page.get("ratio", cx), Some(Value::Float(1.5)));
-        }
-    }
-
-    #[gpui_kit::test]
-    fn with_each_another_window_in_front_saves_nothing(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = open(controls, SaveMode::Each, cx);
-            page.type_into("Name", "yo", cx);
-            switch_away(&page, cx);
-            assert_eq!((page.get("name", cx), page.saves()), (name("me"), 0));
-            page.update(cx, |window, cx| window.input("u", cx));
-            page.press("enter", cx);
-            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
         }
     }
 
@@ -607,16 +382,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn with_each_a_text_is_saved_when_the_window_closes(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = open(controls, SaveMode::Each, cx);
-            page.type_into("Name", "you", cx);
-            page.update(cx, |window, _| window.remove_window());
-            assert_eq!((page.get("name", cx), page.saves()), (name("you"), 1));
-        }
-    }
-
-    #[gpui_kit::test]
     fn a_reload_leaves_a_focused_input_alone_and_a_reset_does_not(cx: &mut TestAppContext) {
         for controls in both() {
             let page = open(controls, SaveMode::Draft, cx);
@@ -637,19 +402,6 @@ mod tests {
                 .update(cx, |form, cx| form.reset(&key_path("name"), cx));
             page.draw(cx);
             assert_eq!(page.text("Name", cx), "me");
-        }
-    }
-
-    #[gpui_kit::test]
-    fn a_refused_text_comes_back(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = Page::open(&One::default(), SaveMode::Draft, controls.clone(), cx);
-            page.type_into("Delay", "abc", cx);
-            assert_eq!(page.get("delay", cx), Some(Value::Int(5)));
-            page.show(false, cx);
-            page.show(true, cx);
-            assert_eq!(only_input(&page, cx), "abc");
-            assert!(page.shows("Not a whole number", cx));
         }
     }
 

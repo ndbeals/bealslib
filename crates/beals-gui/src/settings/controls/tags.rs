@@ -1,80 +1,16 @@
 //! Short lists, and what has no control.
 
-use beals_config::{Presence, Shape, Value};
-use gpui_kit::component::input::{InputEvent, InputState};
+use beals_config::{Presence, Seg, Shape, Value};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
-    Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, ElementId, IntoElement, ParentElement, Styled, Window, div,
 };
 
-use super::SettingField;
-use crate::settings::FormEvent;
-use crate::settings::form::WriteTyped;
+use super::{ItemChange, SettingField};
 use crate::settings::parts::{Button, Field, Kind, tag};
+use crate::settings::pending::TextInput;
 use crate::settings::values::resolved;
-
-/// The input for a new entry.
-struct NewEntry {
-    input: Entity<InputState>,
-    /// What the input was last given.
-    placeholder: &'static str,
-    _subscriptions: [Subscription; 4],
-}
-
-impl NewEntry {
-    fn new(field: &SettingField, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // A refused text comes back when the row was off the page meanwhile.
-        let refused = field.problem(cx).and_then(|problem| problem.text);
-        let input =
-            cx.new(|cx| InputState::new(window, cx).default_value(refused.unwrap_or_default()));
-        let own = field.clone();
-        let typed = cx.subscribe_in(
-            &input,
-            window,
-            move |_, input, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => enter(&own, input, window, cx),
-                // Another app coming to the front blurs too, but the input keeps the focus then.
-                InputEvent::Blur if !input.read(cx).focus_handle(cx).is_focused(window) => {
-                    enter(&own, input, window, cx);
-                }
-                _ => {}
-            },
-        );
-        let own = field.clone();
-        let restored = cx.subscribe_in(
-            field.form(),
-            window,
-            move |entry: &mut Self, _, event: &FormEvent, window, cx| {
-                if let FormEvent::Restored(path) = event
-                    && own.is_in(path, cx)
-                {
-                    let input = &entry.input;
-                    input.update(cx, |input, cx| input.set_value("", window, cx));
-                }
-            },
-        );
-        let own = field.clone();
-        let asked = cx.subscribe_in(
-            field.form(),
-            window,
-            move |entry: &mut Self, _, _: &WriteTyped, window, cx| {
-                enter(&own, &entry.input, window, cx);
-            },
-        );
-        let own = field.clone();
-        // The page changed or the window closed under it, which is no blur that counts above.
-        let dropped = cx.on_release(move |entry: &mut Self, cx| {
-            let text = entry.input.read(cx).value().to_string();
-            add(&own, &text, cx);
-        });
-        NewEntry {
-            input,
-            placeholder: "",
-            _subscriptions: [typed, restored, asked, dropped],
-        }
-    }
-}
 
 fn entries(field: &SettingField, cx: &App) -> Vec<Value> {
     match field.value(cx) {
@@ -83,49 +19,23 @@ fn entries(field: &SettingField, cx: &App) -> Vec<Value> {
     }
 }
 
-/// Adds what is typed. A text that is no value stays, with the reason.
-fn enter(field: &SettingField, input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
-    let text = input.read(cx).value().to_string();
-    if add(field, &text, cx) {
-        input.update(cx, |input, cx| input.set_value("", window, cx));
-    }
-}
-
-/// Adds `text` to the end of the list, or keeps it as a refused one. Whether it was added.
-fn add(field: &SettingField, text: &str, cx: &mut App) -> bool {
-    if field.read_only(cx) {
-        return false;
-    }
-    let text = text.trim().to_owned();
-    if text.is_empty() {
-        // A refused text that was deleted takes its problem with it, or it would hold up saving.
-        if field.problem(cx).is_some_and(|p| p.text.is_some()) {
-            match field.value(cx) {
-                Some(value) => field.set(value, cx),
-                None => field.clear(cx),
-            }
-        }
-        return false;
-    }
+/// Adds `text` to the end of the list, or says why it can't be in it. A blank one is none.
+fn add(field: &SettingField, text: &str, cx: &mut App) -> Result<(), String> {
+    let text = text.trim();
     let Shape::List { item, .. } = &field.item().shape else {
-        return false;
+        return Ok(());
     };
-    let value = match resolved(item).0 {
-        Shape::Choice { .. } => Ok(Value::Str(text.clone())),
-        shape => super::text::parse(&shape, &text),
-    };
-    match value {
-        Ok(value) => {
-            let mut list = entries(field, cx);
-            list.push(value);
-            field.set(Value::List(list), cx);
-            true
-        }
-        Err(message) => {
-            field.refuse(text, message, cx);
-            false
-        }
+    if text.is_empty() {
+        return Ok(());
     }
+    let value = match resolved(item).0 {
+        Shape::Choice { .. } => Value::Str(text.to_owned()),
+        shape => super::text::parse(&shape, text)?,
+    };
+    let mut list = entries(field, cx);
+    list.push(value);
+    field.set(Value::List(list), cx);
+    Ok(())
 }
 
 /// An entry's text. A wrong file can have entries that have none.
@@ -140,9 +50,11 @@ fn shown(value: &Value) -> String {
 
 pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyElement {
     let entry = window.use_keyed_state(field.state_id("input"), cx, |window, cx| {
-        NewEntry::new(field, window, cx)
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let own = field.clone();
+        let take = move |text: &str, _: bool, cx: &mut App| add(&own, text, cx);
+        TextInput::of_entry(field, input, take, |_| String::new(), window, cx)
     });
-    let input = entry.read(cx).input.clone();
     let disabled = field.read_only(cx);
     let item = field.item();
     // An optional list that isn't set is not an empty one, and a reset or an entry changes which it is.
@@ -150,12 +62,10 @@ pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEleme
         None if item.presence == Presence::Optional => "Not set",
         _ => item.hints.placeholder.unwrap_or("Add"),
     };
-    if entry.read(cx).placeholder != placeholder {
-        input.update(cx, |input, cx| {
-            input.set_placeholder(placeholder, window, cx);
-        });
-        entry.update(cx, |entry, _| entry.placeholder = placeholder);
-    }
+    let input = entry.update(cx, |entry, cx| {
+        entry.set_placeholder(placeholder, window, cx);
+        entry.input.clone()
+    });
     let tags = entries(field, cx).into_iter().enumerate();
     let tags = tags.map(|(index, value)| {
         let text = shown(&value);
@@ -166,15 +76,9 @@ pub fn tags(field: &SettingField, window: &mut Window, cx: &mut App) -> AnyEleme
             let mut list = entries(&field, cx);
             if index < list.len() {
                 list.remove(index);
-                let refused = field.problem(cx);
-                field.set(Value::List(list), cx);
-                // The refused text is still in the input, so it keeps its reason: without one, it would be
-                // refused again when the row leaves the page, and hold up saving unseen.
-                if let Some(problem) = refused
-                    && let Some(text) = problem.text
-                {
-                    field.refuse(text, problem.message, cx);
-                }
+                // What was refused isn't about this entry, so it stays.
+                let removed = ItemChange::Removed(Seg::Index(index));
+                field.set_items(Value::List(list), &removed, cx);
             }
         })
     });
@@ -272,31 +176,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn leaving_the_input_adds_the_entry(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = open(controls, &["a"], cx);
-            page.type_into(WORDS, "b", cx);
-            page.blur(cx);
-            assert_eq!(page.get("words", cx), list(&["a", "b"]));
-            assert_eq!(page.text(WORDS, cx), "");
-        }
-    }
-
-    #[gpui_kit::test]
-    fn an_entry_is_added_when_the_page_changes_or_the_window_closes(cx: &mut TestAppContext) {
-        for controls in both() {
-            let page = open(controls, &["a"], cx);
-            page.type_into(WORDS, "b", cx);
-            page.show(false, cx);
-            assert_eq!(page.get("words", cx), list(&["a", "b"]));
-            page.show(true, cx);
-            page.type_into(WORDS, "c", cx);
-            page.update(cx, |window, _| window.remove_window());
-            assert_eq!(page.get("words", cx), list(&["a", "b", "c"]));
-        }
-    }
-
-    #[gpui_kit::test]
     fn an_entry_is_removed(cx: &mut TestAppContext) {
         for controls in both() {
             let page = open(controls, &["a", "b"], cx);
@@ -363,32 +242,16 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_number_list_refuses_what_is_no_number(cx: &mut TestAppContext) {
+    fn a_refused_entry_that_is_deleted_holds_nothing_up(cx: &mut TestAppContext) {
         for controls in both() {
             let page = open(controls, &[], cx);
-            let refused = |cx: &mut TestAppContext| {
-                page.form.read_with(cx, |form, _| {
-                    let problem = form.problem(&key_path("numbers"));
-                    problem.and_then(|problem| problem.text.clone())
-                })
-            };
-            let seven = Some(Value::List(vec![Value::Int(7)]));
-            page.type_into(NUMBERS, "7", cx);
-            page.press("enter", cx);
-            assert_eq!(page.get("numbers", cx), seven);
             page.type_into(NUMBERS, "x", cx);
             page.press("enter", cx);
-            assert_eq!(refused(cx).as_deref(), Some("x"));
-            assert_eq!(page.get("numbers", cx), seven);
-            assert_eq!(page.text(NUMBERS, cx), "x");
-            // Deleting it ends the problem.
+            assert!(page.shows("Not a whole number", cx));
             page.type_into(NUMBERS, "", cx);
             page.press("enter", cx);
-            assert_eq!(refused(cx), None);
-            // A discard empties the input, even a focused one.
-            page.type_into(NUMBERS, "8", cx);
-            page.form.update(cx, |form, cx| form.discard(cx));
-            assert_eq!(page.text(NUMBERS, cx), "");
+            assert!(!page.shows("Not a whole number", cx));
+            assert!(!page.form.read_with(cx, |form, _| form.is_dirty()));
         }
     }
 
