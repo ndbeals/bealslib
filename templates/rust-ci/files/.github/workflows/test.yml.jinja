@@ -38,6 +38,14 @@ jobs:
       # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
       # cover the system libraries they link.
       SCCACHE_CACHE_PROC_MACROS: "1"
+      # A failed test then says where it panicked: often the log is all there is to go on.
+      RUST_BACKTRACE: "1"
+{% endraw %}
+{% if tools %}
+      # Not the rest of mise.toml, which a task would install first.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+{% endif %}
+{% raw %}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,7 +55,8 @@ jobs:
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       # The runners have rustup and a stable Rust, but not the pinned one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rustup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
@@ -57,12 +66,27 @@ jobs:
       - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           # mise.toml pins the tool versions.
-          cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
+{% endraw %}
+          cache_key: "{{ "{{cache_key_prefix}}-{{platform}}" }}{{ "-{{install_args_hash}}" if tools }}-{{ "${{ hashFiles('mise.toml') }}" }}"
+{% raw %}
+{% endraw %}
+{% if tools %}
+          install_args: "{{ ["aqua:nextest-rs/nextest/cargo-nextest", "uv"] | chain(tools) | unique | join(" ") }}"
+{% endif %}
+{% raw %}
           # Only main saves. Other branches and pull requests restore main's caches, and their own
           # would only be visible to themselves.
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install
+      # Now, not at the job's end, so that a failed test keeps the download.
+      - if: steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          key: ${{ steps.rustup-cache.outputs.cache-primary-key }}
       # The project's own sccache version, so that CI never runs two different ones.
       - id: sccache
         shell: bash
@@ -77,12 +101,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
+      # Fails if Cargo.lock doesn't fit the Cargo.toml files, which the next steps would only put right for themselves.
+      - run: cargo fetch --locked
       - run: mise run test
       # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
       # own cfg code, so a warning only Linux has fails here. bash, so that PowerShell on
       # Windows can't change how the `--` arguments reach mise.
       - shell: bash
         run: mise run lint -- -- -D warnings
+      - run: cargo fmt --all -- --check
       # Before rust-cache saves: sccache has these already.
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py target/debug

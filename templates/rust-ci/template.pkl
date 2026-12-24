@@ -19,6 +19,13 @@ vars {
     description = "Build and lint for macOS, on Linux. The tests don't run there"
     initial = true
   }
+  ["tools"] {
+    type = "array"
+    description = "Tools in mise.toml that the tests and clippy need, named as there (cmake, say). CI then installs only these and its own. With none, it installs all of mise.toml, and builds those without a download from source"
+    initial = new Listing {}
+    uniqueItems = true
+    items { pattern = "^[^\\s\"\\\\]+$" }
+  }
 }
 
 // What `beals template upgrade-deps` moves.

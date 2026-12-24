@@ -254,6 +254,7 @@ fn all_os_combinations_render_valid_ci() {
         if windows {
             vars.insert("windows_cross".into(), windows_cross.into());
         }
+        vars.insert("tools".into(), toml::Value::Array(Vec::new()));
         let files = t.render(&vars).unwrap();
 
         let has_native = linux || (windows && !windows_cross);
@@ -332,6 +333,72 @@ fn all_os_combinations_render_valid_ci() {
             "{label}"
         );
         assert_eq!(tools.contains_key("zig"), has_cross, "{label}");
+    }
+}
+
+/// With `tools`, each job installs only these and what it needs itself, and the tasks install nothing.
+#[test]
+fn listed_tools_are_the_only_ones_ci_installs() {
+    let templates = builtin().unwrap();
+    let t = find(&templates, "rust-ci");
+    let mut vars = common::value_defaults(t);
+    vars.insert("windows_cross".into(), true.into());
+    let all = t.render(&vars).unwrap();
+    assert!(!all[WORKFLOW].contains("install_args"));
+    assert!(!all[WORKFLOW].contains("AUTO_INSTALL"));
+
+    vars.insert("tools".into(), vec!["cmake", "uv"].into());
+    let files = t.render(&vars).unwrap();
+    let nextest = "aqua:nextest-rs/nextest/cargo-nextest";
+    let cross = "zig cargo-zigbuild github:rust-cross/cargo-xwin cmake";
+    for (path, args) in [
+        (WORKFLOW, format!("{nextest} uv cmake")),
+        (CROSS_WORKFLOW, format!("{nextest} uv {cross}")),
+    ] {
+        check_yaml_jobs(path, &files[path]);
+        for line in [
+            format!("          install_args: \"{args}\"\n"),
+            "      MISE_TASK_RUN_AUTO_INSTALL: \"false\"\n".to_owned(),
+            "          cache_key: \"{{cache_key_prefix}}-{{platform}}-{{install_args_hash}}-${{ hashFiles('mise.toml') }}\"\n".to_owned(),
+        ] {
+            assert!(files[path].contains(&line), "{path}: {line}\n{}", files[path]);
+        }
+    }
+}
+
+/// The lock file and the formatting are checked once, also when every OS is built on Linux.
+#[test]
+fn every_ci_checks_the_lock_file_and_the_formatting() {
+    let templates = builtin().unwrap();
+    let t = find(&templates, "rust-ci");
+    for (linux, windows_cross) in [(true, true), (false, true), (false, false)] {
+        let mut vars = common::value_defaults(t);
+        vars.insert("linux".into(), linux.into());
+        vars.insert("windows_cross".into(), windows_cross.into());
+        let files = t.render(&vars).unwrap();
+        let both = files[WORKFLOW].clone() + &files[CROSS_WORKFLOW];
+        for check in ["cargo fetch --locked", "cargo fmt --all -- --check"] {
+            assert_eq!(both.matches(check).count(), 1, "{linux} {windows_cross}");
+        }
+    }
+}
+
+/// Cargo warns about a profile for a crate that isn't there, and one that got a new name is built with less
+/// optimization. This repo uses the gpui-kit that the template is for.
+#[test]
+fn the_rust_template_optimizes_crates_that_exist() {
+    let templates = builtin().unwrap();
+    let mut vars = common::value_defaults(find(&templates, "rust"));
+    vars.insert("gui".into(), true.into());
+    vars.insert("license".into(), false.into());
+    vars.insert("holder".into(), "".into());
+    let files = find(&templates, "rust").render(&vars).unwrap();
+    let manifest: toml::Table = files["Cargo.toml"].parse().unwrap();
+    let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+    let packages = manifest["profile"]["dev"]["package"].as_table().unwrap();
+    assert!(packages.len() > 1);
+    for name in packages.keys().filter(|name| *name != "*") {
+        assert!(lock.contains(&format!("\nname = \"{name}\"\n")), "{name}");
     }
 }
 

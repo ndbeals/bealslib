@@ -34,7 +34,8 @@ jobs:
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       # The runners have rustup and a stable Rust, but not the pinned one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rustup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
@@ -53,6 +54,14 @@ jobs:
       # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
       - if: contains(inputs.target, 'windows')
         run: rustup component add llvm-tools
+      # Now, not at the job's end, so that a failed build keeps the download.
+      - if: steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          key: ${{ steps.rustup-cache.outputs.cache-primary-key }}
       # The project's own sccache version, so that CI never runs two different ones.
       - id: sccache
         run: echo "version=$(mise current sccache)" >> "$GITHUB_OUTPUT"
@@ -130,6 +139,9 @@ jobs:
     if: inputs.runner
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    env:
+      # As in test.yml.
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

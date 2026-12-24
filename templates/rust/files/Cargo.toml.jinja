@@ -36,13 +36,7 @@ debug = false
 {% if gui %}
 
 # GPUI's hot crates at opt-level 3, per https://gpui-kit.com/docs/installation (slower first
-# build, much snappier debug UI).
-[profile.dev.package."gpui-pre"]
-opt-level = 3
-
-[profile.dev.package."gpui-pre-platform"]
-opt-level = 3
-
+# build, much snappier debug UI), for gpui-kit 1.1 with its feature gpui-fast.
 [profile.dev.package."gpui-component"]
 opt-level = 3
 
@@ -52,13 +46,16 @@ opt-level = 3
 [profile.dev.package."gpui-fast-windows"]
 opt-level = 3
 
+[profile.dev.package."gpui-fast-d3d11"]
+opt-level = 3
+
 [profile.dev.package."gpui-kit"]
 opt-level = 3
 
 [profile.dev.package."gpui-kit-assets"]
 opt-level = 3
 
-[profile.dev.package.rustybuzz]
+[profile.dev.package.harfrust]
 opt-level = 3
 
 [profile.dev.package.taffy]
