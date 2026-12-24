@@ -27,9 +27,11 @@ doesn't have yet. Each rule was fixed one control at a time, and a refused map k
 - It is finished on Enter (not in several lines), when the input is left, before a save, before a change that moves or replaces what
   has inputs, and when the control goes: its page changed or its window closed. Another window in front finishes nothing.
   - But a held drag in the colour picker ends when its window is left, because its release never comes.
-  - But a control through `SettingField::pending` can't be finished once its window has closed, since what it calls needs one. It counts
-    as unsaved, so an app that asks first is right.
+  - What a control through `SettingField::pending` calls gets no window, as that may have closed. The widgets of `beals-widgets` have a
+    handler for it: `on_edit_at_close`, `on_pick_at_close`.
+  - A save or a discard from right before the window closes counts first: "Save and close" has it, "Discard and close" doesn't.
 - A reset or a discard gives it up. A reload leaves it alone.
+- Another change to the same setting is newer, and replaces it: in a text input, and in the colour picker also a short code.
 - What differs by control stays: a value is written while typing in `Draft`; a new entry's input is empty after it; a new key that was only
   typed and left doesn't choose its item.
 

@@ -14,15 +14,13 @@
 
 Added last, with fewer tests than the rest and without a review by anyone else.
 
-- **To fix: the checkboxes of a `Picker` for several are Tab stops that do nothing.** Each row's is a real `Checkbox` without a handler, so
-  Tab goes through all rows, and Space there chooses nothing. The kit's `Checkbox` has `tab_stop(false)`; ours doesn't pass it on. A click
-  on the box itself should go to the row, by reading the kit: no test clicks there.
-- **To fix: `RuleEditor` moves the focus to itself after each edit by a button or a list**, so that undo works. By keyboard the user
-  loses their place and starts from the top.
+- Done: the checkboxes of a `Picker` for several are no Tab stops any more, and a click on one is a click on its row.
+- Done: `RuleEditor` leaves the focus where it is after an edit by keyboard. A press that gives it to nothing, or leaves it in a text
+  field, still gives it to the editor, so that undo works. Left: if what had it goes with the edit, as at removing the last row,
+  or a row before a group, the next Tab starts from the top.
 - An edit after a typed text has the place that its part had before that text. If the text changes how the rule is split, it can
   mean another part: the app has to check (see the [migration notes](2026-12-22-beals-gui-migration.md)).
-- An app that calls `PendingInput::finish` itself from an Enter handler around the `RuleEditor` gets that text twice, because Enter gives a
-  text again. Not so through `beals-gui`.
+- Done: an app that calls `PendingInput::finish` from an Enter handler around the `RuleEditor` gets that text once.
 - A refused text belongs to a place: if a part above it is removed, it can stay at the place, over the next part, if both had the same text.
 - `Diagram`: the wheel over it never scrolls the page. The zoom is a step for each 200 px of wheel, so a fast wheel jumps to an
   end. A drag that leaves the diagram stops moving it. Nothing resets the zoom or centres it.

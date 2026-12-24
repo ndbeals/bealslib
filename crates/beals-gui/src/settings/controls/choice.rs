@@ -910,8 +910,6 @@ mod tests {
                     cx.run_until_parked();
                     let wanted = match by {
                         By::Discard => "#ff0000",
-                        // Only a reset or a discard gives up a short code, which the form never had.
-                        By::Set if typed == Some("#0f0") && !at_once => "#00ff00",
                         By::Set => "#0000ff",
                         By::Reset => "",
                     };

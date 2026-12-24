@@ -147,7 +147,7 @@ impl Picking {
     /// What is logged by the time the app goes on.
     fn finish(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.bench.update(cx, |window, cx| {
-            self.pending.finish(window, cx);
+            self.pending.finish(Some(window), cx);
             self.log.take()
         })
     }

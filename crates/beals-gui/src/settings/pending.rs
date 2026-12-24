@@ -1,7 +1,7 @@
 //! Pending input: what the user typed or picked that the form has neither taken nor refused yet. Here is when it counts as
 //! finished, and what a save, a reset, a change of a list and a control that goes do with it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use beals_config::{KeyPath, Presence, Value};
@@ -71,8 +71,67 @@ impl Pending {
     }
 }
 
+/// What is still to be done for a control that is gone. A save or a discard from right before, such as at "Save and close",
+/// has yet to reach the controls then, so this waits for its turn behind it.
+struct Last {
+    /// To finish the input, and to give it up.
+    calls: RefCell<Option<(LastCall, LastCall)>>,
+    _events: [Subscription; 2],
+}
+
+type LastCall = Box<dyn FnOnce(&mut App)>;
+
+impl Last {
+    /// Made with the control: a subscription hears nothing from before it.
+    fn new(field: &SettingField, cx: &mut App) -> Rc<Last> {
+        Rc::new_cyclic(|last: &Weak<Last>| {
+            let (saves, restores, own) = (last.clone(), last.clone(), field.clone());
+            let events = [
+                cx.subscribe(field.form(), move |_, _: &FinishPending, cx| {
+                    if let Some(last) = saves.upgrade() {
+                        last.finish(cx);
+                    }
+                }),
+                cx.subscribe(field.form(), move |_, event: &FormEvent, cx| {
+                    if let FormEvent::Restored(at) = event
+                        && let Some(last) = restores.upgrade()
+                        && own.is_in(at, cx)
+                        && let Some((_, give_up)) = last.calls.take()
+                    {
+                        give_up(cx);
+                    }
+                }),
+            ];
+            Last {
+                calls: RefCell::new(None),
+                _events: events,
+            }
+        })
+    }
+
+    /// The control goes: its page changed, or its window closed.
+    fn leave(
+        self: &Rc<Self>,
+        finish: impl FnOnce(&mut App) + 'static,
+        give_up: impl FnOnce(&mut App) + 'static,
+        cx: &mut App,
+    ) {
+        self.calls
+            .replace(Some((Box::new(finish), Box::new(give_up))));
+        let last = self.clone();
+        cx.defer(move |cx| last.finish(cx));
+    }
+
+    fn finish(&self, cx: &mut App) {
+        let calls = self.calls.take();
+        if let Some((finish, _)) = calls {
+            finish(cx);
+        }
+    }
+}
+
 /// Takes a text: gives it to the form, or says why not. With whether it was Enter.
-type Take = Box<dyn Fn(&str, bool, &mut App) -> Result<(), String>>;
+type Take = Rc<dyn Fn(&str, bool, &mut App) -> Result<(), String>>;
 type Show = Box<dyn Fn(&App) -> String>;
 
 /// A text input's state, for as long as its control is drawn.
@@ -83,6 +142,7 @@ pub(super) struct TextInput<M: InputModeKind> {
     /// The input's text: the input may be gone when it is written.
     pub text: String,
     pending: Pending,
+    last: Rc<Last>,
     take: Take,
     /// What it shows when nothing is typed or refused.
     show: Show,
@@ -119,7 +179,7 @@ impl<M: InputModeKind> TextInput<M> {
         let mut new = TextInput::new(
             field,
             input,
-            Box::new(take),
+            Rc::new(take),
             Box::new(show),
             true,
             window,
@@ -144,7 +204,7 @@ impl<M: InputModeKind> TextInput<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (take, show) = (Box::new(take), Box::new(show));
+        let (take, show) = (Rc::new(take), Box::new(show));
         TextInput::new(field, input, take, show, false, window, cx)
     }
 
@@ -166,15 +226,21 @@ impl<M: InputModeKind> TextInput<M> {
                     this.finish(false, window, cx);
                 }
             }),
-            // A dropped input has no blur: the page changed, or the window closed.
+            // A dropped input has no blur.
             cx.on_release(|this: &mut Self, cx| {
                 if this.pending.is_set() {
-                    this.write(false, cx);
+                    let (field, pending) = (this.field.clone(), this.pending.clone());
+                    let (take, text) = (this.take.clone(), std::mem::take(&mut this.text));
+                    let finish = move |cx: &mut App| {
+                        write(&field, &pending, &take, &text, false, cx);
+                    };
+                    this.last.leave(finish, |_| {}, cx);
                 }
             }),
         ];
         let mut new = TextInput {
             pending: Pending::new(field, cx),
+            last: Last::new(field, cx),
             field: field.clone(),
             input,
             text: String::new(),
@@ -292,44 +358,66 @@ impl<M: InputModeKind> TextInput<M> {
         }
     }
 
-    /// Whether the text was taken, and not refused.
-    fn write(&mut self, is_entered: bool, cx: &mut App) -> bool {
-        // The form takes nothing then, so the text stays pending.
-        if self.field.read_only(cx) {
-            return false;
+    fn write(&self, is_entered: bool, cx: &mut App) -> bool {
+        let (field, pending) = (&self.field, &self.pending);
+        write(field, pending, &self.take, &self.text, is_entered, cx)
+    }
+}
+
+/// Whether the text was taken, and not refused.
+fn write(
+    field: &SettingField,
+    pending: &Pending,
+    take: &Take,
+    text: &str,
+    is_entered: bool,
+    cx: &mut App,
+) -> bool {
+    // The form takes nothing then, so the text stays pending.
+    if field.read_only(cx) {
+        return false;
+    }
+    pending.set(false, cx);
+    match take(text, is_entered, cx) {
+        Ok(()) => {
+            field.take_back(cx);
+            true
         }
-        self.pending.set(false, cx);
-        match (self.take)(&self.text, is_entered, cx) {
-            Ok(()) => {
-                self.field.take_back(cx);
-                true
-            }
-            Err(message) => {
-                self.field.refuse(self.text.clone(), message, cx);
-                false
-            }
+        Err(message) => {
+            field.refuse(text.to_owned(), message, cx);
+            false
         }
     }
 }
 
-type Finish = Box<dyn Fn(&mut Window, &mut App)>;
-
 /// A control that isn't a text input, and has pending input.
 struct PendingControl {
-    field: SettingField,
-    pending: Pending,
-    finish: Finish,
-    give_up: Box<dyn Fn(&mut App)>,
+    own: Own,
+    last: Rc<Last>,
     _subscriptions: [Subscription; 3],
 }
 
-impl PendingControl {
-    fn finish(&self, window: &mut Window, cx: &mut App) {
+/// What outlives the control for a moment.
+#[derive(Clone)]
+struct Own {
+    field: SettingField,
+    pending: Pending,
+    finish: Rc<dyn Fn(&mut App)>,
+    give_up: Rc<dyn Fn(&mut App)>,
+}
+
+impl Own {
+    fn finish(&self, cx: &mut App) {
         // A read-only form takes nothing, so it stays pending.
         if self.pending.is_set() && !self.field.read_only(cx) {
             self.pending.set(false, cx);
-            (self.finish)(window, cx);
+            (self.finish)(cx);
         }
+    }
+
+    fn give_up(&self, cx: &mut App) {
+        self.pending.set(false, cx);
+        (self.give_up)(cx);
     }
 }
 
@@ -373,63 +461,58 @@ impl SettingField {
     /// For any other control that has input which the form doesn't know yet. It says so with [`Pending::set`].
     ///
     /// `finish` is to write it at once, not later, with [`SettingField::set`] or [`SettingField::refuse`]. It is called
-    /// before a save and before a change that moves the setting, and when the control goes, but not if its window does: there
-    /// is none to give it then. `give_up` is to forget it, and is called at a reset or a discard, also if nothing is pending.
+    /// before a save and before a change that moves the setting, and when the control goes. Its window may have closed by
+    /// then, so it gets none. `give_up` is to forget it, and is called at a reset or a discard, also if nothing is pending.
     ///
     /// `part` tells it apart from others in the same setting's control, as with [`SettingField::id`]: two with the same one
     /// would share their state, and what the first has would be lost.
     pub fn pending(
         &self,
         part: &'static str,
-        finish: impl Fn(&mut Window, &mut App) + 'static,
+        finish: impl Fn(&mut App) + 'static,
         give_up: impl Fn(&mut App) + 'static,
         window: &mut Window,
         cx: &mut App,
     ) -> Pending {
-        let (finish, give_up) = (Box::new(finish), Box::new(give_up));
-        let mut new = Some((finish, give_up));
-        let state = window.use_keyed_state(self.state_id(part), cx, |window, cx| {
-            let handle = window.window_handle();
+        let state = window.use_keyed_state(self.state_id(part), cx, |_, cx| {
             let subscriptions = [
-                cx.subscribe_in(
+                cx.subscribe(
                     self.form(),
-                    window,
-                    |this: &mut PendingControl, _, _: &FinishPending, window, cx| {
-                        this.finish(window, cx);
-                    },
+                    |this: &mut PendingControl, _, _: &FinishPending, cx| this.own.finish(cx),
                 ),
                 cx.subscribe(self.form(), |this: &mut PendingControl, _, event, cx| {
                     if let FormEvent::Restored(at) = event
-                        && this.field.is_in(at, cx)
+                        && this.own.field.is_in(at, cx)
                     {
-                        this.pending.set(false, cx);
-                        (this.give_up)(cx);
+                        this.own.give_up(cx);
                     }
                 }),
-                cx.on_release(move |this: &mut PendingControl, cx| {
-                    // Fails if the window closed.
-                    let _ = handle.update(cx, |_, window, cx| this.finish(window, cx));
+                cx.on_release(|this: &mut PendingControl, cx| {
+                    let (finishes, gives_up) = (this.own.clone(), this.own.clone());
+                    let give_up = move |cx: &mut App| gives_up.give_up(cx);
+                    this.last.leave(move |cx| finishes.finish(cx), give_up, cx);
                 }),
             ];
-            let (finish, give_up) = new.take().expect("only made once");
             PendingControl {
-                field: self.clone(),
-                pending: Pending::new(self, cx),
-                finish,
-                give_up,
+                own: Own {
+                    field: self.clone(),
+                    pending: Pending::new(self, cx),
+                    finish: Rc::new(|_| {}),
+                    give_up: Rc::new(|_| {}),
+                },
+                last: Last::new(self, cx),
                 _subscriptions: subscriptions,
             }
         });
         state.update(cx, |state, _| {
-            if let Some((finish, give_up)) = new {
-                (state.finish, state.give_up) = (finish, give_up);
-            }
-            state.pending.clone()
+            (state.own.finish, state.own.give_up) = (Rc::new(finish), Rc::new(give_up));
+            state.own.pending.clone()
         })
     }
 
     /// [`SettingField::pending`] for a widget of `beals-widgets` that takes a [`PendingInput`](beals_widgets::PendingInput),
-    /// such as its `RuleEditor`. Each widget in the setting's control needs a `part` of its own.
+    /// such as its `RuleEditor`. Each widget in the setting's control needs a `part` of its own. If the window closes, the
+    /// widget's handler for that writes: `on_edit_at_close` or `on_pick_at_close`.
     #[cfg(feature = "widgets")]
     pub fn pending_widget(
         &self,
@@ -439,13 +522,16 @@ impl SettingField {
     ) -> beals_widgets::PendingInput {
         let widget = beals_widgets::PendingInput::default();
         let (finish, give_up) = (widget.clone(), widget.clone());
-        let pending = self.pending(
-            part,
-            move |window, cx| finish.finish(window, cx),
-            move |cx| give_up.give_up(cx),
-            window,
-            cx,
-        );
+        let handle = window.window_handle();
+        let finish = move |cx: &mut App| {
+            let finished = handle.update(cx, |_, window, cx| finish.finish(Some(window), cx));
+            if finished.is_err() {
+                // The window closed.
+                finish.finish(None, cx);
+            }
+        };
+        let give_up = move |cx: &mut App| give_up.give_up(cx);
+        let pending = self.pending(part, finish, give_up, window, cx);
         widget.on_change(move |is, cx| pending.set(is, cx))
     }
 }
@@ -466,7 +552,7 @@ mod tests {
 
     use crate::settings::testing::{Memory, Page, both, field, map, open_store, table};
     use crate::settings::values::{at, put};
-    use crate::settings::{Controls, Preset, SaveMode, SettingField, SettingsView, key_path};
+    use crate::settings::{Controls, Form, Preset, SaveMode, SettingField, SettingsView, key_path};
 
     /// A control that can have pending input.
     #[derive(Debug)]
@@ -673,7 +759,7 @@ mod tests {
         let (own, finished, given_up) = (field.clone(), held.clone(), held.clone());
         let pending = field.pending(
             "pick",
-            move |_, cx| match finished.update(cx, |held, _| held.take()) {
+            move |cx| match finished.update(cx, |held, _| held.take()) {
                 Some(text) if text == "bad" => own.refuse(text, "no such one".to_owned(), cx),
                 Some(text) => own.set(Value::Str(text), cx),
                 None => {}
@@ -706,12 +792,16 @@ mod tests {
                 problem: None,
             }],
         };
-        let own = field.clone();
-        RuleEditor::new(field.id("editor"), rule, [], move |_, edit, _, cx| {
+        let (own, last) = (field.clone(), field.clone());
+        let write = |field: &SettingField, edit, cx: &mut App| {
             if let RuleEdit::Text(text) = edit {
-                own.write(&text.to_string(), cx);
+                field.write(&text.to_string(), cx);
             }
+        };
+        RuleEditor::new(field.id("editor"), rule, [], move |_, edit, _, cx| {
+            write(&own, edit, cx);
         })
+        .on_edit_at_close(move |_, edit, cx| write(&last, edit, cx))
         .pending(&field.pending_widget("editor", window, cx))
     }
 
@@ -891,21 +981,41 @@ mod tests {
     fn it_is_kept_when_its_page_goes_or_the_window_closes(cx: &mut TestAppContext) {
         for closes in [false, true] {
             cases(cx, |case, cx| {
-                let before = case.now(cx);
                 case.type_in(case.kind.text, cx);
                 if closes {
                     case.page.update(cx, |window, _| window.remove_window());
                 } else {
                     case.show(false, cx);
                 }
-                // An app's control has no window to finish in then.
-                let is_lost = closes && [PICKED, RULE].contains(&case.kind.label);
-                let kept = if is_lost {
-                    before
-                } else {
-                    Some((case.kind.value)())
-                };
+                let kept = Some((case.kind.value)());
                 assert_eq!(case.now(cx), kept, "{}, closes: {closes}", case.name);
+            });
+        }
+    }
+
+    /// An app that asks "Save, or discard?" closes right after either.
+    #[gpui_kit::test]
+    fn a_save_or_a_discard_counts_as_the_window_closes(cx: &mut TestAppContext) {
+        for saves in [false, true] {
+            cases(cx, |case, cx| {
+                let before = case.now(cx);
+                case.type_in(case.kind.text, cx);
+                let form = case.page.form.clone();
+                case.page.update(cx, |window, cx| {
+                    if saves {
+                        Form::save_and_wait(&form, cx).detach();
+                    } else {
+                        form.update(cx, |form, cx| form.discard(cx));
+                    }
+                    window.remove_window();
+                });
+                cx.run_until_parked();
+                let (name, value) = (&case.name, Some((case.kind.value)()));
+                if saves {
+                    assert_eq!(case.saved(), value, "{name}");
+                } else {
+                    assert_eq!((case.now(cx), case.page.saves()), (before, 0), "{name}");
+                }
             });
         }
     }
@@ -1087,7 +1197,7 @@ mod tests {
             let count = asked.clone();
             let controls = Controls::new().at("code", move |field, window, cx| {
                 let count = count.clone();
-                let finish = move |_: &mut Window, _: &mut App| count.set(count.get() + 1);
+                let finish = move |_: &mut App| count.set(count.get() + 1);
                 let pending = field.pending("own", finish, |_| {}, window, cx);
                 Button::new("own").on_click(move |_, _, cx| pending.set(true, cx))
             });
@@ -1115,7 +1225,7 @@ mod tests {
             let controls = Controls::new().at("numbers", |field, window, cx| {
                 let mut add = |part: &'static str, number: i64| {
                     let own = field.clone();
-                    let finish = move |_: &mut Window, cx: &mut App| {
+                    let finish = move |cx: &mut App| {
                         let mut numbers: Vec<i64> = own.read(cx).unwrap_or_default();
                         numbers.push(number);
                         own.write(&numbers, cx);

@@ -61,6 +61,8 @@ An app that saves meanwhile passes a `PendingInput` at each drawing (`.pending(&
 
 - `on_change` tells whether there is something now, to show it as unsaved.
 - `finish` gives it to the widget's own handlers, which have run when it returns. A colour picker stays open, and a held drag goes on.
+  It takes the window, or `None` if that has closed.
 - `give_up` forgets it, and the widget shows the app's value again.
 
-With it, a rule's text that waits is also given when the editor isn't drawn any more, but not when its window closes.
+What is pending is also given when the widget isn't drawn any more. If its window closes, there is none left for the usual handlers:
+`RuleEditor::on_edit_at_close` and `ColourPicker::on_pick_at_close` get it then.

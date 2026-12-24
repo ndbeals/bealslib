@@ -1,6 +1,5 @@
 //! A swatch that opens a panel to choose any colour.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -110,8 +109,6 @@ struct Edit {
     by_pointer: bool,
     /// Whether the running one gave out a colour.
     changed: bool,
-    /// Whether the caller's next value counts, whatever it is.
-    given_up: bool,
 }
 
 impl Edit {
@@ -128,7 +125,6 @@ impl Edit {
             paused: None,
             by_pointer: false,
             changed: false,
-            given_up: false,
         }
     }
 
@@ -140,20 +136,20 @@ impl Edit {
         self.hsv.rgba(alpha)
     }
 
-    /// Follows the caller's value. Whether that changed the colour.
-    fn take_in(&mut self, value: impl Into<Option<Rgba8>>) -> bool {
+    /// Follows the caller's value, also an old one if what was here is `given_up`. Whether that changed the colour.
+    fn take_in(&mut self, value: impl Into<Option<Rgba8>>, given_up: bool) -> bool {
         let value = value.into();
         if self.awaited.last() == Some(&value) {
             self.awaited.clear();
         }
         let is_known = self.last == value || self.awaited.contains(&value);
-        if self.part.is_some() || (is_known && !self.given_up) {
+        if self.part.is_some() || (is_known && !given_up) {
             return false;
         }
         // Else another one, which the app made of it.
         self.awaited.clear();
         self.set(value.unwrap_or(BLACK));
-        (self.last, self.given_up) = (value, false);
+        self.last = value;
         true
     }
 
@@ -218,7 +214,6 @@ impl Edit {
     /// Ends what runs, without a colour.
     fn give_up(&mut self) {
         (self.part, self.paused, self.changed) = (None, None, false);
-        self.given_up = true;
     }
 
     /// Nothing for a colour that isn't set.
@@ -263,8 +258,6 @@ struct Memory {
     /// Whether the `#` is in the text.
     sign: bool,
     short_hex: bool,
-    /// A chosen colour that `on_pick` hasn't got yet.
-    on_its_way: Rc<Cell<Option<Rgba8>>>,
     on_change: Option<Handler>,
     on_pick: Option<Handler>,
     on_pick_at_close: Option<PickAtClose>,
@@ -304,7 +297,7 @@ impl Memory {
         }
         let hex = cx.new(|cx| InputState::new(window, cx));
         let typed = cx.subscribe_in(&hex, window, |this, hex, event, window, cx| match event {
-            InputEvent::Change => this.typed(window, cx),
+            InputEvent::Change => this.typed(cx),
             // Another window coming to the front blurs too, but the field keeps the focus then: what is typed isn't done
             // yet.
             InputEvent::Blur if hex.focus_handle(cx).is_focused(window) => {}
@@ -363,21 +356,25 @@ impl Memory {
     }
 
     /// Gives the colour to the app, once this is free again: its handler may draw or close the picker.
-    fn change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn change(&mut self, cx: &mut Context<Self>) {
         if let (Some(color), Some(handler)) = (self.edit.give_out(), self.on_change.clone()) {
-            let call = move |window: &mut Window, cx: &mut App| handler(color, window, cx);
-            self.link.calls.later(call, window, cx);
+            let call = move |window: Option<&mut Window>, cx: &mut App| {
+                if let Some(window) = window {
+                    handler(color, window, cx);
+                }
+            };
+            self.link.calls.later(call, cx);
         }
         cx.notify();
     }
 
-    fn typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn typed(&mut self, cx: &mut Context<Self>) {
         let text = self.hex(cx);
         self.edit.start(Part::Hex, false);
         self.tell_later(cx);
         if let Some(color) = self.edit.typed(&text, true) {
             self.edit.set(color);
-            self.change(window, cx);
+            self.change(cx);
         }
     }
 
@@ -395,7 +392,7 @@ impl Memory {
         self.edit.start(part, by_pointer);
         self.tell_later(cx);
         self.edit.move_to(part, to);
-        self.change(window, cx);
+        self.change(cx);
         self.write_hex(window, cx);
     }
 
@@ -411,41 +408,42 @@ impl Memory {
         color.is_some()
     }
 
-    fn pick(&self, color: Option<Rgba8>, window: &Window, cx: &mut App) {
-        if let (Some(handler), Some(color)) = (self.on_pick.clone(), color) {
-            let on_its_way = self.on_its_way.clone();
-            on_its_way.set(Some(color));
-            let call = move |window: &mut Window, cx: &mut App| {
-                on_its_way.set(None);
-                handler(color, window, cx);
-            };
-            self.link.calls.later(call, window, cx);
-        }
+    fn pick(&self, color: Option<Rgba8>, cx: &mut App) {
+        let Some(color) = color else {
+            return;
+        };
+        let (on_pick, at_close) = (self.on_pick.clone(), self.on_pick_at_close.clone());
+        let call = move |window: Option<&mut Window>, cx: &mut App| match window {
+            Some(window) => {
+                if let Some(on_pick) = on_pick {
+                    on_pick(color, window, cx);
+                }
+            }
+            None => {
+                if let Some(at_close) = at_close {
+                    at_close(color, cx);
+                }
+            }
+        };
+        self.link.calls.later(call, cx);
     }
 
     /// The window closed. Whatever else takes the picker away closes its panel first.
     fn drop_out(&mut self, cx: &mut App) {
-        if let Some(handler) = self.on_pick_at_close.clone() {
-            if self.take_short(cx) {
-                self.edit.give_out();
-            }
-            let (color, on_its_way) = (self.edit.finish(), self.on_its_way.clone());
-            // After `on_pick` got one that is on its way, if there is still a window.
-            cx.defer(move |cx| {
-                if let Some(color) = color.or(on_its_way.take()) {
-                    handler(color, cx);
-                }
-            });
+        if self.take_short(cx) {
+            self.edit.give_out();
         }
+        let color = self.edit.finish();
+        self.pick(color, cx);
         self.link.drop_out(cx);
     }
 
     fn finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.take_short(cx) {
-            self.change(window, cx);
+            self.change(cx);
         }
         let color = self.edit.finish();
-        self.pick(color, window, cx);
+        self.pick(color, cx);
         self.write_hex(window, cx);
         self.tell_later(cx);
         cx.notify();
@@ -459,9 +457,9 @@ impl Memory {
             self.finish(window, cx);
         }
         self.edit.set(color);
-        self.change(window, cx);
+        self.change(cx);
         if std::mem::take(&mut self.edit.changed) {
-            self.pick(Some(self.edit.color()), window, cx);
+            self.pick(Some(self.edit.color()), cx);
         }
         self.write_hex(window, cx);
         self.tell_later(cx);
@@ -620,18 +618,17 @@ impl RenderOnce for ColourPicker {
             false => Rgba8 { a: 255, ..value },
         });
         let sign = look.hex_sign.is_none();
-        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+        let memory = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             cx.on_release(Memory::drop_out).detach();
             Memory {
                 edit: Edit::new(value, self.alpha),
                 panel: None,
                 sign,
                 short_hex: look.short_hex,
-                on_its_way: Rc::default(),
                 on_change: None,
                 on_pick: None,
                 on_pick_at_close: None,
-                link: Link::default(),
+                link: Link::new(window),
             }
         });
         let shown = memory.update(cx, |memory, cx| {
@@ -642,7 +639,7 @@ impl RenderOnce for ColourPicker {
             if memory.panel.is_none() {
                 return value;
             }
-            if memory.edit.take_in(value) {
+            if memory.edit.take_in(value, memory.link.given_up) {
                 memory.write_hex(window, cx);
             }
             memory.edit.last.map(|_| memory.edit.color())
@@ -1245,7 +1242,7 @@ mod tests {
         let cyan = edit.give_out().unwrap();
         assert_eq!(cyan, Rgba8::rgb(0, 255, 255));
         // While it runs nothing is taken in.
-        assert!(!edit.take_in(RED));
+        assert!(!edit.take_in(RED, false));
         assert_eq!(edit.finish(), Some(cyan));
         edit.start(Part::Square, true);
         edit.move_to(Part::Square, (0., 0.));
@@ -1253,11 +1250,15 @@ mod tests {
         assert_eq!(white, Rgba8::rgb(255, 255, 255));
         assert_eq!(edit.finish(), Some(white));
         // Late, then the last one, both without a change.
-        assert!(!edit.take_in(cyan) && !edit.take_in(white));
+        assert!(!edit.take_in(cyan, false) && !edit.take_in(white, false));
         assert_eq!((edit.color(), edit.hsv.h), (white, 180.));
         // An undo.
-        assert!(edit.take_in(RED));
+        assert!(edit.take_in(RED, false));
         assert_eq!((edit.color(), edit.hsv.h), (RED, 0.));
+        // One that is known counts if what came after it is given up.
+        edit.move_to(Part::Hue, (0.5, 0.));
+        assert!(edit.give_out().is_some() && !edit.take_in(RED, false));
+        assert!(edit.take_in(RED, true));
     }
 
     #[test]

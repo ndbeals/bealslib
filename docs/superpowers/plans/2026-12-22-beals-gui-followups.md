@@ -50,8 +50,6 @@
   first drawing.
 - An app's own input that uses neither `SettingField::text_input` nor `SettingField::pending` is saved by Ctrl+S and the Save
   button, but not by `Form::save_and_wait`, and `Form::is_dirty` doesn't know of it.
-- What is pending in a control that uses `SettingField::pending` is lost if its window closes: there is no window to finish in
-  then. A text input's is kept.
 - On Windows, a window closed while maximized or fullscreen still notes its restored place as Windows gives it, which is off
   by a taskbar at the top or left. `Window::bounds` doesn't have that place.
 - A store that answers later than it saves shows an old value without a note if a reload brings another one meanwhile: `n = 1` is

@@ -4,12 +4,12 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use gpui_kit::{App, Context, Entity, Window};
+use gpui_kit::{AnyWindowHandle, App, Context, Entity, Window};
 
-type Finish = Rc<dyn Fn(&mut Window, &mut App)>;
+type Finish = Rc<dyn Fn(Option<&mut Window>, &mut App)>;
 type GiveUp = Rc<dyn Fn(&mut App)>;
 type OnChange = Rc<dyn Fn(bool, &mut App)>;
-type Call = Box<dyn FnOnce(&mut Window, &mut App)>;
+type Call = Box<dyn FnOnce(Option<&mut Window>, &mut App)>;
 
 /// What the user typed or picked in a widget that it hasn't given to the app yet, such as a text that waits for Enter. An
 /// app that saves meanwhile asks for it with [`PendingInput::finish`]. Passed to the widget at each drawing, as a new one or
@@ -34,7 +34,11 @@ impl PendingInput {
 
     /// The widget gives what it holds to its handlers, as if the user was done. They have run when this returns. Not from
     /// inside one of them.
-    pub fn finish(&self, window: &mut Window, cx: &mut App) {
+    ///
+    /// `None` is for a window that has closed. The widget's handlers for that, such as
+    /// [`ColourPicker::on_pick_at_close`](crate::ColourPicker::on_pick_at_close), get it a moment later by themselves, so
+    /// only an app that saves in that moment has to ask.
+    pub fn finish(&self, window: Option<&mut Window>, cx: &mut App) {
         let finish = self.0.finish.borrow().clone();
         if let Some(finish) = finish {
             finish(window, cx);
@@ -52,7 +56,7 @@ impl PendingInput {
     /// For the widget that it is passed to, at each drawing. The two must not keep the widget's state alive.
     fn connect(
         &self,
-        finish: impl Fn(&mut Window, &mut App) + 'static,
+        finish: impl Fn(Option<&mut Window>, &mut App) + 'static,
         give_up: impl Fn(&mut App) + 'static,
     ) {
         *self.0.finish.borrow_mut() = Some(Rc::new(finish));
@@ -68,48 +72,63 @@ impl PendingInput {
     }
 }
 
-/// Calls of the app's handlers, which wait until the widget's state is free again: they may draw or close the widget.
-#[derive(Clone, Default)]
-pub(crate) struct Calls(Rc<RefCell<VecDeque<Call>>>);
+/// Calls of the app's handlers, which wait until the widget's state is free again: they may draw or close the widget. One
+/// gets no window if that has closed by then.
+#[derive(Clone)]
+pub(crate) struct Calls {
+    window: AnyWindowHandle,
+    waiting: Rc<RefCell<VecDeque<Call>>>,
+}
 
 impl Calls {
     pub(crate) fn later(
         &self,
-        call: impl FnOnce(&mut Window, &mut App) + 'static,
-        window: &Window,
+        call: impl FnOnce(Option<&mut Window>, &mut App) + 'static,
         cx: &mut App,
     ) {
-        self.0.borrow_mut().push_back(Box::new(call));
+        self.waiting.borrow_mut().push_back(Box::new(call));
         let calls = self.clone();
-        window.defer(cx, move |window, cx| {
-            calls.next(window, cx);
+        cx.defer(move |cx| {
+            let window = calls.window;
+            let made = window.update(cx, |_, window, cx| calls.next(Some(window), cx));
+            if made.is_err() {
+                calls.next(None, cx);
+            }
         });
     }
 
-    fn next(&self, window: &mut Window, cx: &mut App) -> bool {
-        let call = self.0.borrow_mut().pop_front();
+    fn next(&self, window: Option<&mut Window>, cx: &mut App) -> bool {
+        let call = self.waiting.borrow_mut().pop_front();
         call.map(|call| call(window, cx)).is_some()
     }
 
     /// Makes those that still wait at once.
-    pub(crate) fn run(&self, window: &mut Window, cx: &mut App) {
-        while self.next(window, cx) {}
+    fn run(&self, mut window: Option<&mut Window>, cx: &mut App) {
+        while self.next(window.as_deref_mut(), cx) {}
     }
 }
 
 /// The part of a widget's state that is for the app's [`PendingInput`].
-#[derive(Default)]
 pub(crate) struct Link {
     pending: Option<PendingInput>,
     /// What the app heard last.
     told: bool,
+    /// Whether the app gave up what is there. The next drawing shows its value again.
+    pub(crate) given_up: bool,
     pub(crate) calls: Calls,
 }
 
 impl Link {
-    /// Whether the app passed a [`PendingInput`].
-    pub(crate) fn is_linked(&self) -> bool {
-        self.pending.is_some()
+    pub(crate) fn new(window: &Window) -> Link {
+        Link {
+            pending: None,
+            told: false,
+            given_up: false,
+            calls: Calls {
+                window: window.window_handle(),
+                waiting: Rc::default(),
+            },
+        }
     }
 
     /// The widget is gone, with what it held.
@@ -131,14 +150,14 @@ pub(crate) trait HasPending: Sized + 'static {
     /// Gives it, through [`Link::calls`].
     fn finish_pending(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
-    /// Forgets it. The next drawing shows the app's value.
-    fn give_up_pending(&mut self);
+    /// Ends what runs, for one that has more to forget than [`Link::given_up`] tells.
+    fn give_up_pending(&mut self) {}
 
     /// Whether the app has yet to hear that this changed.
     fn is_news(&mut self, cx: &App) -> bool {
         let is = self.is_pending(cx);
         let link = self.link();
-        link.is_linked() && link.told != is
+        link.pending.is_some() && link.told != is
     }
 
     /// After each change to what it holds. The app may be in the middle of an update of its own.
@@ -174,24 +193,27 @@ pub(crate) fn connect<T: HasPending>(
     cx: &mut App,
 ) {
     if let Some(pending) = &pending {
-        let (gives, forgets) = (widget.downgrade(), widget.downgrade());
+        // They outlive the widget, whose last calls may still wait.
+        let calls = widget.update(cx, |widget, _| widget.link().calls.clone());
+        let (gives, forgets, dropped) = (widget.downgrade(), widget.downgrade(), calls.clone());
         pending.connect(
-            move |window, cx| {
-                let Some(widget) = gives.upgrade() else {
-                    return;
-                };
-                let calls = widget.update(cx, |widget, cx| {
-                    widget.finish_pending(window, cx);
-                    widget.link().calls.clone()
-                });
+            move |mut window, cx| {
+                let widget = gives.upgrade();
+                if let (Some(widget), Some(window)) = (&widget, window.as_deref_mut()) {
+                    widget.update(cx, |widget, cx| widget.finish_pending(window, cx));
+                }
                 calls.run(window, cx);
-                tell(&widget, cx);
+                if let Some(widget) = widget {
+                    tell(&widget, cx);
+                }
             },
             move |cx| {
+                dropped.waiting.borrow_mut().clear();
                 let Some(widget) = forgets.upgrade() else {
                     return;
                 };
                 widget.update(cx, |widget, cx| {
+                    widget.link().given_up = true;
                     widget.give_up_pending();
                     cx.notify();
                 });
@@ -203,6 +225,8 @@ pub(crate) fn connect<T: HasPending>(
         let link = widget.link();
         link.told &= pending.is_some();
         link.pending = pending;
+        // This drawing showed the app's value.
+        link.given_up = false;
         // The app's new value may have replaced it.
         widget.tell_later(cx);
     });
