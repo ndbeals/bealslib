@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::around::Around;
 use crate::middle_scroll::with_middle_scroll;
-use crate::popover::tell_later;
+use crate::popover::Shown;
 use crate::press::is_press;
 use crate::rows::{Step, by_letter};
 use crate::select::line;
@@ -185,6 +185,18 @@ struct Memory {
     nested: Option<DeferredPopover>,
 }
 
+impl Shown for Memory {
+    fn is_open(&self) -> bool {
+        self.entries.is_some()
+    }
+
+    fn close(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.entries = None;
+        self.nested = None;
+        cx.notify();
+    }
+}
+
 impl Memory {
     fn new(cx: &mut Context<Self>) -> Self {
         Memory {
@@ -207,12 +219,6 @@ impl Memory {
         }
         self.entries = Some(entries).filter(|entries| !entries.is_empty());
         self.watch(cx);
-        cx.notify();
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.entries = None;
-        self.nested = None;
         cx.notify();
     }
 
@@ -487,28 +493,16 @@ fn popover(
     let id = Arc::new(id);
     let opened = memory.read(cx).entries.clone();
     let focus = memory.read(cx).focus.clone();
-    let (changed, memory) = (memory.clone(), memory.clone());
-    let tell = tell_later(on_open_change);
+    let (memory, opens) = (memory.clone(), memory.clone());
+    let open = move |window: &mut Window, cx: &mut App| {
+        if let Some(entries) = &entries {
+            let (entries, by_keys) = (entries(cx), window.last_input_was_keyboard());
+            opens.update(cx, |memory, cx| memory.open(entries, by_keys, cx));
+        }
+    };
     Popover::new(ElementId::NamedChild(id.clone(), "popover".into()))
-        .bare()
+        .shows(&memory, open, on_open_change, cx)
         .focus(&focus)
-        .open(opened.is_some())
-        .on_open_change_at_once(move |open, window, cx| match (&entries, open) {
-            (Some(entries), true) => {
-                let entries = entries(cx);
-                let by_keys = window.last_input_was_keyboard();
-                changed.update(cx, |memory, cx| memory.open(entries, by_keys, cx));
-                if changed.read(cx).entries.is_some() {
-                    tell(true, window, cx);
-                }
-            }
-            // Without entries it never opened.
-            _ if changed.read(cx).entries.is_some() => {
-                changed.update(cx, Memory::close);
-                tell(false, window, cx);
-            }
-            _ => {}
-        })
         .content_with(move |popover, window, cx| {
             div().children(opened.map(|entries| {
                 let level = Level {

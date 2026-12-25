@@ -48,6 +48,7 @@ fn small() -> Button {
 
 - `Button::content` holds any element in place of the icon and label.
 - Each `Slider` needs a state of its own: the kit keeps the slider's place in it.
+- A select, a menu and a colour picker close when Tab leaves them, and when they are disabled while they are open.
 - A key that is held on after its press did its work, such as the Enter that chose a row or confirmed a dialog, presses nothing where the focus goes next.
 - An app that sets no style calls `init`, and the widgets follow the kit's theme.
 - A `Kind` is a name, so an app adds its own: `const QUIET: Kind = Kind("quiet")`.

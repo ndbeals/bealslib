@@ -7,19 +7,22 @@ use gpui_kit::base::actions::Confirm;
 use gpui_kit::base::{Popover as Base, PopoverState, Selectable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Refineable, RenderOnce, StyleRefinement, Styled,
-    WeakEntity, Window, canvas, div, px,
+    Anchor, AnyElement, App, Context, Div, ElementId, Empty, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Refineable, RenderOnce,
+    StyleRefinement, Styled, Subscription, WeakEntity, Window, canvas, div, px,
 };
 
 use crate::around::Around;
 use crate::per_window::per_window;
+use crate::press;
 use crate::style::Drawn;
 use crate::{Surface, style};
 
 type Content = Box<dyn FnOnce(&Entity<PopoverState>, &mut Window, &mut App) -> AnyElement>;
 type Change = Box<dyn FnOnce(&mut PopoverLook)>;
 type OnOpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+/// Opens or closes, and says whether it is open then.
+type Turn = Rc<dyn Fn(bool, &mut Window, &mut App) -> bool>;
 
 /// The open popovers of the window, with menus, selects and pickers, the newest last.
 pub(crate) fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Opened {
@@ -59,14 +62,11 @@ fn dismiss(popover: &WeakEntity<PopoverState>, window: &mut Window, cx: &mut App
     }
 }
 
-/// The app hears of it after what the same press or key does, such as a choice. It can also be in the middle of an update
-/// of its own when it closes one.
-pub(crate) fn tell_later(handler: Option<OnOpenChange>) -> OnOpenChange {
-    Rc::new(move |open, window, cx| {
-        if let Some(handler) = handler.clone() {
-            window.defer(cx, move |window, cx| handler(open, window, cx));
-        }
-    })
+/// The state of a widget that a popover shows: made as it opens, and dropped as it closes. That it is there is what tells
+/// whether it is open.
+pub(crate) trait Shown: Sized + 'static {
+    fn is_open(&self) -> bool;
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 /// What a popover keeps between frames.
@@ -77,7 +77,11 @@ struct Memory {
     /// What the app hears next: until then its own flag is an old one.
     telling: Option<bool>,
     on_open_change: Option<OnOpenChange>,
+    /// For a widget's state.
+    turn: Option<Turn>,
     popover: Option<WeakEntity<PopoverState>>,
+    /// Closes a widget's when Tab takes the focus out of it.
+    left: Option<Subscription>,
     /// Of the row that it is under.
     width: Pixels,
 }
@@ -85,12 +89,28 @@ struct Memory {
 impl Memory {
     /// Whom to tell.
     fn close(&mut self, window: &Window, cx: &mut App) -> Option<OnOpenChange> {
-        self.open = false;
+        (self.open, self.left) = (false, None);
         if let Some(popover) = self.popover.take() {
             opened(window, cx).retain(|other| *other != popover);
         }
         self.on_open_change.clone()
     }
+}
+
+/// The focus stays where Tab put it.
+fn closes_after_tab(
+    focus: &FocusHandle,
+    popover: &WeakEntity<PopoverState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Subscription {
+    let (inside, popover) = (focus.clone(), popover.clone());
+    window.on_focus_out(focus, cx, move |_, window, cx| {
+        // It also goes out while another window is in front.
+        if press::was_last("tab", window, cx) && !inside.contains_focused(window, cx) {
+            dismiss(&popover, window, cx);
+        }
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -120,7 +140,8 @@ pub struct Popover {
     content: Option<Content>,
     open: Option<bool>,
     on_open_change: Option<OnOpenChange>,
-    later: bool,
+    turn: Option<Turn>,
+    disabled: bool,
     side: Side,
     at_end: bool,
     gap: Option<Pixels>,
@@ -139,7 +160,8 @@ impl Popover {
             content: None,
             open: None,
             on_open_change: None,
-            later: false,
+            turn: None,
+            disabled: false,
             side: Side::Below,
             at_end: false,
             gap: None,
@@ -201,17 +223,37 @@ impl Popover {
         mut self,
         handler: impl Fn(bool, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.later = true;
-        self.on_open_change_at_once(handler)
+        self.on_open_change = Some(Rc::new(handler));
+        self
     }
 
-    /// For a widget that keeps for itself what is open.
+    /// For a widget: the popover is open as long as the state is there. `open` makes it, or doesn't if there is nothing to
+    /// show. The content draws its own surface, and when Tab leaves it the popover closes.
     #[must_use]
-    pub(crate) fn on_open_change_at_once(
+    pub(crate) fn shows<S: Shown>(
         mut self,
-        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+        state: &Entity<S>,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+        on_open_change: Option<OnOpenChange>,
+        cx: &App,
     ) -> Self {
-        self.on_open_change = Some(Rc::new(handler));
+        let state = state.clone();
+        (self.bare, self.open) = (true, Some(state.read(cx).is_open()));
+        self.on_open_change = on_open_change;
+        self.turn = Some(Rc::new(move |opens, window, cx| {
+            match opens {
+                true => open(window, cx),
+                false => state.update(cx, |state, cx| state.close(window, cx)),
+            }
+            state.read(cx).is_open()
+        }));
+        self
+    }
+
+    /// Without a popover, for a trigger that is disabled too. One that is open closes.
+    #[must_use]
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -242,13 +284,6 @@ impl Popover {
         self
     }
 
-    /// Without a surface: the content draws its own.
-    #[must_use]
-    pub(crate) fn bare(mut self) -> Self {
-        self.bare = true;
-        self
-    }
-
     /// Changes the look of this one only.
     #[must_use]
     pub fn look(mut self, change: impl FnOnce(&mut PopoverLook) + 'static) -> Self {
@@ -265,7 +300,7 @@ impl Styled for Popover {
 }
 
 impl RenderOnce for Popover {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut look = style(cx).popover.clone();
         if let Some(change) = self.change {
             change(&mut look);
@@ -280,21 +315,38 @@ impl RenderOnce for Popover {
         let memory = window.use_keyed_state(key, cx, |window, cx| {
             // It isn't drawn any more.
             cx.on_release_in(window, |memory: &mut Memory, window, cx| {
-                if memory.open
-                    && let Some(handler) = memory.close(window, cx)
-                {
-                    handler(false, window, cx);
+                if !memory.open {
+                    return;
+                }
+                if let Some(turn) = memory.turn.take() {
+                    turn(false, window, cx);
+                }
+                if let Some(handler) = memory.close(window, cx) {
+                    window.defer(cx, move |window, cx| handler(false, window, cx));
                 }
             })
             .detach();
             Memory::default()
         });
-        let flag = self
-            .open
-            .map(|open| memory.read(cx).telling.unwrap_or(open));
-        let later = self.later;
+        if self.disabled {
+            if !memory.read(cx).open {
+                return match self.trigger {
+                    Some(trigger) => trigger(false),
+                    None => Empty.into_any_element(),
+                };
+            }
+            // Once more with the popover, which gives the focus back.
+            if let Some(turn) = &self.turn {
+                turn(false, window, cx);
+            }
+            self.open = Some(false);
+        }
+        let turn = self.turn;
+        // A widget's state is never an old one.
+        let telling = memory.read(cx).telling.filter(|_| turn.is_none());
+        let flag = self.open.map(|open| telling.unwrap_or(open));
         let told = memory.update(cx, |memory, cx| {
-            memory.on_open_change = self.on_open_change;
+            (memory.on_open_change, memory.turn) = (self.on_open_change, turn.clone());
             let closed = memory.open && flag == Some(false);
             let told = closed.then(|| memory.close(window, cx)).flatten();
             memory.open = flag.unwrap_or(memory.open);
@@ -307,8 +359,13 @@ impl RenderOnce for Popover {
         // The base popover would open at a press anywhere in the row, so its state is kept here.
         let open = flag.or(has_row.then(|| memory.read(cx).open));
         let changed = {
-            let memory = memory.clone();
+            let (memory, turn) = (memory.clone(), turn.clone());
             Rc::new(move |open: bool, window: &mut Window, cx: &mut App| {
+                let is_open = turn.as_ref().map_or(open, |turn| turn(open, window, cx));
+                if is_open != open {
+                    // It has nothing to show.
+                    return memory.update(cx, |_, cx| cx.notify());
+                }
                 let handler = memory.update(cx, |memory, cx| {
                     cx.notify();
                     if !open {
@@ -321,9 +378,6 @@ impl RenderOnce for Popover {
                 let Some(handler) = handler else {
                     return;
                 };
-                if !later {
-                    return handler(open, window, cx);
-                }
                 memory.update(cx, |memory, _| memory.telling = Some(open));
                 let memory = memory.clone();
                 window.defer(cx, move |window, cx| {
@@ -337,6 +391,7 @@ impl RenderOnce for Popover {
         };
         let width = has_row.then(|| memory.read(cx).width);
         let (bare, blocks, surface) = (self.bare, look.blocks, look.surface);
+        let closes_when_left = turn.is_some();
         let (kept, tells) = (memory.clone(), changed.clone());
         let popover = Base::new(self.id)
             .anchor(anchor)
@@ -345,13 +400,16 @@ impl RenderOnce for Popover {
             .when_some(self.focus, |popover, focus| popover.track_focus(&focus))
             .on_open_change(move |open, window, cx| tells(*open, window, cx))
             .when_some(self.content, |popover, content| {
-                popover.content(move |_, window, cx| {
-                    let state = cx.entity();
+                popover.content(move |own, window, cx| {
+                    let (state, focus) = (cx.entity(), own.focus_handle(cx));
                     kept.update(cx, |memory, cx| {
                         let popover = state.downgrade();
                         let all = opened(window, cx);
                         if !all.contains(&popover) {
                             all.push(popover.clone());
+                        }
+                        if closes_when_left && memory.left.is_none() {
+                            memory.left = Some(closes_after_tab(&focus, &popover, window, cx));
                         }
                         memory.popover = Some(popover);
                     });
@@ -378,7 +436,7 @@ impl RenderOnce for Popover {
             let mut popover =
                 popover.trigger_with(move |is_open, _, _| covered(trigger(is_open), is_open));
             popover.style().refine(&self.style);
-            return Around::guarding(popover);
+            return Around::guarding(popover).into_any_element();
         };
 
         // The popover hangs at a line along the row's edge, which nothing presses.
@@ -427,6 +485,6 @@ impl RenderOnce for Popover {
             .child(trigger(is_open));
         let mut around = div().relative().w_full();
         around.style().refine(&self.style);
-        Around::guarding(around.child(row.w_full().child(trigger)).child(line))
+        Around::guarding(around.child(row.w_full().child(trigger)).child(line)).into_any_element()
     }
 }

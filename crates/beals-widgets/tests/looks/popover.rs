@@ -2,13 +2,16 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use beals_widgets::{Button, Popover, Side, Style};
+use beals_widgets::{
+    Button, ColourPicker, Entry, Menu, MenuItem, Popover, Rgba8, Select, Side, Style,
+};
 use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Bounds, ElementId, InteractiveElement, ParentElement, Pixels, Styled,
-    TestAppContext, TestSupportExt, div, point, px, size,
+    App, AppContext, Bounds, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Styled, TestAppContext, TestSupportExt, Window, div, point, px, size,
 };
 
 use super::{Bench, Log, color, fill, open, pcpanel, tavo};
@@ -436,5 +439,103 @@ fn one_that_goes_as_it_opens_is_told_to_close(cx: &mut TestAppContext) {
             let part = ElementId::NamedChild(std::sync::Arc::new("open".into()), part.into());
             assert!(!shows(&bench, part, cx), "{what} {key}");
         }
+    }
+}
+
+/// A select, a menu and a colour picker, and what is there only while each is open.
+fn widgets(at: usize, off: bool, log: &Log) -> (gpui_kit::AnyElement, ElementId) {
+    let part = |name: &'static str| ElementId::NamedChild(Arc::new("one".into()), name.into());
+    let to = log.clone();
+    let tell =
+        move |open: bool, _: &mut Window, _: &mut App| to.borrow_mut().push(open.to_string());
+    match at {
+        0 => {
+            let select = Select::new("one", [Entry::new(1, "One")], None).disabled(off);
+            let select = select.searchable(true).on_open_change(tell);
+            (select.into_any_element(), part("list"))
+        }
+        1 => {
+            let picker = ColourPicker::new("one", Rgba8::rgb(1, 2, 3)).disabled(off);
+            (
+                picker.on_open_change(tell).into_any_element(),
+                part("panel"),
+            )
+        }
+        _ => {
+            let item = |_: &mut App| vec![MenuItem::new("Copy", |_, _| {}).into()];
+            let menu = Menu::new("one", Button::new("open").label("Open"), item);
+            (menu.on_open_change(tell).into_any_element(), part("menu"))
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn one_that_tab_leaves_closes_and_the_focus_stays_there(cx: &mut TestAppContext) {
+    for at in 0..3 {
+        for key in ["tab", "shift-tab"] {
+            let log = Log::default();
+            let to = log.clone();
+            let build = move || {
+                let button = |id| Button::new(id).label(id).on_click(|_, _, _| {});
+                let one = widgets(at, false, &to).0;
+                div()
+                    .child(button("before"))
+                    .child(one)
+                    .child(button("after"))
+            };
+            let bench = open(Style::plain(&Theme::default()), build, cx);
+            let shown = widgets(at, false, &log).1;
+            bench.update(cx, |window, cx| window.focus(&bench.field, cx));
+            for key in ["tab", "tab", "enter"] {
+                bench.press(key, cx);
+            }
+            assert!(shows(&bench, shown.clone(), cx), "{at}");
+            // The panel's own fields come first.
+            let mut presses = 0;
+            while shows(&bench, shown.clone(), cx) {
+                bench.press(key, cx);
+                bench.settle(cx);
+                presses += 1;
+                assert!(presses < 9, "{at} {key}: it never closes");
+            }
+            assert_eq!(
+                presses > 1,
+                at == 1 && key == "tab",
+                "{at} {key}: {presses}"
+            );
+            assert_eq!(log.take(), ["true", "false"], "{at} {key}");
+            // What is open comes last in the window, so there Tab goes on at its other end.
+            let end = if key == "tab" { "before" } else { "after" };
+            let focused = bench.update(cx, |window, _| window.find(end).focused());
+            assert_eq!(focused, Some(true), "{at} {key}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn one_that_is_disabled_while_open_gives_the_focus_back(cx: &mut TestAppContext) {
+    for at in 0..2 {
+        let (log, off) = (Log::default(), Rc::new(Cell::new(false)));
+        let (to, now) = (log.clone(), off.clone());
+        let build = move || {
+            let after = Button::new("after").label("After").on_click(|_, _, _| {});
+            div().child(widgets(at, now.get(), &to).0).child(after)
+        };
+        let bench = open(Style::plain(&Theme::default()), build, cx);
+        let shown = widgets(at, false, &log).1;
+        bench.press("tab", cx);
+        bench.press("enter", cx);
+        assert!(shows(&bench, shown.clone(), cx), "{at}");
+        off.set(true);
+        bench.update(cx, |window, _| window.refresh());
+        bench.settle(cx);
+        assert!(!shows(&bench, shown, cx), "{at}");
+        assert_eq!(log.take(), ["true", "false"], "{at}");
+        // It has the focus, though it can't be pressed, and Tab goes on from there.
+        bench.press("enter", cx);
+        assert!(log.borrow().is_empty(), "{at}");
+        bench.press("tab", cx);
+        let after = bench.update(cx, |window, _| window.find("after").focused());
+        assert_eq!(after, Some(true), "{at}");
     }
 }

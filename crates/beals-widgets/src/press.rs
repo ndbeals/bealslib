@@ -63,6 +63,11 @@ fn goes_down(key: &str, is_sure: bool, window: &Window, cx: &mut App) {
     *down(window, cx) = vec![Some(Down { key, by, is_sure })];
 }
 
+/// Whether `key` is the one that went down last. It may be up again.
+pub(crate) fn was_last(key: &str, window: &Window, cx: &mut App) -> bool {
+    matches!(down(window, cx).first(), Some(Some(last)) if last.key == key)
+}
+
 /// Whether an Enter or a Space may be held that didn't go down where the focus is now.
 fn is_foreign(window: &Window, cx: &mut App) -> bool {
     let focus = window.focused(cx).map(|focus| focus.downgrade());

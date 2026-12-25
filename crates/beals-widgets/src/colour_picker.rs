@@ -19,7 +19,7 @@ use gpui_kit::{
 use crate::awaited::Awaited;
 use crate::control::{self, Frame, focus_of};
 use crate::pending::{HasPending, Link, connect};
-use crate::popover::tell_later;
+use crate::popover::Shown;
 use crate::style::Drawn;
 use crate::{Face, Hsv, Look, PendingInput, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
@@ -246,6 +246,18 @@ struct Memory {
     link: Link,
 }
 
+impl Shown for Memory {
+    fn is_open(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish(window, cx);
+        self.panel = None;
+        cx.notify();
+    }
+}
+
 impl HasPending for Memory {
     fn link(&mut self) -> &mut Link {
         &mut self.link
@@ -314,12 +326,6 @@ impl Memory {
             _events: events,
         });
         self.write_hex(window, cx);
-        cx.notify();
-    }
-
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish(window, cx);
-        self.panel = None;
         cx.notify();
     }
 
@@ -642,34 +648,23 @@ impl RenderOnce for ColourPicker {
             open: false,
             look: look.clone(),
         };
-        let tell = tell_later(self.on_open_change);
-        if self.disabled {
-            // An open panel closes, as its popover isn't drawn.
-            return trigger.into_any_element();
-        }
-        let is_open = memory.read(cx).panel.is_some();
-        let opened = memory.clone();
+        let opens = memory.clone();
+        let open = move |window: &mut Window, cx: &mut App| {
+            opens.update(cx, |memory, cx| memory.open(value, window, cx));
+        };
         let id = Arc::new(self.id);
         let presets = self.presets;
         Popover::new(ElementId::NamedChild(id.clone(), "popover".into()))
-            .bare()
+            .shows(&memory, open, self.on_open_change, cx)
+            .disabled(self.disabled)
             .gap(look.gap)
             .side(self.side)
-            .open(is_open)
-            .on_open_change_at_once(move |open, window, cx| {
-                opened.update(cx, |memory, cx| match open {
-                    true => memory.open(value, window, cx),
-                    false => memory.close(window, cx),
-                });
-                tell(open, window, cx);
-            })
             .when(filled, Styled::w_full)
             .trigger(trigger)
             .content_with(move |_, window, cx| {
                 let panel = Drawing { id, look, memory };
                 panel.draw(&presets, window, cx)
             })
-            .into_any_element()
     }
 }
 
