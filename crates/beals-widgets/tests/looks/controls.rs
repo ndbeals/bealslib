@@ -143,9 +143,7 @@ fn show(style: Style, control: &Control, off: bool, dims: bool, cx: &mut TestApp
 }
 
 fn light() -> Theme {
-    let mut theme = Theme::default();
-    theme.colors = *ThemeColor::light();
-    theme
+    Theme::from(&*ThemeColor::light())
 }
 
 #[gpui_kit::test]
@@ -227,5 +225,37 @@ fn a_disabled_control_fades_once(cx: &mut TestAppContext) {
         let dimmed = strength(true, true, cx).unwrap_or_default();
         assert!(off < on, "{}: {off} {on}", control.name);
         assert_eq!(dimmed, on, "{}", control.name);
+    }
+}
+
+#[gpui_kit::test]
+fn a_ring_that_is_always_there_comes_with_the_focus_at_a_press(cx: &mut TestAppContext) {
+    for control in controls() {
+        let name = control.name;
+        if !["button", "checkbox", "tag"].contains(&name) {
+            continue;
+        }
+        let mut style = Style::plain(&light());
+        assert!(!style.press_moves_focus);
+        let mut button = style.button.get(Kind::DEFAULT).clone();
+        let mut checkbox = style.checkbox.get(Kind::DEFAULT).clone();
+        let mut tag = style.tag.get(Kind::DEFAULT).clone();
+        for ring in [
+            &mut button.shape.focus,
+            &mut checkbox.focus,
+            &mut tag.look.shape.focus,
+        ] {
+            ring.as_mut().expect("it has a ring").always = true;
+        }
+        style.button = style.button.with(Kind::DEFAULT, button);
+        style.checkbox = style.checkbox.with(Kind::DEFAULT, checkbox);
+        style.tag = style.tag.with(Kind::DEFAULT, tag);
+        let bench = show(style, &control, false, false, cx);
+        bench.update(cx, |window, cx| window.focus(&bench.field, cx));
+        bench.update(cx, |window, cx| {
+            window.click_at("around", gpui_kit::point(px(8.), px(8.)), cx);
+        });
+        let stays = bench.update(cx, |window, _| bench.field.is_focused(window));
+        assert!(!stays, "{name}");
     }
 }
