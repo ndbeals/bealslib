@@ -202,6 +202,12 @@ impl DialogHandle {
         Rc::ptr_eq(&self.0, &other.0)
     }
 
+    /// Whether it is open, and no other on top of it.
+    fn is_newest(&self, window: &Window, cx: &mut App) -> bool {
+        let newest = opened(window, cx).iter().rfind(|other| other.is_open());
+        newest.is_some_and(|newest| newest.is(self))
+    }
+
     /// The dialog to close, if this answer counted: whoever sends it is the one that closes.
     fn send(&self, confirmed: bool, window: &mut Window, cx: &mut App) -> Option<DialogId> {
         let open = self.0.borrow_mut().take()?;
@@ -248,6 +254,7 @@ struct Shown {
     enter_is_down: Cell<bool>,
     /// Until an Enter is let go of or pressed in it: one that comes before may be held since before it opened.
     is_new: Cell<bool>,
+    scroll: ScrollHandle,
 }
 
 /// Let go unanswered: the window closed, or something else closed the dialog.
@@ -286,9 +293,7 @@ impl Shown {
         if self.enter_is_down.replace(true) || !self.press(window, cx) {
             return false;
         }
-        let open = opened(window, cx);
-        let newest = open.iter().rfind(|other| other.is_open());
-        if newest.is_some_and(|newest| newest.is(&dialog.handle)) {
+        if dialog.handle.is_newest(window, cx) {
             return dialog.handle.send(true, window, cx).is_some();
         }
         // The confirm opened another on top, which stays.
@@ -341,6 +346,7 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
         reply: reply.clone(),
         enter_is_down: Cell::new(false),
         is_new: Cell::new(true),
+        scroll: ScrollHandle::new(),
     });
     bind_enter_as_key(cx);
     // Where the focus goes from a confirm button that stays.
@@ -444,7 +450,7 @@ fn card(
                 let handle = &shown.dialog.handle;
                 if shown.press(window, cx) {
                     handle.finish(true, window, cx);
-                } else if handle.is_open() {
+                } else if handle.is_newest(window, cx) {
                     window.focus(&rest, cx);
                 }
             });
@@ -464,10 +470,9 @@ fn card(
 
     // Room for the title, the footer and the margins.
     let body_limit = (window.viewport_size().height - px(160.)).max(px(0.));
-    let scroll = window.use_keyed_state("dialog-scroll", cx, |_, _| ScrollHandle::new());
-    let scroll = scroll.read(cx).clone();
-    let body = div().id("dialog-body").max_h(body_limit);
-    let body = with_middle_scroll(body, &scroll, window, cx);
+    // The ids of all open dialogs are in one place.
+    let body = div().id(("dialog-body", Rc::as_ptr(shown) as usize));
+    let body = with_middle_scroll(body.max_h(body_limit), &shown.scroll, window, cx);
     div()
         .id("dialog-card")
         .test_support()
@@ -926,5 +931,24 @@ mod tests {
         let answers = show(window, ask(), cx);
         update(window, cx, |window, _| window.remove_window());
         assert_eq!(*answers.borrow(), [false]);
+    }
+
+    #[gpui_kit::test]
+    fn a_dialog_that_a_confirm_opens_gets_the_keys(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let mut under = ask();
+        under.confirm = Some(Confirm {
+            on_press: Some(Rc::new(|window, cx| {
+                open_dialog(ask(), window, cx).detach();
+                false
+            })),
+            ..Confirm::new("Save")
+        });
+        let under = show(window, under, cx);
+        update(window, cx, |window, cx| window.click("dialog-confirm", cx));
+        press(window, &["escape"], cx);
+        assert!(under.borrow().is_empty() && up(window, cx));
+        press(window, &["escape"], cx);
+        assert_eq!(*under.borrow(), [false]);
     }
 }

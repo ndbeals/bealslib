@@ -4,7 +4,10 @@ use std::rc::Rc;
 
 use beals_widgets::{Confirm, Dialog, Entry, Select, close_dialogs, open_dialog};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{InteractiveElement, Styled, TestAppContext, TestSupportExt, div, px};
+use gpui_kit::{
+    InteractiveElement, PlatformInput, ScrollDelta, ScrollEvent, Styled, TestAppContext,
+    TestSupportExt, div, point, px,
+};
 
 use crate::{Log, hex, open, pcpanel, tavo};
 
@@ -139,4 +142,31 @@ fn a_list_in_a_dialog_goes_as_the_dialog_closes(cx: &mut TestAppContext) {
         bench.settle(cx);
         assert_eq!(log.take(), ["true", "false"], "{way}");
     }
+}
+
+#[gpui_kit::test]
+fn a_dialog_leaves_the_scroll_of_the_one_below(cx: &mut TestAppContext) {
+    let bench = open(tavo::style(), div, cx);
+    let show = |dialog, cx: &mut TestAppContext| {
+        bench.update(cx, |window, cx| open_dialog(dialog, window, cx).detach());
+        bench.settle(cx);
+    };
+    let tall = |_: &mut _, _: &mut _| div().id("tall").test_support().h(px(3000.));
+    show(Dialog::new("Long", tall), cx);
+    let top = |cx: &mut TestAppContext| bench.update(cx, |w, _| w.find("tall").bounds().top());
+    let at_first = top(cx);
+    bench.hover("dialog-card", cx);
+    bench.update(cx, |window, cx| {
+        let wheel = ScrollEvent {
+            position: window.mouse_position(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(PlatformInput::Scroll(wheel), cx);
+    });
+    bench.settle(cx);
+    let scrolled = top(cx);
+    assert!(scrolled < at_first);
+    show(Dialog::new("Short", |_, _| div()), cx);
+    assert_eq!(top(cx), scrolled);
 }
