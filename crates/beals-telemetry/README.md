@@ -223,7 +223,7 @@ files, the readable log and stderr show it.
   that timed out); they can hold paths. Whatever these two say, this crate's own lines stay out, except the
   panic hook's.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
-- A run that doesn't send deletes what is waiting in the spool:
+- What a run that doesn't send does with the batches that wait in the spool:
 
   | | `keep_unsent: false` | `keep_unsent: true` |
   |---|---|---|
@@ -240,10 +240,11 @@ files, the readable log and stderr show it.
   of them are deleted to make room. Only batches that wait to be sent can fill the spool. A warning on
   stderr and in the readable log says when it passes half of `max_bytes` (once per process) and when it
   starts to turn batches away.
+- With `Readable::off_thread`, `flush` says `TimedOut` if the queued lines weren't all written within its
+  limit. They go before the metrics, so a console that hangs can cost the last of those.
 - Files older than `Options::keep_days` (14, besides today's) are deleted at the start and at each new day,
-  the readable log's too. It goes by the day in the name, and a file whose name isn't exactly one of the
-  app's stays.
-  With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
+  the readable log's too. The day in the name counts, and a file whose name isn't exactly one of the app's
+  stays. With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
   `Files::PerRun` uses the local date for all of them.
 - In the level's variable (`RUST_LOG`, or `Readable::level_var`) the directives that are valid count, and the
