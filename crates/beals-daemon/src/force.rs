@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use beals_instance::pid_file;
 use beals_instance::{LockState, Paths, probe, read_pid};
 
+use crate::holder::Holder;
 use crate::platform::Proof;
 use crate::{ExeSpec, StopError, StopOutcome};
 
-/// How long [`force_stop`] waits for the lock to come free after the kill.
+/// How long [`force_stop`] waits for the daemon to go after the kill.
 const FORCE_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long [`force_stop`] waits for the PID file to name a verifiable daemon (a just-started
 /// daemon writes it right after taking the lock).
@@ -120,11 +121,14 @@ fn open_daemon_process(
 /// new daemon has the lock but hasn't written its PID yet) is re-checked for a moment and then
 /// refused rather than killed.
 ///
+/// The outcome is about the daemon that was killed: it is `StopOutcome::Stopped` also when a new one has the
+/// lock already, as when a tray's [`Supervisor`](crate::Supervisor) starts it at once.
+///
 /// # Errors
 ///
 /// Fails when the lock cannot be probed, when the lock holder's PID is unknown or cannot be
 /// verified as the daemon (`StopError::UnknownPid`, `StopError::UnverifiedPid`), when the kill
-/// fails while the lock is still held, or when the lock is still held after the kill.
+/// fails and the daemon is still there, or when it is still there 5 s after the kill.
 pub fn force_stop(
     paths: &Paths,
     lock_stem: &str,
@@ -132,15 +136,16 @@ pub fn force_stop(
 ) -> Result<StopOutcome, StopError<Infallible>> {
     let exe_name = crate::exe::file_name(exe.name);
     let verify_deadline = Instant::now() + FORCE_VERIFY_TIMEOUT;
-    let proof = loop {
+    let (pid, proof) = loop {
         let pid = match probe(paths, lock_stem)? {
             LockState::Free => return Ok(StopOutcome::NotRunning),
             LockState::Held { pid } => pid,
         };
-        if let Some(proof) =
-            pid.and_then(|pid| open_daemon_process(paths, lock_stem, &exe_name, pid, paths.owner()))
+        if let Some(pid) = pid
+            && let Some(proof) =
+                open_daemon_process(paths, lock_stem, &exe_name, pid, paths.owner())
         {
-            break proof;
+            break (pid, proof);
         }
         if Instant::now() >= verify_deadline {
             return Err(match pid {
@@ -150,15 +155,16 @@ pub fn force_stop(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    let mut daemon = Holder::known(paths, lock_stem, pid);
     if let Err(e) = proof.kill() {
         // It may have exited on its own in the meantime.
-        if probe(paths, lock_stem)? == LockState::Free {
+        if daemon.has_gone()? {
             return Ok(StopOutcome::Stopped);
         }
         return Err(StopError::Io(e));
     }
     let deadline = Instant::now() + FORCE_STOP_TIMEOUT;
-    while probe(paths, lock_stem)? != LockState::Free {
+    while !daemon.has_gone()? {
         if Instant::now() >= deadline {
             return Err(StopError::Timeout);
         }

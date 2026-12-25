@@ -5,10 +5,12 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use beals_instance::{Home, Instance, LockState, Paths, probe};
+use beals_instance::{Home, Instance, Paths};
+use tokio::time::Instant;
 
+use crate::holder::{Holder, free_by, while_held};
 use crate::{ExeError, ExeSpec, Started, daemon_command, daemon_exe, spawn_detached};
 
 /// The daemon's exit code when the instance lock is already held.
@@ -18,8 +20,6 @@ pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long [`stop_daemon`] then waits for the tray to close.
 pub const DEFAULT_TRAY_WAIT: Duration = Duration::from_secs(3);
-
-const POLL: Duration = Duration::from_millis(100);
 
 /// What an app tells the library about its daemon's IPC.
 // No `Send` bound: the futures run on the caller's task.
@@ -351,8 +351,8 @@ pub enum StopOutcome {
 /// How to stop the daemon.
 pub struct StopOptions {
     pub lock_stem: &'static str,
-    /// How long to wait in all for the daemon to be reachable and then to release its lock. The
-    /// shutdown request's own time doesn't count.
+    /// How long to wait in all for the daemon to be reachable and then to go. The shutdown request's own
+    /// time doesn't count, but is limited to the same.
     pub timeout: Duration,
     /// The tray's lock stem and how long to wait for it to close (it holds the daemon's exe).
     pub tray: Option<(&'static str, Duration)>,
@@ -374,7 +374,7 @@ impl StopOptions {
 pub enum StopError<E> {
     Connect(E),
     Shutdown(E),
-    /// The lock was still held when the wait ran out.
+    /// The daemon still held the lock when the wait ran out.
     Timeout,
     /// The lock is held but the PID file names no process.
     UnknownPid,
@@ -422,44 +422,47 @@ impl<E> From<io::Error> for StopError<E> {
     }
 }
 
-async fn wait_free<E>(paths: &Paths, stem: &str, limit: Duration) -> Result<(), StopError<E>> {
-    let deadline = Instant::now() + limit;
-    loop {
-        if probe(paths, stem)? == LockState::Free {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            return Err(StopError::Timeout);
-        }
-        tokio::time::sleep(POLL).await;
-    }
-}
-
-/// Waits until nothing holds the lock `lock_stem` (`StopError::Timeout` after `limit`).
+/// Waits until the daemon that holds the lock `lock_stem` now has gone (`StopError::Timeout` after `limit`).
+///
+/// It has when the lock is free, and also when another process has taken it, such as a new daemon that a tray
+/// started. Until the holder's PID is known, only a free lock counts.
 ///
 /// # Errors
 ///
-/// Fails with `StopError::Timeout` when the lock is still held after `limit`, or when the lock
+/// Fails with `StopError::Timeout` when the daemon is still there after `limit`, or when the lock
 /// cannot be probed.
 pub async fn wait_stopped(
     paths: &Paths,
     lock_stem: &str,
     limit: Duration,
 ) -> Result<(), StopError<Infallible>> {
-    wait_free(paths, lock_stem, limit).await
+    let deadline = Instant::now() + limit;
+    if Holder::now(paths, lock_stem).gone_by(deadline).await? {
+        Ok(())
+    } else {
+        Err(StopError::Timeout)
+    }
 }
 
-/// Asks the daemon to shut down and waits until it releases its lock, then gives the tray (when
+/// Asks the daemon to shut down and waits until it has gone, then gives the tray (when
 /// `opts.tray` names one) time to close. A tray that stays open doesn't fail the stop.
+///
+/// The one that was reached has also gone when a new daemon has the lock already.
 ///
 /// A daemon that holds its lock but can't be reached is still starting, on its way out, or stuck (macOS
 /// and the BSDs refuse a connection when too many wait). It is tried again until `opts.timeout`, and
 /// what that takes is taken off the wait for the lock.
 ///
+/// A hung daemon can't hold this up: the request ends after `opts.timeout` too, so all of it takes at most twice
+/// that, and then the wait for the tray. (A [`Daemon::connect`] has to have a limit of its own.)
+///
+/// A request that fails may only have met a daemon on its way out, so its error counts once the daemon is still
+/// there at the end of `opts.timeout`. That also delays the error of a daemon that refuses to stop.
+///
 /// # Errors
 ///
 /// Fails when connecting to the daemon or asking it to shut down fails, when the instance paths
-/// or the lock cannot be read, or when the daemon still holds its lock after `opts.timeout`.
+/// or the lock cannot be read, or when the daemon doesn't answer or go within `opts.timeout`.
 pub async fn stop_daemon<D: Daemon>(
     d: &D,
     home: &Home,
@@ -468,32 +471,32 @@ pub async fn stop_daemon<D: Daemon>(
 ) -> Result<StopOutcome, StopError<D::Error>> {
     let paths = home.paths(instance)?;
     let deadline = Instant::now() + opts.timeout;
-    let client = loop {
-        match d.connect(instance).await {
-            Ok(c) => break c,
-            Err(Connect::Failed(e)) => return Err(StopError::Connect(e)),
-            Err(Connect::NotRunning) => {}
-        }
-        if probe(&paths, opts.lock_stem)? == LockState::Free {
-            return Ok(StopOutcome::NotRunning);
-        }
-        if Instant::now() >= deadline {
-            return Err(StopError::Timeout);
-        }
-        tokio::time::sleep(POLL).await;
+    let connect = async || match d.connect(instance).await {
+        Ok(client) => Ok(Some(client)),
+        Err(Connect::NotRunning) => Ok(None),
+        Err(Connect::Failed(e)) => Err(StopError::Connect(e)),
     };
+    let Some(client) = while_held(&paths, opts.lock_stem, deadline, connect).await? else {
+        return Ok(StopOutcome::NotRunning);
+    };
+    let mut daemon = Holder::connected(&paths, opts.lock_stem)?;
     // Before the request: a daemon that is slow to answer it still gets this long to exit.
     let left = deadline.saturating_duration_since(Instant::now());
-    d.shutdown(&client).await.map_err(StopError::Shutdown)?;
+    let asked = tokio::time::timeout(opts.timeout, d.shutdown(&client)).await;
     drop(client);
-    wait_free(&paths, opts.lock_stem, left).await?;
+    let (deadline, error) = match asked {
+        Ok(Ok(())) => (Instant::now() + left, StopError::Timeout),
+        Ok(Err(e)) => (deadline, StopError::Shutdown(e)),
+        Err(_) => (deadline, StopError::Timeout),
+    };
+    if !daemon.gone_by(deadline).await? {
+        return Err(error);
+    }
     match opts.tray {
-        Some((stem, limit)) => match wait_free::<D::Error>(&paths, stem, limit).await {
-            Ok(()) => Ok(StopOutcome::Stopped),
-            Err(StopError::Timeout) => Ok(StopOutcome::StoppedTrayOpen),
-            Err(e) => Err(e),
-        },
-        None => Ok(StopOutcome::Stopped),
+        Some((stem, limit)) if !free_by(&paths, stem, Instant::now() + limit).await? => {
+            Ok(StopOutcome::StoppedTrayOpen)
+        }
+        _ => Ok(StopOutcome::Stopped),
     }
 }
 

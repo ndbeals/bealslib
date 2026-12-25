@@ -2,17 +2,21 @@
 //! its own non-default instance, stops its daemon and removes the instance directory, even on
 //! failure.
 
+use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use beals_daemon::{
-    Connect, Daemon, Down, EXIT_ALREADY_RUNNING, Ended, ExeSpec, StartError, StartOptions, Started,
-    StopError, StopOptions, StopOutcome, Supervisor, connect_or_start, daemon_command,
-    ensure_compatible, force_stop, protocol_compatible, spawn_detached, stop_daemon, wait_stopped,
+    Connect, DEFAULT_STOP_TIMEOUT, Daemon, Down, EXIT_ALREADY_RUNNING, Ended, ExeSpec, StartError,
+    StartOptions, Started, StopError, StopOptions, StopOutcome, Supervisor, connect_or_start,
+    daemon_command, ensure_compatible, force_stop, protocol_compatible, spawn_detached,
+    stop_daemon, wait_stopped,
 };
-use beals_instance::{App, Home, Instance, LockState, Paths, acquire, pid_file, probe};
+use beals_instance::{
+    App, Home, Instance, InstanceLock, LockState, Paths, acquire, pid_file, probe,
+};
 
 const STEM: &str = "beals-test-daemon";
 const WAIT: Duration = Duration::from_secs(10);
@@ -439,6 +443,93 @@ async fn stop_has_one_timeout_for_reaching_the_daemon_and_its_exit() {
     drop(lock);
 }
 
+/// Closes every request and then goes, if it holds a lock.
+struct Closing {
+    lock: RefCell<Option<InstanceLock>>,
+    lasts: Duration,
+}
+
+impl Daemon for Closing {
+    type Client = ();
+    type Error = io::Error;
+    type Info = String;
+
+    async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
+        Ok(())
+    }
+
+    async fn info(&self, (): &()) -> io::Result<String> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn protocol_of(info: &String) -> &str {
+        info
+    }
+
+    async fn shutdown(&self, (): &()) -> io::Result<()> {
+        let lock = self.lock.take();
+        let lasts = self.lasts;
+        tokio::spawn(async move {
+            tokio::time::sleep(lasts).await;
+            drop(lock);
+        });
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+/// Two stops at once are enough for that: the second one's request meets a closed connection.
+#[tokio::test]
+async fn a_request_that_fails_is_an_error_only_if_the_daemon_stays() {
+    let t = TestInstance::new();
+    let mut stop = StopOptions::new(STEM);
+    stop.timeout = Duration::from_secs(1);
+    let run = async |lasts| {
+        let lock = acquire(&t.paths(), STEM).unwrap();
+        let lock = RefCell::new(Some(lock));
+        stop_daemon(&Closing { lock, lasts }, &home(), &t.instance, &stop).await
+    };
+    let outcome = run(Duration::from_millis(300)).await;
+    assert!(matches!(outcome, Ok(StopOutcome::Stopped)), "{outcome:?}");
+    let error = run(Duration::from_secs(2)).await;
+    assert!(matches!(error, Err(StopError::Shutdown(_))), "{error:?}");
+}
+
+/// Takes the connection and never answers.
+struct Hung;
+
+impl Daemon for Hung {
+    type Client = ();
+    type Error = io::Error;
+    type Info = String;
+
+    async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
+        Ok(())
+    }
+
+    async fn info(&self, (): &()) -> io::Result<String> {
+        std::future::pending().await
+    }
+
+    fn protocol_of(info: &String) -> &str {
+        info
+    }
+
+    async fn shutdown(&self, (): &()) -> io::Result<()> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_does_not_wait_for_ever_for_a_hung_daemon() {
+    let t = TestInstance::new();
+    let lock = acquire(&t.paths(), STEM).unwrap();
+    let start = tokio::time::Instant::now();
+    let error = stop_daemon(&Hung, &home(), &t.instance, &StopOptions::new(STEM)).await;
+    assert!(matches!(error, Err(StopError::Timeout)), "{error:?}");
+    assert_eq!(start.elapsed(), DEFAULT_STOP_TIMEOUT);
+    drop(lock);
+}
+
 #[tokio::test]
 async fn wait_stopped_returns_once_the_daemon_has_exited() {
     let t = TestInstance::new();
@@ -486,6 +577,27 @@ async fn force_stop_kills_the_verified_daemon() {
         "{:?}",
         started.elapsed()
     );
+}
+
+/// As a tray's `Supervisor` does: the next daemon has the lock before anyone sees it free.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn force_stop_does_not_wait_for_the_next_daemon() {
+    let t = TestInstance::new();
+    connect_or_start(&t.daemon, &home(), &t.instance, &opts())
+        .await
+        .unwrap();
+    let paths = t.paths();
+    let next = std::thread::spawn(move || {
+        loop {
+            if let Ok(lock) = acquire(&paths, STEM) {
+                break lock;
+            }
+        }
+    });
+    let result = force_stop(&t.paths(), STEM, &SPEC);
+    drop(next.join().unwrap());
+    assert!(matches!(result, Ok(StopOutcome::Stopped)), "{result:?}");
 }
 
 /// An update replaces the daemon's file while it runs: it can still be stopped, and the client that

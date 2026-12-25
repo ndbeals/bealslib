@@ -5,6 +5,7 @@ mod autostart;
 mod client;
 mod exe;
 mod force;
+mod holder;
 pub mod plan;
 mod platform;
 mod shutdown;
