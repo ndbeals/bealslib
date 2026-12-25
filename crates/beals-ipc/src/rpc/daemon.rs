@@ -72,7 +72,7 @@ impl<'a> RpcDaemon<'a> {
 
     /// Like [`RpcDaemon::new`], but every instance connects to `endpoint`.
     #[cfg(test)]
-    fn at(home: &'a Home, endpoint: Endpoint) -> Self {
+    pub(crate) fn at(home: &'a Home, endpoint: Endpoint) -> Self {
         RpcDaemon {
             fixed: Some(endpoint),
             ..Self::new(home)

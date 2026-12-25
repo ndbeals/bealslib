@@ -20,7 +20,7 @@ more):
   the task that owns them (on `beals-config` and `beals-files`)
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon,
   its supervision from a tray, and start at sign-in
-- `beals-ipc`: local IPC endpoints and JSON-RPC over lines
+- `beals-ipc`: local IPC endpoints, JSON-RPC over lines, one window per instance, and a window's link to its daemon
 - `beals-platform`: focus and switching windows, window lists, monitors, sending input, session events, attention, icons, processes
   (also with more or fewer rights) and this process's numbers (all of it on Windows, much of it on Linux, little on
   macOS: its README says what works where; the calls are the same on every OS), file syncing; for `beals-files` and `beals-instance`, the rules for root acting for another user

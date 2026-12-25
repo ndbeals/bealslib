@@ -15,6 +15,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
   per `\n`-terminated line.
 - **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
   `connect_or_start` works with no glue.
+- **`link::Link`** (feature `rpc`): a window's connection to its daemon, which comes back after a loss.
 - **An API table** (feature `schema`): one declaration that feeds the `OpenRPC` document and the JSON
   Schema bundle, and `error_codes!`, which declares the app's error codes once.
 - **Test helpers** (feature `testing`): a fresh endpoint and server per test.
@@ -29,7 +30,7 @@ beals-ipc = { git = "https://github.com/ndbeals/bealslib", tag = "vX.Y.Z", featu
 | feature | adds |
 |---|---|
 | `tokio` | `bind_async`, `connect_async` |
-| `rpc` (implies `tokio`) | the `rpc` module, including `RpcDaemon` |
+| `rpc` (implies `tokio`) | the `rpc` module, including `RpcDaemon`, and `link` |
 | `schema` | the `schema` module and the `error_codes!` macro |
 | `testing` (implies `rpc`) | the `testing` module |
 
@@ -170,6 +171,89 @@ let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &op
 `with_info::<T>()` reads a type of your own instead, which implements `rpc::ProtocolInfo`. Set its `timeout` and `members` fields to change the defaults, and `name` and `restart_hint` for how a
 protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`"). `connect_hint` ends the
 text of a failed connection with what helps ("the endpoint is busy; if this persists, `myapp daemon stop --force` ends it").
+
+## A connection that comes back: `link::Link`
+
+For a window: it connects on a thread of its own, follows the daemon's events, sends calls, and connects again after a loss. No GPUI, and
+any executor can await what it gives.
+
+```rust,no_run
+use beals_daemon::{Daemon, ExeSpec, StartOptions, StopOptions, connect_or_start, stop_daemon};
+use beals_instance::{App, Home, Instance};
+use beals_ipc::link::{CallError, Connector, Down, Link, Reach, Update, check};
+use beals_ipc::rpc::{Client, RpcDaemon};
+use jsonrpsee::core::ClientError;
+use jsonrpsee::core::client::{ClientT, Subscription, SubscriptionClientT};
+use jsonrpsee::core::rpc_params;
+
+const EXE: ExeSpec = ExeSpec { name: "myappd", env_var: "MYAPP_DAEMON_PATH" };
+
+struct MyApp { home: Home, instance: Instance }
+
+impl Connector for MyApp {
+    type Event = serde_json::Value;
+
+    async fn connect(&mut self, reach: Reach) -> Result<Client, Down> {
+        let daemon = RpcDaemon::new(&self.home);
+        if reach == Reach::Restart {
+            let stop = StopOptions::new("myappd");
+            stop_daemon(&daemon, &self.home, &self.instance, &stop).await.map_err(Down::failed)?;
+        }
+        let client = if reach == Reach::Connect {
+            daemon.connect(&self.instance).await?
+        } else {
+            let start = StartOptions::new(EXE);
+            connect_or_start(&daemon, &self.home, &self.instance, &start).await.map_err(Down::failed)?
+        };
+        check(&daemon, client, "1.0.0").await
+    }
+
+    async fn subscribe(&self, client: &Client) -> Result<Subscription<Self::Event>, ClientError> {
+        client.subscribe("subscribe", rpc_params![], "unsubscribe").await
+    }
+}
+
+# async fn run() -> Result<(), Box<dyn std::error::Error>> {
+let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
+let (link, mut updates) = Link::open(MyApp { home, instance: Instance::default_instance() })?;
+
+// Another task than the loop below, which gives the calls their answers.
+let calls = link.clone();
+tokio::spawn(async move {
+    let renamed = calls.change(async |client| client.request::<(), _>("rename", rpc_params!["new"]).await);
+    match renamed.await {
+        Ok(()) => println!("renamed"),
+        Err(CallError::Offline) => println!("not sent: there is no connection"),
+        Err(e) => println!("{e}"),
+    }
+});
+
+while let Some(update) = updates.next().await {
+    match update {
+        Update::Connecting | Update::Connected => {}
+        Update::Down(Down::Incompatible { .. }) => link.connect(Reach::Restart), // better: offer it
+        Update::Down(why) => println!("{why:?}"),
+        Update::Subscribed => {} // what is known is old: read it again, unless the daemon sends a snapshot
+        Update::Event(event) => println!("{event}"),
+    }
+}
+# Ok(())
+# }
+```
+
+- **Only the first attempt starts the daemon**, and one that the user asks for with `link.connect(Reach::Start)`. After a loss it looks every second,
+  and tells only what is news.
+- **`change` goes in order, one at a time; `read` goes beside.** Without a connection both are refused (`CallError::Offline`) and nothing is kept.
+  After `Lost` or `NoAnswer`, what was asked for may have been done.
+- **An answer comes after the updates that came before it**, because `updates.next()` gives it. So never await a call in the
+  loop around `updates.next()`: the answer wouldn't come. When the daemon numbers its states, `change_at_revision` also waits for the event
+  that belongs to the change (needs `Connector::revision`).
+- **A daemon that hangs is told from a slow one** by a ping after 5 s: `Down::NotAnswering`. `Connector::CHANGE_LIMIT` limits each change as well.
+- **At quit, await `link.close()`** (in GPUI, from `cx.on_app_quit`), so that the last changes are still made. It waits as long as they take: GPUI
+  gives up by itself, elsewhere add a time limit.
+
+A tray that keeps its daemon running uses `beals_daemon::Supervisor` for the connection instead, and `link::Events` for a subscription that is
+made again when the daemon ends it.
 
 ## Document the API: `schema::Api`
 

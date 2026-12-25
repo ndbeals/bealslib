@@ -7,6 +7,8 @@
 mod bind;
 mod connect;
 mod endpoint;
+#[cfg(feature = "rpc")]
+pub mod link;
 mod message;
 mod platform;
 #[cfg(feature = "rpc")]
