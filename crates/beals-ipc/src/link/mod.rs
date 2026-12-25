@@ -8,7 +8,7 @@ mod events;
 pub use events::{Events, News};
 
 use crate::rpc::{Answer, Client};
-use beals_daemon::{CompatError, Connect, Daemon, ensure_compatible};
+use beals_daemon::{CompatError, Connect, Daemon, compatible_within};
 use call::{Call, Slot};
 use jsonrpsee::core::ClientError;
 use jsonrpsee::core::client::Subscription;
@@ -89,12 +89,11 @@ pub async fn check<D: Daemon<Client = Client>>(
     client: Client,
     protocol: &str,
 ) -> Result<Client, Down> {
-    let info = ensure_compatible(daemon, &client, protocol);
-    match tokio::time::timeout(PATIENCE, info).await {
-        Ok(Ok(_)) => Ok(client),
-        Ok(Err(CompatError::Incompatible { daemon, .. })) => Err(Down::Incompatible { daemon }),
-        Ok(Err(e)) => Err(Down::failed(e)),
-        Err(_) => Err(Down::NotAnswering),
+    match compatible_within(daemon, &client, protocol, PATIENCE).await {
+        Ok(_) => Ok(client),
+        Err(CompatError::Incompatible { daemon, .. }) => Err(Down::Incompatible { daemon }),
+        Err(CompatError::NotAnswering { .. }) => Err(Down::NotAnswering),
+        Err(e @ CompatError::Protocol(_)) => Err(Down::failed(e)),
     }
 }
 
