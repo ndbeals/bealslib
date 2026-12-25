@@ -1,5 +1,6 @@
 //! Serving a jsonrpsee [`RpcModule`] over line-framed local-socket connections.
 
+use super::MAX_MESSAGE_BYTES;
 use super::framing::RequestLines;
 use crate::AsyncListener;
 use futures_lite::StreamExt;
@@ -11,12 +12,13 @@ use jsonrpsee::{ConnectionId, RpcModule};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_util::codec::FramedRead;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -32,8 +34,16 @@ const CALLS_PER_CONNECTION: usize = 16;
 /// Pause after a failed accept, so a persistent error doesn't spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
-/// At shutdown, how long subscriptions' final notifications may take to reach the writer.
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(250);
+/// How long calls may go on once their client has left or the server stops, and how long the answers may then take
+/// to be written.
+const GRACE: Duration = Duration::from_millis(250);
+
+/// How long a client may take to read one line. One that takes longer has hung.
+const WRITE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How many bytes of lines are read before they can run. Reading on is what tells that a client has left while its
+/// calls take every slot.
+const READ_AHEAD: usize = MAX_MESSAGE_BYTES;
 
 /// Notifications of one call; ends at once for anything but a subscription.
 type Notifications = mpsc::Receiver<Box<RawValue>>;
@@ -65,7 +75,7 @@ pub enum Outcome {
 /// duration.
 pub trait Hooks: Send + Sync + 'static {
     /// How many lines (a call, or a whole batch) one connection may have running at once; further
-    /// lines wait to be read. With 1, each is answered before the next is read, so calls run in the
+    /// lines wait. With 1, each is answered before the next is run, so calls run in the
     /// order they were sent. 0 counts as 1.
     ///
     /// A batch takes one slot, however many calls it holds. With 1, a slow call also holds up a
@@ -118,7 +128,7 @@ pub struct NoHooks;
 impl Hooks for NoHooks {}
 
 /// Accepts connections and answers each line through `module` until `shutdown` fires, then
-/// returns once every connection task has ended: each gets [`SHUTDOWN_GRACE`] to pass on its
+/// returns once every connection task has ended: each gets [`GRACE`] to pass on its
 /// subscriptions' final notifications and again to write out what is queued. Callers should
 /// still bound the wait.
 ///
@@ -158,7 +168,7 @@ pub async fn serve(
                 tracing::warn!(%error, "accepting an IPC connection failed");
                 tokio::select! {
                     () = shutdown.cancelled() => break,
-                    () = tokio::time::sleep(ACCEPT_RETRY) => {}
+                    () = sleep(ACCEPT_RETRY) => {}
                 }
             }
         }
@@ -198,6 +208,9 @@ impl Drop for Counted {
 /// One client: answers up to [`Hooks::calls_per_connection`] lines side by side, so a slow call doesn't
 /// hold up the ones behind it (each response carries its id); each line's task then forwards its
 /// subscription notifications into the same writer.
+///
+/// It is over when the client has gone, the writer has failed or is stuck, or the server stops, whatever the calls
+/// are doing.
 async fn connection(
     stream: Stream,
     module: Arc<RpcModule<()>>,
@@ -217,7 +230,7 @@ async fn connection(
     let (reader, writer) = tokio::io::split(stream);
     let mut lines = FramedRead::new(reader, RequestLines::new());
     let (out, out_rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
-    let writer = tokio::spawn(write_lines(writer, out_rx));
+    let mut writer = tokio::spawn(write_lines(writer, out_rx));
     // One task per line: it answers the line, then forwards its subscriptions' notifications.
     let mut calls = JoinSet::new();
     // A permit per call being answered (not while it forwards notifications).
@@ -226,79 +239,85 @@ async fn connection(
             .calls_per_connection()
             .clamp(1, Semaphore::MAX_PERMITS),
     ));
+    // The lines that wait for a permit, and what they take of [`READ_AHEAD`].
+    let mut waiting = VecDeque::new();
+    let mut ahead = 0;
+    // So that empty lines count too.
+    let size = |line: &Option<String>| line.as_ref().map_or(0, String::len) + size_of::<String>();
+    // Set when nothing more is read: until then, what the client asked for may still be answered.
+    let mut until = None;
 
-    loop {
-        let next = tokio::select! {
-            () = shutdown.cancelled() => {
-                // Subscriptions end with a "shutting down" error notification on the same
-                // token, and calls still running may finish (a shutdown method answers); give
-                // them a moment to pass those on before aborting them.
-                let drain = async { while calls.join_next().await.is_some() {} };
-                let _ = tokio::time::timeout(SHUTDOWN_GRACE, drain).await;
-                break;
+    while until.is_none() || !(waiting.is_empty() && calls.is_empty()) {
+        tokio::select! {
+            // A line that can run does so before the next is read.
+            biased;
+            () = out.closed() => break,
+            // Subscriptions end with a "shutting down" error notification on the same token, and calls
+            // still running may finish (a shutdown method answers). What waits is not begun.
+            () = shutdown.cancelled(), if until.is_none() => {
+                waiting.clear();
+                until = Some(Instant::now() + GRACE);
             }
-            next = async {
-                let permit = running.clone().acquire_owned().await.expect("never closed");
-                (permit, lines.next().await)
-            } => next,
-        };
-        let (permit, next) = next;
-        match next {
-            None => break,
-            Some(Ok(Some(line))) => {
+            () = async { sleep_until(until.expect("checked")).await }, if until.is_some() => break,
+            permit = running.clone().acquire_owned(), if !waiting.is_empty() => {
+                let line = waiting.pop_front().expect("checked");
+                ahead -= size(&line);
                 calls.spawn(answer(
                     module.clone(),
                     line,
                     out.clone(),
-                    permit,
+                    permit.expect("never closed"),
                     hooks.clone(),
                 ));
             }
-            // Its id is unknown: the line is skipped, not kept.
-            Some(Ok(None)) => {
-                tracing::debug!("refusing an IPC message that is too long");
-                let out = out.clone();
-                calls.spawn(async move {
-                    let refusal = error_response(Id::Null, ErrorCode::OversizedRequest);
-                    let _ = out.send(refusal).await;
-                    drop(permit);
-                });
-            }
-            Some(Err(error)) => {
-                tracing::debug!(%error, "closing IPC connection after an unreadable line");
-                break;
-            }
+            Some(_) = calls.join_next() => {}
+            next = lines.next(), if until.is_none() && ahead < READ_AHEAD => match next {
+                // It has left, or it only sends no more and still reads the answers.
+                None => until = Some(Instant::now() + GRACE),
+                Some(Ok(line)) => {
+                    ahead += size(&line);
+                    waiting.push_back(line);
+                }
+                Some(Err(error)) => {
+                    tracing::debug!(%error, "closing IPC connection after an unreadable line");
+                    break;
+                }
+            },
         }
-        while calls.try_join_next().is_some() {}
     }
 
     // Aborting the calls drops their notification receivers, so server-side subscriptions see
-    // closed sinks. Then the writer drains what's queued and ends once every sender is gone; at
-    // shutdown only briefly, since a client that isn't reading would hold it forever.
+    // closed sinks. Then the writer drains what's queued and ends once every sender is gone, but a client
+    // that isn't reading would hold it forever. A shutdown leaves it only the grace, also one that comes now.
     calls.shutdown().await;
     drop(out);
-    if shutdown.is_cancelled() {
-        let mut writer = writer;
-        if tokio::time::timeout(SHUTDOWN_GRACE, &mut writer)
-            .await
-            .is_err()
-        {
-            writer.abort();
-        }
-    } else {
-        let _ = writer.await;
+    let enough = async {
+        let _ = timeout(WRITE_LIMIT, shutdown.cancelled()).await;
+        sleep(GRACE).await;
+    };
+    tokio::select! {
+        _ = &mut writer => {}
+        () = enough => writer.abort(),
     }
 }
 
-/// Answers one line, then forwards its subscriptions' notifications until they end.
+/// Answers one line (`None`: it was too long, and skipped), then forwards its subscriptions' notifications until they end.
 async fn answer(
     module: Arc<RpcModule<()>>,
-    line: String,
+    line: Option<String>,
     out: mpsc::Sender<String>,
     permit: OwnedSemaphorePermit,
     hooks: Arc<dyn Hooks>,
 ) {
-    let (response, notifications) = handle_line(&module, &line, &*hooks).await;
+    let (response, notifications) = match line {
+        Some(line) => handle_line(&module, &line, &*hooks).await,
+        // Its id is unknown.
+        None => {
+            tracing::debug!("refusing an IPC message that is too long");
+            let refusal = error_response(Id::Null, ErrorCode::OversizedRequest);
+            (Some(refusal), Vec::new())
+        }
+    };
     if let Some(response) = response
         && out.send(response).await.is_err()
     {
@@ -315,10 +334,12 @@ async fn answer(
     forwarders.join_all().await;
 }
 
+/// Ends when a write fails or takes longer than [`WRITE_LIMIT`], or when every sender is gone.
 async fn write_lines(mut writer: impl AsyncWrite + Unpin, mut lines: mpsc::Receiver<String>) {
     while let Some(mut line) = lines.recv().await {
         line.push('\n');
-        if let Err(error) = writer.write_all(line.as_bytes()).await {
+        let write = timeout(WRITE_LIMIT, writer.write_all(line.as_bytes()));
+        if let Err(error) = write.await.unwrap_or_else(|late| Err(late.into())) {
             tracing::debug!(%error, "IPC write failed; closing the connection");
             return;
         }
@@ -472,7 +493,6 @@ fn error_response(id: Id<'_>, code: ErrorCode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::MAX_MESSAGE_BYTES;
     use crate::testing::{LineClient, serve_for_test, serve_with};
     use jsonrpsee::types::ErrorObjectOwned;
     use serde_json::{Value, json};
@@ -774,6 +794,90 @@ mod tests {
             assert_eq!(client.recv_json().await["result"], "held");
         }
         assert_eq!(started.load(Ordering::SeqCst), total);
+    }
+
+    /// Whatever its calls are doing, and however many wait for them.
+    #[tokio::test]
+    async fn a_client_that_leaves_is_noticed() {
+        const SLOW: &str = r#"{"jsonrpc":"2.0","id":9,"method":"slow"}"#;
+        // More than is read ahead, so only the writer can notice. It has an answer that nobody reads.
+        let too_many = CALLS_PER_CONNECTION + 3 * READ_AHEAD / SLOW.len();
+        for slow in [0, CALLS_PER_CONNECTION, CALLS_PER_CONNECTION + 9, too_many] {
+            let (mut module, _) = stub_module();
+            let (told, mut closed) = mpsc::unbounded_channel();
+            module
+                .register_method("big", move |_, (), ext| {
+                    let (peer, told) = (ext.get::<Peer>().unwrap().clone(), told.clone());
+                    tokio::spawn(async move {
+                        peer.closed.cancelled().await;
+                        let _ = told.send(());
+                    });
+                    "x".repeat(4 << 20)
+                })
+                .unwrap();
+            let (endpoint, _shutdown) = serve_for_test(module);
+            let mut client = LineClient::connect(&endpoint.endpoint).await;
+            client.send(&ECHO.replace("echo", "big")).await;
+            let lines = format!("{SLOW}\n").repeat(slow);
+            let send = client.try_send_partial(&lines);
+            let _ = tokio::time::timeout(Duration::from_millis(500), send).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(2), closed.recv())
+                .await
+                .unwrap_or_else(|_| panic!("not noticed within 2 s with {slow} slow calls"));
+        }
+    }
+
+    /// The connection is over by a bad line, and its last answer isn't read, when the shutdown comes.
+    #[tokio::test]
+    async fn serve_returns_though_a_client_does_not_read() {
+        let (mut module, _) = stub_module();
+        module
+            .register_method("big", |_, (), _| "x".repeat(4 << 20))
+            .unwrap();
+        let shutdown = CancellationToken::new();
+        let (endpoint, server) = serve_with(module, shutdown.clone(), Arc::new(NoHooks));
+        let mut client = LineClient::connect(&endpoint.endpoint).await;
+        client.send(&ECHO.replace("echo", "big")).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let bad = "x".repeat(MAX_MESSAGE_BYTES + 1);
+        let send = client.try_send_partial(&bad);
+        let _ = tokio::time::timeout(Duration::from_millis(500), send).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        shutdown.cancel();
+        returns(server).await;
+        drop(client);
+    }
+
+    /// Only a socket can be closed for sending alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_client_that_sends_no_more_still_gets_its_answers() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (module, _) = stub_module();
+        let (endpoint, _shutdown) = serve_for_test(module);
+        let address = endpoint.endpoint.address();
+        let mut stream = tokio::net::UnixStream::connect(address).await.unwrap();
+        let calls = 5 * CALLS_PER_CONNECTION;
+        let lines = format!("{ECHO}\n").repeat(calls);
+        stream.write_all(lines.as_bytes()).await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut answers = String::new();
+        stream.read_to_string(&mut answers).await.unwrap();
+        assert_eq!(answers.lines().count(), calls);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_nothing_for_long_is_given_up_on() {
+        let (_client, stream) = tokio::io::duplex(8);
+        let (out, lines) = mpsc::channel(1);
+        let started = tokio::time::Instant::now();
+        let writer = tokio::spawn(write_lines(stream, lines));
+        out.send("more than fits".to_owned()).await.unwrap();
+        out.closed().await;
+        assert_eq!(started.elapsed().as_secs(), WRITE_LIMIT.as_secs());
+        writer.await.unwrap();
     }
 
     /// A call that takes long doesn't hold up the calls behind it on the same connection.

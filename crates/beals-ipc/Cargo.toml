@@ -39,7 +39,7 @@ widestring.workspace = true
 beals-golden = { path = "../beals-golden" }
 jsonrpsee = { workspace = true, features = ["macros"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 
 # A listener with a queue of one, to test a connect that has to wait.
 [target.'cfg(unix)'.dev-dependencies]

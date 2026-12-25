@@ -82,6 +82,9 @@ The server takes lines up to 1 MiB (it answers a longer one with error -32007 an
 connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
 calls are answered one at a time, in the order they were sent.
 
+A connection is over when its client has left, when that hasn't taken a line for 30 s, or at the shutdown, whatever its
+calls are doing. They may go on for 250 ms, then they are aborted and `Peer::closed` fires.
+
 ## Events: `rpc::send_events`
 
 The body of a subscription method: a snapshot first, then each event. Subscribe to the source before you take the snapshot.
