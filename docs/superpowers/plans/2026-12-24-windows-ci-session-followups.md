@@ -13,12 +13,12 @@ no new release.
   were run by hand against finished `Test` runs (passed, failed, cancelled, none), not against one still going.
   If a newer push cancels the queued `Test` of the tagged commit, the release fails and says so: re-run that `Test`, then the
   release's failed jobs.
-- [ ] **The `release` template calls a cancelled `Test` failed.** It publishes nothing either, but "Test failed" sends the reader looking
-  for a bug when a re-run is enough. Copy the end of the `check` job (the `conclusion` part) from this repo's `release.yml` to
-  `templates/release/files/.github/workflows/release.yml.jinja`. Apps get it with their next `beals update`.
-- [ ] **A comment in `.github/workflows/test.yml` is wrong.** "Runs on main all finish" holds only for a run that has started: GitHub
-  cancels one that waits when a newer push queues. 9 of the last 40 runs on `main` ended so. Look for the same comment in the `rust-ci`
-  template.
+- [x] **The `release` template called a cancelled `Test` failed.** That sent the reader looking for a bug when a re-run is enough. Its
+  `check` job now ends as this repo's does, and `release_template.rs` compares the two. Apps get it with their next `beals update`,
+  once a `beals` with it is released.
+- [x] **A comment in `.github/workflows/test.yml` was wrong,** and in the `rust-ci` template. "Runs on main all finish" holds only for
+  a run that has started: GitHub cancels one that waits when a newer push queues. 9 of the last 40 runs on `main` ended so. Only the
+  comment changed, so that still happens.
 - [ ] **The path guard fails in CI after a rewritten history.** The old end is gone then, so it checks every commit again, and 15 lines
   in 7 old commits have no `path-ok` (run `51731411526` on `ae38d5f`). All are made-up paths in tests, comments and docs. The next pushes
   passed, so it matters only at the next rewrite.
@@ -33,8 +33,8 @@ no new release.
 
 ## Shortcuts
 
-- **`check` is a copy of the template's job, and no test covers it.** `release_template.rs` tests only the template, so a later fix has to
-  be made in both.
+- **`check` is a copy of the template's job,** so a later fix has to be made in both. `release_template.rs` fails if their scripts differ,
+  but doesn't run them.
 - **`check` gives up after 90 minutes**, with the time `Test` waits behind another run. Nothing is published then, but GitHub's timeout is
   the only message.
 - **`build` doesn't wait for `check`,** as in the template: faster when `Test` is green, two wasted builds when it is red.

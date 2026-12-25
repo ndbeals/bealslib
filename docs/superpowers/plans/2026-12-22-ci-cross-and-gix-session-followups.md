@@ -58,8 +58,9 @@ What the trial showed (on Linux, nothing kept in the repo):
 
 ## To fix
 
-- [ ] **`test.yml` says "Runs on main all finish", and they don't.** GitHub keeps one waiting run per concurrency group,
-  so merging #5 to #8 in a row cancelled the first three. Only the last commit was tested. The template says the same.
+- [x] **`test.yml` said "Runs on main all finish", and they don't.** GitHub keeps one waiting run per concurrency group,
+  so merging #5 to #8 in a row cancelled the first three. Only the last commit was tested. The comment is corrected since,
+  in the template too; the setting is the same.
 - [ ] **Cache storage was 11.1 GB in 4569 entries,** over GitHub's default 10 GB, so useful caches may be evicted.
   Not looked at since. Cross-compiling would drop the Windows and macOS caches.
 

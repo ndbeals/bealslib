@@ -33,8 +33,8 @@ Linux; the Linux job took 358 s. All jobs passed.
   Windows and macOS jobs and of pull request #9 are unused now and can be deleted.
 - [ ] **`beals-golden`'s doc examples still show `env!("CARGO_MANIFEST_DIR")`** (`crates/beals-golden/src/lib.rs`), which
   `CLAUDE.md` now forbids in tests: a test copied from them fails when it runs from an archive.
-- [ ] **`test.yml` still says "Runs on main all finish",** and so does the template. GitHub cancels a waiting run when a
-  newer one queues, as run `51231733134` was.
+- [x] **`test.yml` still said "Runs on main all finish",** and so did the template (both corrected since). GitHub
+  cancels a waiting run when a newer one queues, as run `51231733134` was.
 - **The macOS framework stubs** in `.github/cross/frameworks` list only what `notify` uses now. A new `notify` can need
   more; the link error names the symbol.
 
