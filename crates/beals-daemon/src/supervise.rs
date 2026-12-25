@@ -95,7 +95,7 @@ pub enum Ended {
 pub enum Down {
     /// It was asked to stop.
     Stopped,
-    /// It crashed or failed to start three times within 60 s.
+    /// It crashed or failed to start three times within 60 s, or it went after it was `NotAnswering`.
     GaveUp,
     /// One is running, with an incompatible protocol.
     NeedsRestart,
@@ -194,8 +194,9 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     /// What follows when the connection has ended: after a crash, the daemon is started again. Drop the
     /// client first. The crash is counted once, however often this is dropped and called again.
     ///
-    /// If only the connection ended, or someone else has started a new daemon, that one is taken. One that can't be
-    /// reached but still holds its lock gets 10 s to go or to answer.
+    /// If only the connection ended, or someone else has started a new daemon, that one is taken. One that holds its
+    /// lock, but can't be reached or doesn't answer, may still be dying: it gets 10 s to go or to answer, or
+    /// `start.timeout` if that is longer. Only one that is silent to the end is `Down::NotAnswering`.
     ///
     /// Don't call it while the user's session ends (`beals_platform::SessionEvent::Ending`): the
     /// daemon stops then too, and mustn't come back.
@@ -215,16 +216,21 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         // One that is still on its way out holds its lock, and a new one would end with "already running".
         if let Ok(paths) = self.home.paths(self.instance) {
             let (stem, deadline) = (self.stop.lock_stem, now + self.stop.timeout);
+            let mut silent = false;
             let running = while_held::<_, D::Error>(&paths, stem, deadline, async || {
-                Ok(match self.look().await {
+                let found = self.look().await;
+                // A crashed one can be silent for a while too, until its crash dump is written.
+                silent = matches!(found, Found::Unfit(Down::NotAnswering));
+                Ok(match found {
                     Found::Ready(client) => Some(Ok(client)),
-                    Found::Unfit(down) => Some(Err(down)),
-                    Found::Broken | Found::Nothing => None,
+                    Found::Unfit(down) if !silent => Some(Err(down)),
+                    _ => None,
                 })
             });
             match running.await {
                 Ok(Some(found)) => return found,
                 Ok(None) => {}
+                Err(StopError::Timeout) if silent => return Err(Down::NotAnswering),
                 Err(e) => tracing::warn!("waiting for the old daemon: {e}"),
             }
         }
@@ -245,9 +251,9 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
                     return Ok(client);
                 }
                 Found::Unfit(now) => now,
-                Found::Nothing if matches!(down, Down::NeedsRestart | Down::NotAnswering) => {
-                    Down::Stopped
-                }
+                Found::Nothing if down == Down::NeedsRestart => Down::Stopped,
+                // Nobody asked it to stop.
+                Found::Nothing if down == Down::NotAnswering => Down::GaveUp,
                 Found::Nothing | Found::Broken => continue,
             };
             if now != down {
@@ -604,6 +610,48 @@ mod tests {
             };
             tokio::join!(s.ended(Ended::Crashed), gone).0.unwrap();
             assert_eq!(s.crashes.0.len(), 1);
+        })
+        .await;
+    }
+
+    /// As one that writes a crash dump: it keeps its lock and its socket until that is done.
+    #[tokio::test(start_paused = true)]
+    async fn a_crashed_daemon_that_takes_long_to_die_is_started_again() {
+        let daemon = Fake::default();
+        daemon.running.replace(Some("1.0.0"));
+        let spawn = || {
+            daemon.running.replace(Some("1.0.0"));
+        };
+        supervised(&daemon, &spawn, async |s| {
+            s.start.timeout = Duration::from_secs(5);
+            let lock = acquire(&s.home.paths(s.instance).unwrap(), "fake").unwrap();
+            s.start().await.unwrap();
+            daemon.silent.set(true);
+            let gone = async {
+                tokio::time::sleep(Duration::from_secs(8)).await;
+                daemon.running.replace(None);
+                daemon.silent.set(false);
+                drop(lock);
+            };
+            tokio::join!(s.ended(Ended::Crashed), gone).0.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_that_stays_silent_after_a_crash_is_not_answering() {
+        let daemon = Fake::default();
+        daemon.running.replace(Some("1.0.0"));
+        supervised(&daemon, &|| panic!("it runs"), async |s| {
+            let _lock = acquire(&s.home.paths(s.instance).unwrap(), "fake").unwrap();
+            s.start().await.unwrap();
+            daemon.silent.set(true);
+            let began = tokio::time::Instant::now();
+            assert_eq!(s.ended(Ended::Crashed).await, Err(Down::NotAnswering));
+            assert!(began.elapsed() >= s.stop.timeout);
+            // Nobody asked it to stop.
+            daemon.running.replace(None);
+            assert_eq!(s.wait(Down::NotAnswering).await, Err(Down::GaveUp));
         })
         .await;
     }
