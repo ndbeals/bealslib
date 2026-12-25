@@ -1,12 +1,15 @@
 //! Connecting to an endpoint.
 
 use crate::{ConnectError, Endpoint};
+use interprocess::ConnectWaitMode;
+#[cfg(unix)]
+use interprocess::local_socket::traits::StreamCommon as Common;
 use std::io;
 #[cfg(windows)]
-use std::os::windows::io::AsHandle;
+use std::os::windows::io::AsHandle as Common;
 use std::time::{Duration, Instant};
 
-/// A timeout for [`connect`]: how long it waits for a listener with no free slot (Windows).
+/// A timeout for [`connect`]: how long it waits for a listener that has no room.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The client end of an endpoint. Windows: the named-pipe type, because interprocess's
@@ -28,11 +31,9 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 
 /// Connects to `endpoint`.
 ///
-/// Windows: waits at most `timeout` for a free pipe instance, then gives [`ConnectError::Busy`].
-/// Unix: `timeout` is ignored. The connect to a live listener returns at once, except that this
-/// blocking one can wait on Linux while the listener's backlog is full; [`connect_async`] gives
-/// [`ConnectError::Busy`] then. macOS and the BSDs refuse the connection instead, which looks the same as
-/// a dead listener: [`ConnectError::NotRunning`].
+/// Waits at most `timeout` while the listener has no room (Windows: no free pipe instance, Linux: a full
+/// queue), then gives [`ConnectError::Busy`]. macOS and the BSDs refuse the connection instead, which looks
+/// the same as a dead listener: [`ConnectError::NotRunning`].
 ///
 /// The connection is closed again, with an `Io` error, when another user serves the endpoint: anyone
 /// may take a free pipe name (Windows), and whoever can write to the socket's folder can put a socket
@@ -47,50 +48,16 @@ pub type AsyncStream = interprocess::local_socket::tokio::Stream;
 /// on a timeout, and [`ConnectError::Io`] for any other I/O error. That includes a server
 /// of another user (`PermissionDenied`), and a server whose user cannot be read.
 pub fn connect(endpoint: &Endpoint, timeout: Duration) -> Result<Stream, ConnectError> {
-    let stream = open(endpoint, timeout).map_err(map_error)?;
-    #[cfg(unix)]
-    check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
-    #[cfg(windows)]
-    check_server(
-        beals_platform::windows::owner_id(stream.as_handle()),
-        &endpoint.user,
-    )?;
-    Ok(stream)
+    connect_by(endpoint, after(timeout))
 }
 
-/// [`connect`] that gives [`ConnectError::Busy`] at `deadline` on every system.
-#[cfg(windows)]
+/// [`connect`] until `deadline`.
 pub(crate) fn connect_by(endpoint: &Endpoint, deadline: Instant) -> Result<Stream, ConnectError> {
-    connect(endpoint, deadline.saturating_duration_since(Instant::now()))
-}
-
-/// [`connect`] that gives [`ConnectError::Busy`] at `deadline` on every system.
-#[cfg(unix)]
-pub(crate) fn connect_by(endpoint: &Endpoint, deadline: Instant) -> Result<Stream, ConnectError> {
-    use interprocess::ConnectWaitMode;
-    use interprocess::local_socket::{ConnectOptions, GenericFilePath, ToFsName};
-    let address = endpoint.address.as_path();
-    let name = address.to_fs_name::<GenericFilePath>().map_err(map_error)?;
-    let options = ConnectOptions::new()
-        .name(name)
-        .wait_mode(ConnectWaitMode::Timeout(Duration::ZERO))
-        .nonblocking_stream(true);
     loop {
-        let stream = options.connect_sync().map_err(map_error)?;
-        // On Linux, a full queue refuses a connect that may not wait. interprocess takes that for one
-        // that is on its way and gives a socket that never connects.
-        let Stream::UdSocket(socket) = &stream;
-        let refused =
-            matches!(socket.inner().peer_addr(), Err(e) if e.kind() == io::ErrorKind::NotConnected);
-        if !(cfg!(target_os = "linux") && refused) {
-            check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
+        if let Some(stream) = admit(open(endpoint, deadline), endpoint, deadline)? {
             return Ok(stream);
         }
-        if Instant::now() >= deadline {
-            return Err(ConnectError::Busy);
-        }
-        // Nothing tells when there's room.
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(AGAIN);
     }
 }
 
@@ -104,7 +71,37 @@ pub async fn connect_async(
     endpoint: &Endpoint,
     timeout: Duration,
 ) -> Result<AsyncStream, ConnectError> {
-    let stream = open_async(endpoint, timeout).await.map_err(map_error)?;
+    let deadline = after(timeout);
+    loop {
+        let opened = open_async(endpoint, deadline).await;
+        if let Some(stream) = admit(opened, endpoint, deadline)? {
+            return Ok(stream);
+        }
+        tokio::time::sleep(AGAIN).await;
+    }
+}
+
+/// The pause between two tries on Linux: nothing tells when the queue has room.
+const AGAIN: Duration = Duration::from_millis(5);
+
+/// When `timeout` is over. At most a year, which a clock can always add.
+pub(crate) fn after(timeout: Duration) -> Instant {
+    Instant::now() + timeout.min(Duration::from_secs(365 * 24 * 60 * 60))
+}
+
+/// What to do with what `open` or `open_async` gave, the same for both: names the error, and checks who serves
+/// the endpoint. `None`: there was no room, and there is time to try again.
+fn admit<S: Common>(
+    opened: io::Result<Option<S>>,
+    endpoint: &Endpoint,
+    deadline: Instant,
+) -> Result<Option<S>, ConnectError> {
+    let Some(stream) = opened.map_err(map_error)? else {
+        return match Instant::now() < deadline {
+            true => Ok(None),
+            false => Err(ConnectError::Busy),
+        };
+    };
     #[cfg(unix)]
     check_server(crate::platform::unix::peer_uid(&stream), endpoint.user)?;
     #[cfg(windows)]
@@ -112,7 +109,7 @@ pub async fn connect_async(
         beals_platform::windows::owner_id(stream.as_handle()),
         &endpoint.user,
     )?;
-    Ok(stream)
+    Ok(Some(stream))
 }
 
 /// Refuses a server that is neither the endpoint's user nor root. Not `AccessDenied`, which
@@ -148,36 +145,56 @@ fn other_user() -> io::Error {
 }
 
 #[cfg(windows)]
-fn open(endpoint: &Endpoint, timeout: Duration) -> io::Result<Stream> {
-    use interprocess::ConnectWaitMode;
+fn open(endpoint: &Endpoint, deadline: Instant) -> io::Result<Option<Stream>> {
+    let left = deadline.saturating_duration_since(Instant::now());
     Stream::connect_by_path_with_wait_mode(
         endpoint.address.as_path(),
-        ConnectWaitMode::Timeout(timeout),
+        ConnectWaitMode::Timeout(left),
     )
-}
-
-#[cfg(unix)]
-fn open(endpoint: &Endpoint, _timeout: Duration) -> io::Result<Stream> {
-    use interprocess::local_socket::traits::Stream as _;
-    use interprocess::local_socket::{GenericFilePath, ToFsName};
-    Stream::connect(endpoint.address.as_path().to_fs_name::<GenericFilePath>()?)
+    .map(Some)
 }
 
 #[cfg(all(windows, feature = "tokio"))]
-async fn open_async(endpoint: &Endpoint, timeout: Duration) -> io::Result<AsyncStream> {
-    use interprocess::ConnectWaitMode;
+async fn open_async(endpoint: &Endpoint, deadline: Instant) -> io::Result<Option<AsyncStream>> {
+    let left = deadline.saturating_duration_since(Instant::now());
     AsyncStream::connect_by_path_with_wait_mode(
         endpoint.address.as_path(),
-        ConnectWaitMode::Timeout(timeout),
+        ConnectWaitMode::Timeout(left),
     )
     .await
+    .map(Some)
+}
+
+/// `None`: the listener's queue is full. It doesn't wait for that, so `_deadline` is the caller's.
+#[cfg(unix)]
+fn open(endpoint: &Endpoint, _deadline: Instant) -> io::Result<Option<Stream>> {
+    use interprocess::local_socket::{ConnectOptions, GenericFilePath, ToFsName};
+    let stream = ConnectOptions::new()
+        .name(endpoint.address.as_path().to_fs_name::<GenericFilePath>()?)
+        .wait_mode(ConnectWaitMode::Timeout(Duration::ZERO))
+        .connect_sync()?;
+    let Stream::UdSocket(socket) = &stream;
+    let connected = is_connected(socket.inner().peer_addr());
+    Ok(connected.then_some(stream))
 }
 
 #[cfg(all(unix, feature = "tokio"))]
-async fn open_async(endpoint: &Endpoint, _timeout: Duration) -> io::Result<AsyncStream> {
+async fn open_async(endpoint: &Endpoint, _deadline: Instant) -> io::Result<Option<AsyncStream>> {
     use interprocess::local_socket::traits::tokio::Stream as _;
     use interprocess::local_socket::{GenericFilePath, ToFsName};
-    AsyncStream::connect(endpoint.address.as_path().to_fs_name::<GenericFilePath>()?).await
+    let name = endpoint.address.as_path().to_fs_name::<GenericFilePath>()?;
+    let stream = AsyncStream::connect(name).await?;
+    let AsyncStream::UdSocket(socket) = &stream;
+    let connected = is_connected(socket.inner().peer_addr());
+    Ok(connected.then_some(stream))
+}
+
+/// On Linux, a full queue refuses a connect that may not wait. interprocess takes that for one that is on its
+/// way and gives a socket that never connects.
+#[cfg(unix)]
+fn is_connected<A>(peer: io::Result<A>) -> bool {
+    !(cfg!(target_os = "linux")
+        && matches!(peer, Err(e) if e.kind() == io::ErrorKind::NotConnected))
 }
 
 /// `ConnectionRefused` is a socket file whose listener died, as a crashed daemon leaves it.
@@ -323,6 +340,45 @@ pub(crate) mod tests {
         let second = connect(&ep, Duration::from_millis(200));
         assert!(matches!(second, Err(ConnectError::Busy)), "{second:?}");
         assert!(start.elapsed() < WITHIN, "{:?}", start.elapsed());
+    }
+
+    /// Full, until the first connection is accepted.
+    #[cfg(target_os = "linux")]
+    fn full(endpoint: &Endpoint) -> std::os::unix::net::UnixListener {
+        let listener = std::os::unix::net::UnixListener::bind(endpoint.address()).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        std::mem::forget(std::os::unix::net::UnixStream::connect(endpoint.address()).unwrap());
+        listener
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_full_queue_is_busy_until_there_is_room() {
+        let place = Place::new();
+        let ep = place.endpoint("ipc");
+        let listener = full(&ep);
+        let second = connect(&ep, Duration::from_millis(50));
+        assert!(matches!(second, Err(ConnectError::Busy)), "{second:?}");
+        std::thread::scope(|scope| {
+            let third = scope.spawn(|| connect(&ep, WITHIN));
+            std::thread::sleep(Duration::from_millis(50));
+            listener.accept().unwrap();
+            third.join().unwrap().unwrap();
+        });
+    }
+
+    #[cfg(all(target_os = "linux", feature = "tokio"))]
+    #[tokio::test]
+    async fn a_full_queue_is_busy_until_there_is_room_async() {
+        let place = Place::new();
+        let ep = place.endpoint("ipc");
+        let listener = full(&ep);
+        let second = connect_async(&ep, Duration::from_millis(50)).await;
+        assert!(matches!(second, Err(ConnectError::Busy)), "{second:?}");
+        let third = tokio::spawn(async move { connect_async(&ep, WITHIN).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        listener.accept().unwrap();
+        third.await.unwrap().unwrap();
     }
 
     /// The server is this process, so to a client of another user it is a stranger. `None` when

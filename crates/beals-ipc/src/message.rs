@@ -1,7 +1,7 @@
 //! One request and one answer over an [`Endpoint`], each a length (`u32`, little-endian) and that
 //! many bytes, with a time limit and no tokio.
 
-use crate::connect::connect_by;
+use crate::connect::{after, connect_by};
 use crate::platform::timed::Timed;
 use crate::{ConnectError, Endpoint, Stream};
 use interprocess::local_socket::Stream as ServerStream;
@@ -102,11 +102,6 @@ pub fn answer(
     let mut timed = Timed::server(&stream, after(timeout))?;
     send(&mut timed, &answer)?;
     timed.finish()
-}
-
-/// When `timeout` is over. At most a year, which a clock can always add.
-fn after(timeout: Duration) -> Instant {
-    Instant::now() + timeout.min(Duration::from_secs(365 * 24 * 60 * 60))
 }
 
 fn send(stream: &mut impl Write, message: &[u8]) -> io::Result<()> {

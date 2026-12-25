@@ -7,8 +7,8 @@ license.workspace = true
 description = "Per-instance local IPC endpoints: addresses, binding, connecting and JSON-RPC over lines"
 
 [features]
-tokio = ["dep:tokio", "interprocess/tokio"]
-rpc = ["tokio", "dep:beals-daemon", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "dep:tokio-util", "dep:tracing", "tokio-util/codec", "tokio/io-util", "tokio/macros", "tokio/rt", "tokio/sync", "tokio/time"]
+tokio = ["dep:tokio", "interprocess/tokio", "tokio/time"]
+rpc = ["tokio", "dep:beals-daemon", "dep:jsonrpsee", "dep:serde", "dep:serde_json", "dep:futures-lite", "dep:tokio-util", "dep:tracing", "tokio-util/codec", "tokio/io-util", "tokio/macros", "tokio/rt", "tokio/sync"]
 schema = ["dep:schemars", "dep:serde_json", "serde_json/preserve_order"]
 testing = ["rpc", "dep:tempfile"]
 

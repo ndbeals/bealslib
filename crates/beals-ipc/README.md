@@ -369,7 +369,7 @@ match ask(&endpoint, b"ping", 64 << 20, Duration::from_secs(2)) {
 # }
 ```
 
-- **The limit is for the whole request**: connecting (on Unix too, unlike `connect`), writing and reading. A server that
+- **The limit is for the whole request**: connecting, writing and reading. A server that
   sends one byte at a time gets no more of it.
 - **After a timeout the connection is closed**, and nothing is left behind. The server isn't told to stop: its write
   fails, but what the request asked for may still happen. `AskError::Connect` means that it never got the request.
