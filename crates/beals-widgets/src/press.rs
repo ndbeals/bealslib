@@ -26,9 +26,22 @@ struct Down {
     is_sure: bool,
 }
 
-/// The one of this window: `None` after a release, and none at all before the first key.
-fn down<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<Option<Down>> {
-    per_window(window, cx)
+/// What the keys of a window did last.
+#[derive(Default)]
+enum Last {
+    /// There was none yet, so one may be held since before the window was there.
+    #[default]
+    Unknown,
+    Up,
+    Down(Down),
+}
+
+fn last<'a>(window: &Window, cx: &'a mut App) -> &'a mut Last {
+    let all = per_window(window, cx);
+    if all.is_empty() {
+        all.push(Last::default());
+    }
+    &mut all[0]
 }
 
 /// Whether a key presses what has the focus.
@@ -46,9 +59,10 @@ pub(crate) fn watch(cx: &mut App) {
     cx.bind_keys(["enter", "space"].map(|key| KeyBinding::new(key, NoAction, Some(&anywhere))));
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke.key;
-        let may_be_held = match down(window, cx).first() {
-            None => is_press(key),
-            Some(last) => last.as_ref().is_some_and(|last| last.key == *key),
+        let may_be_held = match last(window, cx) {
+            Last::Unknown => is_press(key),
+            Last::Up => false,
+            Last::Down(down) => down.key == *key,
         };
         if !may_be_held {
             goes_down(key, false, window, cx);
@@ -60,28 +74,28 @@ pub(crate) fn watch(cx: &mut App) {
 fn goes_down(key: &str, is_sure: bool, window: &Window, cx: &mut App) {
     let by = window.focused(cx).map(|focus| focus.downgrade());
     let key = key.to_owned();
-    *down(window, cx) = vec![Some(Down { key, by, is_sure })];
+    *last(window, cx) = Last::Down(Down { key, by, is_sure });
 }
 
 /// Whether `key` is the one that went down last. It may be up again.
 pub(crate) fn was_last(key: &str, window: &Window, cx: &mut App) -> bool {
-    matches!(down(window, cx).first(), Some(Some(last)) if last.key == key)
+    matches!(last(window, cx), Last::Down(down) if down.key == key)
 }
 
 /// Whether an Enter or a Space may be held that didn't go down where the focus is now.
 fn is_foreign(window: &Window, cx: &mut App) -> bool {
     let focus = window.focused(cx).map(|focus| focus.downgrade());
-    match down(window, cx).first() {
-        None => true,
-        Some(None) => false,
-        Some(Some(last)) => is_press(&last.key) && (last.by.is_none() || last.by != focus),
+    match last(window, cx) {
+        Last::Unknown => true,
+        Last::Up => false,
+        Last::Down(down) => is_press(&down.key) && (down.by.is_none() || down.by != focus),
     }
 }
 
 /// The press has done its work. Its repeats are nobody's, also where it was.
 pub(crate) fn spend(window: &mut Window, cx: &mut App) {
-    if let Some(Some(last)) = down(window, cx).first_mut() {
-        last.by = None;
+    if let Last::Down(down) = last(window, cx) {
+        down.by = None;
         window.refresh();
     }
 }
@@ -113,9 +127,7 @@ pub(crate) fn guard(window: &mut Window, cx: &mut App) {
             }
             // Once more, now that the bindings take it. At once, as its release may be next.
             window.dispatch_event(event.clone().to_platform_input(), cx);
-        } else if !is_foreign
-            && matches!(down(window, cx).first(), Some(Some(last)) if last.is_sure)
-        {
+        } else if !is_foreign && matches!(last(window, cx), Last::Down(down) if down.is_sure) {
             return;
         }
         window.prevent_default();
@@ -127,9 +139,9 @@ pub(crate) fn guard(window: &mut Window, cx: &mut App) {
             return;
         }
         let was_foreign = is_foreign(window, cx);
-        let down = down(window, cx);
-        if !matches!(down.first(), Some(Some(last)) if last.key != *key) {
-            *down = vec![None];
+        let last = last(window, cx);
+        if !matches!(last, Last::Down(down) if down.key != *key) {
+            *last = Last::Up;
         }
         if was_foreign {
             window.refresh();
