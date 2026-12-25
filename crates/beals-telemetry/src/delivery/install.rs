@@ -17,6 +17,15 @@ const NOTICE: &str = "telemetry-notice-seen";
 const WAIT: Duration = Duration::from_millis(10);
 const WAITS: u32 = 20;
 
+/// `InvalidInput` if `dir` is empty: that would be the current folder.
+fn create_data_dir(dir: &Path) -> io::Result<()> {
+    if super::is_nowhere(dir) {
+        let message = "there is no data folder";
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    }
+    crate::folder::create(dir)
+}
+
 /// Reads `<dir>/install-id`, or makes a UUID v4 and writes it there. The file is created with
 /// `create_new`, so processes racing on an empty folder agree: the losers read the winner's id.
 /// A file that stays invalid for about 200 ms is replaced (the id is read once more just before it
@@ -41,11 +50,7 @@ fn install_id_with(
     wait: Duration,
     mut before_reread: impl FnMut(),
 ) -> io::Result<String> {
-    if super::is_nowhere(dir) {
-        let message = "there is no data folder for the install ID";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
-    }
-    crate::folder::create(dir)?;
+    create_data_dir(dir)?;
     let path = dir.join(FILE);
     let mut waited = 0;
     loop {
@@ -87,20 +92,22 @@ fn install_id_with(
     }
 }
 
-/// Whether the first-run telemetry notice is still to be shown.
+/// Whether the first-run telemetry notice is still to be shown. Not if `dir` is empty: without a data
+/// folder nothing is sent, and it couldn't be remembered.
 #[must_use]
 pub fn notice_pending(dir: &Path) -> bool {
-    !dir.join(NOTICE).exists()
+    !super::is_nowhere(dir) && !dir.join(NOTICE).exists()
 }
 
 /// Remembers that the notice was shown. If the write fails, it shows again next time.
 ///
 /// # Errors
 ///
-/// Fails if the folder can't be created or the marker file can't be written, and for a root process
-/// on Unix if someone else can change `dir`.
+/// Fails if the folder can't be created or the marker file can't be written, with `InvalidInput` if
+/// `dir` is empty (that would be the current folder), and for a root process on Unix if someone else
+/// can change `dir`.
 pub fn mark_notice_seen(dir: &Path) -> io::Result<()> {
-    crate::folder::create(dir)?;
+    create_data_dir(dir)?;
     fs::write(dir.join(NOTICE), "")
 }
 
@@ -181,6 +188,18 @@ mod tests {
         });
         assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
         assert!(Uuid::parse_str(&ids[0]).is_ok());
+    }
+
+    #[test]
+    fn without_a_data_folder_there_is_no_notice() {
+        // Not in the current folder, which an empty path would be. (This test's own process, under
+        // nextest.)
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(dir.path()).unwrap();
+        assert!(!notice_pending(Path::new("")));
+        let refused = mark_notice_seen(Path::new("")).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_dir(".").unwrap().count(), 0);
     }
 
     #[cfg(unix)]
