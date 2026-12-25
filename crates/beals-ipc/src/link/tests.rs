@@ -612,44 +612,7 @@ async fn a_change_that_takes_too_long_lets_the_next_one_go() {
     assert_eq!(window.fake.done(), ["next"]);
 }
 
-/// One that was given up counts only until the daemon has answered it: then a slow read, and not that change,
-/// keeps the ping waiting.
-#[tokio::test]
-async fn a_change_that_was_given_up_but_ended_is_forgotten() {
-    let timing = Timing {
-        patience: Duration::from_millis(200),
-        ..QUICK
-    };
-    for (ends, down) in [(true, Down::NotAnswering), (false, Down::Lost)] {
-        let fake = Fake::new();
-        fake.0.slots.store(2, Ordering::SeqCst);
-        let mut window = open_with::<50>(fake, timing);
-        window.expect_connected().await;
-        let change = match ends {
-            true => window.answer(window.set("late", 100)).await.0.map(drop),
-            false => window.answer(window.stuck()).await.0,
-        };
-        assert!(matches!(change, Err(CallError::NoAnswer)), "{change:?}");
-        if ends {
-            window.until(|fake| fake.done() == ["late"]).await;
-        }
-        let read = || {
-            window
-                .link
-                .read(async |c| c.request::<(), _>("stuck", rpc_params![]).await)
-        };
-        let _reads = (read(), read());
-        let told = loop {
-            match window.next().await {
-                Update::Down(told) => break told,
-                _ => continue,
-            }
-        };
-        assert_eq!(told, down);
-    }
-}
-
-/// The attempt that follows says so.
+/// The attempt that follows the loss says so.
 #[tokio::test]
 async fn a_daemon_that_hangs_with_a_change_given_up_is_noticed() {
     let timing = Timing {

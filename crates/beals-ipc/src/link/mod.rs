@@ -38,8 +38,8 @@ pub enum Reach {
 pub enum Down {
     /// No daemon is running.
     NotRunning,
-    /// The connection has ended: the daemon stopped or crashed, or stopped answering while it was still at changes that
-    /// were [given up](Connector::CHANGE_LIMIT). The next attempt says whether it hangs.
+    /// The connection has ended: the daemon stopped or crashed, or stopped answering after a change was
+    /// [given up](Connector::CHANGE_LIMIT), which it may still be at. The next attempt says whether it hangs.
     Lost,
     /// The daemon runs, but answers nothing.
     NotAnswering,
@@ -107,8 +107,8 @@ pub trait Connector {
     /// others are answered. The next one goes out then. `None`: as long as the daemon answers a ping.
     ///
     /// The daemon may still be at a change that was given up, and that takes one of the
-    /// [calls that it runs at once](crate::rpc::Hooks::calls_per_connection). When a ping gets no answer while that is
-    /// so, the link tells [`Down::Lost`] and connects anew, which ends them.
+    /// [calls that it runs at once](crate::rpc::Hooks::calls_per_connection). When a ping gets no answer after
+    /// that, the link tells [`Down::Lost`] and connects anew, which ends them.
     const CHANGE_LIMIT: Option<Duration> = None;
 
     /// Connects as `reach` says, and [`check`]s the protocol. It may be dropped when the user asks for more.

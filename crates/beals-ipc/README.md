@@ -264,7 +264,7 @@ while let Some(update) = updates.next().await {
   calls under way (eight reads, a change and the ping), so a daemon whose `Hooks::calls_per_connection` is lower can look hung during a
   call of over 10 s.
 - **`Connector::CHANGE_LIMIT` limits each change as well.** The daemon may still be at one that was given up. When a ping gets no answer
-  meanwhile, the link tells `Down::Lost` and connects anew, which ends such changes, and the new attempt says whether the daemon hangs.
+  after that, the link tells `Down::Lost` and connects anew, which ends such changes, and the new attempt says whether the daemon hangs.
 - **At quit, await `link.close()`** (in GPUI, from `cx.on_app_quit`), so that the last changes are still made. It waits as long as they take: GPUI
   gives up by itself, elsewhere add a time limit.
 

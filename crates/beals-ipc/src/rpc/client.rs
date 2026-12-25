@@ -47,15 +47,6 @@ pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 /// task-locals) isn't current.
 type Noted = Arc<Mutex<HashMap<Id<'static>, Vec<(&'static str, String)>>>>;
 
-tokio::task_local! {
-    /// Set around a call of a [`Link`](crate::link::Link). A request made in it keeps a clone until its answer has
-    /// come, also when nobody waits for that any more: so long the daemon is still at it.
-    pub(crate) static CALL: Arc<()>;
-}
-
-/// The requests made in a [`CALL`] that have no answer yet.
-type Owed = Arc<Mutex<HashMap<Id<'static>, Arc<()>>>>;
-
 /// Client middleware that asks [`MembersFn`] in the caller's future and notes the answer
 /// against each request's ID, and refuses what the server wouldn't take. Public only because it
 /// appears in [`Client`].
@@ -64,8 +55,6 @@ pub struct Members {
     inner: RpcService,
     ask: Option<MembersFn>,
     noted: Noted,
-    /// `None` when nothing sees the answers' lines.
-    owed: Option<Owed>,
     /// The longest line that the server takes, if there is a limit.
     max_line: Option<usize>,
 }
@@ -96,17 +85,6 @@ impl Members {
         let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
         noted.extend(ids.iter().map(|id| (*id).clone().into_owned()).zip(members));
         Ok(())
-    }
-
-    /// Notes the requests `ids` in [`Owed`].
-    fn owe(&self, ids: &[&Id<'_>]) {
-        if let (Some(owed), Ok(call)) = (&self.owed, CALL.try_with(Arc::clone)) {
-            let mut owed = owed.lock().unwrap_or_else(PoisonError::into_inner);
-            owed.extend(
-                ids.iter()
-                    .map(|id| ((*id).clone().into_owned(), call.clone())),
-            );
-        }
     }
 
     /// An error if `message`, with `added` bytes of members, is longer than the server takes: it would close
@@ -156,7 +134,6 @@ impl RpcServiceT for Members {
         request: Request<'a>,
     ) -> impl Future<Output = Self::MethodResponse> + Send + 'a {
         let noted = self.note(&request, &[&request.id], 1);
-        let noted = noted.inspect(|()| self.owe(&[&request.id]));
         let call = noted.map(|()| self.inner.call(request));
         async move { call?.await }
     }
@@ -170,7 +147,6 @@ impl RpcServiceT for Members {
             })
             .collect();
         let noted = self.note(&batch, &ids, batch.len());
-        let noted = noted.inspect(|()| self.owe(&ids));
         let call = noted.map(|()| self.inner.batch(batch));
         async move { call?.await }
     }
@@ -186,8 +162,9 @@ impl RpcServiceT for Members {
     }
 }
 
-/// The IDs in `line`, a message or a batch.
-fn ids(line: &str) -> Vec<Id<'static>> {
+/// The members noted for `line`'s request, or for the last in a batch that has any; `None` when
+/// nothing was noted for it (a notification, an unsubscribe).
+fn take_members(line: &str, noted: &Noted) -> Option<Vec<(&'static str, String)>> {
     #[derive(Deserialize)]
     struct Head<'a> {
         #[serde(borrow)]
@@ -195,19 +172,15 @@ fn ids(line: &str) -> Vec<Id<'static>> {
     }
     let heads = match serde_json::from_str::<Head>(line) {
         Ok(head) => vec![head],
-        Err(_) => serde_json::from_str::<Vec<Head>>(line).unwrap_or_default(),
+        Err(_) => match serde_json::from_str::<Vec<Head>>(line) {
+            Ok(heads) => heads,
+            Err(_) => return None,
+        },
     };
-    let ids = heads.into_iter().filter_map(|head| head.id);
-    ids.map(Id::into_owned).collect()
-}
-
-/// The members noted for `line`'s request, or for the last in a batch that has any; `None` when
-/// nothing was noted for it (a notification, an unsubscribe).
-fn take_members(line: &str, noted: &Noted) -> Option<Vec<(&'static str, String)>> {
     let mut noted = noted.lock().unwrap_or_else(PoisonError::into_inner);
     let mut found = None;
-    for id in ids(line) {
-        if let Some(members) = noted.remove(&id)
+    for id in heads.into_iter().filter_map(|head| head.id) {
+        if let Some(members) = noted.remove(&id.into_owned())
             && (!members.is_empty() || found.is_none())
         {
             found = Some(members);
@@ -325,23 +298,16 @@ impl TransportSenderT for LineSender {
 }
 
 /// Reads one message per line.
-struct LineReceiver {
-    lines: FramedRead<ReadHalf<AsyncStream>, LinesCodec>,
-    owed: Owed,
-}
+struct LineReceiver(FramedRead<ReadHalf<AsyncStream>, LinesCodec>);
 
 impl TransportReceiverT for LineReceiver {
     type Error = LineError;
 
     async fn receive(&mut self) -> Result<ReceivedMessage, LineError> {
-        let line = self.lines.next().await.ok_or(LineError::Closed)??;
-        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
-        if !owed.is_empty() {
-            for id in ids(&line) {
-                owed.remove(&id);
-            }
+        match self.0.next().await {
+            Some(line) => Ok(ReceivedMessage::Text(line?)),
+            None => Err(LineError::Closed),
         }
-        Ok(ReceivedMessage::Text(line))
     }
 }
 
@@ -368,14 +334,9 @@ pub async fn connect(
         noted: noted.clone(),
         ask: members.clone(),
     };
-    let owed = Owed::default();
-    let receiver = LineReceiver {
-        lines: FramedRead::new(reader, client_line_codec()),
-        owed: owed.clone(),
-    };
+    let receiver = LineReceiver(FramedRead::new(reader, client_line_codec()));
     let max_line = Some(MAX_MESSAGE_BYTES);
-    let owed = Some(owed);
-    Ok(build(sender, receiver, members, noted, owed, max_line))
+    Ok(build(sender, receiver, members, noted, max_line))
 }
 
 /// A [`Client`] over another transport, such as a test's stand-in server. `members` are asked
@@ -386,7 +347,7 @@ pub fn client_over(
     receiver: impl TransportReceiverT + Send,
     members: Option<MembersFn>,
 ) -> Client {
-    build(sender, receiver, members, Noted::default(), None, None)
+    build(sender, receiver, members, Noted::default(), None)
 }
 
 /// Must be called inside a tokio runtime.
@@ -395,7 +356,6 @@ fn build(
     receiver: impl TransportReceiverT + Send,
     members: Option<MembersFn>,
     noted: Noted,
-    owed: Option<Owed>,
     max_line: Option<usize>,
 ) -> Client {
     // The default's logger, kept, around ours.
@@ -405,7 +365,6 @@ fn build(
             inner,
             ask: members.clone(),
             noted: noted.clone(),
-            owed: owed.clone(),
             max_line,
         });
     ClientBuilder::default()

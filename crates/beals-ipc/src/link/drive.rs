@@ -5,7 +5,7 @@ use super::events::RENEW;
 use super::{
     CallError, Command, Connector, Down, Events, Message, News, PATIENCE, Reach, Update, reached,
 };
-use crate::rpc::{Answer, CALL, Client, INFO_METHOD};
+use crate::rpc::{Answer, Client, INFO_METHOD};
 use jsonrpsee::core::client::{ClientT, Subscription};
 use jsonrpsee::core::rpc_params;
 use serde::de::IgnoredAny;
@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::future::{pending, poll_fn};
 use std::pin::{Pin, pin};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -328,8 +328,8 @@ async fn serve<C: Connector>(
     });
     let (mut changes, mut reads) = (VecDeque::new(), VecDeque::new());
     let mut calls: Vec<Started> = Vec::new();
-    // Each call that was started, until the daemon has answered all that it asked for.
-    let mut owed: Vec<Weak<()>> = Vec::new();
+    // The daemon may still be at a call that nobody waits for.
+    let mut gave_up = false;
     let mut watch = Watch {
         patience: timing.patience,
         waiting: None,
@@ -352,16 +352,13 @@ async fn serve<C: Connector>(
                 slot,
                 start,
             } = call;
-            let token = Arc::new(());
-            owed.retain(|call| call.strong_count() > 0);
-            owed.push(Arc::downgrade(&token));
             calls.push(Started {
                 change,
                 limit: C::CHANGE_LIMIT
                     .filter(|_| change)
                     .map(|limit| Instant::now() + limit),
                 slot,
-                call: Box::pin(CALL.scope(token, start(client.clone()))),
+                call: start(client.clone()),
             });
             watch.waiting.get_or_insert_with(Instant::now);
         }
@@ -377,7 +374,7 @@ async fn serve<C: Connector>(
             ended = next_ended(&mut calls), if busy => {
                 match ended.how {
                     How::Answered => watch.answered(!calls.is_empty()),
-                    How::Unanswered => {}
+                    How::Unanswered => gave_up = true,
                     How::Cut => {
                         cut = Some(ended);
                         break Down::Lost;
@@ -398,6 +395,7 @@ async fn serve<C: Connector>(
             () = async { sleep_until(limit.expect("checked")).await }, if limit.is_some() => {
                 let late = calls.iter().position(|call| call.limit == limit);
                 if let Some(late) = late {
+                    gave_up = true;
                     out.fail(calls.swap_remove(late).slot, CallError::NoAnswer);
                 }
             }
@@ -407,9 +405,8 @@ async fn serve<C: Connector>(
 
     // The daemon may only be at calls that were given up, which take the place of all others. A new connection is rid
     // of them, and the attempt for it finds out whether the daemon hangs.
-    owed.retain(|call| call.strong_count() > 0);
     let down = match down {
-        Down::NotAnswering if owed.len() > calls.len() => Down::Lost,
+        Down::NotAnswering if gave_up => Down::Lost,
         down => down,
     };
 
