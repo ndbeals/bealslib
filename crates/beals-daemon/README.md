@@ -187,7 +187,8 @@ match stop_daemon(&my_daemon, &home, &instance, &stop).await? {
 ```
 
 It asks the daemon to shut down, then waits until that daemon has gone: the lock is free, or a new daemon has
-it (`wait_stopped` does that wait alone). Its timeout (default 10 s) includes the time it took to reach
+it already. What needs the lock or the daemon's file free, such as an update, then calls `wait_stopped`, which
+waits for as long as anything holds the lock. The timeout (default 10 s) includes the time it took to reach
 a daemon that was starting or stuck. The request ends after the same time, so a hung daemon holds a stop up
 for twice the timeout at most. If the request fails, the error is given only when the daemon is still there at
 the end of the timeout: it may have been on its way out. `force_stop(&paths, "mydaemon", &spec)` ends the process

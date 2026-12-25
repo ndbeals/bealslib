@@ -9,70 +9,50 @@ use tokio::time::Instant;
 
 use crate::StopError;
 
-/// How often the lock is looked at. Short: a holder isn't known before two looks.
+/// How often the lock is looked at.
 const LOOK: Duration = Duration::from_millis(20);
 /// How often [`while_held`] tries again.
 const RETRY: Duration = Duration::from_millis(100);
 
-/// The process that holds the lock `stem`, to see when it has gone.
+/// The daemon that holds the lock `stem`, to see when it has gone.
 ///
 /// The lock doesn't say who holds it, only the PID file beside it does, and for a moment that can be missing
-/// or still name a daemon that was killed earlier. So a missing PID says nothing, and one that was only read
-/// is believed once two looks in a row find it. If the next daemon gets the same PID, it is taken for the old one:
-/// a wait then ends with its limit.
+/// or still name a daemon that was killed earlier. So this is only for a daemon whose PID is known for sure, and a
+/// missing PID says nothing. If the next daemon gets the same PID, it is taken for the old one: a wait then ends with
+/// its limit.
 pub(crate) struct Holder<'a> {
     paths: &'a Paths,
     stem: &'a str,
+    /// `None`: it wasn't there to read, so only a free lock tells that the daemon has gone.
     pid: Option<u32>,
-    /// What the last look read, while `pid` isn't known.
-    read: Option<u32>,
 }
 
 impl<'a> Holder<'a> {
-    /// Whoever holds it now.
-    pub(crate) fn now(paths: &'a Paths, stem: &'a str) -> Self {
-        Holder {
-            paths,
-            stem,
-            pid: None,
-            read: None,
-        }
-    }
-
     /// The process `pid`, which is known to hold it.
     pub(crate) fn known(paths: &'a Paths, stem: &'a str, pid: u32) -> Self {
-        Holder {
-            pid: Some(pid),
-            ..Self::now(paths, stem)
-        }
+        let pid = Some(pid);
+        Holder { paths, stem, pid }
     }
 
     /// The daemon that was just connected to. It listens, so it has written its PID.
     pub(crate) fn connected(paths: &'a Paths, stem: &'a str) -> io::Result<Self> {
-        Ok(match probe(paths, stem)? {
-            LockState::Held { pid: Some(pid) } => Self::known(paths, stem, pid),
-            _ => Self::now(paths, stem),
-        })
+        let pid = match probe(paths, stem)? {
+            LockState::Held { pid } => pid,
+            LockState::Free => None,
+        };
+        Ok(Holder { paths, stem, pid })
     }
 
     /// Whether it has gone: the lock is free, or another process holds it.
-    pub(crate) fn has_gone(&mut self) -> io::Result<bool> {
-        let read = match probe(self.paths, self.stem)? {
-            LockState::Free => return Ok(true),
-            LockState::Held { pid } => pid,
-        };
-        if self.pid.is_some() {
-            return Ok(read.is_some() && read != self.pid);
-        }
-        if read == self.read {
-            self.pid = read;
-        }
-        self.read = read;
-        Ok(false)
+    pub(crate) fn has_gone(&self) -> io::Result<bool> {
+        Ok(match probe(self.paths, self.stem)? {
+            LockState::Free => true,
+            LockState::Held { pid } => self.pid.is_some() && pid.is_some() && pid != self.pid,
+        })
     }
 
     /// Waits until it has gone. False when it is still there at `deadline`.
-    pub(crate) async fn gone_by(&mut self, deadline: Instant) -> io::Result<bool> {
+    pub(crate) async fn gone_by(&self, deadline: Instant) -> io::Result<bool> {
         by(deadline, || self.has_gone()).await
     }
 }
@@ -139,7 +119,7 @@ mod tests {
     #[test]
     fn a_holder_has_gone_once_another_one_is_there() {
         held(|paths, write_pid| {
-            let mut holder = Holder::known(paths, "appd", 7);
+            let holder = Holder::known(paths, "appd", 7);
             // The file is removed just before the lock is given up, and written just after it is taken.
             for pid in ["7", "", "7"] {
                 write_pid(pid);
@@ -151,15 +131,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pid_a_killed_daemon_left_is_not_the_holders() {
+    fn without_a_pid_only_a_free_lock_counts() {
         held(|paths, write_pid| {
-            let mut holder = Holder::now(paths, "appd");
-            for pid in ["7", "", "8", "8"] {
+            write_pid("");
+            let holder = Holder::connected(paths, "appd").unwrap();
+            for pid in ["7", "7", "8"] {
                 write_pid(pid);
-                assert!(!holder.has_gone().unwrap(), "{pid:?}");
+                assert!(!holder.has_gone().unwrap(), "{pid}");
             }
-            write_pid("9");
-            assert!(holder.has_gone().unwrap());
         });
     }
 
@@ -167,7 +146,12 @@ mod tests {
     fn nobody_holds_a_free_lock() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::for_dir(dir.path().to_path_buf());
-        assert!(Holder::now(&paths, "appd").has_gone().unwrap());
+        assert!(
+            Holder::connected(&paths, "appd")
+                .unwrap()
+                .has_gone()
+                .unwrap()
+        );
         assert!(Holder::known(&paths, "appd", 7).has_gone().unwrap());
     }
 }

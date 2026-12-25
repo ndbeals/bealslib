@@ -155,7 +155,7 @@ pub fn force_stop(
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    let mut daemon = Holder::known(paths, lock_stem, pid);
+    let daemon = Holder::known(paths, lock_stem, pid);
     if let Err(e) = proof.kill() {
         // It may have exited on its own in the meantime.
         if daemon.has_gone()? {

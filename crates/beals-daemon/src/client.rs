@@ -372,6 +372,8 @@ pub async fn compatible_within<D: Daemon>(
 /// What a stop request found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopOutcome {
+    /// The daemon that was asked, or killed, has gone. A new one may hold the lock already, as when a tray started it
+    /// at once: what needs the lock or the daemon's file free calls [`wait_stopped`] next.
     Stopped,
     /// The daemon stopped, but the tray still held its lock after the tray wait.
     StoppedTrayOpen,
@@ -452,14 +454,12 @@ impl<E> From<io::Error> for StopError<E> {
     }
 }
 
-/// Waits until the daemon that holds the lock `lock_stem` now has gone (`StopError::Timeout` after `limit`).
-///
-/// It has when the lock is free, and also when another process has taken it, such as a new daemon that a tray
-/// started. Until the holder's PID is known, only a free lock counts.
+/// Waits until nothing holds the lock `lock_stem` (`StopError::Timeout` after `limit`), a new daemon either. For
+/// what needs the daemon's file free, such as an update that replaces it.
 ///
 /// # Errors
 ///
-/// Fails with `StopError::Timeout` when the daemon is still there after `limit`, or when the lock
+/// Fails with `StopError::Timeout` when the lock is still held after `limit`, or when the lock
 /// cannot be probed.
 pub async fn wait_stopped(
     paths: &Paths,
@@ -467,7 +467,7 @@ pub async fn wait_stopped(
     limit: Duration,
 ) -> Result<(), StopError<Infallible>> {
     let deadline = Instant::now() + limit;
-    if Holder::now(paths, lock_stem).gone_by(deadline).await? {
+    if free_by(paths, lock_stem, deadline).await? {
         Ok(())
     } else {
         Err(StopError::Timeout)
@@ -477,7 +477,7 @@ pub async fn wait_stopped(
 /// Asks the daemon to shut down and waits until it has gone, then gives the tray (when
 /// `opts.tray` names one) time to close. A tray that stays open doesn't fail the stop.
 ///
-/// The one that was reached has also gone when a new daemon has the lock already.
+/// The one that was reached has also gone when a new daemon has the lock already ([`StopOutcome::Stopped`]).
 ///
 /// A daemon that holds its lock but can't be reached is still starting, on its way out, or stuck (macOS
 /// and the BSDs refuse a connection when too many wait). It is tried again until `opts.timeout`, and
@@ -509,7 +509,7 @@ pub async fn stop_daemon<D: Daemon>(
     let Some(client) = while_held(&paths, opts.lock_stem, deadline, connect).await? else {
         return Ok(StopOutcome::NotRunning);
     };
-    let mut daemon = Holder::connected(&paths, opts.lock_stem)?;
+    let daemon = Holder::connected(&paths, opts.lock_stem)?;
     // Before the request: a daemon that is slow to answer it still gets this long to exit.
     let left = deadline.saturating_duration_since(Instant::now());
     let asked = tokio::time::timeout(opts.timeout, d.shutdown(&client)).await;
@@ -666,6 +666,24 @@ mod tests {
             found.unwrap_err().to_string(),
             "the daemon accepted the connection but didn't answer within 5 seconds"
         );
+    }
+
+    /// An update that replaces the daemon's file needs it free, whoever runs it.
+    #[tokio::test(start_paused = true)]
+    async fn wait_stopped_goes_on_while_a_new_daemon_has_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::for_dir(dir.path().to_path_buf());
+        let lock = beals_instance::acquire(&paths, "appd").unwrap();
+        let next = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let pid = std::process::id() + 1;
+            std::fs::write(beals_instance::pid_file(&paths, "appd"), pid.to_string()).unwrap();
+        };
+        let limit = Duration::from_secs(2);
+        let waited = tokio::join!(wait_stopped(&paths, "appd", limit), next).0;
+        assert!(matches!(waited, Err(StopError::Timeout)), "{waited:?}");
+        drop(lock);
+        wait_stopped(&paths, "appd", limit).await.unwrap();
     }
 
     #[test]
