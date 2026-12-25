@@ -53,3 +53,13 @@ looked at and left as they are.
 - The hook writes the metrics at most every 10 s, and never while an earlier write of them is stuck.
 - Not tested: a real process that ends by a panic, and more than 16 panics at once on a healthy pipeline (the ones past
   that aren't waited for).
+
+## Log files, delivery and flush (past v0.4.1)
+
+From the [second architecture review](2026-12-24-architecture-review-2.md).
+
+- An empty `target_prefix` still takes the OpenTelemetry SDK's own events, which can loop. No app has one.
+- A process with metrics off deletes the old metrics files only at its next start, not when the day changes.
+- `LogError::File` is no longer made. It can go at the next breaking release, and the text of `Dir` can then cover both.
+- An endpoint with an invalid port isn't warned about: `ureq` accepts it.
+- `flush` without a thread to spare has no test.

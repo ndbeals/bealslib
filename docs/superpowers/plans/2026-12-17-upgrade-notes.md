@@ -492,6 +492,61 @@ Projects that use the templates:
 - **`beals-ipc`: the server answers a line over 1 MiB** with error -32007 and a null id, and keeps the connection. It used to
   close it. Only programs with a client of their own notice: ours refuses to send such a line.
 
+## Past v0.4.2: fixes from the second architecture review
+
+What was wrong and why: [2026-12-24-architecture-review-2.md](2026-12-24-architecture-review-2.md).
+
+**`beals-daemon`**
+
+- **Stops compiling:** a `match` that lists every `CompatError` or `Down` of this crate. Both have a new `NotAnswering`: the daemon takes
+  connections and says nothing. `ensure_compatible` never gives it; the new `compatible_within` does, after its limit.
+- **`force_stop` and `stop_daemon` are about the daemon that was there.** `Stopped` can mean that a new one has the lock already. Code that
+  needs the lock or the daemon's file free, such as an update, calls `wait_stopped` next, which waits until nothing holds the lock, as before.
+- **`stop_daemon` limits the shutdown request to `StopOptions::timeout`,** so a stop takes at most twice that, plus the tray's wait. A request
+  that fails gives its error only if the daemon is still there at the end of the timeout, so a refusal is reported later than before.
+- **`Supervisor` waits 5 s or 20 s before it tries a failed start again,** and gives up after 25 to 40 s with the default timeout.
+- **`Supervisor::ended` takes a daemon that is still or already there,** and gives one that is dying 10 s. If it is silent to the end, that is
+  `Down::NotAnswering`; if it goes later, `wait` says `Down::GaveUp`.
+- **`Supervisor::restart` kills a daemon that answers neither a look, nor the shutdown request within 10 s, nor a second look,** even if it is
+  saving without having said so. One that said yes to the request is never killed.
+- **A `Supervisor` step that is dropped and called again goes on with the same start or pause.** The wait for a daemon's answer, and `wait`'s
+  5 s until the next look, begin anew, so don't drop a step every second or so. After a dropped `restart`, call `start`.
+- **`Autostart::register` refuses a program whose path has a control character.**
+
+**`beals-ipc`** (no signature changed; the feature `tokio` now turns on `tokio/time`)
+
+- **`link`: `Down::Lost` also comes when a ping gets no answer after a change was given up** (`CHANGE_LIMIT`). The next attempt follows after a
+  second and says whether the daemon hangs.
+- **`link`: a window is told `NotRunning` after a failed attempt.** Only the reason of a failed start stays.
+- **`link`: a renewed subscription has a limit of 5 s,** then the window is told `NotAnswering`. If the daemon refuses it, the window is told
+  `Failed` with the reason, not `Lost`.
+- **`Events::next` gives `None` when no new subscription comes within 5 s,** and `Events::new` fails with `RequestTimeout` after 5 s. Connect
+  again then.
+- **When a client leaves, its calls go on for 250 ms, then they are aborted,** also when every slot was taken. Calls that hadn't begun by then are
+  dropped. A client that closes only its sending side gets the answers that are ready within that time.
+- **`Peer::closed` and `Hooks::connections` come when the connection is over.** The last answers may still be on their way, for 30 s at most.
+- **A method that panics is answered with -32603,** and `Hooks::finished` sees `Outcome::Error(-32603)`. This doesn't cover a subscription that
+  panics before `accept`.
+- **`RpcDaemon::shutdown` succeeds however the connection ends before the answer,** also by a reset or a broken pipe. `stop_daemon` still waits
+  for the lock.
+- **On Linux, `connect` gives `Busy` after its timeout when the listener's queue is full,** where it waited on before. `connect_async` gives
+  `Busy` instead of an `Io` error, and needs a runtime with time enabled.
+- **A request with members may use the whole 1 MiB.** A notification keeps 4 KiB free for them.
+
+**`beals-telemetry`** (no signature changed)
+
+- **Old readable logs of `Files::Daily` go by the date in their name.** The first start can delete many: all those older than `keep_days`. With
+  `Some(0)`, today's file now survives a restart. Files that only start with the same prefix are never deleted.
+- **`flush` can take its whole limit** with `Readable::off_thread`: it waits for the log's queued lines, where it used to give up after about a
+  second and say `Flushed`. The last metrics are written meanwhile. `TimedOut` means that something wasn't written in time. Check that the
+  limit fits the stop plan.
+- **A readable log file that can't be opened** is reported as `LogError::Dir`, no longer `LogError::File`.
+- **White space around `Delivery::endpoint` and `token` is ignored,** such as the line break at the end of a CI secret. If no request can be made
+  with them even so, the process that sends warns once when it starts, and the batches wait in the spool, as before.
+- **An empty data folder:** `notice_pending` is false, and `mark_notice_seen` fails with `InvalidInput`. Both used the current folder before.
+- **A few batches that the server keeps failing** no longer slow down the others.
+- **A `target_prefix` that matches `beals_telemetry`** no longer takes this crate's own lines.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

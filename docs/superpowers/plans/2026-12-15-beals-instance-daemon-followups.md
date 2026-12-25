@@ -32,7 +32,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
          there. Remove `beals-lock-check` afterwards.
       If the administrator is another account, it has its own folders and so its own lock: that is another user, not
       this case.
-- **`beals_telemetry::mark_notice_seen("")`** still writes to the current folder; `install_id` and the spool no longer do. Seen while fixing those (2026-12-22).
+- ~~**`beals_telemetry::mark_notice_seen("")`** still writes to the current folder~~ Done (past v0.4.1).
 - **Plan durations at runtime** (from config), if an app ever needs them. It would be a runtime-checked builder next to the macro.
 
 ## Found while building it (2026-12-16)
@@ -123,3 +123,13 @@ Process shortcuts taken (lighter review, as asked):
 - **`WindowsLayout::Flat` (2026-12-22)** was type-checked for Windows on Linux and tested with made-up base folders, not run on Windows.
 - **`until` and the daemon variable (2026-12-22)** ran on Linux only. `until` has no cut-off of its own at the plan's
   limit: the compile-time check keeps it within that, as for fixed times.
+
+## Starting, stopping and supervising (past v0.4.1)
+
+From the [second architecture review](2026-12-24-architecture-review-2.md). `holder.rs` is the one place that knows who holds the lock.
+
+- A daemon that says yes to a stop and then hangs is never killed by `Supervisor::restart`: that takes `force_stop`. Its successor is spared too if
+  the supervisor never saw the gap between the two, as when another program started it at once.
+- One that takes over 10 s to die after a crash ends in `NotAnswering`, then `GaveUp`.
+- A hung daemon that can't even be connected to (`Busy` on Windows) ends in `GaveUp`, not `NotAnswering`.
+- On Unix, an app that drops a start and calls nothing afterwards keeps one dead process entry until the supervisor is dropped.

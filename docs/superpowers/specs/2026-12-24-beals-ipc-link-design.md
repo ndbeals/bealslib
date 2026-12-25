@@ -26,14 +26,18 @@ link.close().await;                                      // the last changes are
 
 1. The first attempt may start the daemon, and so may one that was asked for. After a loss it only connects, every second.
 2. The first and an asked-for attempt always tell their result. A background one tells only what is news: never the same reason twice, and not
-   "not running" after a failed start, which would replace the reason that helps.
-3. Changes go one at a time, in the order they were asked for. Reads go beside them, eight at once: the daemon runs 16 calls a
-   connection, and a ping has to get through.
+   "not running" after a failed start, which would replace the reason that helps. After an attempt that only connected, it is told.
+3. Changes go one at a time, in the order they were asked for. Reads go beside them, eight at once. With a change and a
+   ping that is ten calls, and the daemon has to run as many at once for a connection (`Hooks::calls_per_connection`, 16 by default) for
+   the ping to get through. With fewer, it can look hung during a call of over 10 s.
 4. Without a connection a call fails with `Offline`, and nothing is kept for later. After a loss `Down` is told first, then what was under way
    fails with `Lost` (it may have been done), and what was still queued with `Offline` (it was not).
 5. When no answer comes for 5 s, the daemon is pinged. No pong for 5 s more is `NotAnswering`, and what was under way fails with
-   `NoAnswer`. A slow call of a daemon that does answer is waited for, unless `CHANGE_LIMIT` ends it.
+   `NoAnswer`. A slow call of a daemon that does answer is waited for, unless `CHANGE_LIMIT` ends it. The daemon may still be at a change
+   that was given up, and such changes can take every call it runs at once. So after one, the link tells `Lost` instead and connects anew,
+   which ends them. That attempt has its own limits and says `NotAnswering` if the daemon does hang.
 6. When the daemon ends the subscription (a lag), it is renewed, and `Subscribed` says that everything known is old. At most once a second.
+   The renewal has the 5 s of the first subscription. After that it is `NotAnswering`, or `Lost` as in rule 5, and a refusal is `Failed`.
 7. **An answer comes after the events that came before it.** Answers travel in the same queue as the updates, and `updates.next()`
    delivers them. With `change_at_revision`, an answer also waits for the event that has its revision, because a daemon may write the two in
    either order.

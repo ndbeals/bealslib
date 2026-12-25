@@ -24,8 +24,7 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
     tokio's stream first, as the test does.
   - It declares five kernel32 functions by hand, because the job allowed no new dependencies. The `windows` crate is in
     this crate's tree already (through beals-platform): using it directly would drop the declarations.
-  - The sync `connect` still ignores its timeout on Unix. `connect_by`, which `ask` uses, doesn't.
-  - Linux: while the listener's queue is full, `ask` tries again every 5 ms.
+  - Linux: while the listener's queue is full, `connect`, `connect_async` and `ask` try again every 5 ms, until their timeout.
 
 ## Found while building it (2026-12-16)
 
@@ -48,3 +47,15 @@ Design of the link: [2026-12-24-beals-ipc-link-design.md](../specs/2026-12-24-be
 - `link`: the loop polls events before answers (`biased` in `drive.rs`), so what the daemon wrote first is told first. No test fails without it,
   because the daemon may write an event and an answer in either order.
 - An event that can't be read is left out with a warning. For an app with revisions, an answer that waits for that very event comes with the next one.
+
+## The end of a connection and hung daemons (past v0.4.1)
+
+From the [second architecture review](2026-12-24-architecture-review-2.md).
+
+- A subscription that panics or returns before `accept` or `reject` answers nothing and keeps its call slot until the connection ends
+  (jsonrpsee-core 0.26.2, `inner_call`). Look again at the next jsonrpsee version.
+- A client that leaves is noticed at once, except when over 1 MiB of its lines wait and every slot is taken: then when a call ends or an answer
+  can't be written.
+- A notification near 1 MiB with members over 4 KiB still closes the connection. No app sends any.
+- After a change was given up, a link takes a missing pong for `Lost`, also when that change has ended since. The attempt that follows sets it right.
+- When changes that were given up fill every slot, later ones fail until the link has connected again, about 11 s after the last answer.
