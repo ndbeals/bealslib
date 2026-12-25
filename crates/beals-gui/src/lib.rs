@@ -12,6 +12,8 @@ struct ReadmeDoctests;
 mod assets;
 mod contrast;
 #[cfg(feature = "icons")]
+mod icon_cache;
+#[cfg(feature = "icons")]
 mod icons;
 mod overlay;
 #[cfg(feature = "settings")]
@@ -22,6 +24,8 @@ pub mod theme;
 
 pub use assets::{Embedded, load_fonts};
 pub use contrast::{contrast, readable};
+#[cfg(feature = "icons")]
+pub use icon_cache::IconCache;
 #[cfg(feature = "icons")]
 pub use icons::icon_image;
 pub use overlay::{click_through, overlay_options, remove_frame};

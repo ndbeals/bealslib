@@ -9,7 +9,8 @@ use image::{Frame, RgbaImage};
 /// `icon` as an image for `img`, without copying its pixels. `None` if it is empty, or its pixels don't fit its
 /// size.
 ///
-/// GPUI keeps an image it has drawn until `App::drop_image`, so keep and reuse what this gives.
+/// GPUI keeps an image it has drawn until `App::drop_image`, so keep and reuse what this gives, such as in an
+/// [`IconCache`](crate::IconCache).
 #[must_use]
 pub fn icon_image(icon: Icon) -> Option<Arc<RenderImage>> {
     if icon.width == 0 || icon.height == 0 {

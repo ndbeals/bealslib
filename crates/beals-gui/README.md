@@ -6,7 +6,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | Feature | Adds |
 |---|---|
 | (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme` (files, applying one, following changes), `overlay_options`, `remove_frame`, `click_through` |
-| `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
+| `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image. `IconCache`: keeps them, and frees those that nothing shows any more |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
 | `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. A middle click then scrolls a page too |
 | `testing` | `testing::TestWindow` for tests of windows, and `testing::Picture`, which draws a view to a PNG without a desktop |
@@ -289,6 +289,30 @@ use gpui_kit::{Hsla, rgb};
 let [accent, background, text] = [0x7f0000, 0x000000, 0xffffff].map(|hex| Hsla::from(rgb(hex)));
 assert!(contrast(accent, background) < 4.5);
 assert_eq!(readable(accent, background, text), text);
+```
+
+## Icons
+
+With the feature `icons`. GPUI keeps every image that it has drawn until it is told to drop it, so an app that shows the icons
+of programs gives them to an `IconCache`. It holds 256, and drops an image once it has left the cache and no view holds
+it.
+
+```rust,no_run
+use std::path::Path;
+use std::sync::Arc;
+
+use beals_gui::{IconCache, icon_image};
+use gpui_kit::{App, RenderImage};
+
+/// Reads each icon once, also of a program that has none.
+fn icon(cache: &mut IconCache, exe: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
+    if let Some(known) = cache.get(exe) {
+        return known;
+    }
+    let icon = beals_platform::exe_icon(Path::new(exe), 32).ok().flatten().and_then(icon_image);
+    cache.insert(exe, icon.clone(), cx);
+    icon
+}
 ```
 
 ## Embedded files and fonts
