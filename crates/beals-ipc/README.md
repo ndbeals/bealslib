@@ -82,7 +82,7 @@ The server takes lines up to 1 MiB (it answers a longer one with error -32007 an
 connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
 calls are answered one at a time, in the order they were sent.
 
-A connection is over when its client has left or sent a line that is too long, or at the shutdown, whatever its calls are doing.
+A connection is over when its client has left or sent a line that isn't UTF-8, or at the shutdown, whatever its calls are doing.
 They may go on for 250 ms (not after a bad line), then they are aborted and `Peer::closed` fires. What is left to send has 30 s
 more, or 250 ms at a shutdown. While the connection lives, a client may take as long as it likes to read.
 
@@ -157,7 +157,7 @@ closure in an `Arc`. It runs in the caller's future, so the caller's span is cur
 notification, and the line jsonrpsee sends by itself when a subscription is dropped, get the
 members too, but the closure runs when the line is written, where the caller's span is not
 current. So their length isn't known in time, and a notification is only checked with 4 KiB kept free for them: longer members can push
-a notification near 1 MiB over the server's limit, which closes the connection. The client takes lines of any length.
+a notification near 1 MiB over the server's limit, and it is not received. The client takes lines of any length.
 
 ## Start the daemon when it isn't running: `RpcDaemon`
 

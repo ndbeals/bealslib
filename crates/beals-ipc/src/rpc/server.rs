@@ -910,13 +910,14 @@ mod tests {
         let (module, mut closed) = stub_with_peer();
         let (open, shutdown) = (Arc::new(Open::default()), CancellationToken::new());
         let (endpoint, server) = serve_with(module, shutdown.clone(), open.clone());
-        let mut client = LineClient::connect(&endpoint.endpoint).await;
-        client.request(&ECHO.replace("echo", "peer")).await;
-        client.send(&ECHO.replace("echo", "big")).await;
+        let mut client = crate::connect_async(&endpoint.endpoint, crate::CONNECT_TIMEOUT)
+            .await
+            .unwrap();
+        let (peer, big) = (ECHO.replace("echo", "peer"), ECHO.replace("echo", "big"));
+        let lines = format!("{peer}\n{big}\n");
+        client.write_all(lines.as_bytes()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
-        let bad = "x".repeat(MAX_MESSAGE_BYTES + 1);
-        let send = client.try_send_partial(&bad);
-        let _ = tokio::time::timeout(Duration::from_millis(500), send).await;
+        client.write_all(b"not UTF-8: \xff\n").await.unwrap();
         // That doesn't wait for the writer.
         tokio::time::timeout(Duration::from_secs(2), closed.recv())
             .await

@@ -32,7 +32,7 @@ Possible later work, not part of the first build. Design: [../specs/2026-12-15-b
          there. Remove `beals-lock-check` afterwards.
       If the administrator is another account, it has its own folders and so its own lock: that is another user, not
       this case.
-- ~~**`beals_telemetry::mark_notice_seen("")`** still writes to the current folder~~ Done (past v0.4.1).
+- ~~**`beals_telemetry::mark_notice_seen("")`** still writes to the current folder~~ Done (past v0.4.2).
 - **Plan durations at runtime** (from config), if an app ever needs them. It would be a runtime-checked builder next to the macro.
 
 ## Found while building it (2026-12-16)
@@ -124,7 +124,7 @@ Process shortcuts taken (lighter review, as asked):
 - **`until` and the daemon variable (2026-12-22)** ran on Linux only. `until` has no cut-off of its own at the plan's
   limit: the compile-time check keeps it within that, as for fixed times.
 
-## Starting, stopping and supervising (past v0.4.1)
+## Starting, stopping and supervising (past v0.4.2)
 
 From the [second architecture review](2026-12-24-architecture-review-2.md). `holder.rs` is the one place that knows who holds the lock.
 

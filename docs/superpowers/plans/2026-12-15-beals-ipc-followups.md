@@ -48,7 +48,7 @@ Design of the link: [2026-12-24-beals-ipc-link-design.md](../specs/2026-12-24-be
   because the daemon may write an event and an answer in either order.
 - An event that can't be read is left out with a warning. For an app with revisions, an answer that waits for that very event comes with the next one.
 
-## The end of a connection and hung daemons (past v0.4.1)
+## The end of a connection and hung daemons (past v0.4.2)
 
 From the [second architecture review](2026-12-24-architecture-review-2.md).
 
@@ -56,6 +56,6 @@ From the [second architecture review](2026-12-24-architecture-review-2.md).
   (jsonrpsee-core 0.26.2, `inner_call`). Look again at the next jsonrpsee version.
 - A client that leaves is noticed at once, except when over 1 MiB of its lines wait and every slot is taken: then when a call ends or an answer
   can't be written, and on Windows only when a call ends (seen in the VM: a write that waits doesn't fail there).
-- A notification near 1 MiB with members over 4 KiB still closes the connection. No app sends any.
+- A notification near 1 MiB with members over 4 KiB is refused by the server, and its sender isn't told. No app sends any.
 - After a change was given up, a link takes a missing pong for `Lost`, also when that change has ended since. The attempt that follows sets it right.
 - When changes that were given up fill every slot, later ones fail until the link has connected again, about 11 s after the last answer.

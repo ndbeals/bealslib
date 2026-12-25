@@ -39,7 +39,7 @@ pub type Client = jsonrpsee::core::client::Client<RpcLogger<Members>>;
 /// with `try_with`, not `with`.
 ///
 /// Their length is counted toward [`MAX_MESSAGE_BYTES`] before a request is sent. For a notification only 4 KiB are kept
-/// free: with longer members, one near the limit can still go over it, and the server then closes the connection.
+/// free: with longer members, one near the limit can still go over it, and the server then refuses it.
 pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 
 /// The members noted per request not yet written (an empty list too: the request has its answer
@@ -87,8 +87,8 @@ impl Members {
         Ok(())
     }
 
-    /// An error if `message`, with `added` bytes of members, is longer than the server takes: it would close
-    /// the connection, and every other call on it would fail too.
+    /// An error if `message`, with `added` bytes of members, is longer than the server takes: it would
+    /// refuse it with a null id, so the caller would wait in vain.
     fn check_size(&self, message: &impl Serialize, added: usize) -> Result<(), ClientError> {
         let Some(max) = self.max_line else {
             return Ok(());
@@ -632,7 +632,7 @@ mod tests {
         }
     }
 
-    /// A request that the server would close the connection for fails by itself, and the largest that is
+    /// A request that the server would refuse fails by itself, and the largest that is
     /// sent, with members, arrives.
     #[tokio::test]
     async fn a_request_over_the_server_limit_is_refused_and_the_connection_stays() {

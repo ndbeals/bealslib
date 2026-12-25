@@ -54,7 +54,7 @@ looked at and left as they are.
 - Not tested: a real process that ends by a panic, and more than 16 panics at once on a healthy pipeline (the ones past
   that aren't waited for).
 
-## Log files, delivery and flush (past v0.4.1)
+## Log files, delivery and flush (past v0.4.2)
 
 From the [second architecture review](2026-12-24-architecture-review-2.md).
 
