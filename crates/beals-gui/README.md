@@ -10,6 +10,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
 | `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. A middle click then scrolls a page too |
 | `testing` | `testing::TestWindow` for tests of windows, and `testing::Picture`, which draws a view to a PNG without a desktop |
+| `themes` | `theme::KIT_THEMES`: the 36 themes that gpui-kit has in its repo and not in its crate |
 
 ## Settings from a config struct
 
@@ -418,6 +419,9 @@ gpui_kit::application().run(|cx| {
 
 - A `Choice` with `mode: None` follows the system: call `theme::follow` with the main window.
 - `theme::preview` shows another choice while the user looks at a settings page, and `theme::themes` lists what can be chosen.
+- With the feature `themes`, `&theme::KIT_THEMES` as the second argument offers gpui-kit's 36 themes. They are under the Apache
+  License 2.0, so an app that ships them ships `theme::KIT_THEMES_LICENSE` too, such as beside its program or on an "About" page
+  ([where they are from](themes/NOTICE.md)).
 - An app without colours of its own has a `Palette` without fields, for what it sets in every theme, such as its fonts.
 
 An app that applies its themes itself scans again at each change and passes the result through `theme::keep_broken`.

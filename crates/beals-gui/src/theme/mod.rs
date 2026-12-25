@@ -6,7 +6,11 @@
 mod controller;
 mod files;
 mod keys;
+#[cfg(feature = "themes")]
+mod kit;
 
 pub use controller::{Choice, Palette, Status, follow, preview, select, start, themes, watch};
 pub use files::{ThemeError, ThemeFile, keep_broken, parse, scan};
 pub use keys::{Alpha, Field, Follow, KeyProblem, Keys};
+#[cfg(feature = "themes")]
+pub use kit::{KIT_THEMES, KIT_THEMES_LICENSE};

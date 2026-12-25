@@ -29,7 +29,7 @@ more):
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
 - `beals-build`: for build scripts, the version info, icon and manifest of a Windows exe
 - `beals-golden`: golden-file checks for tests
-- `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, overlay
+- `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, themes, overlay
   windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct, windows in
   tests and pictures of views; empty on macOS.
   Building it on Linux needs `libfontconfig-dev` and `libxkbcommon-dev` (Debian's names)
