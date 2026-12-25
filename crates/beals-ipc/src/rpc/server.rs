@@ -43,7 +43,7 @@ const GRACE: Duration = Duration::from_millis(250);
 const WRITE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many bytes of lines are read before they can run. Reading on is what tells that a client has left while its
-/// calls take every slot. One whose waiting lines fill this is noticed only when a call ends or an answer is written.
+/// calls take every slot. One whose waiting lines fill this may be noticed only when a call ends.
 const READ_AHEAD: usize = MAX_MESSAGE_BYTES;
 
 /// Notifications of one call; ends at once for anything but a subscription.
@@ -83,7 +83,7 @@ pub trait Hooks: Send + Sync + 'static {
     /// `daemon.shutdown` sent after it on the same connection.
     ///
     /// The server reads up to 1 MiB of the lines that wait. A client that leaves is noticed at once unless they fill
-    /// that; then only when a call ends or an answer can't be written.
+    /// that; then perhaps only when a call ends.
     ///
     /// A [`Link`](crate::link::Link) has up to ten calls under way: eight reads, a change, and the ping that tells a
     /// slow daemon from one that hangs. With fewer than ten here, a call of over 10 s can hold up the ping, and the
@@ -870,7 +870,8 @@ mod tests {
     async fn a_client_that_leaves_is_noticed() {
         const SLOW: &str = r#"{"jsonrpc":"2.0","id":9,"method":"slow"}"#;
         const FULL: usize = CALLS_PER_CONNECTION;
-        // More than is read ahead, so only the writer can notice. It has an answer that nobody reads.
+        // More than is read ahead, so only the writer can notice. It has an answer that nobody reads. On Windows the
+        // write that waits doesn't fail, so there it takes a call that ends.
         let too_many = FULL + 3 * READ_AHEAD / SLOW.len();
         // With `false` there is nothing to write, so only the reader can notice.
         for (unread, slow) in [
@@ -880,6 +881,9 @@ mod tests {
             (true, FULL),
             (true, too_many),
         ] {
+            if cfg!(windows) && slow == too_many {
+                continue;
+            }
             let (module, mut closed) = stub_with_peer();
             let (open, shutdown) = (Arc::new(Open::default()), CancellationToken::new());
             let (endpoint, _) = serve_with(module, shutdown, open.clone());

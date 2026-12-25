@@ -87,7 +87,7 @@ They may go on for 250 ms (not after a bad line), then they are aborted and `Pee
 more, or 250 ms at a shutdown. While the connection lives, a client may take as long as it likes to read.
 
 To see a client leave while its calls take every slot, the server reads up to 1 MiB of lines that wait. One whose waiting lines
-fill that is noticed only when a call ends or an answer can't be written.
+fill that may be noticed only when a call ends.
 
 A method that panics is answered with code -32603, without the panic's message, and the connection lives on. **A subscription
 method that panics or returns before `accept` or `reject` answers nothing and keeps its slot** (jsonrpsee-core 0.26.2): call
