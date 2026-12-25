@@ -16,6 +16,8 @@ mod hook;
 mod icons;
 #[cfg(feature = "session")]
 mod idle;
+#[cfg(feature = "input")]
+mod input;
 #[cfg(feature = "windows-list")]
 mod list;
 mod main_loop;
@@ -49,6 +51,8 @@ pub(crate) use hook::watch_windows;
 pub(crate) use icons::{app_icon, default_icon, exe_icon, window_icon};
 #[cfg(feature = "session")]
 pub(crate) use idle::idle_time;
+#[cfg(feature = "input")]
+pub(crate) use input::send_input;
 #[cfg(feature = "windows-list")]
 pub(crate) use list::app_windows;
 #[cfg(feature = "windows-list")]

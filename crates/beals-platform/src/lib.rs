@@ -1,4 +1,4 @@
-//! OS-neutral focus, window lists, session events, icons, processes, user and priority.
+//! OS-neutral focus, window lists, input, session events, icons, processes, user and priority.
 //!
 //! Windows has the implementations. Linux has focus, window lists and the idle time on Wayland (wlroots
 //! compositors such as Sway, and KDE Plasma), icons from `.desktop` files and session events from logind. On other OSes the neutral calls
@@ -11,6 +11,7 @@
     all(
         feature = "focus",
         feature = "icons",
+        feature = "input",
         feature = "session",
         feature = "windows-list",
         feature = "processes",
@@ -31,6 +32,8 @@ mod focus;
 mod icons;
 #[cfg(feature = "session")]
 mod idle;
+#[cfg(feature = "input")]
+mod input;
 #[cfg(all(feature = "windows-list", any(windows, test)))]
 mod kept;
 mod platform;
@@ -60,6 +63,8 @@ pub use focus::{FocusFilter, Focused, focused, watch_focus};
 pub use icons::{Icon, app_icon, default_icon, exe_icon, window_icon};
 #[cfg(feature = "session")]
 pub use idle::idle_time;
+#[cfg(feature = "input")]
+pub use input::{Input, MouseButton, send_input};
 #[cfg(unix)]
 #[doc(hidden)]
 pub use platform::acting_for_user;

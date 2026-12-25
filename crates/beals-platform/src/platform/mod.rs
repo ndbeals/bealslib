@@ -29,6 +29,8 @@ pub(crate) use unix::{is_elevated, user_id};
 pub(crate) use unsupported::entries;
 #[cfg(all(not(any(windows, target_os = "linux")), feature = "processes"))]
 pub(crate) use unsupported::process_stats;
+#[cfg(all(not(windows), feature = "input"))]
+pub(crate) use unsupported::send_input;
 #[cfg(not(windows))]
 pub(crate) use unsupported::{
     Process, attach_parent_console, run_elevated, start_unelevated, turn_on_colour,
@@ -47,6 +49,8 @@ pub(crate) use wayland::{app_windows, watch_windows};
 pub(crate) use wayland::{focused, watch_focus};
 #[cfg(all(target_os = "linux", feature = "session"))]
 pub(crate) use wayland::{idle_time, watch_attention};
+#[cfg(all(windows, feature = "input"))]
+pub(crate) use windows::send_input;
 #[cfg(windows)]
 pub(crate) use windows::{
     Process, attach_parent_console, is_elevated, run_elevated, start_unelevated, turn_on_colour,

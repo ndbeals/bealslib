@@ -5,12 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "OS-neutral focus, window lists, session events, icons, processes, user and priority"
+description = "OS-neutral focus, window lists, input, session events, icons, processes, user and priority"
 
 [features]
 # None on by default; each builds alone.
 focus = ["windows-list", "priority"]
 icons = ["dep:resvg"]
+input = []
 session = ["windows-list", "dep:futures-lite", "dep:wayland-protocols", "dep:zbus"]
 windows-list = ["processes", "dep:wayland-client", "dep:wayland-protocols-plasma", "dep:wayland-protocols-wlr"]
 processes = []

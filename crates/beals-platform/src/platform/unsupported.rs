@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::SystemTime;
 
+#[cfg(feature = "input")]
+use crate::Input;
 #[cfg(feature = "processes")]
 use crate::ProcessEntry;
 #[cfg(all(feature = "processes", not(target_os = "linux")))]
@@ -65,6 +67,11 @@ pub(crate) fn run_elevated(_program: &Path, _args: &[&str]) -> io::Result<i32> {
 
 /// There is no elevated process of the user's own to start it from: `sudo` makes it root's.
 pub(crate) fn start_unelevated(_: &Path, _: &[&str], _: &Path) -> io::Result<u32> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(feature = "input")]
+pub(crate) fn send_input(_: &[Input<'_>]) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

@@ -1,10 +1,10 @@
 # beals-platform
 
-OS-neutral focus, window lists, session events, icons, processes, user and priority, for lghub-rs,
+OS-neutral focus, window lists, input, session events, icons, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
 `idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
 [logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
-`Unsupported` (`run_elevated` and `start_unelevated` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
+`Unsupported` (`run_elevated`, `start_unelevated` and `send_input` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -18,6 +18,7 @@ alone:
 | `priority` | `raise_process`, `make_thread_urgent` (`Urgency` says whether the OS may hold the thread back when the CPU is busy) |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
 | `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
+| `input` | [`send_input`](#sending-input-on-windows): keys, text, mouse buttons and the wheel |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
@@ -240,6 +241,21 @@ main.run(|| {
 ```
 
 While the icon's menu is open, a wake or quit waits until it closes.
+
+## Sending input, on Windows
+
+```no_run
+use beals_platform::{Input, send_input};
+
+let (ctrl, v) = (0xA2, 0x56);
+let key = |vk, down| Input::Key { vk, down };
+send_input(&[key(ctrl, true), key(v, true), key(v, false), key(ctrl, false)])?;
+send_input(&[Input::Text("Grüße\n")])?;
+# Ok::<(), std::io::Error>(())
+```
+
+It is one `SendInput` call. Names of keys, the order of releases after an error, and a thread for it (see
+[below](#which-urgency)) are the app's.
 
 ## Without admin rights from an elevated app, on Windows
 
