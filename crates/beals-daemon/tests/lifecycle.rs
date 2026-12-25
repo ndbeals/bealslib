@@ -622,12 +622,38 @@ async fn force_stop_kills_a_daemon_whose_file_was_deleted() {
         force_stop(&t.paths(), STEM, &SPEC).unwrap(),
         StopOutcome::Stopped
     );
+    assert_reaped(pid);
+}
+
+/// The child `pid` is no longer in the process table, or soon isn't.
+#[cfg(unix)]
+fn assert_reaped(pid: u32) {
     let pid = rustix::process::Pid::from_raw(pid.cast_signed()).unwrap();
     let deadline = Instant::now() + WAIT;
     while rustix::process::test_kill_process(pid).is_ok() {
         assert!(Instant::now() < deadline, "pid {pid:?} was never reaped");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dropped_start_leaves_no_dead_entry_in_the_process_table() {
+    let t = TestInstance::new();
+    let pid = AtomicU32::new(0);
+    let hook = |mut cmd: std::process::Command| {
+        cmd.args(["--exit-after-lock", "300"]);
+        let child = spawn_detached(&mut cmd)?;
+        pid.store(child.id(), Ordering::Relaxed);
+        Ok(Started::Child(child))
+    };
+    let mut o = opts();
+    o.hook = Some(&hook);
+    let home = home();
+    let start = connect_or_start(&t.daemon, &home, &t.instance, &o);
+    let start = tokio::time::timeout(Duration::from_millis(100), start).await;
+    assert!(start.is_err(), "it never listens");
+    assert_reaped(pid.load(Ordering::Relaxed));
 }
 
 #[tokio::test]

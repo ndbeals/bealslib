@@ -164,16 +164,21 @@ impl<E: std::error::Error + 'static> std::error::Error for StartError<E> {
     }
 }
 
-/// Waits for the daemon in the background: on Unix a child nobody waited for stays in the process
-/// table after it exits, until this process ends. Windows has no such thing.
-fn reap(child: Option<Child>) {
-    if cfg!(unix)
-        && let Some(mut child) = child
-    {
-        // Failing to start the thread only leaves that entry.
-        let _ = std::thread::Builder::new()
-            .name("daemon-reaper".to_owned())
-            .spawn(move || child.wait());
+/// The daemon that a start watches, if it is a child. However the start ends, also when its future is dropped,
+/// the child is then waited for in the background: on Unix one that nobody waited for stays in the
+/// process table after it exits, until this process ends. Windows has no such thing.
+struct Watched(Option<Child>);
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if cfg!(unix)
+            && let Some(mut child) = self.0.take()
+        {
+            // Failing to start the thread only leaves that entry.
+            let _ = std::thread::Builder::new()
+                .name("daemon-reaper".to_owned())
+                .spawn(move || child.wait());
+        }
     }
 }
 
@@ -209,8 +214,8 @@ pub async fn connect_or_start<D: Daemon>(
         };
         // Without a child (started elsewhere) there is nothing to watch but the connection.
         match started {
-            Ok(Started::Child(child)) => Ok(Some(child)),
-            Ok(Started::Elsewhere) => Ok(None),
+            Ok(Started::Child(child)) => Ok(Watched(Some(child))),
+            Ok(Started::Elsewhere) => Ok(Watched(None)),
             Err(e) => Err(StartError::Spawn(e)),
         }
     };
@@ -223,7 +228,6 @@ pub async fn connect_or_start<D: Daemon>(
         tokio::time::sleep(delay).await;
         // A just-starting daemon may yield "not running" or an error; retry on any.
         if let Ok(c) = d.connect(instance).await {
-            reap(child);
             return Ok(c);
         }
         // Another daemon was running and still can't be reached: it is starting, or on its way out. In
@@ -232,8 +236,8 @@ pub async fn connect_or_start<D: Daemon>(
             child = start()?;
         }
         // Report a daemon that died at startup now rather than at the deadline.
-        if let Some(status) = child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
-            child = None;
+        if let Some(status) = child.0.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+            child.0 = None;
             found_another = status.code() == Some(EXIT_ALREADY_RUNNING);
             if !found_another {
                 return Err(StartError::Exited {
@@ -243,7 +247,6 @@ pub async fn connect_or_start<D: Daemon>(
             }
         }
         if Instant::now() >= deadline {
-            reap(child);
             return Err(StartError::Timeout {
                 log_dir: log_dir(),
                 after: opts.timeout,
