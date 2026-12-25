@@ -80,3 +80,12 @@ run = "cargo clippy --workspace --all-targets"
 [tasks.dev]
 description = "Watch and re-check on save (bacon)"
 run = "bacon"
+{% if gui %}
+
+[tasks.icon]
+description = "Rebuild the app's .ico from its SVG; commit the result"
+# Only this task installs it.
+tools = { "conda:imagemagick" = "7.1.2_31" }
+# The paths are the project's own: `beals update` leaves this task alone. beals-build puts the icon into an exe.
+run = "magick -background none assets/app-icon.svg -define icon:auto-resize=256,64,48,40,32,24,20,16 assets/app-icon.ico"
+{% endif %}

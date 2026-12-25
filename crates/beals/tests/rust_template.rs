@@ -308,3 +308,25 @@ fn listed_crates_build() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success() && !err.contains("warning"), "{err}");
 }
+
+/// Each app has its own paths there.
+#[test]
+fn a_gui_project_owns_its_icon_task() {
+    let templates = builtin().unwrap();
+    let engine = Engine {
+        templates: &templates,
+        version: env!("CARGO_PKG_VERSION"),
+    };
+    let p = Proj::new();
+    p.git_init();
+    let set = ["project_name=my-app", "gui=true"].map(String::from);
+    p.put(&engine.plan_apply(p.path(), "rust", &set).unwrap());
+    p.commit();
+    let mise = p.read("mise.toml");
+    assert!(mise.contains("magick") && mise.contains("assets/app-icon.svg"));
+    p.write("mise.toml", &mise.replace("assets/app-icon", "gui/icon"));
+    p.commit();
+    let plan = engine.plan_update(p.path(), None).unwrap();
+    assert!(plan.writes.is_empty(), "{:?}", plan.writes.keys());
+    assert!(plan.conflicts.is_empty(), "{:?}", plan.conflicts);
+}
