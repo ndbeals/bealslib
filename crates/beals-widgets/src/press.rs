@@ -103,17 +103,19 @@ pub(crate) fn spend(window: &mut Window, cx: &mut App) {
 /// Keeps the repeats of a press that began elsewhere from what is in this element. As it is painted.
 pub(crate) fn guard(window: &mut Window, cx: &mut App) {
     watch(cx);
-    if is_foreign(window, cx) {
+    let painted = is_foreign(window, cx);
+    if painted {
         let mut context = KeyContext::default();
         context.add(PRESS_AS_KEY);
         window.set_key_context(context);
     }
-    window.on_key_event(|event: &KeyDownEvent, phase, window, cx| {
+    window.on_key_event(move |event: &KeyDownEvent, phase, window, cx| {
         let key = &event.keystroke.key;
         if phase != DispatchPhase::Capture || !is_press(key) {
             return;
         }
-        let is_foreign = is_foreign(window, cx);
+        // A key since then may have drawn nothing: then no binding takes this one yet.
+        let is_foreign = painted || is_foreign(window, cx);
         if !event.is_held {
             goes_down(key, true, window, cx);
             if !is_foreign {

@@ -160,3 +160,39 @@ fn the_apps_own_binding_gets_each_press_once(cx: &mut TestAppContext) {
     down(&bench, "enter", true, cx);
     assert_eq!(count.get(), 2);
 }
+
+/// In a window that had no key yet. No frame comes between the keys, as nothing asks for one.
+#[gpui_kit::test]
+fn enter_after_a_key_that_draws_nothing_reaches_the_field(cx: &mut TestAppContext) {
+    let state = Rc::new(std::cell::RefCell::new(None::<Entity<InputState>>));
+    let shown = state.clone();
+    let page = move || div().children(shown.borrow().as_ref().map(Input::new));
+    let bench = open(plain(), page, cx);
+    let count = Rc::new(Cell::new(0));
+    let counts = count.clone();
+    bench.update(cx, |window, cx| {
+        let field = cx.new(|cx| InputState::new(window, cx));
+        let enter = window.subscribe(&field, cx, move |_, event: &InputEvent, _, _| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                counts.set(counts.get() + 1);
+            }
+        });
+        enter.detach();
+        field.update(cx, |field, cx| field.focus(window, cx));
+        *state.borrow_mut() = Some(field);
+        window.refresh();
+    });
+    bench.update(cx, |window, cx| {
+        for key in ["f5", "enter", "enter", "enter"] {
+            let keystroke = Keystroke::parse(key).unwrap();
+            let down = KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(PlatformInput::KeyDown(down), cx);
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+        }
+    });
+    assert_eq!(count.get(), 3);
+}
