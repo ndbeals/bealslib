@@ -59,13 +59,17 @@ pub(crate) fn watch(cx: &mut App) {
     cx.bind_keys(["enter", "space"].map(|key| KeyBinding::new(key, NoAction, Some(&anywhere))));
     cx.intercept_keystrokes(|event, window, cx| {
         let key = &event.keystroke.key;
-        let may_be_held = match last(window, cx) {
-            Last::Unknown => is_press(key),
-            Last::Up => false,
-            Last::Down(down) => down.key == *key,
-        };
-        if !may_be_held {
-            goes_down(key, false, window, cx);
+        let focus = window.focused(cx).map(|focus| focus.downgrade());
+        match last(window, cx) {
+            // It may be held.
+            Last::Unknown if is_press(key) => {}
+            Last::Down(down) if down.key == *key => {
+                // It may be another press, which no guard saw. Its repeats are nobody's where the first one was.
+                if is_press(key) && down.by != focus {
+                    spend(window, cx);
+                }
+            }
+            _ => goes_down(key, false, window, cx),
         }
     })
     .detach();

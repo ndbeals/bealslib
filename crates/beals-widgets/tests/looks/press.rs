@@ -196,3 +196,48 @@ fn enter_after_a_key_that_draws_nothing_reaches_the_field(cx: &mut TestAppContex
     });
     assert_eq!(count.get(), 3);
 }
+
+/// The control gives the focus to something of the app's own, where nothing watches the keys. A second Enter there gives it back.
+#[gpui_kit::test]
+fn an_enter_held_on_since_the_apps_own_part_presses_nothing(cx: &mut TestAppContext) {
+    type Build = fn(Log) -> AnyElement;
+    let builds: [(&str, Build); 3] = [
+        ("button", |log| {
+            let button = Button::new("one").label("One");
+            let button = button.on_click(move |_, _, _| log.borrow_mut().push("pressed".into()));
+            button.into_any_element()
+        }),
+        ("switch", |log| {
+            let switch = Switch::new("one", false);
+            let switch = switch.on_change(move |_, _, _| log.borrow_mut().push("pressed".into()));
+            switch.into_any_element()
+        }),
+        ("select", |log| {
+            let select = Select::new("one", [Entry::new(1, "One")], None);
+            let opened =
+                move |_, _: &mut Window, _: &mut App| log.borrow_mut().push("pressed".into());
+            select.on_open_change(opened).into_any_element()
+        }),
+    ];
+    for (name, build) in builds {
+        let log = Log::default();
+        let logs = log.clone();
+        let bench = open(plain(), move || build(logs.clone()), cx);
+        let field = bench.field.clone();
+        bench.update(cx, |window, cx| field.focus(window, cx));
+        bench.press("tab", cx);
+        down(&bench, "enter", false, cx);
+        bench.update(cx, |window, cx| field.focus(window, cx));
+        up(&bench, "enter", cx);
+        down(&bench, "enter", false, cx);
+        log.take();
+        bench.update(cx, |window, cx| window.focus_next(cx));
+        for _ in 0..3 {
+            down(&bench, "enter", true, cx);
+        }
+        up(&bench, "enter", cx);
+        assert!(log.borrow().is_empty(), "{name}");
+        bench.press("enter", cx);
+        assert_eq!(log.take(), ["pressed"], "{name}: a press of its own");
+    }
+}
