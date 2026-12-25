@@ -4,6 +4,9 @@
 
 #[cfg(feature = "delivery")]
 mod delivery;
+#[cfg(not(feature = "delivery"))]
+#[path = "no_delivery.rs"]
+mod delivery;
 mod files;
 mod flush;
 mod folder;

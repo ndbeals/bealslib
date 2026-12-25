@@ -22,8 +22,7 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
-#[cfg(feature = "delivery")]
-use crate::delivery::Sending;
+use crate::delivery::{Plan, Sending, warn};
 use crate::files::{Daily, KEEP_DAYS, LogFiles};
 use crate::options::{Files, Options};
 use crate::panic::PANIC_TARGET;
@@ -231,20 +230,16 @@ pub fn start(options: Options) -> Result<Telemetry, TelemetryError> {
 /// Held for the whole of `start_with`, so two threads' first calls can't both start a pipeline.
 static STARTING: Mutex<()> = Mutex::new(());
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one linear setup sequence; splitting would only pass the same locals around"
-)]
 pub(crate) fn start_with(
     options: Options,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Telemetry, TelemetryError> {
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
     let off = format!("{}_TELEMETRY", options.env_prefix);
-    if env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off")) {
-        if !keeps_unsent(&options) {
-            purge_spool(&options);
-        }
+    let off = env(&off).is_some_and(|value| value.eq_ignore_ascii_case("off"));
+    let plan = Plan::of(&options, off);
+    if off {
+        plan.carry_out();
         return Ok(Telemetry::with(None, &options));
     }
     if options.local_files {
@@ -256,48 +251,27 @@ pub(crate) fn start_with(
     // Before the spool is opened or the install ID written: without a way to send, an unusable log
     // folder stops the start before anything else is created.
     let files = match LocalFiles::open(&options) {
-        Err(e) if !can_send(&options) => return Err(e.into()),
+        Err(e) if !plan.sends() => return Err(e.into()),
         files => files,
     };
-    #[cfg(feature = "delivery")]
-    let sending = match &options.delivery {
-        Some(delivery) if is_https(&delivery.endpoint) => {
-            Sending::open(delivery, &options.data_dir)
-        }
-        // Another build that can send may share this folder.
-        Some(delivery) if delivery.keep_unsent => None,
-        _ => {
-            purge_spool(&options);
-            None
-        }
-    };
-    #[cfg(feature = "delivery")]
-    let sends = sending.is_some();
-    #[cfg(not(feature = "delivery"))]
-    let sends = false;
+    let sending = plan.carry_out();
     let (files, lost) = match files {
         Ok(files) => (files, None),
-        Err(e) if sends => (LocalFiles::default(), Some(Arc::new(e))),
+        Err(e) if sending.is_some() => {
+            warn(&format!(
+                "cannot write the local files, so telemetry is only sent: {e}"
+            ));
+            (LocalFiles::default(), Some(Arc::new(e)))
+        }
         Err(e) => return Err(e.into()),
     };
-    #[cfg(feature = "delivery")]
-    if let Some(e) = &lost {
-        crate::delivery::warn(&format!(
-            "cannot write the local files, so telemetry is only sent: {e}"
-        ));
-    }
     let service = options.service;
-    #[cfg_attr(not(feature = "delivery"), allow(unused_mut))]
     let mut attributes = options.attributes.clone();
-    #[cfg(feature = "delivery")]
     attributes.extend(sending.as_ref().and_then(Sending::install_id));
     let resource = resource(service, options.version, &attributes);
-    // One writer per signal: a `Tee` holding the day's file when local files are on, and a sink
-    // of its own for the spool when delivering.
-    #[cfg(feature = "delivery")]
+    // One writer per signal: the day's file when local files are on, and a sink of its own for the
+    // spool when delivering.
     let writer = |signal: &str, file| Tee::new(file, sending.as_ref().and_then(|s| s.sink(signal)));
-    #[cfg(not(feature = "delivery"))]
-    let writer = |_: &str, file| Tee::new(file);
 
     let spans = SpanExporter::builder()
         .with_writer(writer("traces", files.traces))
@@ -350,9 +324,8 @@ pub(crate) fn start_with(
         lost,
     });
     opentelemetry::global::set_meter_provider(providers.meters.clone());
-    #[cfg(feature = "delivery")]
-    if let (Some(sending), Some(delivery)) = (sending, options.delivery.as_ref()) {
-        sending.start(delivery, &meter());
+    if let Some(sending) = sending {
+        sending.start(&meter());
     }
     if options.process_gauges {
         crate::process_gauges::register(&meter());
@@ -382,48 +355,6 @@ impl LocalFiles {
             metrics: options.metrics.then(|| open("metrics")).transpose()?,
         })
     }
-}
-
-/// Whether `options` give a way to send, as far as can be said before the spool is opened.
-fn can_send(options: &Options) -> bool {
-    #[cfg(feature = "delivery")]
-    return !options.data_dir.as_os_str().is_empty()
-        && (options.delivery.as_ref()).is_some_and(|d| is_https(&d.endpoint));
-    #[cfg(not(feature = "delivery"))]
-    {
-        let _ = options;
-        false
-    }
-}
-
-/// Whether `endpoint` starts with `https://`, the scheme in any case.
-#[cfg(feature = "delivery")]
-fn is_https(endpoint: &str) -> bool {
-    endpoint
-        .get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
-}
-
-/// Whether a run that doesn't send leaves the spool alone, for a later run or another build.
-fn keeps_unsent(options: &Options) -> bool {
-    #[cfg(feature = "delivery")]
-    return options.delivery.as_ref().is_some_and(|d| d.keep_unsent);
-    #[cfg(not(feature = "delivery"))]
-    {
-        let _ = options;
-        false
-    }
-}
-
-/// Deletes what the spool holds unsent: nothing is delivered, so nothing should wait. A failure is
-/// warned about.
-fn purge_spool(options: &Options) {
-    #[cfg(feature = "delivery")]
-    if let Err(e) = crate::delivery::purge(&options.data_dir) {
-        crate::delivery::warn(&format!("cannot clear the spool: {e}"));
-    }
-    #[cfg(not(feature = "delivery"))]
-    let _ = options;
 }
 
 /// The meter for observable instruments. Does nothing before [`start`].
@@ -1161,7 +1092,9 @@ mod tests {
         use std::time::Duration;
 
         use super::*;
-        use crate::delivery::{Delivery, Drainer, Outcome, Sender, Signal, Spool, install_id};
+        use crate::delivery::{
+            Delivery, Drainer, Outcome, Sender, Signal, Spool, install_id, is_https,
+        };
 
         fn drains() -> usize {
             crate::delivery::DRAINS.load(std::sync::atomic::Ordering::SeqCst)

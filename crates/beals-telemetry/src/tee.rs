@@ -1,78 +1,24 @@
 //! One exporter's output: each whole line goes to every sink.
 
 use std::io::{self, Write};
-#[cfg(feature = "delivery")]
-use std::sync::{Arc, mpsc};
 
-#[cfg(feature = "delivery")]
-use crate::delivery::{Signal, Spool, warn};
+use crate::delivery::SpoolSink;
 use crate::files::Daily;
-
-/// Puts each line in the spool as one body for the drain.
-#[cfg(feature = "delivery")]
-pub(crate) struct SpoolSink {
-    spool: Arc<Spool>,
-    signal: Signal,
-    wake: mpsc::Sender<()>,
-    /// Whether this stretch of failures was already warned about.
-    reported: bool,
-}
-
-#[cfg(feature = "delivery")]
-impl SpoolSink {
-    pub(crate) fn new(spool: Arc<Spool>, signal: Signal, wake: mpsc::Sender<()>) -> SpoolSink {
-        SpoolSink {
-            spool,
-            signal,
-            wake,
-            reported: false,
-        }
-    }
-
-    /// Stores `line` without its `\n` and wakes the drain. Warns on the first failure of a
-    /// stretch, not on each (a full disk would otherwise fill the log).
-    fn put(&mut self, line: &[u8]) -> io::Result<()> {
-        let body = line.strip_suffix(b"\n").unwrap_or(line);
-        if body.is_empty() {
-            return Ok(());
-        }
-        match self.spool.put(self.signal, body) {
-            Ok(()) => {
-                self.reported = false;
-                // Nobody listens when this process doesn't drain.
-                let _ = self.wake.send(());
-                Ok(())
-            }
-            Err(e) => {
-                if !self.reported {
-                    self.reported = true;
-                    warn(&format!("cannot spool a {} body: {e}", self.signal.name()));
-                }
-                Err(io::Error::other(e))
-            }
-        }
-    }
-}
 
 /// Buffers what an exporter writes up to each `\n`, then hands the whole line to every sink, so a
 /// sink never sees half a line. A sink that fails doesn't stop the others; the write fails only
 /// when every sink did.
 pub(crate) struct Tee {
     file: Option<Daily>,
-    #[cfg(feature = "delivery")]
     spool: Option<SpoolSink>,
     /// The start of a line whose end hasn't been written yet.
     line: Vec<u8>,
 }
 
 impl Tee {
-    pub(crate) fn new(
-        file: Option<Daily>,
-        #[cfg(feature = "delivery")] spool: Option<SpoolSink>,
-    ) -> Tee {
+    pub(crate) fn new(file: Option<Daily>, spool: Option<SpoolSink>) -> Tee {
         Tee {
             file,
-            #[cfg(feature = "delivery")]
             spool,
             line: Vec::new(),
         }
@@ -90,7 +36,6 @@ impl Tee {
         if let Some(file) = &mut self.file {
             tally(file.write_all(line));
         }
-        #[cfg(feature = "delivery")]
         if let Some(spool) = &mut self.spool {
             tally(spool.put(line));
         }
@@ -126,15 +71,8 @@ impl Write for Tee {
 mod tests {
     use super::*;
 
-    fn bare(file: Option<Daily>) -> Tee {
-        #[cfg(feature = "delivery")]
-        return Tee::new(file, None);
-        #[cfg(not(feature = "delivery"))]
-        Tee::new(file)
-    }
-
     fn tee(dir: &std::path::Path) -> Tee {
-        bare(Some(Daily::new(dir, "x".into()).unwrap()))
+        Tee::new(Some(Daily::new(dir, "x".into()).unwrap()), None)
     }
 
     fn read(dir: &std::path::Path) -> String {
@@ -161,14 +99,16 @@ mod tests {
 
     #[test]
     fn without_sinks_a_write_succeeds_and_goes_nowhere() {
-        let mut tee = bare(None);
+        let mut tee = Tee::new(None, None);
         assert_eq!(tee.write(b"x\n").unwrap(), 2);
     }
 
     #[cfg(feature = "delivery")]
     mod spooled {
+        use std::sync::{Arc, mpsc};
+
         use super::*;
-        use crate::delivery::WARNED;
+        use crate::delivery::{Signal, Spool, WARNED};
 
         fn spool(dir: &std::path::Path, max_bytes: u64) -> Arc<Spool> {
             Arc::new(Spool::open(dir.join("spool"), max_bytes).unwrap())

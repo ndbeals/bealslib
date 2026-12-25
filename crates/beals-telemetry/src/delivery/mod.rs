@@ -2,6 +2,8 @@
 
 mod drain;
 mod install;
+mod plan;
+mod sink;
 mod spool;
 
 use std::fmt;
@@ -15,12 +17,14 @@ use std::time::Duration;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 
-use crate::tee::SpoolSink;
-
-pub(crate) use drain::{Drain, HttpSender};
+use drain::{Drain, HttpSender};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
 pub use install::{install_id, mark_notice_seen, notice_pending};
+pub(crate) use plan::Plan;
+#[cfg(test)]
+pub(crate) use plan::is_https;
+pub(crate) use sink::SpoolSink;
 #[cfg(test)]
 pub(crate) use spool::LISTED;
 pub(crate) use spool::{Entry, Signal, Spool, is_ours};
@@ -87,12 +91,9 @@ fn is_nowhere(data_dir: &Path) -> bool {
 
 /// Deletes what the spool holds unsent: its own `.json` and `.tmp` files in `spool/` and
 /// `spool/rejected/`, and `rejected/` itself if that leaves it empty. Keeps `install-id` and any
-/// file the spool didn't name. An empty `data_dir` has no spool. A missing folder is fine, and so is one under a file: there is no
+/// file the spool didn't name. A missing folder is fine, and so is one under a file: there is no
 /// spool.
-pub(crate) fn purge(data_dir: &Path) -> io::Result<()> {
-    if is_nowhere(data_dir) {
-        return Ok(());
-    }
+fn purge(data_dir: &Path) -> io::Result<()> {
     let dir = data_dir.join("spool");
     let rejected = dir.join("rejected");
     match fs::metadata(&dir) {
@@ -162,17 +163,14 @@ pub(crate) struct Sending {
     wake: mpsc::Sender<()>,
     woken: mpsc::Receiver<()>,
     install_id: Option<KeyValue>,
+    /// What sends the spool, and the time between two requests, if this process does.
+    drain: Option<(HttpSender, Duration)>,
 }
 
 impl Sending {
     /// Opens the spool in `data_dir` and reads the install ID when the app wants one. If either
-    /// fails, or `data_dir` is empty, it warns and returns `None`: the app goes on with local files
-    /// only.
-    pub(crate) fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
-        if is_nowhere(data_dir) {
-            warn("there is no data folder, so nothing is sent");
-            return None;
-        }
+    /// fails, it warns and returns `None`: the app goes on with local files only.
+    fn open(delivery: &Delivery, data_dir: &Path) -> Option<Sending> {
         let spool = match Spool::open(data_dir.join("spool"), delivery.max_bytes) {
             Ok(spool) => Arc::new(spool.keep_rejected(delivery.keep_rejected)),
             Err(e) => {
@@ -193,11 +191,13 @@ impl Sending {
             },
         };
         let (wake, woken) = mpsc::channel();
+        let sender = || HttpSender::new(&delivery.endpoint, &delivery.token);
         Some(Sending {
             spool,
             wake,
             woken,
             install_id,
+            drain: delivery.drain.then(|| (sender(), delivery.pace)),
         })
     }
 
@@ -227,9 +227,13 @@ impl Sending {
     /// The drain thread is detached, and a static keeps one `wake` sender alive, so the thread
     /// outlives the sinks that `flush` drops. It goes on sending what the spool holds until the
     /// process ends, and then the files wait for the next run.
-    pub(crate) fn start(self, delivery: &Delivery, meter: &Meter) {
+    pub(crate) fn start(self, meter: &Meter) {
         let Sending {
-            spool, wake, woken, ..
+            spool,
+            wake,
+            woken,
+            drain,
+            ..
         } = self;
         let bytes = spool.clone();
         meter
@@ -247,15 +251,14 @@ impl Sending {
             .u64_observable_counter("spool.refused")
             .with_callback(move |o| o.observe(refused.refused(), &[]))
             .build();
-        if !delivery.drain {
+        let Some((sender, pace)) = drain else {
             return;
-        }
+        };
         // Only a process that drains needs its wake sender kept. A second `start` in one process
         // (only tests) keeps the first's sender.
         let _ = KEEP_ALIVE.set(wake);
         #[cfg(test)]
         DRAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let sender = HttpSender::new(&delivery.endpoint, &delivery.token);
         let rejected = spool.clone();
         meter
             .u64_observable_counter("spool.rejected")
@@ -266,7 +269,7 @@ impl Sending {
             .u64_observable_counter("spool.auth_failures")
             .with_callback(move |o| o.observe(auth_failures.load(Ordering::Relaxed), &[]))
             .build();
-        if let Err(e) = Drain::start(spool, sender, woken, delivery.pace) {
+        if let Err(e) = Drain::start(spool, sender, woken, pace) {
             warn(&format!(
                 "cannot start the drain, so nothing is sent by this process: {e}"
             ));
@@ -293,7 +296,7 @@ mod tests {
         let delivery = Delivery::new("https://collector.invalid", "token", true);
         let sending = Sending::open(&delivery, data.path()).unwrap();
         let sink = sending.sink("traces").unwrap();
-        sending.start(&delivery, &opentelemetry::global::meter("test"));
+        sending.start(&opentelemetry::global::meter("test"));
         // What `flush` does: the exporters drop their sinks, and with them their wake senders.
         drop(sink);
         std::thread::sleep(Duration::from_millis(300));
