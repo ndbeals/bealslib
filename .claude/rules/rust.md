@@ -34,7 +34,8 @@
 The `pre-commit` hook (`.config/hk/rust-fmt.pkl`, turned on by `mise run hooks`) refuses
 unformatted code; `mise run fmt` fixes it.
 
-Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
+Keep shell syntax (pipes, `&&`, variables) out of task bodies, so they run the same in any shell on
+any OS. A task that needs it runs a script.
 Machine-specific tweaks (linkers, env) go in uncommitted local config.
 
 ## Testing

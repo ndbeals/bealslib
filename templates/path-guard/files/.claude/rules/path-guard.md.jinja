@@ -15,5 +15,7 @@ this machine's user name and commit emails that aren't noreply addresses.
 - On Windows, run all but the first from Git Bash: they need `sh`.
 - CI runs it on every push and pull request (`.github/workflows/path-guard.yml`).
 
-A deliberate path goes in `.githooks/allow-paths`, or on a line that carries `path-ok`. Never skip
-the hooks with `--no-verify`.
+The exception is a path that says nothing about a person or a PC, such as a made-up one in a test or
+`Program Files`. The guard can't tell, so put `path-ok` on its line, or list the file in
+`.githooks/allow-paths`. It checks only added lines, so older ones may lack the mark. Never skip the
+hooks with `--no-verify`.

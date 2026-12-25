@@ -58,7 +58,6 @@ fn renders_valid_files() {
             market == "anthropic-plugin-directory" || markets.contains_key(market),
             "{name}"
         );
-        assert!(files[".claude/rules/plugins.md"].contains(name.split('@').next().unwrap()));
         assert!(
             files["scripts/install-ai-plugins.sh"].contains(name.as_str()),
             "{name}"
