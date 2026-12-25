@@ -20,6 +20,10 @@ const RAISED: &[u8; 2] = b"ok";
 
 /// What [`claim_window`] found.
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "made once per process; only Windows is over the limit"
+)]
 pub enum Claim {
     /// This process has the window. Keep the value for as long as the window is open.
     First(OnlyWindow),
