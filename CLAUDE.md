@@ -51,7 +51,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `vm` | a real Windows 11 desktop, in a clone of a VM template that is deleted afterwards (not part of `test`): `vm test` runs the checks, `vm open`, `do`, `put` and `close` drive one by hand; skill `windows-vm` |
 | `guard-test` | tests what keeps `vm` away from the user's other VMs (part of `test`) |
 | `install` | build `beals` from this checkout into cargo's bin dir, and turn off mise's `github:ndbeals/bealslib` in every project on this machine, so this build is the one that runs (undo: `mise settings unset --override disable_tools`) |
-| `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries (`.github/workflows/release.yml`) |
+| `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries once `Test` has passed on its commit (`.github/workflows/release.yml`) |
 | `hooks` | turn on the git hooks in `.config/hk/`, run by hk: path guard, commit subjects, formatting, no pull merges on `main`; and make pulls rebase (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 

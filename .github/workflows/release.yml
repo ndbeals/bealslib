@@ -1,7 +1,8 @@
 name: Release
 
-# A version tag (`mise run release-*` pushes it) becomes a GitHub release with a beals binary for
-# Windows and Linux (no macOS: nobody uses it there), which mise installs as `github:ndbeals/bealslib`.
+# A version tag (`mise run release-*` pushes it, with main) becomes a GitHub release, once Test has passed on its
+# commit, with a beals binary for Windows and Linux (no macOS: nobody uses it there), which mise installs as
+# `github:ndbeals/bealslib`.
 on:
   push:
     tags: ["v*"]
@@ -10,6 +11,56 @@ permissions:
   contents: read
 
 jobs:
+  # From templates/release, with a message of its own for a cancelled Test.
+  check:
+    runs-on: ubuntu-latest
+    # Includes waiting for Test.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has $version"
+            exit 1
+          fi
+      # The push of the tag brought main along, so Test has only just started. One that has finished returns at once.
+      - name: Test passes on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=
+          for _ in $(seq 30); do
+            run=$(gh run list --workflow test.yml --commit "$GITHUB_SHA" --event push --branch main --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 10
+          done
+          if [ -z "$run" ]; then
+            echo "::error::Test didn't start on main for $GITHUB_SHA within 5 minutes"
+            exit 1
+          fi
+          # Only waits: the conclusion decides.
+          gh run watch "$run" --interval 30 > /dev/null || true
+          conclusion=$(gh run view "$run" --json conclusion --jq .conclusion)
+          case "$conclusion" in
+            success) ;;
+            # GitHub drops a run that waits behind another one on main when a newer push queues.
+            cancelled)
+              echo "::error::Test was cancelled on $GITHUB_SHA, probably by a newer push to main. Nothing was published. Re-run Test (run $run), then the failed jobs of this release"
+              exit 1
+              ;;
+            *)
+              echo "::error::Test didn't pass on $GITHUB_SHA (run $run: ${conclusion:-not finished}). Nothing was published"
+              exit 1
+              ;;
+          esac
+
   build:
     strategy:
       matrix:
@@ -44,9 +95,9 @@ jobs:
           path: beals-${{ matrix.target }}.tar.gz
           if-no-files-found: error
 
-  # Only once every build passed, so a release never lacks an OS.
+  # Only once Test and every build passed, so a release is tested and never lacks an OS.
   release:
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
