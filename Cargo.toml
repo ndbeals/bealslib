@@ -5,6 +5,7 @@ resolver = "3"
 [workspace.dependencies]
 darling = "0.24"
 directories = "6"
+embed-resource = "3.0.12"
 futures-executor = "0.3"
 futures-lite = "2.6"
 gix-imara-diff = "0.3.4"

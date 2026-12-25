@@ -67,7 +67,7 @@ description = "Type-check the whole workspace, including tests"
 run = "cargo check --workspace --all-targets"
 
 [tasks.features]
-description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-instance, beals-daemon, beals-otlp-file, beals-telemetry, beals-timer, beals-gui, beals-widgets and beals-window-state build without dev-dependencies, that beals-telemetry builds with delivery and with testing alone, and that each feature of beals-gui builds alone"
+description = "Check that each feature of beals-files, beals-config, beals-platform and beals-ipc builds alone, that beals-build, beals-instance, beals-daemon, beals-otlp-file, beals-telemetry, beals-timer, beals-gui, beals-widgets and beals-window-state build without dev-dependencies, that beals-telemetry builds with delivery and with testing alone, and that each feature of beals-gui builds alone"
 run = [
     "cargo check -q -p beals-files --no-default-features --all-targets",
     "cargo check -q -p beals-files --no-default-features --features watch --all-targets",
@@ -84,6 +84,7 @@ run = [
     "cargo check -q -p beals-config --features pkl --all-targets",
     "cargo check -q -p beals-config-derive --all-targets",
     # Without dev-dependencies: a feature only a test pulls in must not hide a missing one.
+    "cargo check -q -p beals-build --lib",
     "cargo check -q -p beals-instance --lib",
     "cargo check -q -p beals-daemon --lib",
     "cargo check -q -p beals-platform --no-default-features --all-targets",

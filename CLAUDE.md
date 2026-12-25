@@ -25,6 +25,7 @@ more):
 - `beals-telemetry`: traces, metrics, logs as OTLP files, optional delivery to a collector
 - `beals-timer`: high-resolution async timers for Tokio (Windows, Linux, macOS)
 - `beals-otlp-file`: copy of upstream opentelemetry-otlp-file (excluded from doc tests)
+- `beals-build`: for build scripts, the version info, icon and manifest of a Windows exe
 - `beals-golden`: golden-file checks for tests
 - `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, overlay
   windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct; empty on macOS.

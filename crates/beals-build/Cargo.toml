@@ -1,0 +1,18 @@
+[package]
+name = "beals-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "For build scripts: the version info, icon and manifest of a Windows exe"
+
+[dependencies]
+embed-resource.workspace = true
+
+[dev-dependencies]
+temp-env.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
