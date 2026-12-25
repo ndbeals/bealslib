@@ -347,6 +347,41 @@ impl RealFs {
 }
 
 impl RealFs {
+    /// Makes `bytes` the content of `path`, whatever it holds now: for a program's output, such as the
+    /// file named after `-o`. A file that people edit too is [`Fs::replace`]'s.
+    ///
+    /// - A file is replaced whole, as by [`Fs::replace`]: after an error an earlier one is as it was. It
+    ///   keeps its mode on Unix, and a symlink to it stays. A broken link is an error.
+    /// - A device or a pipe (`/dev/null`, `/dev/stdout`) takes the bytes itself, and nothing takes its
+    ///   place. Opening a pipe waits for its reader.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if the file can't be written: `PermissionDenied` if it is read-only, this
+    /// user may not write to it, or its folder takes no new file. With [`RealFs::with_owner`] it is
+    /// `Unsupported`.
+    pub fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.owner.is_some() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        self.check_links(path)?;
+        // Opened though a rename doesn't need it: a rename could replace a file this user may not write to.
+        let exists = match OpenOptions::new().write(true).open(path) {
+            Ok(mut file) => {
+                if !file.metadata()?.is_file() {
+                    return file.write_all(bytes);
+                }
+                true
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let target = resolve_link(path)?;
+        // Private until it has the old file's mode, as in `write_over`.
+        let temp = TempFile::write(&target, bytes, cfg!(unix) && exists, self.app)?;
+        move_over(temp, &target)
+    }
+
     fn check_links(&self, path: &Path) -> io::Result<()> {
         if self.refuses_links {
             crate::links::check(self.app, path)?;
@@ -664,6 +699,10 @@ fn write_over(
     // Before the temporary file, so a refused write leaves nothing behind.
     if expected.is_some() {
         refuse_read_only(target)?;
+        // Root's rename would put a file where a device was.
+        if fs::metadata(target).is_ok_and(|meta| !meta.is_file()) {
+            return Err(not_a_file(target));
+        }
     }
     // On Unix a file that exists gets its mode copied over the temp file's before the rename, so
     // the temp file starts private: its bytes are never readable by others, even briefly.
@@ -685,21 +724,27 @@ fn write_over(
             if read_if_exists(target)?.as_deref() != Some(expected) {
                 return Ok(Replaced::Changed);
             }
-            refuse_read_only(target)?;
-            // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
-            #[cfg(unix)]
-            {
-                // Owner first: a chown by root clears setuid/setgid, which the mode must keep. The
-                // temp file is 0600 until the mode is copied, so it is never more readable.
-                platform::copy_owner(target, temp.path())?;
-                platform::copy_mode(target, temp.path())?;
-            }
-            fs::rename(temp.path(), target)?;
-            temp.moved();
-            sync_folder(target);
+            move_over(temp, target)?;
             Ok(Replaced::Done)
         }
     }
+}
+
+/// Renames `temp` over `target`, if that isn't read-only.
+fn move_over(mut temp: TempFile, target: &Path) -> io::Result<()> {
+    refuse_read_only(target)?;
+    // The user's mode stays, private or not (spec: a hand-made 0644 file isn't tightened).
+    #[cfg(unix)]
+    {
+        // Owner first: a chown by root clears setuid/setgid, which the mode must keep. The
+        // temp file is 0600 until the mode is copied, so it is never more readable.
+        platform::copy_owner(target, temp.path())?;
+        platform::copy_mode(target, temp.path())?;
+    }
+    fs::rename(temp.path(), target)?;
+    temp.moved();
+    sync_folder(target);
+    Ok(())
 }
 
 /// Gives a new file its owner (Unix, root only).
@@ -994,6 +1039,78 @@ pub(crate) mod tests {
         assert_eq!(done.unwrap(), Replaced::Done);
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert_eq!(names(tmp.path()), ["settings.toml"]);
+    }
+
+    #[test]
+    fn write_makes_or_replaces_the_whole_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out.stl");
+        FS.write(&path, b"a long first one").unwrap();
+        FS.write(&path, b"second").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(names(tmp.path()), ["out.stl"]);
+
+        assert!(FS.write(tmp.path(), b"x").is_err());
+        let orphan = FS.write(&tmp.path().join("none/out.stl"), b"x");
+        assert_eq!(orphan.unwrap_err().kind(), io::ErrorKind::NotFound);
+        let owned = FS.with_owner(Some((1, 1))).write(&path, b"x");
+        assert_eq!(owned.unwrap_err().kind(), io::ErrorKind::Unsupported);
+
+        let original = fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&path, read_only).unwrap();
+        let refused = FS.write(&path, b"third");
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        fs::set_permissions(&path, original).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        assert_eq!(names(tmp.path()), ["out.stl"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_a_link_and_the_mode_of_its_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+        fs::write(&real, b"old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        symlink("real", &link).unwrap();
+        FS.write(&link, b"new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+
+        fs::remove_file(&real).unwrap();
+        assert!(FS.write(&link, b"new").is_err());
+        assert_eq!(names(tmp.path()), ["link"]);
+    }
+
+    /// Nothing may take the place of a device or a pipe.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_or_pipe_takes_the_bytes_itself() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let null = Path::new("/dev/null");
+        FS.write(null, b"x").unwrap();
+        let replaced = FS.replace(null, Some(b""), Some(b"x"), false);
+        assert_eq!(replaced.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert!(fs::metadata(null).unwrap().file_type().is_char_device());
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let reader = std::thread::spawn({
+            let pipe = pipe.clone();
+            move || fs::read(pipe).unwrap()
+        });
+        FS.write(&pipe, b"through").unwrap();
+        assert_eq!(reader.join().unwrap(), b"through");
+        assert!(fs::metadata(&pipe).unwrap().file_type().is_fifo());
     }
 
     #[test]

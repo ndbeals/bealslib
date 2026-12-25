@@ -66,6 +66,25 @@ Running as administrator on Windows, in the user's own folders: pass `beals_inst
 to a folder that only an administrator may write to. Before something else writes there, such as a log, call
 `links::check_folder` for its folder. Both look for links just before the use, so a link made in between is followed.
 
+## A program's output: `RealFs::write`
+
+For the file a user names after `-o`, which nobody else edits: no compare, whatever the file held. A failed
+write leaves an earlier file as it was. A device or a pipe (`/dev/null`, `/dev/stdout`) takes the bytes itself.
+
+```rust
+use beals_files::RealFs;
+
+# fn main() -> std::io::Result<()> {
+# let tmp = tempfile::tempdir()?;
+# let path = tmp.path().join("model.stl");
+let fs = RealFs::new("myapp");
+fs.write(&path, b"first")?;
+fs.write(&path, b"second")?;
+assert_eq!(std::fs::read(&path)?, b"second");
+# Ok(())
+# }
+```
+
 ## The rest of `Fs`
 
 | | |
@@ -93,7 +112,7 @@ assert_eq!(fs.walk(dir)?.unwrap(), [dir.join("old/a.log")]);
 # }
 ```
 
-Left out on purpose: appending, writing in place and open files to write to (a crash would leave half a
+Left out on purpose: appending, writing a file in place and open files to write to (a crash would leave half a
 file), and removing or moving folders. A type of your own that implements `Fs` needs `metadata`;
 `list_folders` (so `walk` too), `rename_new` and `set_times` answer `Unsupported` until you write them.
 
