@@ -381,7 +381,7 @@ fn arrays_that_builtin_templates_share_are_tagged() {
             vars.entry("programs")
                 .or_insert(toml::Value::Array(vec!["test".into()]));
             vars.entry("holder").or_insert("Test Holder".into());
-            for required in ["project_name", "product_name", "main"] {
+            for required in ["project_name", "product_name", "main", "data_folder"] {
                 vars.entry(required).or_insert("test".into());
             }
             (t.render(&vars).unwrap(), t)

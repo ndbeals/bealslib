@@ -188,6 +188,12 @@ let settings = withhold_panic_messages(|| "volume = 3".to_owned());
 - With `Readable::off_thread`, the hook also waits until the lines queued so far are in the file. A queue
   that is full (its lines are being dropped) or a disk that is slow can take longer than the hook waits.
 
+## Reading the files
+
+`beals apply telemetry` gives a project the tasks `view` and `view:import` (a viewer in the browser), `sql` (DuckDB with
+the views `metrics`, `latest`, `spans` and `log_records`) and `report`. They read what `Files::Daily` and `Files::PerRun`
+write.
+
 ## What the spool reports
 
 With delivery on, these go out with the app's own metrics:

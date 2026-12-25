@@ -1,0 +1,27 @@
+-- A summary of the telemetry files, for `mise run report`, which reads telemetry.sql first. This file is yours:
+-- `beals update` leaves it alone. Add what the app records.
+
+.print 'Runs (newest first)'
+SELECT service, run, min(time) AS first_point, max(time) AS last_point
+FROM metrics GROUP BY ALL ORDER BY first_point DESC LIMIT 20;
+
+.print 'Timings and counts (p50/p95 are bucket upper bounds; NULL means above the last bucket)'
+WITH b AS (
+    SELECT service, name, i, any_value(bounds[i]) AS upper, sum(bucket_counts[i]) AS n
+    FROM (SELECT *, unnest(range(1, len(bucket_counts) + 1)) AS i FROM latest WHERE kind = 'histogram')
+    GROUP BY service, name, i
+), c AS (
+    SELECT *, sum(n) OVER (PARTITION BY service, name ORDER BY i) AS running,
+           sum(n) OVER (PARTITION BY service, name) AS total
+    FROM b
+)
+SELECT service, name, max(total)::BIGINT AS count,
+       min(upper) FILTER (running >= 0.50 * total) AS p50,
+       min(upper) FILTER (running >= 0.95 * total) AS p95
+FROM c WHERE total > 0 GROUP BY ALL ORDER BY service, name;
+
+.print 'Memory per day (MB)'
+SELECT CAST(time AS DATE) AS day, service, replace(name, 'process.memory.', '') AS memory,
+       round(avg(value) / 1048576, 1) AS average, round(max(value) / 1048576, 1) AS highest
+FROM metrics WHERE name LIKE 'process.memory.%'
+GROUP BY ALL ORDER BY day DESC, service, memory LIMIT 60;

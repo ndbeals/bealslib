@@ -1,0 +1,101 @@
+-- Views over the telemetry files that beals-telemetry writes, for DuckDB.
+-- `mise run sql` opens DuckDB with these loaded; `mise run report` prints a summary.
+-- `run` is one process's life: the name of its folder if each run has one, else its service.instance.id.
+-- `resource` holds what is the same for the whole run, the app's own Options::attributes too:
+-- resource['service.version']. Metrics are cumulative: each point is the total since that run began.
+-- A line that a killed process left half written is read as nothing.
+
+CREATE OR REPLACE MACRO telemetry_dir() AS replace(coalesce(
+    nullif(getenv('TELEMETRY_DIR'), ''),
+    coalesce(nullif(getenv('LOCALAPPDATA'), ''), nullif(getenv('XDG_DATA_HOME'), ''),
+             getenv('HOME') || '/.local/share') || '/{{ data_folder }}'), '\', '/');
+CREATE OR REPLACE MACRO run_of(file, resource) AS coalesce(
+    nullif(regexp_extract(file, '(\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_\d+)[/\\][^/\\]+$', 1), ''),
+    resource['service.instance.id']);
+-- OTLP attributes ([{key, value: {stringValue | intValue | ...}}]) as a map of strings. A span field
+-- recorded later appears twice; the last value wins.
+CREATE OR REPLACE MACRO kv(j) AS list_reverse(list_transform(
+    CAST(json_extract(j, '$[*]') AS JSON[]),
+    lambda a: {'k': a->>'key', 'v': coalesce(a->'value'->>'stringValue', a->'value'->>'intValue',
+                                            a->'value'->>'boolValue', a->'value'->>'doubleValue')}));
+CREATE OR REPLACE MACRO attrs(j) AS map_from_entries(list_filter(
+    kv(j), lambda x, i: list_position(list_transform(kv(j), lambda y: y.k), x.k) = i));
+CREATE OR REPLACE MACRO nanos(j) AS to_timestamp(CAST(j AS DOUBLE) / 1e9);
+
+-- One row per metric data point.
+CREATE OR REPLACE VIEW metrics AS
+WITH lines AS (
+    SELECT filename, json
+    FROM read_ndjson_objects(telemetry_dir() || '/**/*metrics-????-??-??.jsonl', filename = true,
+                             maximum_object_size = 268435456, ignore_errors = true)
+), rm AS (
+    SELECT filename, unnest(CAST(json_extract(json, '$.resourceMetrics[*]') AS JSON[])) AS rm FROM lines
+), m AS (
+    SELECT filename, attrs(rm->'resource'->'attributes') AS resource,
+           unnest(CAST(json_extract(rm, '$.scopeMetrics[*].metrics[*]') AS JSON[])) AS m
+    FROM rm
+), p AS (
+    SELECT filename, resource, m->>'name' AS name,
+           CASE WHEN (m->'histogram') IS NOT NULL THEN 'histogram'
+                WHEN (m->'sum') IS NOT NULL THEN 'sum' ELSE 'gauge' END AS kind,
+           unnest(CAST(json_extract(coalesce(m->'histogram', m->'sum', m->'gauge'), '$.dataPoints[*]')
+                       AS JSON[])) AS p
+    FROM m
+)
+SELECT resource['service.name'] AS service, run_of(filename, resource) AS run, resource, name, kind,
+       nanos(p->>'timeUnixNano') AS time,
+       attrs(p->'attributes') AS attributes,
+       coalesce(TRY_CAST(p->>'asInt' AS DOUBLE), TRY_CAST(p->>'asDouble' AS DOUBLE)) AS value,
+       TRY_CAST(p->>'count' AS BIGINT) AS count,
+       TRY_CAST(p->>'sum' AS DOUBLE) AS sum,
+       CAST(json_extract_string(p, '$.bucketCounts[*]') AS BIGINT[]) AS bucket_counts,
+       CAST(json_extract(p, '$.explicitBounds[*]') AS DOUBLE[]) AS bounds
+FROM p;
+
+-- The last point of each series in each run, which is the run's total.
+CREATE OR REPLACE VIEW latest AS
+SELECT * FROM metrics
+QUALIFY row_number() OVER (PARTITION BY run, name, CAST(attributes AS VARCHAR) ORDER BY time DESC) = 1;
+
+-- One row per span. `events` lists the span's event names.
+CREATE OR REPLACE VIEW spans AS
+WITH lines AS (
+    SELECT filename, json
+    FROM read_ndjson_objects(telemetry_dir() || '/**/*traces-????-??-??.jsonl', filename = true,
+                             maximum_object_size = 268435456, ignore_errors = true)
+), rs AS (
+    SELECT filename, unnest(CAST(json_extract(json, '$.resourceSpans[*]') AS JSON[])) AS rs FROM lines
+), s AS (
+    SELECT filename, attrs(rs->'resource'->'attributes') AS resource,
+           unnest(CAST(json_extract(rs, '$.scopeSpans[*].spans[*]') AS JSON[])) AS s
+    FROM rs
+)
+SELECT resource['service.name'] AS service, run_of(filename, resource) AS run, resource, s->>'name' AS name, s->>'traceId' AS trace_id, s->>'spanId' AS span_id,
+       nullif(s->>'parentSpanId', '') AS parent_id,
+       nanos(s->>'startTimeUnixNano') AS start,
+       (CAST(s->>'endTimeUnixNano' AS HUGEINT) - CAST(s->>'startTimeUnixNano' AS HUGEINT)) / 1e6
+           AS duration_ms,
+       attrs(s->'attributes') AS attributes,
+       list_transform(CAST(json_extract(s, '$.events[*]') AS JSON[]), lambda e: e->>'name') AS events
+FROM s;
+
+-- One row per log record.
+CREATE OR REPLACE VIEW log_records AS
+WITH lines AS (
+    SELECT filename, json
+    FROM read_ndjson_objects(telemetry_dir() || '/**/*logs-????-??-??.jsonl', filename = true,
+                             maximum_object_size = 268435456, ignore_errors = true)
+), rl AS (
+    SELECT filename, unnest(CAST(json_extract(json, '$.resourceLogs[*]') AS JSON[])) AS rl FROM lines
+), l AS (
+    SELECT filename, attrs(rl->'resource'->'attributes') AS resource,
+           unnest(CAST(json_extract(rl, '$.scopeLogs[*].logRecords[*]') AS JSON[])) AS l
+    FROM rl
+)
+SELECT resource['service.name'] AS service, run_of(filename, resource) AS run, resource,
+       nanos(coalesce(nullif(l->>'timeUnixNano', '0'), l->>'observedTimeUnixNano')) AS time,
+       l->>'severityText' AS level,
+       l->'body'->>'stringValue' AS message,
+       nullif(l->>'traceId', '') AS trace_id,
+       attrs(l->'attributes') AS attributes
+FROM l;

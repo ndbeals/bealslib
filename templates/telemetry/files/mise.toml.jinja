@@ -1,0 +1,24 @@
+[tools]
+# The view, report and sql tasks: a local OpenTelemetry viewer, and DuckDB for SQL over the telemetry files.
+duckdb = "2.0.1"
+"github:CtrlSpice/otel-desktop-viewer" = "0.9.0"
+# Runs scripts/telemetry-import.py.
+uv = "0.14.0"
+
+# These tasks read the files of every instance. TELEMETRY_DIR names another folder, such as an unzipped report.
+
+[tasks.view]
+description = "Open the OpenTelemetry viewer at http://localhost:8000 (this PC only); Ctrl+C stops it"
+run = "otel-desktop-viewer"
+
+[tasks."view:import"]
+description = "Import the newest day, or run if each has a folder, into the open viewer; its name after -- picks another"
+run = "uv run --no-project scripts/telemetry-import.py"
+
+[tasks.report]
+description = "Print a summary of the telemetry files"
+run = 'duckdb -c ".read scripts/telemetry.sql" -c ".read scripts/telemetry-report.sql"'
+
+[tasks.sql]
+description = "Open DuckDB with views over the telemetry files (metrics, latest, spans, log_records)"
+run = "duckdb -init scripts/telemetry.sql"

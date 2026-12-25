@@ -1,0 +1,21 @@
+amends "beals:/Template.pkl"
+
+description = "Tasks that show the telemetry files of beals-telemetry: a viewer in the browser, SQL with DuckDB, a report"
+
+vars {
+  ["data_folder"] {
+    type = "string"
+    description = "The app's folder in the user's data folder (%LOCALAPPDATA%, ~/.local/share), which is App::name in beals-instance. The files are found anywhere in it"
+    pattern = #"^[A-Za-z0-9_. -]+(/[A-Za-z0-9_. -]+)*$"#
+  }
+}
+
+// The queries are about what the app records.
+once { ["scripts/telemetry-report.sql"] = true }
+
+// What `beals template upgrade-deps` moves.
+tools {
+  ["duckdb"] {}
+  ["github:CtrlSpice/otel-desktop-viewer"] {}
+  ["uv"] {}
+}

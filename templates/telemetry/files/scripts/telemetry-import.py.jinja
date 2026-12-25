@@ -1,0 +1,64 @@
+"""Posts telemetry files to the viewer that `mise run view` started: those of the newest day, or of the newest run
+if each has a folder. Twice stores everything twice."""
+
+import argparse
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+NAME = re.compile(r"(?:.*-)?(traces|metrics|logs)-(\d{4}-\d\d-\d\d)\.jsonl")
+RUN = re.compile(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d_\d+")
+
+
+def folder():
+    """As in telemetry.sql."""
+    if given := os.environ.get("TELEMETRY_DIR"):
+        return Path(given)
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"
+    return Path(base) / "{{ data_folder }}"
+
+
+def post(url, line):
+    """Whether the viewer took it."""
+    request = urllib.request.Request(url, line, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request):
+            return True
+    except urllib.error.HTTPError:
+        return False
+    except OSError as e:
+        sys.exit(f"{url}: {e} (is `mise run view` running?)")
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("name", nargs="?", help="a day (2026-12-02), or the name of a run's folder")
+    args.add_argument("--viewer", default="http://localhost:4318", help="its OTLP/HTTP address")
+    args = args.parse_args()
+
+    groups = {}
+    for path in sorted(folder().rglob("*.jsonl")):
+        if (found := NAME.fullmatch(path.name)) and path.stat().st_size:
+            group = path.parent.name if RUN.fullmatch(path.parent.name) else found[2]
+            groups.setdefault(group, []).append((path, found[1]))
+    name = args.name or max(groups, default=None)
+    if name not in groups:
+        sys.exit(f"no telemetry files{f' of {name}' if name else ''} in {folder()}")
+
+    posted = 0
+    for path, signal in groups[name]:
+        with path.open("rb") as file:
+            for number, line in enumerate(file, 1):
+                if not line.strip():
+                    continue
+                if post(f"{args.viewer}/v1/{signal}", line):
+                    posted += 1
+                else:  # A killed process can leave half a line.
+                    print(f"{path}:{number}: the viewer refused this line", file=sys.stderr)
+    print(f"imported {posted} lines of {name} from {folder()}")
+
+
+main()
