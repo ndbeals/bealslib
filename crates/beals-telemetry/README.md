@@ -236,7 +236,9 @@ files, the readable log and stderr show it.
   of them are deleted to make room. Only batches that wait to be sent can fill the spool. A warning on
   stderr and in the readable log says when it passes half of `max_bytes` (once per process) and when it
   starts to turn batches away.
-- Files older than `Options::keep_days` (14, besides today's) are deleted, the readable log's too.
+- Files older than `Options::keep_days` (14, besides today's) are deleted at the start and at each new day,
+  the readable log's too. It goes by the day in the name, and a file whose name isn't exactly one of the
+  app's stays.
   With `Files::PerRun` a run's folder goes when its newest file is older than that (at least 1 day).
 - `Files::Daily` names the readable log by UTC date and the OTLP files by local date;
   `Files::PerRun` uses the local date for all of them.

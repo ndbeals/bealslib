@@ -44,8 +44,10 @@ impl Name {
 
     /// The day of the file `name`, if it is one of the series.
     fn day(&self, name: &str) -> Option<Date> {
-        let day = name.strip_prefix(&self.before)?.strip_suffix(&self.after)?;
-        day.parse().ok()
+        let text = name.strip_prefix(&self.before)?.strip_suffix(&self.after)?;
+        // Written out again and compared: parsing alone takes other spellings too.
+        let day: Date = text.parse().ok()?;
+        (day.to_string() == text).then_some(day)
     }
 
     /// Deletes the files in `dir` dated more than `keep_days` before `today`. Failures are ignored:
@@ -120,13 +122,23 @@ impl Daily {
         }
     }
 
-    /// The next line belongs to today.
-    fn start_line(&mut self) {
-        let day = (self.today)();
-        if day != self.day {
-            self.day = day;
-            self.prune();
+    /// Adds `piece` to the line, and writes the line if that ends it. One that can't be written is
+    /// dropped.
+    fn add(&mut self, piece: &[u8]) -> io::Result<()> {
+        if self.line.is_empty() {
+            let day = (self.today)();
+            if day != self.day {
+                self.day = day;
+                self.prune();
+            }
         }
+        self.line.extend_from_slice(piece);
+        if !piece.ends_with(b"\n") {
+            return Ok(());
+        }
+        let written = self.write_line();
+        self.line.clear();
+        written
     }
 
     fn write_line(&mut self) -> io::Result<()> {
@@ -144,22 +156,13 @@ impl Write for Daily {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let mut taken = 0;
         for piece in buf.split_inclusive(|&b| b == b'\n') {
-            if self.line.is_empty() {
-                self.start_line();
-            }
-            self.line.extend_from_slice(piece);
-            if piece.ends_with(b"\n") {
-                let written = self.write_line();
-                // A line that couldn't be written is dropped.
-                self.line.clear();
-                if let Err(e) = written {
-                    // `Write`: an error means nothing of `buf` was taken.
-                    return if taken == 0 {
-                        Err(e)
-                    } else {
-                        Ok(taken + piece.len())
-                    };
-                }
+            if let Err(e) = self.add(piece) {
+                // `Write`: an error means nothing of `buf` was taken.
+                return if taken == 0 {
+                    Err(e)
+                } else {
+                    Ok(taken + piece.len())
+                };
             }
             taken += piece.len();
         }
@@ -169,6 +172,19 @@ impl Write for Daily {
     /// Complete lines are already with the OS.
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// Keeps each `write` together, line breaks in it included: the readable log gives every event in one.
+pub(crate) struct Events(pub(crate) Daily);
+
+impl Write for Events {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.add(buf).map(|()| buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -289,6 +305,27 @@ mod tests {
             let w = value["w"].as_str().unwrap();
             assert!(w.len() == 2000 && w.chars().all(|c| w.starts_with(c)));
         }
+    }
+
+    #[test]
+    fn an_event_of_several_lines_stays_together() {
+        const EVENTS: usize = 2000;
+        let dir = tempfile::tempdir().unwrap();
+        let writers = ['a', 'b'].map(|c| (c, Events(daily(dir.path(), date(2026, 12, 1)).0)));
+        std::thread::scope(|scope| {
+            for (c, mut log) in writers {
+                scope.spawn(move || {
+                    let event = format!("{c}\n").repeat(3);
+                    for _ in 0..EVENTS {
+                        log.write_all(event.as_bytes()).unwrap();
+                    }
+                });
+            }
+        });
+        let text = read(dir.path(), "2026-12-01");
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2 * 3 * EVENTS);
+        assert!(lines.chunks(3).all(|event| event == [event[0]; 3]));
     }
 
     /// A file that can't be opened: a folder where the day's file would be.

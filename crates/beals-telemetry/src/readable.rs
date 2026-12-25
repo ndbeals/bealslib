@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{Metadata, Subscriber};
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
-use tracing_appender::rolling::{InitError, RollingFileAppender, Rotation};
+use tracing_appender::rolling::InitError;
 use tracing_subscriber::filter::{Directive, EnvFilter, FilterExt as _, ParseError, filter_fn};
 use tracing_subscriber::fmt::{self, writer::BoxMakeWriter};
 use tracing_subscriber::layer::{Filter as LayerFilter, Identity, Layer, SubscriberExt as _};
@@ -18,7 +18,6 @@ use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt as _, TryInitError};
 
 use crate::files::LogFiles;
-use crate::options::Files;
 use crate::pipeline::{Telemetry, is_private, meter, not_metrics};
 
 /// What a process writes to its readable log, and how.
@@ -92,12 +91,11 @@ pub type SetLevel = Box<dyn Fn(&str) + Send + Sync>;
 pub enum LogError {
     #[error("invalid log filter: {0}")]
     Filter(#[from] ParseError),
-    /// Not returned yet: [`init_logging`] reports a log folder it can't create on stderr and goes on
-    /// without the file.
+    /// Not returned yet: [`init_logging`] reports a log folder it can't create, or can't open the file
+    /// in, on stderr and goes on without the file.
     #[error("could not create the log directory {}: {source}", dir.display())]
     Dir { dir: PathBuf, source: io::Error },
-    /// Not returned yet: [`init_logging`] reports a log file it can't open on stderr and goes on
-    /// without it.
+    /// Never returned: a log file that can't be opened is a `Dir` too.
     #[error("could not open the log file: {0}")]
     File(#[from] InitError),
     #[error(transparent)]
@@ -405,41 +403,15 @@ fn open(
         dir: dir.to_owned(),
         ..telemetry.files().clone()
     };
-    let (prefix, keep_days) = (readable.file_prefix.as_str(), files.keep_days);
-    let lost = |dir: &Path, source| LogError::Dir {
-        dir: dir.to_owned(),
-        source,
-    };
-    match files.layout {
-        Files::Daily => {
-            crate::folder::create(dir).map_err(|e| lost(dir, e))?;
-            let mut file = RollingFileAppender::builder()
-                .rotation(Rotation::DAILY)
-                .filename_prefix(prefix);
-            if let Some(days) = keep_days {
-                // Today's file and `days` before it, as for the OTLP files.
-                let days = usize::try_from(days).unwrap_or(usize::MAX);
-                file = file.max_log_files(days.saturating_add(1));
-            }
-            let file = file.build(dir)?;
-            Ok(if readable.off_thread {
-                off_thread(file, parts)
-            } else {
-                BoxMakeWriter::new(file)
-            })
-        }
-        // Not the appender above: it starts its files at midnight UTC.
-        Files::PerRun => {
-            let stem = prefix.strip_suffix(".log").unwrap_or(prefix);
-            let file = (files.in_run(stem, "log"))
-                .map_err(|e| lost(files.run_dir().as_deref().unwrap_or(dir), e))?;
-            Ok(if readable.off_thread {
-                off_thread(file, parts)
-            } else {
-                BoxMakeWriter::new(Mutex::new(file))
-            })
-        }
-    }
+    let file = files.readable(&readable.file_prefix).map_err(|source| {
+        let dir = files.run_dir().unwrap_or(files.dir);
+        LogError::Dir { dir, source }
+    })?;
+    Ok(if readable.off_thread {
+        off_thread(file, parts)
+    } else {
+        BoxMakeWriter::new(Mutex::new(file))
+    })
 }
 
 /// The subscriber `init_logging` installs, with `stderr` as the stderr writer.
@@ -526,7 +498,7 @@ mod tests {
     use tracing::Level;
 
     use super::*;
-    use crate::{KEEP_DAYS, METRICS, Options, in_memory};
+    use crate::{Files, METRICS, Options, in_memory};
 
     #[derive(Clone, Default)]
     struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -617,24 +589,6 @@ mod tests {
             let expected = [before, after].map(|day| vec![format!("{prefix}.{day}")]);
             assert!(expected.contains(&names), "{names:?}, not {expected:?}");
         }
-    }
-
-    #[test]
-    fn readable_keeps_today_and_14_days() {
-        let dir = tempfile::tempdir().unwrap();
-        for day in 1..=20 {
-            std::fs::write(dir.path().join(format!("app.log.2020-01-{day:02}")), "").unwrap();
-        }
-        let (_, parts) = subscriber(
-            &off(dir.path()),
-            Readable::new("app.log"),
-            dir.path(),
-            io::sink,
-        )
-        .unwrap();
-        drop(parts);
-        let files = std::fs::read_dir(dir.path()).unwrap().count();
-        assert_eq!(files, KEEP_DAYS as usize + 1);
     }
 
     #[test]
@@ -942,21 +896,29 @@ mod tests {
     }
 
     #[test]
-    fn how_many_daily_files_are_kept_can_be_chosen() {
-        for (keep_days, left) in [(Some(3), 4), (Some(0), 1), (None, 21)] {
+    fn the_readable_log_keeps_today_and_so_many_days() {
+        for (keep_days, left) in [(Some(14), 15), (Some(3), 4), (Some(0), 1), (None, 21)] {
             let dir = tempfile::tempdir().unwrap();
-            for day in 1..=20 {
-                std::fs::write(dir.path().join(format!("app.log.2020-01-{day:02}")), "").unwrap();
+            let today = jiff::tz::TimeZone::UTC
+                .to_datetime(jiff::Timestamp::now())
+                .date();
+            // Today's too, so that the number is right if midnight passes.
+            for back in 0..=20 {
+                let day = today.saturating_sub(jiff::Span::new().days(back));
+                std::fs::write(dir.path().join(format!("app.log.{day}")), "").unwrap();
             }
             let options = Options {
                 keep_days,
                 ..Options::new("appd", "app", "APP", "1.2.3", dir.path(), "data")
             };
             let telemetry = crate::pipeline::start_with(options, |_| Some("off".into())).unwrap();
-            let readable = Readable::new("app.log");
-            drop(subscriber(&telemetry, readable, dir.path(), io::sink).unwrap());
-            let files = std::fs::read_dir(dir.path()).unwrap().count();
-            assert_eq!(files, left, "{keep_days:?}");
+            // A second start on the same day deletes no more.
+            for _ in 0..2 {
+                let readable = Readable::new("app.log");
+                drop(subscriber(&telemetry, readable, dir.path(), io::sink).unwrap());
+                let files = std::fs::read_dir(dir.path()).unwrap().count();
+                assert_eq!(files, left, "{keep_days:?}");
+            }
         }
     }
 
