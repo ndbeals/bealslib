@@ -421,6 +421,72 @@ Projects that use the templates, after `beals update`:
 - **`rust-ci`: the new list `tools`** names the tools in `mise.toml` that the tests and clippy need. CI then installs only these and its
   own: `beals update --set tools=cmake,buf`. Without it, all are installed, as before.
 
+## Past v0.4.0: new parts from the apps
+
+Nothing here changes an app by itself. Each item says what an app can delete for it. Order: `StateFile` and the build script first (small),
+then the store (tavo before PCPanel-rs, whose store has more of its own).
+
+- **`beals-files`: `StateFile`,** a file that only the program writes. `serde-file` now also brings `tracing`.
+  - tavo: `State` keeps its getters around a `StateFile<Data>`. `set_flash_writes` is `update`, then `flush`. The last flush goes on a
+    blocking thread.
+  - alt-tab: `Writer` and `start_writer` go, `edit` is `update`. Its lock between processes stays its own.
+  - PCPanel-rs: `update`, and `update_within` of 2 s for positions. The type needs serde's derives and keeps its `version` key.
+- **`beals-store`: the config store of a daemon.** Design: `docs/superpowers/specs/2026-12-24-config-store-design.md`.
+  - tavo: `core.rs`, `transaction.rs`, `edit.rs` and most of `mod.rs` go; a wrapper of about 170 lines stays. `by` is `Edit::target`,
+    and `last_mode` counts until `FileStatus::is_loaded`.
+  - PCPanel-rs: its `Core` implements `beals_store::Core`, and a new panel's file is made with `create`. Its users would notice: a `model`
+    changed by hand can be undone; a Discord login edited by hand is an undo step; after a hand edit during a drag, undo takes back the drag
+    first; a server deleted by hand while a window changes its token stays deleted, and its token is left over; a power cut during a save
+    can leave a server without its token.
+  - Both: a hand edit just before a restore is a step of its own, a refused link reads as "couldn't save", and an edit that would make a
+    file over 1 MiB is refused.
+- **`beals-config`, feature `testing`: `check_round_trip`** with `RandomFiles`, made from the `Shape`. tavo and PCPanel-rs delete their
+  own `Make`.
+- **`beals-build`: version info, icon and manifest.** Replaces `embed-resource`, the `.rc` files and `version()`. Trays add
+  `.per_monitor_dpi()` and delete `app.manifest`. tavo-daemon keeps its own `rerun-if-changed` lines. The product's name is also the company's.
+- **`beals-ipc`: `claim_window`,** one window per instance. It passes the right to the foreground on, and waits for a first one that is starting or closing.
+  - tavo: `process.rs` is a call of it with a channel, its `raise_on_show` and the log line. It still skips the claim when elevated. A new tavo-gui
+    beside an open old one gives up after 2 s.
+  - alt-tab: Settings calls it before GPUI starts; `bring_forward` and the search by title go. `AllowSetForegroundWindow` in `open` stays.
+  - PCPanel-rs: the GUI claims at its start, and `LastGui` can go.
+- **`beals-ipc`: `rpc::send_events`,** the shared codes in `rpc::codes`, and `RpcDaemon::with_info` and `connect_hint`. Each daemon puts its receivers in a
+  struct with `EventSource`, and its two loops go. PCPanel-rs sends its `stopping` event on `EventsEnded::ShuttingDown`. `RpcDaemon` can replace `Tavod`
+  and `Pcpaneld`; parts of the "access denied" and "busy" texts are then bealslib's. **Changed:** `RpcDaemonError::Connect(e)` is `Connect { error, hint }`.
+- **`beals-ipc`: `link::Link`,** a window's connection that comes back. Design: `docs/superpowers/specs/2026-12-24-beals-ipc-link-design.md`. **Never await a
+  call in the loop that calls `updates.next()`:** its answer would not come. Trays keep `Supervisor` and take `link::Events`.
+  - PCPanel-rs first: `order.rs`, `run`, `serve` and the pending map go, `CHANGE_LIMIT` is 5 s, and quitting awaits `close()`. An event that can't be read no
+    longer ends the connection.
+  - tavo: a rewrite of about 400 lines. `Mirror` moves to the window's side, and a change's closure reads the state again before it answers. An
+    incompatible daemon is looked at again every second, quietly.
+- **`beals-platform`: `activate`, `close_window`** (feature `focus`, which now turns on `input`), **`monitors`** (a feature of its own), **`send_input`** (feature `input`) and **`start_unelevated`**.
+  - alt-tab: `activate` with `tap_alt: false`, and its own mask key stays, since input sent from here has no mark for its hook. The poll count and the
+    "restored" flag are lost to its metrics. Settings start with `start_unelevated`, then `AllowSetForegroundWindow(pid)` as today (not tried together).
+  - PCPanel-rs: `focus_app` is `activate` with `restore` and `tap_alt`. The overlay takes `monitor_under_mouse()`, with `hmonitor` as GPUI's `DisplayId`,
+    and strips `\\.\` from the name. Turning displays off stays in the app.
+  - tavo: `start_unelevated` in place of `explorer.exe <exe>`, again on `NotConnected`. Arguments work, so other instances can have a tray.
+  - tavo and PCPanel-rs: their input types map to `Input`, and their unsafe code goes. Key names, the order of releases and threads stay.
+- **`beals-gui`, feature `testing`: `TestWindow`** for tests, and **`Picture`**, a view as a PNG without a desktop. The apps' own open, click and press helpers go
+  (`TestWindow::from(handle)` for a window that the app opened). tavo's `Screen` table can feed `Picture`, in place of the capture part of `scripts/gui-screens.ps1`.
+- **`beals-gui`: `theme::start`** with a `Palette`, a `Choice` and the global `Status`; `select`, `preview`, `follow`, `watch`, `themes`. Messages stay in the app.
+  - tavo: `readable_muted` goes in `adjust`; `start` with its Tokyo Night, `KIT_THEMES` and `Choice::only(name)`, then `watch`.
+  - PCPanel-rs: its two names in a file of its own without `colors`, `follow`, `preview`, and toasts from `Status`, compared with the last one.
+  - alt-tab: a `Palette` without fields, whose `apply` sets radius and fonts. Its own themes are `tokyonight.json` and `vscode.json`.
+- **Feature `themes`: `KIT_THEMES`.** tavo and alt-tab drop their copies and ship `KIT_THEMES_LICENSE` (Apache-2.0). Four of alt-tab's get newer selection colours.
+- **Feature `icons`: `IconCache`.** alt-tab: `retire` replaces `take_evicted` and `is_cached`. PCPanel-rs: it replaces the `Icons` map, with `insert(key, None)` for a failure.
+- **`beals-widgets`: `KeyRecorder`.** Escape with a modifier is recorded (PCPanel-rs cancels). PCPanel-rs: `.keys([key]).hint("SET")`, and its modifier toggles and list of keys stay.
+  alt-tab: `.accepts(|k| chord_from(k).is_some())`, with a button's look in `RecorderLook::field`.
+- **Lists in settings pages can be dragged.** Nothing to do.
+
+Projects that use the templates:
+
+- **`beals apply release`** needs the `test.yml` of `rust-ci`. tavo first deletes `release.yml`, `package.yml`, `cliff.toml` and
+  `prepare-release`; it loses `--prerelease`, `CHANGELOG.md` and the version in the zip's name. With `msi`, the installer and a zip are
+  published.
+- **`beals apply telemetry`** replaces `diagnostics.sql` and the importers. A report of the app's own goes to
+  `scripts/telemetry-report.sql`. PCPanel-rs: `instance` is `resource['pcpanel.instance']`, `--day X` is `-- X`, `--dir` is
+  `TELEMETRY_DIR`, and an import takes all instances. alt-tab: `mode` is `resource['alt_tab.mode']`, and `-Run X` is `-- X`.
+- **`rust` with `gui`: `mise run icon`** makes the app's icon files.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
