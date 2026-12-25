@@ -179,7 +179,7 @@ impl Mark {
 
 /// Waits until every off-thread writer has written what was queued before the call, or `limit` has
 /// passed. Says whether they have. The writers go on.
-pub(crate) fn drain(limit: Duration) -> bool {
+pub(crate) fn write_queued_lines(limit: Duration) -> bool {
     let started = Instant::now();
     // All sent before the first wait, and waited for outside the lock.
     let marks: Vec<Mark> = GUARDS
@@ -1016,7 +1016,7 @@ mod tests {
         assert!(dropped.dropped_lines() > before, "the queue had room");
         drop(open);
         let start = Instant::now();
-        mark.wait(Duration::from_secs(30));
+        assert!(mark.wait(Duration::from_secs(30)));
         assert!(start.elapsed() < Duration::from_secs(20));
     }
 
@@ -1114,9 +1114,9 @@ mod tests {
     }
 
     #[test]
-    fn several_writers_share_the_limit_of_a_drain() {
+    fn several_writers_share_one_limit() {
         // Uses the global GUARDS: relies on nextest running each test in its own process.
-        assert!(drain(Duration::ZERO), "nothing to wait for");
+        assert!(write_queued_lines(Duration::ZERO), "nothing to wait for");
         let mut parts = Parts {
             set_level: None,
             guards: Vec::new(),
@@ -1131,7 +1131,7 @@ mod tests {
         }
         let _ = parts.keep();
         let start = Instant::now();
-        assert!(!drain(Duration::from_millis(500)));
+        assert!(!write_queued_lines(Duration::from_millis(500)));
         assert!(start.elapsed() < Duration::from_millis(1500));
         std::mem::take(&mut *GUARDS.lock().unwrap())
             .into_iter()

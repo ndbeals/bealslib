@@ -8,22 +8,13 @@ use std::io;
 use std::path::PathBuf;
 
 pub use daily::KEEP_DAYS;
-use daily::{Clock, Name};
-pub(crate) use daily::{Daily, Events, local_date};
+use daily::{Clock, Events, Name};
+pub(crate) use daily::{Daily, local_date};
 
-use jiff::civil::Date;
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::options::{Files, Options};
-
-fn utc_date() -> Date {
-    TimeZone::UTC.to_datetime(jiff::Timestamp::now()).date()
-}
-
-/// The readable log in a folder that several runs share.
-fn readable(prefix: &str) -> Name {
-    Name::new(format!("{prefix}."), "")
-}
 
 /// Where a run's files go, and for how long they stay.
 #[derive(Clone)]
@@ -75,14 +66,27 @@ impl LogFiles {
         Daily::open(&self.dir, name, self.keep_days, today)
     }
 
-    /// Opens the readable log. In the shared folder its day is UTC's, as it always was: with other
-    /// names the files that are there would never be deleted.
+    /// Opens the readable log.
     pub(crate) fn readable(&self, prefix: &str) -> io::Result<Events> {
-        let file = match self.layout {
-            Files::Daily => self.daily(readable(prefix), Box::new(utc_date)),
-            Files::PerRun => self.in_run(prefix.strip_suffix(".log").unwrap_or(prefix), "log"),
-        };
-        file.map(Events)
+        match self.layout {
+            Files::Daily => self.shared_log(prefix, Timestamp::now),
+            Files::PerRun => {
+                let stem = prefix.strip_suffix(".log").unwrap_or(prefix);
+                self.in_run(stem, "log").map(Events)
+            }
+        }
+    }
+
+    /// The readable log in a folder that several runs share. Its day is UTC's, as it always was: with
+    /// other names the files that are there would never be deleted.
+    fn shared_log(
+        &self,
+        prefix: &str,
+        mut now: impl FnMut() -> Timestamp + Send + 'static,
+    ) -> io::Result<Events> {
+        let today = Box::new(move || TimeZone::UTC.to_datetime(now()).date());
+        self.daily(Name::new(format!("{prefix}."), ""), today)
+            .map(Events)
     }
 
     /// Opens `<stem>-<day>.<ext>` in the run's folder.
@@ -99,25 +103,31 @@ mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
-    use jiff::civil::date;
-
     use super::*;
 
-    /// Writes one event to the shared readable log on each of these days of December 2026.
-    fn run(dir: &Path, prefix: &str, keep_days: Option<u32>, days: &[i8]) {
+    /// Writes one event to the shared readable log at each of these times.
+    fn run_at(dir: &Path, prefix: &str, keep_days: Option<u32>, times: &[Timestamp]) {
         let files = LogFiles {
             dir: dir.to_owned(),
             layout: Files::Daily,
             keep_days,
         };
-        let day = Arc::new(Mutex::new(days[0]));
-        let clock = Arc::clone(&day);
-        let today = Box::new(move || date(2026, 12, *clock.lock().unwrap()));
-        let mut log = Events(files.daily(readable(prefix), today).unwrap());
-        for n in days {
-            *day.lock().unwrap() = *n;
-            log.write_all(format!("day {n}\n").as_bytes()).unwrap();
+        let now = Arc::new(Mutex::new(times[0]));
+        let clock = Arc::clone(&now);
+        let mut log = files
+            .shared_log(prefix, move || *clock.lock().unwrap())
+            .unwrap();
+        for time in times {
+            *now.lock().unwrap() = *time;
+            log.write_all(b"an event\n").unwrap();
         }
+    }
+
+    /// As `run_at`, at noon on each of these days of December 2026.
+    fn run(dir: &Path, prefix: &str, keep_days: Option<u32>, days: &[i8]) {
+        let noon = |day: &i8| format!("2026-12-{day:02}T12:00:00Z").parse().unwrap();
+        let times: Vec<_> = days.iter().map(noon).collect();
+        run_at(dir, prefix, keep_days, &times);
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -157,7 +167,25 @@ mod tests {
             run(dir.path(), "app.log", Some(0), &[10]);
         }
         let text = fs::read_to_string(dir.path().join("app.log.2026-12-10")).unwrap();
-        assert_eq!(text, "day 10\nday 10\n");
+        assert_eq!(text, "an event\nan event\n");
+    }
+
+    #[test]
+    fn the_shared_readable_log_goes_by_the_utc_day() {
+        // Here both times are on the 2nd. The first use of the clock in the process reads the zone, and
+        // nextest gives each test a process.
+        temp_env::with_var("TZ", Some("<+14>-14"), || {
+            let times = ["2026-12-01T23:59:59Z", "2026-12-02T00:00:01Z"];
+            let times = times.map(|time| time.parse().unwrap());
+            for time in times {
+                let here = TimeZone::system().to_datetime(time).date();
+                assert_eq!(here, jiff::civil::date(2026, 12, 2));
+            }
+            let dir = tempfile::tempdir().unwrap();
+            run_at(dir.path(), "app.log", Some(14), &times);
+            let expected = ["app.log.2026-12-01", "app.log.2026-12-02"];
+            assert_eq!(names(dir.path()), expected);
+        });
     }
 
     #[test]

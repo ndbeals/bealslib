@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pipeline::{PROVIDERS, Providers};
-use crate::readable::{GUARDS, drain};
+use crate::readable::{GUARDS, write_queued_lines};
 
 /// What [`flush`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,7 @@ fn shut_down(providers: Option<&'static Providers>, started: Instant, limit: Dur
         let shutdown = move || drop(providers.meters.shutdown());
         (shutdown, on_a_thread("telemetry-meter", shutdown))
     });
-    let logged = drain(remaining());
+    let logged = write_queued_lines(remaining());
     // Dropped outside the lock: a guard waits for its writer, but gives up after about a second.
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
@@ -147,7 +147,7 @@ pub(crate) fn export(limit: Duration) {
     let remaining = || limit.saturating_sub(started.elapsed());
     let exported = start_export();
     // On this thread, so that the readable log is written even when the exporters are stuck.
-    drain(remaining());
+    write_queued_lines(remaining());
     if let Some(exported) = exported {
         // On a timeout the thread is left running, as in `flush`.
         let _ = exported.recv_timeout(remaining());
