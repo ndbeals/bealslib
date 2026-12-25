@@ -5,7 +5,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 
 | Feature | Adds |
 |---|---|
-| (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme`, `overlay_options`, `remove_frame`, `click_through` |
+| (always) | `contrast`, `readable`, `Embedded`, `load_fonts`, `theme` (files, applying one, following changes), `overlay_options`, `remove_frame`, `click_through` |
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
 | `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. A middle click then scrolls a page too |
@@ -347,8 +347,80 @@ assert_eq!(problems.len(), 1); // myapp.acent
 
 A name in `slots` or `follows` that isn't in `fields` fails a debug build.
 
-To follow changes, watch the folder with gpui-kit's `ThemeRegistry::watch_dir`, scan again on each, and pass the result
-through `theme::keep_broken`: a file that an editor is halfway through saving then keeps its themes.
+### Applying a theme
+
+`theme::start` applies the chosen theme and keeps it applied. The app says in `Palette` what its colours are and where they go
+in the kit's; the rest is the same for every app:
+
+- The app's colours stay over the kit's when the kit reloads its themes.
+- With `theme::watch`, the themes in a folder can be chosen too, and changes to them show at once. A file that an editor is
+  halfway through saving keeps its last good themes.
+- One of the app's own themes of the same mode stands in for a theme that isn't there, until it is.
+- What one theme sets, such as its corners, shadow or font, is gone with the next one.
+- The global `theme::Status` says which theme is in use, which files can't be used, and which keys were skipped.
+
+```rust,no_run
+use beals_gui::theme::{self, Choice, Keys, Palette, Status};
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{App, Global, Hsla, rgb};
+
+#[derive(Clone)]
+struct Colours {
+    accent: Hsla,
+}
+
+impl Global for Colours {}
+
+impl Palette for Colours {
+    const KEYS: Keys<Colours> = Keys {
+        prefix: "myapp.",
+        fields: &[("accent", |c| &mut c.accent)],
+        slots: &[("accent", "primary.background")],
+        follows: &[],
+    };
+
+    fn base(mode: ThemeMode) -> Colours {
+        let accent = if mode.is_dark() { 0x7aa2f7 } else { 0x2e7de9 };
+        Colours { accent: rgb(accent).into() }
+    }
+
+    fn apply(&self, cx: &mut App) {
+        // An app with `beals-widgets` calls its `set_style` here too.
+        Theme::update(cx, |theme| {
+            theme.colors.primary = self.accent;
+            theme.font_family = "Inter".into();
+        });
+    }
+}
+
+const OWN: &str = r#"{"themes": [{"name": "Night", "mode": "dark"}, {"name": "Day", "mode": "light"}]}"#;
+
+gpui_kit::application().run(|cx| {
+    // The kit first: its colours would be on top otherwise.
+    gpui_kit::init(cx);
+    let choice = Choice { mode: None, dark: "Night".into(), light: "Day".into() };
+    theme::start::<Colours>(&[OWN], &[], choice, cx).expect("a theme file");
+    theme::watch("the config folder/themes".into(), cx);
+    cx.observe_global::<Status>(|cx| {
+        let status = cx.global::<Status>();
+        for problem in &status.files {
+            eprintln!("{problem}");
+        }
+        for problem in &status.skipped {
+            eprintln!("{}: {problem}", status.name);
+        }
+    })
+    .detach();
+    // When the settings change:
+    theme::select(Choice::only("Night"), cx);
+});
+```
+
+- A `Choice` with `mode: None` follows the system: call `theme::follow` with the main window.
+- `theme::preview` shows another choice while the user looks at a settings page, and `theme::themes` lists what can be chosen.
+- An app without colours of its own has a `Palette` without fields, for what it sets in every theme, such as its fonts.
+
+An app that applies its themes itself scans again at each change and passes the result through `theme::keep_broken`.
 
 ## Overlay windows
 

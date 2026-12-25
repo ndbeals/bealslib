@@ -1,5 +1,7 @@
 //! An app's palette from the `colors` of a theme file. No files, no windows.
 
+use std::fmt;
+
 use gpui_kit::Hsla;
 use gpui_kit::component::{try_parse_background, try_parse_color};
 use serde_json::{Map, Value};
@@ -48,15 +50,31 @@ pub enum KeyProblem {
     BadColor { key: String, value: String },
 }
 
+/// Which key it is, and what is wrong with it. Long ones are cut off: a file can hold anything.
+impl fmt::Display for KeyProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let short = |text: &str| match text.char_indices().nth(60) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text.to_owned(),
+        };
+        match self {
+            KeyProblem::Unknown(key) => write!(f, "no colour is called {}", short(key)),
+            KeyProblem::BadColor { key, value } => {
+                write!(f, "{} = {} isn't a colour", short(key), short(value))
+            }
+        }
+    }
+}
+
 impl<P: Clone> Keys<P> {
     /// Puts a theme's `colors` over `base`. Each field takes its own key, or else its kit key, the field it
     /// follows, or `base`. Skipped keys come back as problems.
-    #[must_use]
     ///
     /// # Panics
     ///
     /// In a debug build, if `slots` or `follows` name something that isn't in `fields`. Otherwise that is a warning in
     /// the log, and the entry does nothing.
+    #[must_use]
     pub fn resolve(&self, base: &P, colors: &Map<String, Value>) -> (P, Vec<KeyProblem>) {
         let follows = self.follows.iter().flat_map(|f| [f.field, f.source]);
         for name in self.slots.iter().map(|(field, _)| *field).chain(follows) {

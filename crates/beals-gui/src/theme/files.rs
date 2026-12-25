@@ -1,10 +1,12 @@
 //! Reads gpui-kit theme files: `*.json` directly in a themes folder.
 //! The kit's registry loads the same files but drops an app's own keys.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use gpui_kit::component::ThemeMode;
+use gpui_kit::component::{ThemeConfig, ThemeMode};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -19,10 +21,12 @@ pub struct ThemeFile {
     pub colors: Map<String, Value>,
     /// The file the theme was read from.
     pub path: PathBuf,
+    /// The kit's own reading of it. `None` if it can't.
+    pub(super) config: Option<Rc<ThemeConfig>>,
 }
 
 /// A file (or a theme in it) that could not be used.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeError {
     /// The file that failed to load or had an invalid theme, or the folder if that can't be listed.
     pub path: PathBuf,
@@ -34,9 +38,23 @@ pub struct ThemeError {
     unread: bool,
 }
 
+/// The file's name, the line and what is wrong.
+impl fmt::Display for ThemeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        write!(f, "{}", name.display())?;
+        if let Some(line) = self.line {
+            write!(f, ", line {line}")?;
+        }
+        write!(f, ": {}", self.message)
+    }
+}
+
+impl std::error::Error for ThemeError {}
+
 #[derive(Deserialize)]
-struct RawSet {
-    themes: Vec<RawTheme>,
+struct RawSet<T> {
+    themes: Vec<T>,
 }
 
 #[derive(Deserialize)]
@@ -53,24 +71,23 @@ struct RawTheme {
 ///
 /// Returns a [`ThemeError`] with the failing line when `text` is not valid theme-set JSON.
 pub fn parse(text: &str, path: &Path) -> Result<Vec<ThemeFile>, ThemeError> {
-    serde_json::from_str::<RawSet>(text)
-        .map(|set| {
-            set.themes
-                .into_iter()
-                .map(|theme| ThemeFile {
-                    name: theme.name,
-                    mode: theme.mode,
-                    colors: theme.colors,
-                    path: path.to_path_buf(),
-                })
-                .collect()
-        })
-        .map_err(|e| ThemeError {
-            path: path.to_path_buf(),
-            line: Some(e.line()),
-            message: e.to_string(),
-            unread: true,
-        })
+    let error = |e: serde_json::Error| ThemeError {
+        path: path.to_path_buf(),
+        line: Some(e.line()),
+        message: e.to_string(),
+        unread: true,
+    };
+    let set: RawSet<RawTheme> = serde_json::from_str(text).map_err(error)?;
+    let kits: RawSet<Value> = serde_json::from_str(text).map_err(error)?;
+    let themes = set.themes.into_iter().zip(kits.themes);
+    let themes = themes.map(|(theme, kits)| ThemeFile {
+        name: theme.name,
+        mode: theme.mode,
+        colors: theme.colors,
+        path: path.to_path_buf(),
+        config: serde_json::from_value(kits).ok().map(Rc::new),
+    });
+    Ok(themes.collect())
 }
 
 /// Reads every `*.json` file directly in `dir`, in sorted path order.
