@@ -27,7 +27,7 @@ const POLL_BACKEND: &str = "poll";
 const POLL: Duration = Duration::from_secs(1);
 
 /// The window in front; `None` when there is none.
-fn foreground() -> Option<WindowId> {
+pub(super) fn foreground() -> Option<WindowId> {
     // SAFETY: takes no arguments; a null handle means no window is in front.
     let window = unsafe { GetForegroundWindow() };
     (!window.is_invalid()).then(|| window_id(window.0 as isize))

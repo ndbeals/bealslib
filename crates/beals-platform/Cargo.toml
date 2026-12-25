@@ -5,13 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "OS-neutral focus, window lists, input, session events, icons, processes, user and priority"
+description = "OS-neutral focus, window lists, monitors, input, session events, icons, processes, user and priority"
 
 [features]
 # None on by default; each builds alone.
-focus = ["windows-list", "priority"]
+focus = ["windows-list", "priority", "input"]
 icons = ["dep:resvg"]
 input = []
+monitors = []
 session = ["windows-list", "dep:futures-lite", "dep:wayland-protocols", "dep:zbus"]
 windows-list = ["processes", "dep:wayland-client", "dep:wayland-protocols-plasma", "dep:wayland-protocols-wlr"]
 processes = []
@@ -40,6 +41,7 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Wdk_Graphics_Direct3D",
     "Win32_System_SystemInformation",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Accessibility",
@@ -85,7 +87,7 @@ test = true
 # For scripts/windows-vm. Empty on other OSes.
 [[example]]
 name = "windows_probe"
-required-features = ["focus", "session"]
+required-features = ["focus", "monitors", "session"]
 
 [lints]
 workspace = true

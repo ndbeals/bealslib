@@ -1,5 +1,7 @@
 //! The Windows implementation, and `beals_platform::windows` for apps that need the raw handle.
 
+#[cfg(feature = "focus")]
+mod activate;
 #[cfg(any(feature = "icons", feature = "windows-list"))]
 mod com;
 mod console;
@@ -21,6 +23,8 @@ mod input;
 #[cfg(feature = "windows-list")]
 mod list;
 mod main_loop;
+#[cfg(feature = "monitors")]
+mod monitors;
 #[cfg(any(feature = "focus", feature = "session", feature = "windows-list"))]
 mod msgloop;
 #[cfg(feature = "priority")]
@@ -35,8 +39,12 @@ mod user;
 
 use std::io;
 
+#[cfg(feature = "monitors")]
+use crate::MonitorId;
 use crate::WindowId;
 
+#[cfg(feature = "focus")]
+pub(crate) use activate::{activate, close_window};
 pub(crate) use console::{attach_parent_console, turn_on_colour};
 pub(crate) use elevate::run_elevated;
 #[cfg(feature = "session")]
@@ -58,6 +66,8 @@ pub(crate) use list::app_windows;
 #[cfg(feature = "windows-list")]
 pub use list::{Facts, FactsReader, facts, listed};
 pub use main_loop::{LoopHandle, MessageLoop};
+#[cfg(feature = "monitors")]
+pub(crate) use monitors::{monitor_of_window, monitor_under_mouse, monitors};
 #[cfg(feature = "priority")]
 pub use priority::raise_gpu_priority;
 pub(crate) use process::Process;
@@ -80,7 +90,15 @@ pub fn hwnd(id: WindowId) -> isize {
     isize::try_from(id.0.cast_signed()).unwrap_or(0)
 }
 
-#[cfg(any(feature = "icons", feature = "windows-list"))]
+/// The raw monitor handle of `id`, for the app's own `windows` crate version's `HMONITOR`. On Windows it is also
+/// GPUI's `DisplayId`.
+#[cfg(feature = "monitors")]
+#[must_use]
+pub fn hmonitor(id: MonitorId) -> isize {
+    hwnd(WindowId(id.0))
+}
+
+#[cfg(any(feature = "icons", feature = "monitors", feature = "windows-list"))]
 fn raw(window: WindowId) -> ::windows::Win32::Foundation::HWND {
     ::windows::Win32::Foundation::HWND(hwnd(window) as *mut std::ffi::c_void)
 }

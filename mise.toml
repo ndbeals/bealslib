@@ -92,6 +92,7 @@ run = [
     "cargo check -q -p beals-platform --no-default-features --features focus --all-targets",
     "cargo check -q -p beals-platform --no-default-features --features icons --all-targets",
     "cargo check -q -p beals-platform --no-default-features --features input --all-targets",
+    "cargo check -q -p beals-platform --no-default-features --features monitors --all-targets",
     "cargo check -q -p beals-platform --no-default-features --features session --all-targets",
     "cargo check -q -p beals-platform --no-default-features --features windows-list --all-targets",
     "cargo check -q -p beals-platform --no-default-features --features processes --all-targets",

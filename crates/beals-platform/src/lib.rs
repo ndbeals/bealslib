@@ -1,4 +1,4 @@
-//! OS-neutral focus, window lists, input, session events, icons, processes, user and priority.
+//! OS-neutral focus, window lists, monitors, input, session events, icons, processes, user and priority.
 //!
 //! Windows has the implementations. Linux has focus, window lists and the idle time on Wayland (wlroots
 //! compositors such as Sway, and KDE Plasma), icons from `.desktop` files and session events from logind. On other OSes the neutral calls
@@ -12,6 +12,7 @@
         feature = "focus",
         feature = "icons",
         feature = "input",
+        feature = "monitors",
         feature = "session",
         feature = "windows-list",
         feature = "processes",
@@ -20,6 +21,8 @@
     doc = include_str!("../README.md")
 )]
 
+#[cfg(feature = "focus")]
+mod activate;
 #[cfg(feature = "session")]
 mod attention;
 mod backend;
@@ -36,6 +39,8 @@ mod idle;
 mod input;
 #[cfg(all(feature = "windows-list", any(windows, test)))]
 mod kept;
+#[cfg(feature = "monitors")]
+mod monitors;
 mod platform;
 #[cfg(feature = "priority")]
 mod priority;
@@ -50,6 +55,8 @@ mod watch;
 #[cfg(feature = "windows-list")]
 mod windows_list;
 
+#[cfg(feature = "focus")]
+pub use activate::{Activate, ActivateError, activate, close_window};
 #[cfg(feature = "session")]
 pub use attention::watch_attention;
 pub use backend::{Backends, backends};
@@ -65,6 +72,8 @@ pub use icons::{Icon, app_icon, default_icon, exe_icon, window_icon};
 pub use idle::idle_time;
 #[cfg(feature = "input")]
 pub use input::{Input, MouseButton, send_input};
+#[cfg(feature = "monitors")]
+pub use monitors::{Area, Monitor, MonitorId, monitor_of_window, monitor_under_mouse, monitors};
 #[cfg(unix)]
 #[doc(hidden)]
 pub use platform::acting_for_user;

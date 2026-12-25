@@ -1,10 +1,10 @@
 # beals-platform
 
-OS-neutral focus, window lists, input, session events, icons, processes, user and priority, for lghub-rs,
+OS-neutral focus, window lists, monitors, input, session events, icons, processes, user and priority, for lghub-rs,
 PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
 `idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
 [logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
-`Unsupported` (`run_elevated`, `start_unelevated` and `send_input` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
+`Unsupported` (`run_elevated`, `start_unelevated`, `send_input` and `close_window` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -17,8 +17,9 @@ alone:
 | `processes` | `processes()`, `process_stats()` (this process's memory, CPU time, threads and handles) |
 | `priority` | `raise_process`, `make_thread_urgent` (`Urgency` says whether the OS may hold the thread back when the CPU is busy) |
 | `windows-list` (enables `processes`) | `app_windows`, `watch_windows` |
-| `focus` (enables `windows-list`, `priority`) | `focused`, `watch_focus` |
+| `focus` (enables `windows-list`, `priority`, `input`) | `focused`, `watch_focus`, [`activate`, `close_window`](#bringing-a-window-to-the-front-on-windows) |
 | `input` | [`send_input`](#sending-input-on-windows): keys, text, mouse buttons and the wheel |
+| `monitors` | [`monitors`, `monitor_under_mouse`, `monitor_of_window`](#monitors-on-windows): name, bounds, work area, scale, which is primary |
 | `icons` | `window_icon`, `app_icon` (by app id; on Windows, packaged Store apps only), `exe_icon`, `default_icon`: plain BGRA pixels |
 | `session` (enables `windows-list`) | `watch_session`, `idle_time` (the time since the last keyboard or mouse input), `watch_attention` (apps that ask for attention: a taskbar flash on Windows, on Linux only on KDE) |
 
@@ -241,6 +242,48 @@ main.run(|| {
 ```
 
 While the icon's menu is open, a wake or quit waits until it closes.
+
+## Bringing a window to the front, on Windows
+
+```no_run
+use std::time::Duration;
+
+use beals_platform::{Activate, activate, app_windows};
+
+let how = Activate { restore: true, tap_alt: true, wait: Duration::from_millis(200) };
+let windows = app_windows().unwrap_or_default();
+if let Some(window) = windows.iter().find(|w| w.app.name.eq_ignore_ascii_case("spotify.exe")) {
+    // It has closed, it hangs, or it isn't in front after all.
+    if let Err(why) = activate(window.id, how) {
+        eprintln!("{why}");
+    }
+}
+// `close_window(window.id)` asks one to close, as its X would.
+```
+
+- **`tap_alt`**: Windows lets a program change the window in front only while the user is using that program. PCPanel-rs, in the
+  background, needs the tap. alt-tab has the user's keys and sends a key of its own, so it leaves the tap out.
+- The tap is Alt with an unassigned key inside it. Alt alone opens the menu of the window in front, and while a menu is open no window
+  can come to the front.
+- **Never works:** the tap while an elevated program is in front and the app isn't elevated. That gives `NotInFront`.
+- An app counts as hung once it hasn't looked at its messages for 5 s. Before that, the wait ends it.
+
+## Monitors, on Windows
+
+```no_run
+# #[cfg(feature = "monitors")]
+if let Ok(Some(monitor)) = beals_platform::monitor_under_mouse() {
+    // The top right corner of what the taskbar leaves free.
+    let free = monitor.work_area;
+    println!("{} at {}, {}", monitor.name, free.x + free.width, free.y);
+    // GPUI's `DisplayId` on Windows, or the `HMONITOR` for other calls.
+    #[cfg(windows)]
+    let _ = beals_platform::windows::hmonitor(monitor.id);
+}
+```
+
+`scale` and the pixels are those that Windows shows this process. GPUI makes a process DPI-aware for each monitor; before that, or without
+it, they are scaled.
 
 ## Sending input, on Windows
 

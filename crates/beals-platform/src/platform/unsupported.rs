@@ -6,25 +6,37 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::time::SystemTime;
 
+#[cfg(all(feature = "icons", not(target_os = "linux")))]
+use crate::Icon;
 #[cfg(feature = "input")]
 use crate::Input;
+#[cfg(feature = "monitors")]
+use crate::Monitor;
 #[cfg(feature = "processes")]
 use crate::ProcessEntry;
 #[cfg(all(feature = "processes", not(target_os = "linux")))]
 use crate::ProcessStats;
 #[cfg(any(
+    feature = "focus",
+    feature = "monitors",
     feature = "processes",
     all(feature = "icons", not(target_os = "linux"))
 ))]
 use crate::Unsupported;
 #[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 use crate::Watch;
+#[cfg(any(
+    feature = "focus",
+    feature = "monitors",
+    all(feature = "icons", not(target_os = "linux"))
+))]
+use crate::WindowId;
+#[cfg(feature = "focus")]
+use crate::{Activate, ActivateError};
 #[cfg(all(feature = "session", not(target_os = "linux")))]
 use crate::{App, SessionEvent};
 #[cfg(all(feature = "focus", not(target_os = "linux")))]
 use crate::{FocusFilter, Focused};
-#[cfg(all(feature = "icons", not(target_os = "linux")))]
-use crate::{Icon, WindowId};
 #[cfg(all(feature = "windows-list", not(target_os = "linux")))]
 use crate::{Window, WindowEvent};
 
@@ -73,6 +85,31 @@ pub(crate) fn start_unelevated(_: &Path, _: &[&str], _: &Path) -> io::Result<u32
 #[cfg(feature = "input")]
 pub(crate) fn send_input(_: &[Input<'_>]) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn activate(_: WindowId, _: Activate) -> Result<(), ActivateError> {
+    Err(ActivateError::Unsupported(Unsupported { tried: vec![] }))
+}
+
+#[cfg(feature = "focus")]
+pub(crate) fn close_window(_: WindowId) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(feature = "monitors")]
+pub(crate) fn monitors() -> Result<Vec<Monitor>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "monitors")]
+pub(crate) fn monitor_under_mouse() -> Result<Option<Monitor>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
+}
+
+#[cfg(feature = "monitors")]
+pub(crate) fn monitor_of_window(_: WindowId) -> Result<Option<Monitor>, Unsupported> {
+    Err(Unsupported { tried: vec![] })
 }
 
 /// Terminals take colour codes here as they are.
@@ -170,6 +207,16 @@ mod tests {
             let watch = crate::watch_attention(|_| {});
             assert_eq!(watch.err().unwrap().to_string(), HERE);
         }
+        let window = crate::WindowId(1);
+        let how = crate::Activate {
+            restore: true,
+            tap_alt: false,
+            wait: std::time::Duration::ZERO,
+        };
+        let refused = crate::activate(window, how).unwrap_err();
+        assert_eq!(refused.to_string(), HERE);
+        let refused = crate::close_window(window).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::Unsupported);
         assert_eq!(crate::processes().unwrap_err().to_string(), HERE);
         assert!(crate::user_id().is_ok());
         assert!(crate::is_elevated().is_ok());
