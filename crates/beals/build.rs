@@ -1,5 +1,6 @@
 //! Embeds `templates/` into the binary as `$OUT_DIR/builtin.rs`, and writes the template table for
-//! `apply --help` to `$OUT_DIR/apply-help.txt` (the derive only takes a constant there).
+//! `apply --help` to `$OUT_DIR/apply-help.txt` (the derive only takes a constant there). Also sets
+//! `BEALS_VERSION`, what `--version` prints.
 
 #[path = "src/manifest.rs"]
 mod manifest;
@@ -8,10 +9,12 @@ mod table;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=../../templates");
+    println!("cargo:rustc-env=BEALS_VERSION={}", version());
     let templates =
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../templates");
 
@@ -47,6 +50,44 @@ fn main() -> io::Result<()> {
         out_dir.join("apply-help.txt"),
         format!("Templates:\n\n{indented}"),
     )
+}
+
+/// The package version, then the commit, `dirty` if anything was uncommitted (untracked files count)
+/// and the build date. Without git or a repository, only the version and the date.
+fn version() -> String {
+    // The commit, the date and `dirty` are as old as this script's last run, so it reruns for all that
+    // goes into the binary. An edit elsewhere (docs, say) doesn't rebuild it.
+    for path in [
+        "build.rs",
+        "Cargo.toml",
+        "src",
+        "../beals-config",
+        "../beals-config-derive",
+        "../beals-files",
+        "../../Cargo.toml",
+        "../../Cargo.lock",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    // Every commit and checkout is added to this file.
+    if let Some(log) = git(&["rev-parse", "--git-path", "logs/HEAD"]) {
+        println!("cargo:rerun-if-changed={log}");
+    }
+    let mut build = String::new();
+    if let Some(commit) = git(&["rev-parse", "--short", "HEAD"]) {
+        build = commit + " ";
+        if git(&["--no-optional-locks", "status", "--porcelain"]).is_some_and(|s| !s.is_empty()) {
+            build += "dirty ";
+        }
+    }
+    build += &jiff::ZonedDateTime::now().date().to_string();
+    format!("{} ({build})", env::var("CARGO_PKG_VERSION").unwrap())
+}
+
+fn git(args: &[&str]) -> Option<String> {
+    let out = Command::new("git").args(args).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    out.status.success().then(|| text.trim().to_owned())
 }
 
 fn embed(dir: &Path, prefix: &str, out: &mut String) -> io::Result<()> {

@@ -30,6 +30,7 @@ usage-rs = "7"
 rustix = { workspace = true, features = ["fs"] }
 
 [build-dependencies]
+jiff.workspace = true
 pklr.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "1", features = ["preserve_order"] }

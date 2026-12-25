@@ -134,6 +134,20 @@ fn stderr(out: &std::process::Output) -> String {
 }
 
 #[test]
+fn version_is_a_hidden_command_that_prints_what_the_flag_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let stdout = |arg| String::from_utf8(beals(dir.path(), &[arg]).stdout).unwrap();
+    let flag = stdout("--version");
+    let start = concat!("beals ", env!("CARGO_PKG_VERSION"), " (");
+    assert!(flag.starts_with(start), "{flag}");
+    assert_eq!(stdout("version"), flag);
+    let help = stdout("help");
+    assert!(!help.contains("  version "), "{help}");
+    let bare = stderr(&beals(dir.path(), &[]));
+    assert!(bare.starts_with("Apply project templates"), "{bare}");
+}
+
+#[test]
 fn repeated_set_flags_apply() {
     let dir = tempfile::tempdir().unwrap();
     let out = beals(

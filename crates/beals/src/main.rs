@@ -28,7 +28,8 @@ use usage_rs::{Args, Cli, Subcommands};
 
 /// Apply project templates and keep them up to date, and version and tag releases.
 #[derive(Cli)]
-#[usage(bin = "beals", version)]
+// `long_version`, as `version` would also head the help page.
+#[usage(bin = "beals", long_version = env!("BEALS_VERSION"))]
 struct Cli {
     /// Check and say what would change, but change nothing
     #[usage(short = 'n', long, global)]
@@ -64,6 +65,9 @@ enum Commands {
     Template(TemplateArgs),
     /// Hooks for other tools to run
     Hooks(HooksArgs),
+    /// Print the version, as `--version` does
+    #[usage(hide)]
+    Version,
 }
 
 #[derive(Args)]
@@ -245,6 +249,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Update(a) => update(a, mode),
         Commands::Semver(a) => run_semver(a.command, mode),
         Commands::Hooks(a) => Ok(run_hooks(a.command)),
+        Commands::Version => {
+            println!("beals {}", env!("BEALS_VERSION"));
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::Template(a) => match a.command {
             TemplateCommands::UpgradeDeps(a) => upgrade_deps(a, mode),
         },
