@@ -554,7 +554,8 @@ What was wrong and why: [2026-12-24-architecture-review-2.md](2026-12-24-archite
 - **A held Enter or Space does one thing.** After it chose a row, confirmed a dialog or moved the focus, its repeats press nothing, also when the
   focus comes back. Look for code that counted on the repeats. A held Enter in a text field of a dialog without a confirm gives one `PressEnter`.
 - **An interceptor of all keys (`cx.intercept_keystrokes`) can see one press of Enter or Space twice:** the first one in a window, and one that comes
-  while an earlier press may still be held. Bindings get it once.
+  while an earlier press may still be held. Bindings get it once, and so does an interceptor that stops the key (`cx.stop_propagation`), as
+  PCPanel-rs's two do.
 - **A press on a switch's label gives the switch the focus,** if the style lets a press do so. `FocusRing::always` does that for buttons, switches,
   checkboxes and tags too, as its doc says.
 - **Disabled controls inside `Dimmed` fade once,** so some look stronger than before.
