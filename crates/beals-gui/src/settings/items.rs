@@ -349,18 +349,15 @@ pub(super) fn restore(value: &Value, before: &Value, at: &Seg) -> Value {
     value
 }
 
-/// The list with the item at `at` one place further up or down.
-pub(super) fn shift(value: &Value, at: usize, down: bool) -> Value {
+/// The list with the item at `from` at `to`, and those between one place nearer to where it was. The same list if there is no
+/// such place.
+pub(super) fn move_to(value: &Value, from: usize, to: usize) -> Value {
     let mut value = value.clone();
-    if let Value::List(items) = &mut value {
-        let to = if down {
-            at.checked_add(1)
-        } else {
-            at.checked_sub(1)
-        };
-        if let Some(to) = to.filter(|&to| to < items.len() && at < items.len()) {
-            items.swap(at, to);
-        }
+    if let Value::List(items) = &mut value
+        && from.max(to) < items.len()
+    {
+        let item = items.remove(from);
+        items.insert(to, item);
     }
     value
 }
@@ -551,8 +548,8 @@ mod tests {
     };
 
     use super::{
-        Item, add, as_id, change_kind, detail, duplicate, entries, free_id, new_item, plain,
-        remove, rename, resolved, rules, shift,
+        Item, add, as_id, change_kind, detail, duplicate, entries, free_id, move_to, new_item,
+        plain, remove, rename, resolved, rules,
     };
 
     #[derive(Clone, Debug, Default, PartialEq, FileType)]
@@ -925,10 +922,11 @@ mod tests {
         let copied = duplicate(&value, &Seg::Index(0), &allows);
         assert_eq!(ids(&copied), ["main", "main-2", "game"]);
         assert_eq!(ids(&remove(&value, &Seg::Index(0))), ["game"]);
-        assert_eq!(ids(&shift(&value, 0, true)), ["game", "main"]);
-        assert_eq!(ids(&shift(&value, 1, false)), ["game", "main"]);
-        assert_eq!(shift(&value, 0, false), value);
-        assert_eq!(shift(&value, 1, true), value);
+        assert_eq!(ids(&move_to(&value, 0, 1)), ["game", "main"]);
+        assert_eq!(ids(&move_to(&added, 0, 2)), ["game", "new", "main"]);
+        assert_eq!(ids(&move_to(&added, 2, 0)), ["new", "main", "game"]);
+        assert_eq!(move_to(&value, 1, 2), value);
+        assert_eq!(move_to(&value, 2, 1), value);
 
         let size = Size::default().to_value();
         let sizes = Value::List(vec![size.clone()]);

@@ -10,6 +10,13 @@
   In `Diagram` a box's menu needs the mouse, and the app has to handle the arrow keys. A text area of the kit doesn't scroll by a middle click.
 - Stays in the apps: what the migration notes list, and all that knows a device.
 
+## KeyRecorder
+
+- Only tried on Linux, in tests and in sway. On Windows to see by hand: Win+D and Alt+Tab while it records (it ends without a change, as
+  the window is left), and a key with AltGr or a dead key.
+- It gives one key with its modifiers. No sequences such as Ctrl+K Ctrl+S, and no left or right modifier: GPUI doesn't tell them apart.
+- PCPanel-rs's field shows a focus ring when it is reached by keyboard, which the app's can't be.
+
 ## Picker, RuleEditor and Diagram
 
 Added last, with fewer tests than the rest and without a review by anyone else.

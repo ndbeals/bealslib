@@ -229,8 +229,8 @@ let controls = Controls::new()
 
 In a list, an item is called by the field that `item_title = ".."` names in the derive, or else by its `name`, `title`,
 `label`, id or key. Items can be added, copied, moved and removed as far as the shape allows it, and
-`Controls::list("profiles", ListOptions { remove: false, ..ListOptions::default() })` allows less. A control for
-`profiles.*.name` is used in each item.
+`Controls::list("profiles", ListOptions { remove: false, ..ListOptions::default() })` allows less. An item is moved by dragging it
+in its list, with its buttons, or with Alt+Up and Alt+Down. A control for `profiles.*.name` is used in each item.
 
 Text and numbers are written while typing with `SaveMode::Draft`, and on Enter or on leaving the input with `SaveMode::Each`.
 An input that has the focus is never overwritten, but for a reset or a discard.

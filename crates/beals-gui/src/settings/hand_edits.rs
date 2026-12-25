@@ -432,14 +432,9 @@ fn entry(
             Some((path, Some(Value::Str((*free.first()?).to_owned())), None))
         }
         2 | 3 if !is_map => {
-            let down = rng.one_in(2);
-            // At an end it stays where it is.
-            let first = if down { Some(at) } else { at.checked_sub(1) };
-            let swapped = first.filter(|first| first + 1 < names.len());
-            whole(
-                items::shift(value, at, down),
-                swapped.map(ItemChange::Swapped),
-            )
+            let to = rng.below(names.len());
+            let moved = (at != to).then_some(ItemChange::Moved { from: at, to });
+            whole(items::move_to(value, at, to), moved)
         }
         _ => {
             let child = child(shape, Some(value), &seg)?;

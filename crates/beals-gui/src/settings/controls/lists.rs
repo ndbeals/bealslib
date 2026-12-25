@@ -1,6 +1,8 @@
 //! Lists and maps of tables, each with the settings of the chosen item beside them; maps of single values; and one
 //! table of several kinds.
 
+use std::cell::OnceCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -10,8 +12,9 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ElementId, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, ElementId, Entity, EntityId, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px,
 };
 
 use super::{Anchor, ItemChange, Kind, SettingField};
@@ -91,6 +94,38 @@ impl List {
             Some(anchor) => anchor.place(),
             None => at(list, std::slice::from_ref(&here)).map(|_| here),
         }
+    }
+}
+
+/// An item of a list that is dragged to another place.
+struct Dragged {
+    /// The list's own [`List`]: it can't be dropped in another one.
+    list: EntityId,
+    title: SharedString,
+    /// Where it was drawn.
+    index: usize,
+    /// It, wherever a reload puts it meanwhile. Set when the drag starts.
+    anchor: OnceCell<Rc<Anchor>>,
+}
+
+/// The name of the dragged item, beside the pointer.
+struct Ghost(SharedString);
+
+impl Render for Ghost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .max_w_64()
+            .truncate()
+            .px_2()
+            .py_1()
+            .text_sm()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .child(self.0.clone())
     }
 }
 
@@ -235,11 +270,12 @@ impl Shown<'_> {
     fn list(&self, chosen: Option<usize>, window: &mut Window, cx: &mut App) -> AnyElement {
         let form = self.field.form().read(cx);
         let muted = cx.theme().muted_foreground;
+        let can_move = self.rules.reorder && !self.read_only;
         let entries = self.entries.iter().enumerate().map(|(index, entry)| {
             let has_problem = form.problem(&self.path_of(entry)).is_some();
             let state = self.state.clone();
             let id = self.id(&format!("entry:{index}"));
-            Button::new(id, Part::Ghost, &self.field.controls)
+            let button = Button::new(id, Part::Ghost, &self.field.controls)
                 .label(entry.title.clone())
                 .name(spoken(&entry.title, 0, has_problem))
                 .row(Some(index) == chosen)
@@ -253,7 +289,11 @@ impl Shown<'_> {
                         list.is_open = true;
                         cx.notify();
                     });
-                })
+                });
+            match can_move {
+                true => self.movable(index, entry, button),
+                false => button.into_any_element(),
+            }
         });
         let entries: Vec<_> = entries.collect();
         let removed = self.state.read(cx).removed.as_ref();
@@ -302,6 +342,53 @@ impl Shown<'_> {
             .children(entries)
             .children(undo)
             .children(add)
+            .into_any_element()
+    }
+
+    /// The row of an item that can be dragged, and that another one can be dropped on to take its place.
+    fn movable(&self, index: usize, entry: &Entry, row: Button) -> AnyElement {
+        let list = self.state.entity_id();
+        let dragged = Dragged {
+            list,
+            title: entry.title.clone().into(),
+            index,
+            anchor: OnceCell::new(),
+        };
+        let (field, at) = (self.field.clone(), entry.at.clone());
+        let drops_on = self.field.clone();
+        div()
+            .id(self.id(&format!("place:{index}")))
+            .w_full()
+            .on_drag(dragged, move |dragged, _, _, cx| {
+                if let Some(anchor) = field.anchor(&at, cx) {
+                    let _ = dragged.anchor.set(anchor);
+                }
+                cx.new(|_| Ghost(dragged.title.clone()))
+            })
+            .can_drop(move |dragged, _, _| {
+                let dragged = dragged.downcast_ref::<Dragged>();
+                dragged.is_some_and(|dragged| dragged.list == list)
+            })
+            // A line on the side where it goes.
+            .drag_over::<Dragged>(move |row, dragged, _, cx| {
+                let line = match index.cmp(&dragged.index) {
+                    Ordering::Less => row.border_t_2(),
+                    Ordering::Equal => row,
+                    Ordering::Greater => row.border_b_2(),
+                };
+                line.border_color(cx.theme().primary)
+            })
+            .on_drop(move |dragged: &Dragged, _, cx| {
+                let Some(anchor) = dragged.anchor.get().cloned() else {
+                    return;
+                };
+                let here = move |_: &Value, _: &App| match anchor.place()? {
+                    Seg::Index(from) => Some((from, index)),
+                    Seg::Key(_) => None,
+                };
+                move_item(&drops_on, here, cx);
+            })
+            .child(row)
             .into_any_element()
     }
 
@@ -578,25 +665,20 @@ impl Shown<'_> {
     /// Moves the chosen item down or up.
     fn mover(&self) -> impl Fn(bool, &mut App) + 'static {
         let (field, state) = (self.field.clone(), self.state.clone());
-        let change = Rc::new(move |down, cx: &mut App| {
-            let Some(before) = field.value(cx) else {
-                return;
-            };
-            let Some(Seg::Index(index)) = state.read(cx).at(&before) else {
-                return;
-            };
-            let after = items::shift(&before, index, down);
-            if after == before {
-                return;
-            }
-            // The form moves the chosen item with it.
-            let first = if down { index } else { index - 1 };
-            field.set_items(after, &ItemChange::Swapped(first), cx);
-        });
-        let form = self.field.form().clone();
         move |down, cx| {
-            let change = change.clone();
-            after_pending(&form, cx, move |cx| change(down, cx));
+            let state = state.clone();
+            let step = move |list: &Value, cx: &App| {
+                let Some(Seg::Index(from)) = state.read(cx).at(list) else {
+                    return None;
+                };
+                let to = if down {
+                    Some(from + 1)
+                } else {
+                    from.checked_sub(1)
+                };
+                Some((from, to?))
+            };
+            move_item(&field, step, cx);
         }
     }
 
@@ -824,6 +906,28 @@ fn next(list: &Value, at: &Seg) -> Option<Seg> {
         }
         _ => None,
     }
+}
+
+/// Moves an item of a list, once the form has what is pending. `places` says from where to where in the list as it is then. The
+/// form moves the chosen item, and what is typed in each, with it.
+fn move_item(
+    field: &SettingField,
+    places: impl FnOnce(&Value, &App) -> Option<(usize, usize)> + 'static,
+    cx: &mut App,
+) {
+    let field = field.clone();
+    after_pending(&field.form().clone(), cx, move |cx| {
+        let Some(before) = field.value(cx) else {
+            return;
+        };
+        let Some((from, to)) = places(&before, cx) else {
+            return;
+        };
+        let after = items::move_to(&before, from, to);
+        if after != before {
+            field.set_items(after, &ItemChange::Moved { from, to }, cx);
+        }
+    });
 }
 
 /// Puts what `new` makes of the chosen item in its place, once the form has what is pending: another kind, or the item as
@@ -1067,8 +1171,10 @@ fn length(value: &Value) -> usize {
 mod tests {
     use beals_config::{ConfigFile, FileType, KeyPath, Presence, Seg, Shape, Value};
     use gpui_kit::component::button::Button;
-    use gpui_kit::test::{TestQueryExt, TestWindowExt};
-    use gpui_kit::{App, AppContext, ElementId, Entity, Task, TestAppContext};
+    use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+    use gpui_kit::{
+        App, AppContext, ElementId, Entity, MouseButton, Task, TestAppContext, point, px,
+    };
 
     use crate::settings::testing::{Memory, Page, both, field, map, open_store, open_view, table};
     use crate::settings::{
@@ -1144,6 +1250,122 @@ mod tests {
     fn click(page: &Page, id: &str, cx: &mut TestAppContext) {
         page.click(id, cx);
         page.settle(cx);
+    }
+
+    fn drag(page: &Page, from: &str, to: &str, cx: &mut TestAppContext) {
+        let id = |id: &str| ElementId::Name(id.to_owned().into());
+        page.update(cx, |window, cx| window.drag_to(id(from), id(to), cx));
+        page.settle(cx);
+    }
+
+    /// Four, whose first is chosen.
+    fn four() -> Settings {
+        let profile = |id: &str| Profile {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            ..Profile::default()
+        };
+        Settings {
+            profiles: ["a", "b", "c", "d"].map(profile).into(),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_item_is_dragged_to_the_place_of_another(cx: &mut TestAppContext) {
+        for controls in both() {
+            for size in [WIDE, NARROW] {
+                let controls = controls.clone();
+                let (page, _) = open_view(&four(), size, controls, Preset::Desktop, cx);
+                drag(&page, "entry:0:profiles", "entry:2:profiles", cx);
+                assert_eq!(all(&page, "id", cx), ["b", "c", "a", "d"]);
+                drag(&page, "entry:3:profiles", "entry:1:profiles", cx);
+                assert_eq!(all(&page, "id", cx), ["b", "d", "c", "a"]);
+                // To another spot on itself.
+                page.update(cx, |window, cx| {
+                    let at = window.find("entry:1:profiles").bounds().center();
+                    window.drag(at, at + point(px(30.), px(3.)), cx);
+                });
+                page.settle(cx);
+                assert_eq!(all(&page, "id", cx), ["b", "d", "c", "a"]);
+                assert_eq!(
+                    page.has("up:profiles", cx),
+                    size == WIDE,
+                    "a drag opens none"
+                );
+                // The one that was chosen still is.
+                if size == NARROW {
+                    click(&page, "entry:3:profiles", cx);
+                }
+                assert_eq!(page.text("Name", cx), "A");
+                click(&page, "up:profiles", cx);
+                assert_eq!(all(&page, "id", cx), ["b", "d", "a", "c"]);
+            }
+        }
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, FileType)]
+    struct TwoLists {
+        profiles: Vec<Profile>,
+        others: Vec<Profile>,
+    }
+
+    impl ConfigFile for TwoLists {}
+
+    #[gpui_kit::test]
+    fn an_item_stays_in_its_list(cx: &mut TestAppContext) {
+        let two = TwoLists {
+            profiles: four().profiles,
+            others: settings().profiles,
+        };
+        let (page, _) = open_view(&two, WIDE, Controls::new(), Preset::Desktop, cx);
+        drag(&page, "entry:0:others", "entry:2:profiles", cx);
+        for (list, was) in [("profiles", &two.profiles), ("others", &two.others)] {
+            assert_eq!(page.get(list, cx), Some(was.to_value()));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_dragged_where_nothing_can_be_moved(cx: &mut TestAppContext) {
+        let fixed = ListOptions {
+            reorder: false,
+            ..ListOptions::default()
+        };
+        let controls = Controls::new().list("profiles", fixed);
+        let (page, _) = open_view(&four(), WIDE, controls, Preset::Desktop, cx);
+        drag(&page, "entry:0:profiles", "entry:2:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "b", "c", "d"]);
+
+        let store = Memory::new(&four());
+        store.is_read_only.set(true);
+        let (page, _) = open_store(store, WIDE, Controls::new(), Preset::Desktop, cx);
+        drag(&page, "entry:0:profiles", "entry:2:profiles", cx);
+        assert_eq!(all(&page, "id", cx), ["a", "b", "c", "d"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_reload_in_a_drag_does_not_change_what_is_dragged(cx: &mut TestAppContext) {
+        let (page, _) = open_view(&four(), WIDE, Controls::new(), Preset::Desktop, cx);
+        let at = |id: &'static str, cx: &mut TestAppContext| {
+            page.update(cx, |window, _| window.find(id).bounds().center())
+        };
+        let (from, to) = (at("entry:0:profiles", cx), at("entry:3:profiles", cx));
+        page.update(cx, |window, cx| {
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(from + point(px(0.), px(9.)), Some(MouseButton::Left), cx);
+        });
+        let mut other = four();
+        other.profiles.swap(0, 1);
+        page.form.update(cx, |form, cx| {
+            form.reload(other.to_value(), cx);
+        });
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["b", "a", "c", "d"]);
+        page.update(cx, |window, cx| {
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+        page.settle(cx);
+        assert_eq!(all(&page, "id", cx), ["b", "c", "d", "a"]);
     }
 
     #[gpui_kit::test]
@@ -1302,6 +1524,7 @@ mod tests {
             for (button, names) in [
                 ("remove:rules", vec!["b", "c"]),
                 ("down:rules", vec!["b", "Typed", "c"]),
+                ("a drag", vec!["b", "c", "Typed"]),
                 ("duplicate:rules", vec!["Typed", "Typed", "b", "c"]),
             ] {
                 let rule = |name: &str| Rule {
@@ -1328,7 +1551,10 @@ mod tests {
                         .collect()
                 };
                 page.type_into("Name", "Typed", cx);
-                click(&page, button, cx);
+                match button {
+                    "a drag" => drag(&page, "entry:0:rules", "entry:2:rules", cx),
+                    button => click(&page, button, cx),
+                }
                 page.blur(cx);
                 page.settle(cx);
                 assert_eq!(shown(&page, cx), names, "{button}");
@@ -1476,6 +1702,10 @@ mod tests {
             click(&page, "undo:profiles", cx);
             assert_eq!(refused(&page, cx), ["profiles[2].level"]);
             click(&page, "add:profiles", cx);
+            assert_eq!(refused(&page, cx), ["profiles[2].level"]);
+            drag(&page, "entry:0:profiles", "entry:3:profiles", cx);
+            assert_eq!(refused(&page, cx), ["profiles[1].level"]);
+            drag(&page, "entry:1:profiles", "entry:2:profiles", cx);
             assert_eq!(refused(&page, cx), ["profiles[2].level"]);
             // Only its own item takes it along.
             click(&page, "entry:2:profiles", cx);

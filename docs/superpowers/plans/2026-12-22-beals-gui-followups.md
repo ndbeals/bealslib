@@ -36,8 +36,14 @@
 - With a screen reader, and by keyboard only.
 - How a page with several hundred settings scrolls and types.
 
+- `theme::follow` with a real change of the system's light and dark mode: the test sets the mode itself, as GPUI has no public way to
+  simulate one. And `testing::Picture` on Windows, where gpui-fast draws with Direct3D.
+- `IconCache` with real icons in a window: the tests see that it lets go of the images, not that the GPU's memory shrinks.
+
 ## Known limits
 
+- A drag in a list doesn't scroll the page at its edges, but the wheel works meanwhile. The buttons and Alt+Up and Alt+Down reach every place.
+- A theme that is chosen for one mode can be of the other, as in PCPanel-rs: its own mode counts.
 - With `SaveMode::Each` the colour picker saves at each step of its sliders: the kit tells of no release.
 - In a list without an `id_key`, the form knows where an item is through what its own buttons do, but after a reload only by its
   place. If the file changes while there is pending input in it (only with `SaveMode::Each`), that can go to the item that is in that

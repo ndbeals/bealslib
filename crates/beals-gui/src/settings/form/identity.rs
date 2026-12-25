@@ -56,8 +56,8 @@ pub(in crate::settings) enum ItemChange {
     Added(Seg),
     /// It is gone. In a list, those after it are one nearer.
     Removed(Seg),
-    /// A list's item at this index and the next one changed places.
-    Swapped(usize),
+    /// A list's item is at another index, and those between are one nearer to where it was.
+    Moved { from: usize, to: usize },
     /// A map's entry has another key.
     Renamed(String, String),
 }
@@ -73,12 +73,12 @@ impl ItemChange {
             (ItemChange::Added(Seg::Index(new)), Seg::Index(index)) if index >= new => {
                 Seg::Index(index + 1)
             }
-            (ItemChange::Swapped(first), Seg::Index(index)) if index == first => {
-                Seg::Index(index + 1)
-            }
-            (ItemChange::Swapped(first), Seg::Index(index)) if *index == first + 1 => {
-                Seg::Index(*first)
-            }
+            (ItemChange::Moved { from, to }, Seg::Index(index)) => Seg::Index(match *index {
+                index if index == *from => *to,
+                index if (*from..=*to).contains(&index) => index - 1,
+                index if (*to..=*from).contains(&index) => index + 1,
+                index => index,
+            }),
             (ItemChange::Renamed(from, to), Seg::Key(key)) if key == from => Seg::Key(to.clone()),
             _ => seg.clone(),
         })
@@ -350,10 +350,21 @@ mod tests {
                 ));
 
                 let items = form.get(&at).unwrap();
-                let swapped = items::shift(&items, 0, true);
-                form.set_items(&at, swapped, &ItemChange::Swapped(0), cx);
+                let swapped = items::move_to(&items, 0, 1);
+                let change = ItemChange::Moved { from: 0, to: 1 };
+                form.set_items(&at, swapped, &change, cx);
                 let moved = [1, 0, 2].map(|index| format!("{list}[{index}]"));
                 assert_eq!(places(&known), moved);
+
+                // Over more than one place, and back.
+                for (from, to, moved) in [(0, 2, [0, 2, 1]), (2, 0, [1, 0, 2])] {
+                    let items = items::move_to(&form.get(&at).unwrap(), from, to);
+                    form.set_items(&at, items, &ItemChange::Moved { from, to }, cx);
+                    let moved = moved.map(|index| format!("{list}[{index}]"));
+                    assert_eq!(places(&known), moved);
+                    let now = known.each_ref().map(|item| form.get(&item.path().unwrap()));
+                    assert_eq!(now, was);
+                }
 
                 let Some(Value::List(mut items)) = form.get(&at) else {
                     panic!("a list");
@@ -389,8 +400,9 @@ mod tests {
             }
             let (profiles, rules, flags) =
                 (key_path("profiles"), key_path("rules"), key_path("flags"));
-            let swapped = items::shift(&form.get(&profiles).unwrap(), 0, true);
-            form.set_items(&profiles, swapped, &ItemChange::Swapped(0), cx);
+            let swapped = items::move_to(&form.get(&profiles).unwrap(), 0, 1);
+            let change = ItemChange::Moved { from: 0, to: 1 };
+            form.set_items(&profiles, swapped, &change, cx);
             let first = Seg::Index(0);
             let without = items::remove(&form.get(&rules).unwrap(), &first);
             form.set_items(&rules, without, &ItemChange::Removed(first), cx);
