@@ -45,17 +45,39 @@ pub(crate) trait Sender: Send + 'static {
     fn post(&self, signal: Signal, body: &[u8]) -> Outcome;
 }
 
+/// White space around the endpoint and the token doesn't count: a secret from a file or a CI job often
+/// ends in a line break.
+fn url(endpoint: &str, signal: Signal) -> String {
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    format!("{endpoint}{}", signal.path())
+}
+
+/// The whole `Authorization` header.
+fn bearer(token: &str) -> String {
+    format!("Bearer {}", token.trim())
+}
+
+/// Why no request can even be made with these, if so. Each try then fails like one without a network.
+pub(crate) fn unusable(endpoint: &str, token: &str) -> Option<&'static str> {
+    let url = url(endpoint, Signal::Logs).parse::<Uri>();
+    if !url.is_ok_and(|url| url.host().is_some_and(|host| !host.is_empty())) {
+        Some("the endpoint isn't a valid URL")
+    } else if HeaderValue::from_str(&bearer(token)).is_err() {
+        Some("the token has a character that a request can't carry")
+    } else {
+        None
+    }
+}
+
 pub(crate) struct HttpSender {
     agent: Agent,
     endpoint: String,
-    /// The whole header value, `Bearer <token>`.
     auth: String,
     warned_token: AtomicBool,
     auth_failures: Arc<AtomicU64>,
 }
 
 impl HttpSender {
-    /// White space around `endpoint` and `token` doesn't count.
     pub(crate) fn new(endpoint: &str, token: &str) -> HttpSender {
         let agent = Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
@@ -67,27 +89,10 @@ impl HttpSender {
             .into();
         HttpSender {
             agent,
-            endpoint: endpoint.trim().trim_end_matches('/').to_owned(),
-            auth: format!("Bearer {}", token.trim()),
+            endpoint: endpoint.to_owned(),
+            auth: bearer(token),
             warned_token: AtomicBool::new(false),
             auth_failures: Arc::default(),
-        }
-    }
-
-    fn url(&self, signal: Signal) -> String {
-        format!("{}{}", self.endpoint, signal.path())
-    }
-
-    /// Why no request can even be made, if so. Then each one would fail like one without a network, and
-    /// be tried again for ever.
-    pub(crate) fn unusable(&self) -> Option<&'static str> {
-        let url = self.url(Signal::Logs).parse::<Uri>();
-        if !url.is_ok_and(|url| url.host().is_some_and(|host| !host.is_empty())) {
-            Some("the endpoint isn't a valid URL")
-        } else if HeaderValue::from_str(&self.auth).is_err() {
-            Some("the token has a character that a request can't carry")
-        } else {
-            None
         }
     }
 
@@ -108,7 +113,7 @@ impl Sender for HttpSender {
     fn post(&self, signal: Signal, body: &[u8]) -> Outcome {
         let sent = self
             .agent
-            .post(self.url(signal))
+            .post(url(&self.endpoint, signal))
             .header("Content-Type", "application/json")
             .header("Authorization", &self.auth)
             .send(body);
@@ -706,7 +711,6 @@ mod tests {
         assert!(seen[1].0.starts_with("POST /v1/logs "));
     }
 
-    /// A secret from a file or a CI job often ends in a line break.
     #[test]
     fn http_sender_trims_the_endpoint_and_the_token() {
         let (url, server) =

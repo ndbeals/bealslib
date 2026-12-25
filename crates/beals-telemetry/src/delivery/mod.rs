@@ -17,7 +17,7 @@ use std::time::Duration;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::Meter;
 
-use drain::{Drain, HttpSender};
+use drain::{Drain, HttpSender, unusable};
 #[cfg(test)]
 pub(crate) use drain::{Drainer, Outcome, Sender};
 pub use install::{install_id, mark_notice_seen, notice_pending};
@@ -31,9 +31,7 @@ pub(crate) use spool::{Entry, Signal, Spool, is_ours};
 
 /// Where this process sends its telemetry, and how.
 pub struct Delivery {
-    /// The collector's `https://` base URL. White space around it is ignored, as around the token. If no
-    /// request can be made with the two (this isn't a valid URL, or the token has a line break in it, say),
-    /// that is warned about once, and the spool is left alone: nothing is added, sent or deleted.
+    /// The collector's `https://` base URL. White space around it is ignored, as around the token.
     pub endpoint: String,
     /// The bearer token.
     pub token: String,
@@ -192,14 +190,22 @@ impl Sending {
                 }
             },
         };
+        let (endpoint, token) = (&delivery.endpoint, &delivery.token);
+        // As with a token that the server refuses, the files wait for a build with the right ones.
+        if delivery.drain
+            && let Some(why) = unusable(endpoint, token)
+        {
+            warn(&format!(
+                "{why}, so nothing is sent; the spool keeps the files"
+            ));
+        }
         let (wake, woken) = mpsc::channel();
-        let sender = || HttpSender::new(&delivery.endpoint, &delivery.token);
         Some(Sending {
             spool,
             wake,
             woken,
             install_id,
-            drain: delivery.drain.then(|| (sender(), delivery.pace)),
+            drain: (delivery.drain).then(|| (HttpSender::new(endpoint, token), delivery.pace)),
         })
     }
 
