@@ -1,6 +1,6 @@
 //! [`RpcDaemon`]: beals-daemon's [Daemon] over this crate's client.
 
-use super::{Client, LineError, MembersFn, connect};
+use super::{Answer, Client, MembersFn, connect};
 use crate::{CONNECT_TIMEOUT, ConnectError, Endpoint};
 use beals_daemon::{Connect, Daemon};
 use beals_instance::{Home, Instance};
@@ -91,11 +91,6 @@ impl<I> RpcDaemon<'_, I> {
     }
 }
 
-/// Whether `error` is the server ending the connection (end of stream), not a failed write or read.
-fn closed_by_server(error: &ClientError) -> bool {
-    matches!(error, ClientError::Transport(e) if matches!(e.downcast_ref(), Some(LineError::Closed)))
-}
-
 /// What an [`RpcDaemon`] reads of the [`INFO_METHOD`] reply: [`DaemonInfo`], or a type of the app's with
 /// more in it (see [`RpcDaemon::with_info`]).
 pub trait ProtocolInfo: DeserializeOwned {
@@ -174,17 +169,16 @@ impl<I: ProtocolInfo> Daemon for RpcDaemon<'_, I> {
         info.protocol_version()
     }
 
-    /// A daemon that closes the connection before it answers is going down as asked, so that is
-    /// success; `stop_daemon` waits for its lock either way. A refusal or any other error is not.
+    /// A daemon whose connection ends before it answers is going down, as asked or already, so that is
+    /// success; `stop_daemon` waits for its lock either way. A refusal or silence is not.
     async fn shutdown(&self, client: &Client) -> Result<(), RpcDaemonError> {
-        match client
+        let result = client
             .request::<serde_json::Value, _>(SHUTDOWN_METHOD, rpc_params![])
-            .await
-        {
-            Ok(_) => Ok(()),
-            // The client reports a closed connection as RestartNeeded around the transport error.
-            Err(ClientError::RestartNeeded(error)) if closed_by_server(&error) => Ok(()),
-            Err(error) => Err(RpcDaemonError::Call(error)),
+            .await;
+        match Answer::of(client, result) {
+            Answer::Given(_) | Answer::Gone => Ok(()),
+            Answer::Refused(error) => Err(RpcDaemonError::Call(error)),
+            Answer::Hung => Err(RpcDaemonError::Call(ClientError::RequestTimeout)),
         }
     }
 
@@ -410,6 +404,26 @@ mod tests {
             matches!(err, RpcDaemonError::Call(ClientError::Call(_))),
             "{err:?}"
         );
+    }
+
+    /// It closes the connection without reading the request, which the client sees as a reset or a broken pipe.
+    #[tokio::test]
+    async fn shutdown_succeeds_when_the_daemon_is_closing_already() {
+        let endpoint = unique_endpoint();
+        let listener = bind_async(&endpoint.endpoint, None).unwrap();
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        let closing = async {
+            // Until the request was written.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(listener);
+        };
+        let (result, ()) = tokio::join!(daemon.shutdown(&client), closing);
+        result.unwrap();
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 //! One call, with its types erased: how it starts and how it gets its answer.
 
 use super::CallError;
-use crate::rpc::Client;
+use crate::rpc::{Answer, Client};
 use jsonrpsee::core::ClientError;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -78,18 +78,14 @@ impl Call {
                 Box::pin(async move {
                     let result = call(client.clone()).await;
                     let mut revision = None;
-                    let (how, answer) = match result {
-                        Ok((value, at)) => {
+                    let (how, answer) = match Answer::of(&client, result) {
+                        Answer::Given((value, at)) => {
                             revision = at;
                             (How::Answered, Ok(value))
                         }
-                        Err(e @ ClientError::Call(_)) => (How::Answered, Err(CallError::Failed(e))),
-                        Err(ClientError::RestartNeeded(_)) => (How::Cut, Err(CallError::Lost)),
-                        Err(_) if !client.is_connected() => (How::Cut, Err(CallError::Lost)),
-                        Err(ClientError::RequestTimeout) => {
-                            (How::Unanswered, Err(CallError::NoAnswer))
-                        }
-                        Err(e) => (How::Answered, Err(CallError::Failed(e))),
+                        Answer::Refused(e) => (How::Answered, Err(CallError::Failed(e))),
+                        Answer::Gone => (How::Cut, Err(CallError::Lost)),
+                        Answer::Hung => (How::Unanswered, Err(CallError::NoAnswer)),
                     };
                     Ended {
                         how,

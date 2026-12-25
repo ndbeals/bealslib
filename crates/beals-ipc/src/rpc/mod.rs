@@ -1,5 +1,6 @@
 //! JSON-RPC 2.0 over `\n`-terminated lines: framing and the server.
 
+mod answer;
 #[cfg(test)]
 mod capture;
 mod client;
@@ -9,6 +10,7 @@ mod events;
 mod framing;
 mod server;
 
+pub(crate) use answer::Answer;
 pub use client::{Client, LineError, Members, MembersFn, client_over, connect};
 pub use daemon::{
     DaemonInfo, INFO_METHOD, ProtocolInfo, RpcDaemon, RpcDaemonError, SHUTDOWN_METHOD,

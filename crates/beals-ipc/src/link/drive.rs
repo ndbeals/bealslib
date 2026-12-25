@@ -2,8 +2,10 @@
 
 use super::call::{Call, Ended, Fail, How, Running};
 use super::events::RENEW;
-use super::{CallError, Command, Connector, Down, Events, Message, News, PATIENCE, Reach, Update};
-use crate::rpc::{Client, INFO_METHOD};
+use super::{
+    CallError, Command, Connector, Down, Events, Message, News, PATIENCE, Reach, Update, reached,
+};
+use crate::rpc::{Answer, Client, INFO_METHOD};
 use jsonrpsee::core::client::{ClientT, Subscription};
 use jsonrpsee::core::rpc_params;
 use serde::de::IgnoredAny;
@@ -15,7 +17,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::time::{Instant, sleep_until, timeout, timeout_at};
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 /// How many reads are under way at once. The daemon runs 16 calls a connection, and a ping has to get through.
 const READS: usize = 8;
@@ -185,11 +187,9 @@ async fn open<C: Connector>(
     patience: Duration,
 ) -> Result<(Client, Subscription<C::Event>), Down> {
     let client = connector.connect(reach).await?;
-    match timeout(patience, connector.subscribe(&client)).await {
-        Ok(Ok(events)) => Ok((client, events)),
-        Ok(Err(e)) => Err(Down::failed(e)),
-        Err(_) => Err(Down::NotAnswering),
-    }
+    let deadline = Instant::now() + patience;
+    let events = Answer::by(&client, deadline, connector.subscribe(&client)).await;
+    Ok((client, reached(events)?))
 }
 
 /// Why a connection was given up.

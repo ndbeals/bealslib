@@ -7,7 +7,7 @@ mod events;
 
 pub use events::{Events, News};
 
-use crate::rpc::Client;
+use crate::rpc::{Answer, Client};
 use beals_daemon::{CompatError, Connect, Daemon, ensure_compatible};
 use call::{Call, Slot};
 use jsonrpsee::core::ClientError;
@@ -65,6 +65,16 @@ impl<E: fmt::Display> From<Connect<E>> for Down {
             Connect::NotRunning => Down::NotRunning,
             Connect::Failed(e) => Down::failed(e),
         }
+    }
+}
+
+/// What `answer` gives, or why there is no connection after it.
+fn reached<T>(answer: Answer<T>) -> Result<T, Down> {
+    match answer {
+        Answer::Given(value) => Ok(value),
+        Answer::Refused(e) => Err(Down::failed(e)),
+        Answer::Gone => Err(Down::Lost),
+        Answer::Hung => Err(Down::NotAnswering),
     }
 }
 
