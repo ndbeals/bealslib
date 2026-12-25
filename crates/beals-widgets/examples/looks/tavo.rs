@@ -3,9 +3,9 @@
 use beals_widgets::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
     DialogFooter, DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, Hsv, InputLook, Kind,
-    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook,
-    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
-    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RecorderLook,
+    RowLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook,
+    Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -163,6 +163,8 @@ pub fn style() -> Style {
     style.tag = tags(p);
     style.row = row(p);
     style.input = inputs(p);
+    // The app has none: as its text fields.
+    style.recorder = Looks::new(recorder(p, style.input.get(Kind::DEFAULT)));
     style.card = Looks::new(card(p));
     style.banner = Looks::new(banner(p));
     style.notice = notices(p);
@@ -1119,6 +1121,13 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
     Looks::new(text)
         .with(SUNKEN, sunken)
         .with(Kind::NUMBER, number)
+}
+
+fn recorder(p: &Palette, input: &InputLook) -> RecorderLook {
+    let mut look = RecorderLook::of(input, p.muted_text, p.red);
+    look.field.shape.padding = across(10.);
+    look.key.shape.font.family = Some(MONO_FONT.into());
+    look
 }
 
 fn card(p: &Palette) -> CardLook {

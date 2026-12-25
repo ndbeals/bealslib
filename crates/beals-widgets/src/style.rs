@@ -13,8 +13,9 @@ use gpui_kit::{
 use crate::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
     DialogFooter, DialogHeader, DialogLook, DotLook, Hsv, InputLook, LineLook, MenuLook,
-    NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook, SearchLook, SegmentedLook,
-    SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook, TagLook,
+    NoticeLook, NoticeMark, PickerLook, PopoverLook, RecorderLook, RowLook, SearchLook,
+    SegmentedLook, SelectLook, SliderLook, SpinnerDraw, SpinnerLook, SwitchFace, SwitchLook,
+    TagLook,
 };
 
 /// The name of a look or of a size. Apps add their own.
@@ -296,6 +297,7 @@ pub struct Style {
     pub tag: Looks<TagLook>,
     pub row: RowLook,
     pub input: Looks<InputLook>,
+    pub recorder: Looks<RecorderLook>,
     pub card: Looks<CardLook>,
     pub banner: Looks<BannerLook>,
     pub notice: Looks<NoticeLook>,
@@ -350,6 +352,7 @@ impl Style {
             tag: plain_tags(theme),
             row: plain_row(theme),
             input: plain_inputs(theme),
+            recorder: Looks::new(plain_recorder(theme)),
             card: Looks::new(plain_card(theme)),
             banner: plain_banners(theme),
             notice: plain_notices(theme),
@@ -992,6 +995,16 @@ fn plain_inputs(theme: &Theme) -> Looks<InputLook> {
     Looks::new(look)
         .with(Kind::NUMBER, number)
         .with(Kind::SMALL, small)
+}
+
+fn plain_recorder(theme: &Theme) -> RecorderLook {
+    let c = &theme.colors;
+    let mut look = RecorderLook::of(&plain_input(theme), c.muted_foreground, c.danger);
+    let r = rem(theme);
+    look.field.shape.padding = sides(px(0.), r(10.));
+    look.field.shape.font.size = Some(r(14.));
+    look.key.shape.font.family = Some(theme.mono_font_family.clone());
+    look
 }
 
 fn plain_card(theme: &Theme) -> CardLook {

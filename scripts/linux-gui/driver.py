@@ -263,12 +263,14 @@ def type_text(text):
     _acted()
 
 
-def key(chord):
-    """Such as "Return", "ctrl+s" or "shift+Tab": names of keys as in xkb, with a small letter for a letter."""
+def key(chord, held_for=0):
+    """Such as "Return", "ctrl+s" or "shift+Tab": names of keys as in xkb, with a small letter for a letter. Held for some
+    seconds, it repeats."""
     *mods, last = chord.split("+")
     held = [part for mod in mods for part in ("-M", mod)]
     let_go = [part for mod in mods for part in ("-m", mod)]
-    subprocess.run(["wtype", *held, "-k", last, *let_go], check=True)
+    last = ["-P", last, "-s", str(int(held_for * 1000)), "-p", last] if held_for else ["-k", last]
+    subprocess.run(["wtype", *held, *last, *let_go], check=True)
     _acted()
 
 

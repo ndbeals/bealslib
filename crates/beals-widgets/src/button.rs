@@ -6,9 +6,9 @@ use gpui_kit::base::{Button as Base, GlobalState, Selectable, TestTextExt};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Refineable, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, accesskit::Toggled, div, px,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Refineable, RenderOnce, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit::Toggled, div, px,
 };
 
 use crate::dimmed::is_dimmed;
@@ -40,6 +40,7 @@ pub struct Button {
     tooltip: Option<SharedString>,
     on_click: Option<OnClick>,
     change: Option<Change>,
+    focus: Option<FocusHandle>,
     style: StyleRefinement,
 }
 
@@ -65,6 +66,7 @@ impl Button {
             tooltip: None,
             on_click: None,
             change: None,
+            focus: None,
             style: StyleRefinement::default(),
         }
     }
@@ -184,6 +186,13 @@ impl Button {
         self
     }
 
+    /// For a widget around it that has to know when it has the focus.
+    #[must_use]
+    pub(crate) fn focus(mut self, focus: FocusHandle) -> Self {
+        self.focus = Some(focus);
+        self
+    }
+
     /// Changes the look of this one only.
     #[must_use]
     pub fn look(mut self, change: impl Fn(&mut Look) + 'static) -> Self {
@@ -246,7 +255,7 @@ impl RenderOnce for Button {
         let (mut over, mut pressed) = (on(true, false), on(true, true));
 
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
+        let focus = self.focus.unwrap_or_else(|| focus.read(cx).clone());
         let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
         if is_focused {
             for face in [&mut face, &mut over, &mut pressed] {

@@ -21,12 +21,15 @@ const SECTIONS: [&str; 8] = [
 type Act = fn(&mut Window, &mut App);
 
 /// A section with something open, under the pointer or with the keyboard's focus.
-const STATES: [(&str, &str, Act); 15] = [
+const STATES: [(&str, &str, Act); 16] = [
     ("buttons", "tooltip", |window, cx| {
         window.hover("icon Normal", cx);
     }),
     ("buttons", "focus", |window, cx| tabs(4, window, cx)),
     ("fields", "focus", |window, cx| tabs(4, window, cx)),
+    ("fields", "recording", |window, cx| {
+        window.click("recorder", cx);
+    }),
     ("popups", "popover", |window, cx| {
         window.click("popover button", cx);
     }),

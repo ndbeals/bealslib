@@ -36,6 +36,7 @@ fn small() -> Button {
 |---|---|
 | `Button`, `Switch`, `Checkbox`, `Segmented`, `Slider` | controls. The app keeps the value and passes it back in |
 | `Input`, `NumberField`, `TextArea` | text fields over the kit's states |
+| `KeyRecorder` | shows a shortcut, and records another one |
 | `Select`, `Menu`, `with_context_menu`, `Popover`, `tooltip` | what opens over the page. A list can be searched and have headings, icons, badges and a footer. `close_popover` closes one from its content, `close_popovers` all of the window |
 | `ColourPicker` | with opacity and presets if wanted. Takes a `PendingInput` |
 | `open_dialog`, `notice` | over the whole window. A dialog answers once |
@@ -55,6 +56,30 @@ fn small() -> Button {
   desktop and `-narrow`, and the two apps' looks are dark only.
 - Empty on macOS, like `beals-gui`. On Linux it needs `libfontconfig-dev` and
   `libxkbcommon-dev` to build (Debian's names).
+
+**Recording keys.** While a `KeyRecorder` records, every key goes to it before the app's own shortcuts, so Ctrl+Z is recorded and undoes
+nothing, also when it is held down. A modifier alone waits for a key. Escape, a click elsewhere, or going to another window
+ends it without a change, and what had the focus gets it back. The app calls the keys as its files do:
+
+```rust
+use beals_widgets::KeyRecorder;
+use gpui_kit::{Keystroke, SharedString};
+
+/// Without a modifier it would take a letter from every text field.
+fn shortcut(keys: &[SharedString], save: impl Fn(String) + 'static) -> KeyRecorder {
+    KeyRecorder::new("shortcut")
+        .name("Shortcut")
+        .keys(keys.iter().cloned())
+        .accepts(|key: &Keystroke| key.modifiers.modified())
+        .on_record(move |key, _, _| {
+            let ctrl = if key.modifiers.control { "Ctrl+" } else { "" };
+            save(format!("{ctrl}{}", key.key.to_uppercase()));
+        })
+}
+```
+
+It only sees the keys that the window gets: not one that the system or another program takes, such as Win+L. With a button's
+look in `RecorderLook::field` it is a "Record" button beside a text field, as in the gallery.
 
 **Pending input.** A text in a `RuleEditor` can wait for Enter, and a colour is chosen at the end of a drag or of typing.
 An app that saves meanwhile passes a `PendingInput` at each drawing (`.pending(&pending)`):

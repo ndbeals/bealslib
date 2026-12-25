@@ -1,14 +1,15 @@
-//! Text and number fields, checkboxes, sliders, tags and the rows of a form.
+//! Text and number fields, checkboxes, sliders, key recorders, tags and the rows of a form.
 
 use beals_widgets::{
-    Checkbox, Input, Kind, NumberField, SettingRow, Slider, Switch, Tag, TextArea,
+    Checkbox, Input, KeyRecorder, Kind, NumberField, SettingRow, Slider, Switch, Tag, TextArea,
+    TextLook, style,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::slider::SliderState;
 use gpui_kit::{
-    App, AppContext, Div, Entity, InteractiveElement, IntoElement, ParentElement, Styled,
-    TestSupportExt, Window, div, px,
+    App, AppContext, Div, Entity, InteractiveElement, IntoElement, Keystroke, ParentElement,
+    SharedString, Styled, TestSupportExt, Window, div, px,
 };
 
 use super::{Look, Paper, group, judge, pcpanel, row, set, state, tavo};
@@ -116,14 +117,62 @@ impl Fields {
                     .name("A setting")
                     .on_change(move |on, window, cx| change(*on, window, cx)),
             );
-        group("Fields, sliders, tags and rows")
+        group("Fields, sliders, key recorders, tags and rows")
             .child(texts)
             .child(more)
             .child(boxes)
             .child(sliders)
+            .child(recorders(paper, window, cx))
             .child(tags(paper))
             .child(div().max_w(px(640.)).child(form))
     }
+}
+
+/// The keys that are pressed are in both; the second is a button that records them.
+fn recorders(paper: Paper, window: &mut Window, cx: &mut App) -> Div {
+    let keys = state("recorder keys", vec!["Ctrl".into(), "Z".into()], window, cx);
+    let shown: Vec<SharedString> = keys.read(cx).clone();
+    let recorder = |id: &'static str| {
+        let change = set(&keys);
+        KeyRecorder::new(id)
+            .name("Shortcut")
+            .on_record(move |key, window, cx| {
+                change(names(key), window, cx);
+            })
+    };
+    let button = style(cx).button.get(Kind::DEFAULT).clone();
+    let with_modifier = |key: &Keystroke| key.modifiers.modified();
+    row(paper, "key recorders")
+        .child(recorder("recorder").keys(shown).hint("SET").w(px(260.)))
+        .child(
+            recorder("record button")
+                .placeholder("Record")
+                .prompt("With Ctrl, Alt or Shift\u{2026}")
+                .accepts(with_modifier)
+                .look(move |look| {
+                    look.field = button.clone();
+                    (look.empty, look.dot) = (TextLook::default(), px(0.));
+                    look.prompt = TextLook::default();
+                }),
+        )
+        .child(recorder("dead recorder").disabled(true).w(px(190.)))
+}
+
+/// As this gallery calls them: each app has its own names.
+fn names(key: &Keystroke) -> Vec<SharedString> {
+    let held = key.modifiers;
+    let held = [
+        (held.control, "Ctrl"),
+        (held.alt, "Alt"),
+        (held.shift, "Shift"),
+        (held.platform, "Win"),
+    ];
+    let held = held.into_iter().filter(|(is_held, _)| *is_held);
+    let mut names: Vec<SharedString> = held.map(|(_, name)| name.into()).collect();
+    let mut letters = key.key.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    names.push(first.chain(letters).collect::<String>().into());
+    names
 }
 
 fn wide(field: impl IntoElement) -> Div {

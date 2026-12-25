@@ -3,9 +3,9 @@
 use beals_widgets::{
     BannerLook, CardLook, CheckboxFace, CheckboxLook, ColourLook, Columns, DiagramLook,
     DialogFooter, DialogHeader, DialogLook, DotLook, Face, FocusRing, Font, InputLook, Kind,
-    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RowLook,
-    SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook, Style,
-    Surface, SwitchFace, SwitchLook, TagLook, TextLook,
+    LineLook, Look, Looks, MenuLook, NoticeLook, NoticeMark, PickerLook, PopoverLook, RecorderLook,
+    RowLook, SearchLook, SegmentedLook, SelectLook, Shape, SliderLook, SpinnerDraw, SpinnerLook,
+    Style, Surface, SwitchFace, SwitchLook, TagLook, TextLook,
 };
 use gpui_kit::component::Theme;
 use gpui_kit::{
@@ -63,6 +63,7 @@ pub struct Palette {
     pub accent_tint: Hsla,
     pub err: Hsla,
     pub err_text: Hsla,
+    pub danger_text: Hsla,
     pub danger_ink: Hsla,
     pub accent_press: Hsla,
     pub accent_border_2: Hsla,
@@ -98,6 +99,7 @@ impl Palette {
             accent_tint: accent.opacity(0.1),
             err: color(0xf25268),
             err_text: color(0xff8a9a),
+            danger_text: color(0xff9aa8),
             danger_ink: color(0x1a0608),
             accent_press: color(0xc77e12),
             accent_border_2: accent.opacity(0.4),
@@ -144,6 +146,7 @@ pub fn style() -> Style {
     style.tag = tags(p);
     style.row = row(p);
     style.input = inputs(p);
+    style.recorder = Looks::new(recorder(p));
     style.card = Looks::new(card(p));
     style.banner = Looks::new(hint(p));
     style.notice = toasts(p);
@@ -984,6 +987,84 @@ fn inputs(p: &Palette) -> Looks<InputLook> {
     field.label_color = Some(p.text_3);
     field.label_gap = px(2.);
     Looks::new(line).with(MONO, mono).with(FIELD, field)
+}
+
+/// `pc-key-recorder`.
+fn recorder(p: &Palette) -> RecorderLook {
+    let font = |family: &'static str, size: f32| Font {
+        family: Some(family.into()),
+        size: Some(px(size)),
+        ..Font::default()
+    };
+    let text = |family, size, color| TextLook {
+        font: font(family, size),
+        color: Some(color),
+        ..TextLook::default()
+    };
+    let around = |vertical: f32, side: f32| Edges {
+        top: px(vertical),
+        right: px(side),
+        bottom: px(vertical),
+        left: px(side),
+    };
+    RecorderLook {
+        field: Look {
+            shape: Shape {
+                padding: around(12., 14.),
+                border: Edges::all(px(1.)),
+                radius: px(9.),
+                gap: px(9.),
+                font: font(UI_FONT, 13.),
+                // The app's has none, as it can't be reached by keyboard.
+                focus: focus(p),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.input.into()),
+                text: Some(p.text_1),
+                border: Some(p.raised_line),
+                cursor: Some(CursorStyle::PointingHand),
+                ..Face::default()
+            },
+            selected: Face {
+                fill: Some(p.err.opacity(20. / 255.).into()),
+                border: Some(p.err.opacity(0.4)),
+                cursor: Some(CursorStyle::Arrow),
+                ..Face::default()
+            },
+            disabled: Face {
+                opacity: Some(0.5),
+                cursor: Some(CursorStyle::Arrow),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        empty: text(UI_FONT, 13., p.text_3),
+        prompt: text(UI_FONT, 13., p.danger_text),
+        hint: text(MONO_FONT, 11., p.text_3),
+        key: Look {
+            shape: Shape {
+                padding: around(4., 9.),
+                border: Edges {
+                    bottom: px(2.),
+                    ..Edges::all(px(1.))
+                },
+                radius: px(6.),
+                font: font(MONO_FONT, 13.),
+                ..Shape::default()
+            },
+            rest: Face {
+                fill: Some(p.raised.into()),
+                text: Some(p.text_1),
+                border: Some(p.line_2),
+                ..Face::default()
+            },
+            ..Look::default()
+        },
+        key_gap: px(6.),
+        dot: px(9.),
+        dot_color: p.err,
+    }
 }
 
 fn card(p: &Palette) -> CardLook {

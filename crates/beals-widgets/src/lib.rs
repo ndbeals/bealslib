@@ -13,6 +13,7 @@ mod diagram;
 mod dialog;
 mod dimmed;
 mod input;
+mod key_recorder;
 mod menu;
 mod middle_scroll;
 mod notice;
@@ -45,6 +46,7 @@ pub use dialog::{
 };
 pub use dimmed::{Dimmed, is_dimmed};
 pub use input::{Input, InputLook, NumberField, TextArea};
+pub use key_recorder::{KeyRecorder, RecorderLook};
 pub use menu::{Menu, MenuEntry, MenuItem, MenuLook, with_context_menu};
 pub use middle_scroll::with_middle_scroll;
 pub use notice::{Notice, NoticeAction, NoticeLook, NoticeMark, notice};

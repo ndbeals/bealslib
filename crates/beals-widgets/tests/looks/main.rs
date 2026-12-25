@@ -22,6 +22,7 @@ mod colour_picker;
 mod diagram;
 mod dialog;
 mod input;
+mod key_recorder;
 mod menu;
 mod middle_scroll;
 mod notice;
