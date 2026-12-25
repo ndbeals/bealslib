@@ -65,7 +65,8 @@ fn a_search_finds_labels_and_keys_and_enter_takes_the_first(cx: &mut TestAppCont
     bench.update(cx, |window, cx| window.input(".exe", cx));
     bench.settle(cx);
     assert_eq!(shown(cx), [true; 3]);
-    for key in ["down", "down", "down", "enter"] {
+    // From the first, which is lit.
+    for key in ["down", "down", "enter"] {
         bench.press(key, cx);
     }
     assert_eq!(*said.borrow(), ["steam.exe"]);
@@ -100,4 +101,22 @@ fn a_row_has_pcpanels_size(cx: &mut TestAppContext) {
     let (bench, _) = picker(pcpanel::style(), false, cx);
     // Its tile of 28 and 10 above and below, inside the border.
     assert_eq!(bench.size(row("steam.exe"), cx), (298., 48.));
+}
+
+#[gpui_kit::test]
+fn enter_takes_the_row_that_the_pointer_or_the_keys_lit_last(cx: &mut TestAppContext) {
+    let (bench, said) = picker(Style::plain(&Theme::default()), false, cx);
+    bench.press("down", cx);
+    bench.hover(row("steam.exe"), cx);
+    bench.press("enter", cx);
+    assert_eq!(said.take(), ["steam.exe"]);
+    // The keys go on from there.
+    bench.press("up", cx);
+    bench.press("enter", cx);
+    assert_eq!(said.take(), ["discord.exe"]);
+    // The pointer takes its light along.
+    bench.hover(row("steam.exe"), cx);
+    bench.hover("field", cx);
+    bench.press("enter", cx);
+    assert!(said.borrow().is_empty());
 }

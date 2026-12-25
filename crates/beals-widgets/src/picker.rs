@@ -9,14 +9,14 @@ use gpui_kit::component::input::{InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, AppContext, Context, Div, Edges, ElementId, Entity, Focusable, Hsla, ImageSource,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription, TestSupportExt,
-    Window, div, hsla, img, linear_color_stop, linear_gradient, white,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, TestSupportExt, Window, div,
+    hsla, img, linear_color_stop, linear_gradient, white,
 };
 
 use crate::middle_scroll::with_middle_scroll;
 use crate::press::on_enter;
-use crate::rows::Step;
+use crate::rows::{HasLit, Lit, Step, lights};
 use crate::style::Drawn;
 use crate::{
     Checkbox, Face, Font, Input, InputLook, Look, SelectLook, State, Surface, TextLook, style,
@@ -211,10 +211,15 @@ struct Memory {
     query: Entity<InputState>,
     /// Its placeholder.
     hint: SharedString,
-    /// The row that the keys are on, of those that are found.
-    lit: Option<usize>,
-    scroll: ScrollHandle,
+    /// Among the rows that are found.
+    lit: Lit,
     _typed: Subscription,
+}
+
+impl HasLit for Memory {
+    fn lit(&mut self) -> Option<&mut Lit> {
+        Some(&mut self.lit)
+    }
 }
 
 impl Memory {
@@ -222,8 +227,7 @@ impl Memory {
         let query = cx.new(|cx| InputState::new(window, cx));
         let typed = cx.subscribe(&query, |memory: &mut Memory, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                memory.lit = None;
-                memory.scroll.scroll_to_item(0);
+                memory.lit.restart();
                 cx.notify();
             }
         });
@@ -238,8 +242,7 @@ impl Memory {
         Memory {
             query,
             hint: SharedString::default(),
-            lit: None,
-            scroll: ScrollHandle::new(),
+            lit: Lit::default(),
             _typed: typed,
         }
     }
@@ -304,10 +307,8 @@ impl RenderOnce for Picker {
         let memory = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             Memory::new(focused, window, cx)
         });
-        let Memory {
-            query, lit, scroll, ..
-        } = memory.read(cx);
-        let (query, lit, scroll) = (query.clone(), *lit, scroll.clone());
+        let Memory { query, lit, .. } = memory.read(cx);
+        let (query, lit) = (query.clone(), lit.clone());
         if memory.read(cx).hint != self.placeholder {
             let hint = self.placeholder.clone();
             memory.update(cx, |memory, _| memory.hint = hint.clone());
@@ -319,7 +320,10 @@ impl RenderOnce for Picker {
             .iter()
             .filter(|item| item.is_found(&text))
             .collect();
-        let lit = lit.filter(|lit| *lit < found.len());
+        let can = vec![true; found.len()];
+        let first = (!text.is_empty() && !found.is_empty()).then_some(0);
+        // Enter takes it.
+        let light = lit.now(&can, first);
 
         let many = self.on_change.is_some();
         let selected: Rc<[SharedString]> = self.selected.into();
@@ -346,10 +350,14 @@ impl RenderOnce for Picker {
                     ..State::default()
                 };
                 let mut face = look.row.face(state);
-                if lit == Some(at) {
-                    face = look.keys.clone().over(&face);
+                if light.row == Some(at) {
+                    let lit = if light.by_keys {
+                        &look.keys
+                    } else {
+                        &look.row.hover
+                    };
+                    face = lit.clone().over(&face);
                 }
-                let over = look.row.hover.clone().over(&face);
                 let (key, choose) = (item.key.clone(), choose.clone());
                 let end =
                     match many {
@@ -371,8 +379,8 @@ impl RenderOnce for Picker {
                     .min_w_0()
                     .truncate()
                     .child(item.label.clone());
-                div()
-                    .id(ElementId::NamedChild(parent.clone(), item.key.clone()))
+                let row = div().id(ElementId::NamedChild(parent.clone(), item.key.clone()));
+                lights(row, at, &memory)
                     .test_support()
                     .role(Role::ListBoxOption)
                     .aria_label(item.label.clone())
@@ -384,7 +392,6 @@ impl RenderOnce for Picker {
                     .gap(look.row.shape.gap)
                     .draw_shape(&look.row.shape)
                     .draw_face(&face)
-                    .hover(|row| row.draw_face(&over))
                     .on_click(move |_, window, cx| choose(&key, window, cx))
                     .child(tile(item, &look))
                     .child(label.test_text(item.label.clone()))
@@ -404,24 +411,14 @@ impl RenderOnce for Picker {
             .max_h(look.max_height)
             .children(rows)
             .children(nothing);
-        let list = with_middle_scroll(list, &scroll, window, cx);
+        let list = with_middle_scroll(list, &lit.scroll, window, cx);
 
         let step = |step: Step| {
-            let (memory, can) = (memory.clone(), vec![true; found.len()]);
-            move |cx: &mut App| {
-                memory.update(cx, |memory, cx| {
-                    memory.lit = step.from(lit, &can);
-                    if let Some(lit) = memory.lit {
-                        memory.scroll.scroll_to_item(lit);
-                    }
-                    cx.notify();
-                });
-            }
+            let (memory, row) = (memory.clone(), step.from(light.row, &can));
+            move |cx: &mut App| memory.update(cx, |memory, cx| memory.light(row, true, cx))
         };
         let (up, down) = (step(Step::Up), step(Step::Down));
-        // Enter takes the first one that a search finds.
-        let first = (!text.is_empty()).then_some(0);
-        let taken = lit.or(first).and_then(|at| found.get(at));
+        let taken = light.row.and_then(|at| found.get(at));
         let taken = taken.map(|item| item.key.clone());
         let icon = look
             .search_icon
