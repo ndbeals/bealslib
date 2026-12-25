@@ -1,4 +1,4 @@
-//! Who runs this process, and running a program with more rights.
+//! Who runs this process, and running a program with more rights or with fewer.
 
 use std::io;
 use std::path::Path;
@@ -41,6 +41,40 @@ pub fn is_elevated() -> io::Result<bool> {
 /// - `Unsupported`: any OS but Windows.
 /// - Anything else: the OS's error.
 pub fn run_elevated(program: &Path, args: &[&str]) -> io::Result<i32> {
+    check(program, args)?;
+    platform::run_elevated(program, args)
+}
+
+/// Starts `program` (an absolute path to an existing `.exe`) with `args` in `folder`, **without admin rights**, also
+/// when this process has them, and returns its process id. It doesn't wait for it. A console program gets no window,
+/// and input and output go nowhere.
+///
+/// For the tray icon or settings window of an app that itself runs elevated. If this process is elevated, the program
+/// starts as a child of the desktop's (Explorer), with that one's rights, the environment of a new sign-in and nothing
+/// of this process. If it isn't, it starts as any other.
+///
+/// It never falls back on admin rights: where it can't start the program without them, it gives an error.
+///
+/// # Errors
+///
+/// - `NotConnected`: no desktop is up yet, as in the first seconds after sign-in or while Explorer restarts. Try again a
+///   moment later. A service never has one.
+/// - `PermissionDenied`: the desktop itself has admin rights, because UAC is off or someone started Explorer so; or it
+///   is another user's, because this process was elevated with another account's password.
+/// - `InvalidInput`: `program` isn't absolute or no `.exe`, or an argument has a NUL in it.
+/// - `NotFound`: `program` isn't a file, or `folder` isn't a folder.
+/// - `Unsupported`: any OS but Windows.
+/// - Anything else: the OS's error, such as for a program that asks for admin rights in its manifest.
+pub fn start_unelevated(program: &Path, args: &[&str], folder: &Path) -> io::Result<u32> {
+    check(program, args)?;
+    if !folder.is_dir() {
+        let why = format!("{} is not a folder", folder.display());
+        return Err(io::Error::new(io::ErrorKind::NotFound, why));
+    }
+    platform::start_unelevated(program, args, folder)
+}
+
+fn check(program: &Path, args: &[&str]) -> io::Result<()> {
     let error = |kind, why: String| Err(io::Error::new(kind, why));
     // Windows would look a bare name up in folders the user can write to.
     if !program.is_absolute() {
@@ -54,7 +88,7 @@ pub fn run_elevated(program: &Path, args: &[&str]) -> io::Result<i32> {
         let why = format!("{} is not a file", program.display());
         return error(io::ErrorKind::NotFound, why);
     }
-    platform::run_elevated(program, args)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -82,6 +116,30 @@ mod tests {
         assert_eq!(kind(&missing, &[]), io::ErrorKind::NotFound);
         #[cfg(not(windows))]
         assert_eq!(kind(&exe, &[]), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn nothing_starts_without_a_program_and_a_folder() {
+        let exe = std::env::current_exe().unwrap();
+        let folder = exe.parent().unwrap();
+        let kind = |program: &Path, folder: &Path| {
+            start_unelevated(program, &[], folder).unwrap_err().kind()
+        };
+        assert_eq!(kind(Path::new("app"), folder), io::ErrorKind::InvalidInput);
+        let missing = exe.with_file_name("no-such-program");
+        assert_eq!(kind(&missing, folder), io::ErrorKind::NotFound);
+        assert_eq!(kind(&exe, &missing), io::ErrorKind::NotFound);
+        #[cfg(not(windows))]
+        assert_eq!(kind(&exe, folder), io::ErrorKind::Unsupported);
+        // cmd.exe would read its arguments by other rules.
+        #[cfg(windows)]
+        {
+            let script = std::env::temp_dir().join(format!("beals-{}.bat", std::process::id()));
+            std::fs::write(&script, "").unwrap();
+            let refused = kind(&script, folder);
+            std::fs::remove_file(&script).unwrap();
+            assert_eq!(refused, io::ErrorKind::InvalidInput);
+        }
     }
 
     #[cfg(unix)]

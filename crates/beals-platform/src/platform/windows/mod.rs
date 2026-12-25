@@ -28,6 +28,7 @@ mod process;
 mod session;
 #[cfg(feature = "processes")]
 mod stats;
+mod unelevated;
 mod user;
 
 use std::io;
@@ -62,6 +63,7 @@ pub(crate) use process::entries;
 pub(crate) use session::watch_session;
 #[cfg(feature = "processes")]
 pub(crate) use stats::process_stats;
+pub(crate) use unelevated::start_unelevated;
 #[doc(hidden)]
 pub use user::owner_id;
 pub(crate) use user::{is_elevated, user_id};

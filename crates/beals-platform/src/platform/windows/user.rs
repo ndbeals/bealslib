@@ -11,8 +11,8 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION,
-    TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ACCESS_MASK,
+    TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{Owned, PWSTR};
@@ -22,10 +22,15 @@ use super::{io_error, size_u32};
 /// This process's access token, open for queries.
 fn own_token() -> io::Result<Owned<HANDLE>> {
     // SAFETY: takes nothing and returns a pseudo-handle that needs no closing.
-    let process = unsafe { GetCurrentProcess() };
+    token_of(unsafe { GetCurrentProcess() }, TOKEN_QUERY)
+}
+
+/// The access token of `process`, which has to be open for queries.
+pub(super) fn token_of(process: HANDLE, access: TOKEN_ACCESS_MASK) -> io::Result<Owned<HANDLE>> {
     let mut token = HANDLE::default();
-    // SAFETY: `process` is our own process; `token` is a live local the call writes one handle to.
-    unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) }.map_err(io_error)?;
+    // SAFETY: Windows checks `process`, and refuses one that isn't open; `token` is a live local the call writes one
+    // handle to.
+    unsafe { OpenProcessToken(process, access, &raw mut token) }.map_err(io_error)?;
     // SAFETY: the call succeeded, so `token` is an open handle, and nothing else closes it.
     Ok(unsafe { Owned::new(token) })
 }
@@ -37,19 +42,18 @@ pub(crate) fn user_id() -> io::Result<String> {
     if let Some(sid) = SID.get() {
         return Ok(sid.clone());
     }
-    let sid = current_user_sid()?;
+    let sid = user_of(&own_token()?)?;
     Ok(SID.get_or_init(|| sid).clone())
 }
 
-fn current_user_sid() -> io::Result<String> {
-    let token = own_token()?;
-
+/// The SID of the user that `token`, open for queries, stands for.
+pub(super) fn user_of(token: &Owned<HANDLE>) -> io::Result<String> {
     // TOKEN_USER is followed by the SID it points into, so ask for the size first. u64 storage
     // keeps the buffer aligned for TOKEN_USER's pointer field.
     let mut len = 0u32;
     // SAFETY: a null buffer of length 0 is the documented way to query the required size; `len`
     // is a live local. The call "fails" with ERROR_INSUFFICIENT_BUFFER, which is expected.
-    let _ = unsafe { GetTokenInformation(*token, TokenUser, None, 0, &raw mut len) };
+    let _ = unsafe { GetTokenInformation(**token, TokenUser, None, 0, &raw mut len) };
     if (len as usize) < size_of::<TOKEN_USER>() {
         return Err(io::Error::last_os_error());
     }
@@ -58,7 +62,7 @@ fn current_user_sid() -> io::Result<String> {
     // and `len` tells the call its size.
     unsafe {
         GetTokenInformation(
-            *token,
+            **token,
             TokenUser,
             Some(buf.as_mut_ptr().cast()),
             len,
@@ -123,13 +127,17 @@ unsafe fn sid_text(sid: PSID) -> io::Result<String> {
 
 /// Whether this process runs with an elevated (administrator) token.
 pub(crate) fn is_elevated() -> io::Result<bool> {
-    let token = own_token()?;
+    is_elevated_token(&own_token()?)
+}
+
+/// Whether `token`, open for queries, is an administrator's with the rights on.
+pub(super) fn is_elevated_token(token: &Owned<HANDLE>) -> io::Result<bool> {
     let mut elevation = TOKEN_ELEVATION::default();
     let mut len = 0u32;
     // SAFETY: `elevation` is a live writable TOKEN_ELEVATION and the size passed is its size.
     unsafe {
         GetTokenInformation(
-            *token,
+            **token,
             TokenElevation,
             Some((&raw mut elevation).cast()),
             size_u32::<TOKEN_ELEVATION>(),

@@ -4,7 +4,7 @@ OS-neutral focus, window lists, session events, icons, processes, user and prior
 PCPanel-rs and alt-tab. Windows has the implementations. Linux has `focus`, `windows-list`,
 `idle_time` and (KDE) `watch_attention` on [Wayland](#wayland), [`icons`](#icons-on-linux), `watch_session` from
 [logind](#session-events-on-linux), and `process_stats`. Otherwise each neutral call off Windows returns
-`Unsupported` (`run_elevated` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
+`Unsupported` (`run_elevated` and `start_unelevated` as an `io::Error` of that kind; `user_id`, `is_elevated`, `sync_file` and `stderr_takes_colour` work everywhere; `raise_process` and
 `make_thread_urgent` return a `Report` with a warning instead; `attach_parent_console` does nothing,
 because output works there already), so an app compiles everywhere and
 falls back on its own.
@@ -23,7 +23,8 @@ alone:
 
 No feature is needed for `windows::MessageLoop` (see [below](#a-trays-message-loop-on-windows)), `Process`,
 `exe_of_pid(pid)`, `run_elevated(program, args)` (runs a program as
-administrator after Windows' prompt, and waits for its exit code), `attach_parent_console()`,
+administrator after Windows' prompt, and waits for its exit code),
+[`start_unelevated(program, args, folder)`](#without-admin-rights-from-an-elevated-app-on-windows), `attach_parent_console()`,
 `stderr_takes_colour()` (turns colour codes on in an older Windows console) and `sync_file(&file)`
 (`sync_all`, also on macOS network volumes that refuse it). `exe_of_pid` reads a process's program path
 through a query-only handle: it never asks for the right to end the process, which anti-cheat
@@ -239,6 +240,31 @@ main.run(|| {
 ```
 
 While the icon's menu is open, a wake or quit waits until it closes.
+
+## Without admin rights from an elevated app, on Windows
+
+```no_run
+# fn main() -> std::io::Result<()> {
+use std::io::ErrorKind;
+
+let exe = std::env::current_exe()?;
+let folder = exe.parent().unwrap_or(&exe);
+match beals_platform::start_unelevated(&exe, &["--settings", "--config", "my config.toml"], folder) {
+    Ok(pid) => println!("started {pid}"),
+    // At sign-in the desktop comes later than an elevated autostart entry: try again a little later.
+    Err(e) if e.kind() == ErrorKind::NotConnected => {}
+    // The desktop has admin rights too (UAC is off), or is another user's.
+    Err(e) if e.kind() == ErrorKind::PermissionDenied => eprintln!("{e}"),
+    Err(e) => return Err(e),
+}
+# Ok(())
+# }
+```
+
+The program becomes a child of Explorer, whose rights are looked at first
+([Microsoft's way](https://devblogs.microsoft.com/oldnewthing/20190425-00/?p=102443)). It never starts with admin rights instead. An app
+that isn't elevated can call it as well. If the new program should bring its own window to the front, call `AllowSetForegroundWindow` with
+the process id.
 
 ## Which `Urgency`?
 

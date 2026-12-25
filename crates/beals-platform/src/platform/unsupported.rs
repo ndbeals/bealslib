@@ -63,6 +63,11 @@ pub(crate) fn run_elevated(_program: &Path, _args: &[&str]) -> io::Result<i32> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// There is no elevated process of the user's own to start it from: `sudo` makes it root's.
+pub(crate) fn start_unelevated(_: &Path, _: &[&str], _: &Path) -> io::Result<u32> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Terminals take colour codes here as they are.
 pub(crate) fn turn_on_colour() -> bool {
     true
