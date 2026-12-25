@@ -5,11 +5,14 @@ use std::panic::Location;
 use gpui_kit::base::{POPUP_PRIORITY, layer_priority};
 use gpui_kit::*;
 
+use crate::press;
+
 type OnRight = Box<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
 pub(crate) struct Around {
     child: AnyElement,
     covers: bool,
+    guards: bool,
     on_right: Option<OnRight>,
 }
 
@@ -19,6 +22,17 @@ impl Around {
         Around {
             child: child.into_any_element(),
             covers: true,
+            guards: false,
+            on_right: None,
+        }
+    }
+
+    /// Keeps the repeats of a key that went down elsewhere from `child`: see [`press`].
+    pub(crate) fn guarding(child: impl IntoElement) -> Self {
+        Around {
+            child: child.into_any_element(),
+            covers: false,
+            guards: true,
             on_right: None,
         }
     }
@@ -31,6 +45,7 @@ impl Around {
         Around {
             child: child.into_any_element(),
             covers: false,
+            guards: false,
             on_right: Some(Box::new(handler)),
         }
     }
@@ -101,6 +116,9 @@ impl Element for Around {
                     handler(event.position, window, cx);
                 }
             });
+        }
+        if self.guards {
+            press::guard(window, cx);
         }
         self.child.paint(window, cx);
         if let Some(cover) = cover {

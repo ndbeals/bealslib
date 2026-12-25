@@ -11,6 +11,7 @@ use gpui_kit::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit::Toggled, div, px,
 };
 
+use crate::around::Around;
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring, on_press, warn_once};
 use crate::{FocusRing, Kind, Look, Spinner, State, style, tooltip};
@@ -373,6 +374,6 @@ impl RenderOnce for Button {
             })
             .when(is_focused, |button| button.children(focus_ring(shape)));
         button.style().refine(&self.style);
-        button
+        Around::guarding(button)
     }
 }

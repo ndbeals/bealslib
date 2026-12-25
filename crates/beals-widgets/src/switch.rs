@@ -11,6 +11,7 @@ use gpui_kit::{
     TestSupportExt, Window, div,
 };
 
+use crate::around::Around;
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring, on_press};
 use crate::{FocusRing, Font, Kind, Shape, style};
@@ -211,12 +212,7 @@ impl RenderOnce for Switch {
                 switch.on_change(move |on, _, window, cx| handler(&on, window, cx))
             })
             .child(track);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(look.gap)
-            .child(switch)
-            .children(label)
+        let both = div().flex().flex_none().items_center().gap(look.gap);
+        Around::guarding(both.child(switch).children(label))
     }
 }

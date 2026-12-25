@@ -22,6 +22,7 @@ mod pending;
 mod per_window;
 mod picker;
 mod popover;
+mod press;
 mod rows;
 mod rule_editor;
 mod segmented;

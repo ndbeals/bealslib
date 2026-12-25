@@ -378,7 +378,7 @@ impl RenderOnce for Popover {
             let mut popover =
                 popover.trigger_with(move |is_open, _, _| covered(trigger(is_open), is_open));
             popover.style().refine(&self.style);
-            return popover.into_any_element();
+            return Around::guarding(popover);
         };
 
         // The popover hangs at a line along the row's edge, which nothing presses.
@@ -427,9 +427,6 @@ impl RenderOnce for Popover {
             .child(trigger(is_open));
         let mut around = div().relative().w_full();
         around.style().refine(&self.style);
-        around
-            .child(row.w_full().child(trigger))
-            .child(line)
-            .into_any_element()
+        Around::guarding(around.child(row.w_full().child(trigger)).child(line))
     }
 }

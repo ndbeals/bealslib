@@ -2,7 +2,7 @@
 //!
 //! The card is in the kit surface's footer slot, with the surface itself bare: the other slots clip what they draw.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::future::poll_fn;
 use std::mem;
 use std::rc::Rc;
@@ -13,13 +13,15 @@ use gpui_kit::component::input::Enter;
 use gpui_kit::component::{ActiveTheme, Theme, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Div, Edges, FocusHandle, Global, Hsla, InputEvent, InteractiveElement,
-    IntoElement, KeyBinding, NoAction, ParentElement, Pixels, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, px, transparent_black,
+    AnyElement, App, Div, Edges, FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task,
+    TestSupportExt, Window, div, px, transparent_black,
 };
 
+use crate::around::Around;
 use crate::per_window::per_window;
 use crate::popover::{self, close_others};
+use crate::press;
 use crate::style::Drawn;
 use crate::{Button, Font, Kind, Surface, style, with_middle_scroll};
 
@@ -228,32 +230,10 @@ fn opened<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<DialogHandle> {
     per_window(window, cx)
 }
 
-/// The key context of what gets Enter as a key, whatever in it has the focus: no binding makes it an action, which
-/// wouldn't say that the key is held.
-pub(crate) const ENTER_AS_KEY: &str = "EnterAsKey";
-
-/// Whether the binding for it is there.
-struct EnterAsKey;
-
-impl Global for EnterAsKey {}
-
-pub(crate) fn bind_enter_as_key(cx: &mut App) {
-    if !cx.has_global::<EnterAsKey>() {
-        cx.set_global(EnterAsKey);
-        // In all contexts below it too, so that it is the deepest one.
-        let anywhere = format!("{ENTER_AS_KEY} || ({ENTER_AS_KEY} > (Input || !Input))");
-        cx.bind_keys([KeyBinding::new("enter", NoAction, Some(&anywhere))]);
-    }
-}
-
 /// What the kit's layer holds of an open dialog.
 struct Shown {
     dialog: Dialog,
     reply: Rc<RefCell<Reply>>,
-    /// Enter pressed the confirm, and wasn't let go of since.
-    enter_is_down: Cell<bool>,
-    /// Until an Enter is let go of or pressed in it: one that comes before may be held since before it opened.
-    is_new: Cell<bool>,
     scroll: ScrollHandle,
 }
 
@@ -281,6 +261,8 @@ impl Shown {
 
     /// Enter reached the dialog itself. `true` makes the kit close the newest dialog.
     fn enter(&self, window: &mut Window, cx: &mut App) -> bool {
+        // A text field hands on every repeat of a held Enter, without saying that it is one.
+        press::spend(window, cx);
         let dialog = &self.dialog;
         if dialog.enter_closes {
             dialog.handle.finish(false, window, cx);
@@ -289,8 +271,7 @@ impl Shown {
         if dialog.confirm.is_none() || dialog.enter_needs_focus {
             return false;
         }
-        // A text field hands on every repeat of a held Enter, without saying that it is one.
-        if self.enter_is_down.replace(true) || !self.press(window, cx) {
+        if !self.press(window, cx) {
             return false;
         }
         if dialog.handle.is_newest(window, cx) {
@@ -344,11 +325,10 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) -> Task<bo
     let shown = Rc::new(Shown {
         dialog,
         reply: reply.clone(),
-        enter_is_down: Cell::new(false),
-        is_new: Cell::new(true),
         scroll: ScrollHandle::new(),
     });
-    bind_enter_as_key(cx);
+    // Before it is drawn: an Enter that opened it may be held.
+    press::watch(cx);
     // Where the focus goes from a confirm button that stays.
     let rest = cx.focus_handle();
     let held = rest.clone();
@@ -416,11 +396,6 @@ fn card(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    // Its release goes elsewhere then.
-    if !rest.contains_focused(window, cx) || !window.is_window_active() {
-        shown.enter_is_down.set(false);
-    }
-    let (first, let_go) = (shown.clone(), shown.clone());
     let dialog = &shown.dialog;
     let content = (dialog.body)(window, cx);
     let left = dialog.left.as_ref().map(|left| left(window, cx));
@@ -473,7 +448,7 @@ fn card(
     // The ids of all open dialogs are in one place.
     let body = div().id(("dialog-body", Rc::as_ptr(shown) as usize));
     let body = with_middle_scroll(body.max_h(body_limit), &shown.scroll, window, cx);
-    div()
+    let card = div()
         .id("dialog-card")
         .test_support()
         .role(Role::Group)
@@ -483,47 +458,21 @@ fn card(
         .flex()
         .flex_col()
         .draw_surface(&look.card)
-        .when(shown.is_new.get(), |card| card.key_context(ENTER_AS_KEY))
-        .capture_key_down(move |event, window, cx| {
-            if event.keystroke.key != "enter" || !first.is_new.get() {
-                return;
-            }
-            if !event.is_held {
-                // A press of its own: once more, now that the bindings take it. At once, as its release may be next.
-                first.is_new.set(false);
-                window.refresh();
-                window.dispatch_event(event.clone().to_platform_input(), cx);
-            }
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        // A held Enter is not another press: the dialog leaves it alone.
-        .on_key_down(|event, window, _| {
-            if event.is_held && event.keystroke.key == "enter" {
-                window.prevent_default();
-            }
-        })
-        .capture_key_up(move |event, window, _| {
-            if event.keystroke.key == "enter" {
-                let_go.enter_is_down.set(false);
-                if let_go.is_new.replace(false) {
-                    window.refresh();
-                }
-            }
-        })
         .child(
             pad(div(), &look.header.title)
                 .draw_font(&look.title)
                 .child(title),
         )
         .child(pad(body, &look.header.body).child(content))
-        .children(footer)
+        .children(footer);
+    Around::guarding(card)
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::time::Duration;
 
     use gpui_kit::component::ActiveTheme;
     use gpui_kit::component::input::{Input, InputState};
@@ -950,5 +899,42 @@ mod tests {
         assert!(under.borrow().is_empty() && up(window, cx));
         press(window, &["escape"], cx);
         assert_eq!(*under.borrow(), [false]);
+    }
+
+    #[gpui_kit::test]
+    fn an_enter_that_confirmed_a_dialog_does_not_confirm_the_one_below(cx: &mut TestAppContext) {
+        let window = window(cx);
+        let input = update(window, cx, |window, cx| {
+            cx.new(|cx| InputState::new(window, cx))
+        });
+        let field = input.clone();
+        let mut under = Dialog::new("Name", move |_, _| div().child(Input::new(&field)));
+        under.confirm = Some(Confirm::new("Save"));
+        let under = show(window, under, cx);
+        update(window, cx, |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        });
+        let over = show(window, ask(), cx);
+        let enter = |is_held, cx: &mut TestAppContext| {
+            update(window, cx, |window, cx| {
+                let down = KeyDownEvent {
+                    keystroke: Keystroke::parse("enter").unwrap(),
+                    is_held,
+                    prefer_character_input: false,
+                };
+                window.dispatch_event(down.to_platform_input(), cx);
+            });
+        };
+        enter(false, cx);
+        assert_eq!(*over.borrow(), [true]);
+        for _ in 0..20 {
+            // It gives the focus back once it is off the screen.
+            cx.executor().advance_clock(Duration::from_millis(20));
+            update(window, cx, |window, cx| window.simulate_next_frame(cx));
+            enter(true, cx);
+        }
+        assert!(under.borrow().is_empty());
+        enter(false, cx);
+        assert_eq!(*under.borrow(), [true]);
     }
 }

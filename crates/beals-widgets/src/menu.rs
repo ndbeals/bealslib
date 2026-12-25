@@ -23,6 +23,7 @@ use gpui_kit::{
 use crate::around::Around;
 use crate::middle_scroll::with_middle_scroll;
 use crate::popover::tell_later;
+use crate::press::is_press;
 use crate::rows::{Step, by_letter};
 use crate::select::line;
 use crate::style::Drawn;
@@ -765,7 +766,7 @@ fn on_key(
         memory.update(cx, |memory, cx| memory.step(row, cx));
         return true;
     }
-    if event.is_held && matches!(typed.key.as_str(), "enter" | "space") {
+    if event.is_held && is_press(&typed.key) {
         // Of the press that opened it.
         return true;
     }

@@ -14,8 +14,8 @@ use gpui_kit::{
     Window, div, hsla, img, linear_color_stop, linear_gradient, white,
 };
 
-use crate::dialog::{ENTER_AS_KEY, bind_enter_as_key};
 use crate::middle_scroll::with_middle_scroll;
+use crate::press::on_enter;
 use crate::rows::Step;
 use crate::style::Drawn;
 use crate::{
@@ -296,7 +296,6 @@ fn tile(item: &PickerItem, look: &PickerLook) -> Div {
 
 impl RenderOnce for Picker {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        bind_enter_as_key(cx);
         let mut look = style(cx).picker.clone();
         if let Some(change) = self.change {
             change(&mut look);
@@ -450,10 +449,13 @@ impl RenderOnce for Picker {
             .when_some(look.line, |head, line| head.border_b_1().border_color(line))
             .child(div().flex_1().min_w_0().child(search))
             .children(count);
-        div()
-            .id(self.id)
-            .test_support()
-            .key_context(ENTER_AS_KEY)
+        let picker = div().id(self.id).test_support();
+        let enter = move |window: &mut Window, cx: &mut App| {
+            if let Some(key) = &taken {
+                choose(key, window, cx);
+            }
+        };
+        on_enter(picker, enter, cx)
             .capture_action(move |_: &MoveUp, _, cx| {
                 cx.stop_propagation();
                 up(cx);
@@ -461,15 +463,6 @@ impl RenderOnce for Picker {
             .capture_action(move |_: &MoveDown, _, cx| {
                 cx.stop_propagation();
                 down(cx);
-            })
-            .capture_key_down(move |event, window, cx| {
-                if event.keystroke.key == "enter" {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if let Some(key) = taken.as_ref().filter(|_| !event.is_held) {
-                        choose(key, window, cx);
-                    }
-                }
             })
             .w_full()
             .flex()

@@ -382,5 +382,9 @@ fn a_held_key_chooses_no_item(cx: &mut TestAppContext) {
         // A press of its own does, once.
         bench.hold(key, cx);
         assert_eq!(log.take(), ["Copy"], "{key}");
+        // Its repeats don't open the menu again, and the next press does.
+        assert!(!shows(&bench, row("Copy"), cx), "{key}");
+        bench.press(key, cx);
+        assert!(shows(&bench, row("Copy"), cx), "{key}");
     }
 }

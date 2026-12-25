@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use beals_widgets::{Style, set_style};
 use gpui_kit::base::{Root, RootPlugin};
+use gpui_kit::component::Theme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, Background, Bounds, Context, Div, ElementId,
@@ -29,6 +30,7 @@ mod notice;
 mod picker;
 mod plain;
 mod popover;
+mod press;
 mod row;
 mod rule_editor;
 mod select;
@@ -91,9 +93,12 @@ fn open<E: IntoElement>(
 ) -> Bench {
     let opened = Rc::new(RefCell::new(None));
     let field = cx.update(|cx| {
-        gpui_kit::init(cx);
+        // Once: again, the kit's bindings would go over those of our widgets.
+        if !cx.has_global::<Theme>() {
+            gpui_kit::init(cx);
+            Root::register_plugin::<Lines>(cx, |_, _| Lines);
+        }
         set_style(style, cx);
-        Root::register_plugin::<Lines>(cx, |_, _| Lines);
         let field = cx.focus_handle();
         let page = Page {
             build: Rc::new(move || build().into_any_element()),

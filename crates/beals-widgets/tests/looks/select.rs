@@ -586,5 +586,9 @@ fn a_held_key_chooses_no_row(cx: &mut TestAppContext) {
         // A press of its own does, once.
         picks.bench.hold(key, cx);
         assert_eq!(picks.picked(), ["apple"], "{key} {searches}");
+        // Its repeats don't open the list again, and the next press does.
+        assert!(!picks.is_open(cx), "{key} {searches}");
+        picks.bench.press(key, cx);
+        assert!(picks.is_open(cx), "{key} {searches}");
     }
 }

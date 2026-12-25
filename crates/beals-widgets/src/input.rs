@@ -11,6 +11,7 @@ use gpui_kit::{
     WeakFocusHandle, Window, div,
 };
 
+use crate::around::Around;
 use crate::style::{Drawn, focus_ring};
 use crate::{Face, Font, Kind, Look, Shape, State, style};
 
@@ -243,11 +244,8 @@ impl RenderOnce for Input {
             };
             let input = input.gap(shape.gap).draw_shape(&shape).draw_face(&face);
             let input = input.when_some(self.color, Styled::text_color);
-            return div()
-                .relative()
-                .w_full()
-                .child(input)
-                .children(focus_ring(&around));
+            let field = div().relative().w_full().child(input);
+            return Around::guarding(field.children(focus_ring(&around)));
         };
 
         shape.height = None;
@@ -262,7 +260,7 @@ impl RenderOnce for Input {
             .py_0()
             .draw_font(&shape.font)
             .when_some(face.text, Styled::text_color);
-        div()
+        let field = div()
             .relative()
             .w_full()
             .draw_shape(&shape)
@@ -276,7 +274,8 @@ impl RenderOnce for Input {
             })
             .child(caption)
             .child(input)
-            .children(focus_ring(&shape))
+            .children(focus_ring(&shape));
+        Around::guarding(field)
     }
 }
 

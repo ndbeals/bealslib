@@ -10,6 +10,7 @@ use gpui_kit::{
     Pixels, RenderOnce, SharedString, Styled, Window, px,
 };
 
+use crate::around::Around;
 use crate::dimmed::is_dimmed;
 use crate::style::{focus_ring, on_press};
 use crate::{FocusRing, Kind, Shape, TextLook, style};
@@ -163,7 +164,7 @@ impl RenderOnce for Checkbox {
             .children(mark);
         let label = self.label.clone();
         let label = label.map(|text| look.label.around().flex_shrink_1().min_w_0().child(text));
-        Base::new(self.id)
+        let checkbox = Base::new(self.id)
             .state(if on {
                 CheckboxState::Checked
             } else {
@@ -184,6 +185,7 @@ impl RenderOnce for Checkbox {
             })
             .child(square)
             .children(label)
-            .children(focus_ring(&ring))
+            .children(focus_ring(&ring));
+        Around::guarding(checkbox)
     }
 }

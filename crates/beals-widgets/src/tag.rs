@@ -13,6 +13,7 @@ use gpui_kit::{
     div,
 };
 
+use crate::around::Around;
 use crate::dimmed::is_dimmed;
 use crate::style::{Drawn, focus_ring, on_press};
 use crate::{Kind, Look, Shape, State, style};
@@ -242,7 +243,7 @@ impl RenderOnce for Tag {
         let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
         // The base button's own line height is the font's size.
         let line = window.text_style().line_height;
-        Base::new(self.id)
+        let tag = Base::new(self.id)
             .line_height(line)
             .flex()
             .flex_none()
@@ -263,7 +264,7 @@ impl RenderOnce for Tag {
                 button.on_click(move |event, window, cx| on_click(event, window, cx))
             })
             .children(parts)
-            .when(is_focused, |button| button.children(focus_ring(shape)))
-            .into_any_element()
+            .when(is_focused, |button| button.children(focus_ring(shape)));
+        Around::guarding(tag).into_any_element()
     }
 }

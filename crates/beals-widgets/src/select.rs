@@ -17,10 +17,10 @@ use gpui_kit::{
     Subscription, TestSupportExt, Window, canvas, div, point, px, rems,
 };
 
-use crate::dialog::{ENTER_AS_KEY, bind_enter_as_key};
 use crate::dimmed::is_dimmed;
 use crate::middle_scroll::with_middle_scroll;
 use crate::popover::tell_later;
+use crate::press::on_enter;
 use crate::rows::{Step, by_letter};
 use crate::style::{Drawn, focus_ring};
 use crate::{Face, FocusRing, Kind, Look, Popover, Side, State, Surface, TextLook, style};
@@ -497,10 +497,7 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
         if is_dimmed() {
             look.trigger.disabled.opacity = None;
         }
-        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
-            bind_enter_as_key(cx);
-            Memory::new(cx)
-        });
+        let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| Memory::new(cx));
 
         let rows = self.entries.iter().filter_map(Entry::row);
         let chosen = self.value.as_ref().and_then(|value| {
@@ -933,9 +930,9 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .left_0()
             .size_full()
         };
-        div()
-            .id(self.child("list"))
-            .test_support()
+        let list = div().id(self.child("list")).test_support();
+        let enter = move |window: &mut Window, cx: &mut App| enter(Key::Enter, window, cx);
+        on_enter(list, enter, cx)
             .track_focus(&focus)
             .relative()
             .flex()
@@ -961,18 +958,6 @@ impl<V: Clone + PartialEq + 'static> List<V> {
             .capture_action(move |_: &MoveDown, window, cx| {
                 cx.stop_propagation();
                 down(Key::Step(Step::Down), window, cx);
-            })
-            .key_context(ENTER_AS_KEY)
-            .capture_key_down(move |event, window, cx| {
-                if event.keystroke.key != "enter" {
-                    return;
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                // A held one is of the press that opened it.
-                if !event.is_held {
-                    enter(Key::Enter, window, cx);
-                }
             })
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
                 if !focus.is_focused(window) {
