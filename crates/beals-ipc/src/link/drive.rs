@@ -300,9 +300,14 @@ async fn serve<C: Connector>(
     let held = RefCell::new(Held::default());
     let mut events = Events::over(&client, || connector.subscribe(&client), events);
     events.pause = timing.renew;
-    // Ends with the connection.
+    events.patience = timing.patience;
+    // Ends with the connection, and says why.
     let mut feed = pin!(async {
-        while let Some(news) = events.next().await {
+        loop {
+            let news = match events.news().await {
+                Ok(news) => news,
+                Err(down) => return down,
+            };
             match news {
                 News::Subscribed => {
                     // The snapshot that follows says where it stands.
@@ -361,7 +366,7 @@ async fn serve<C: Connector>(
         tokio::select! {
             // The events first: an answer read after an event is told after it.
             biased;
-            () = &mut feed => break Down::Lost,
+            down = &mut feed => break down,
             ended = next_ended(&mut calls), if busy => {
                 match ended.how {
                     How::Answered => watch.answered(!calls.is_empty()),

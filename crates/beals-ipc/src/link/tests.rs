@@ -188,6 +188,7 @@ impl Fake {
                 move |_, pending, _, _| {
                     let (fake, shutdown) = (fake.clone(), shutdown.clone());
                     async move {
+                        fake.answers().await;
                         let live = Lagging(fake.0.events.subscribe());
                         let mut sink = pending.accept().await?;
                         let now = (fake.0.revision.load(Ordering::SeqCst), "now".to_owned());
@@ -532,6 +533,21 @@ async fn a_daemon_that_answers_nothing_is_noticed() {
     assert_eq!(window.next().await, Update::Down(Down::NotRunning));
 }
 
+/// Nothing else would tell: no call waits for an answer.
+#[tokio::test]
+async fn a_renewed_subscription_without_an_answer_is_noticed() {
+    let timing = Timing {
+        patience: Duration::from_millis(100),
+        ..QUICK
+    };
+    let mut window = connected::<0>(timing).await;
+    window.fake.0.hung.send_replace(true);
+    window.fake.say((0, "lag".into()));
+    assert_eq!(window.next().await, Update::Down(Down::NotAnswering));
+    window.fake.0.hung.send_replace(false);
+    window.expect_connected().await;
+}
+
 #[tokio::test]
 async fn a_slow_call_is_waited_for_while_the_daemon_answers() {
     let timing = Timing {
@@ -664,4 +680,31 @@ async fn events_without_a_link() {
     assert_eq!(events.next().await, Some(News::Event((0, "now".into()))));
     fake.stop().await;
     assert_eq!(events.next().await, None);
+}
+
+/// A loop beside it that drops `next` again and again doesn't push the limit back.
+#[tokio::test]
+async fn events_without_a_link_have_a_limit_too() {
+    let fake = Fake::new();
+    fake.start();
+    let client = connect(&fake.0.endpoint.endpoint, CONNECT_TIMEOUT, None)
+        .await
+        .unwrap();
+    let subscribe = || client.subscribe::<Event, _>("subscribe", rpc_params![], "unsubscribe");
+    let mut events = Events::new(&client, subscribe).await.unwrap();
+    (events.pause, events.patience) = (QUICK.renew, Duration::from_millis(100));
+    events.next().await.unwrap();
+    events.next().await.unwrap();
+    fake.0.hung.send_replace(true);
+    fake.say((0, "lag".into()));
+    let ended = async {
+        loop {
+            let next = tokio::time::timeout(Duration::from_millis(30), events.next()).await;
+            if let Ok(next) = next {
+                return next;
+            }
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(2), ended).await;
+    assert_eq!(ended.expect("no end within 2 s"), None);
 }

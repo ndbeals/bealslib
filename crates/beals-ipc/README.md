@@ -258,7 +258,8 @@ while let Some(update) = updates.next().await {
   gives up by itself, elsewhere add a time limit.
 
 A tray that keeps its daemon running uses `beals_daemon::Supervisor` for the connection instead, and `link::Events` for a subscription that is
-made again when the daemon ends it.
+made again when the daemon ends it. Connect again when `next` gives `None`: the connection has ended, or no new
+subscription came within 5 s.
 
 ## Document the API: `schema::Api`
 
