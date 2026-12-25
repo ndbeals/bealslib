@@ -1,0 +1,23 @@
+[package]
+name = "beals-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "The config files of a daemon: several TOML files with one undo history, saved all or none"
+
+[dependencies]
+beals-config = { path = "../beals-config" }
+beals-files = { path = "../beals-files", features = ["watch", "backup", "history"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+beals-files = { path = "../beals-files", features = ["memory", "testing"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

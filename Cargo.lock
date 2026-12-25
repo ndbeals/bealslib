@@ -960,6 +960,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "beals-store"
+version = "0.4.0"
+dependencies = [
+ "beals-config",
+ "beals-files",
+ "tempfile",
+ "thiserror 2.0.22",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "beals-telemetry"
 version = "0.4.0"
 dependencies = [

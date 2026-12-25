@@ -16,6 +16,8 @@ more):
   (`template upgrade-deps`), bumps and tags releases (`semver`) and runs hooks (`hooks ai run <name>`)
 - `beals-config` (+ `-derive`): comment-preserving TOML settings: shapes, patching, merging
 - `beals-files`: safe config saves, watching, backups, undo history, state files, file systems in memory
+- `beals-store`: the config files of a daemon: several TOML files, hand edits, one undo history, saves of all or none, and
+  the task that owns them (on `beals-config` and `beals-files`)
 - `beals-instance` / `beals-daemon`: per-app instances and folders / per-instance background daemon,
   its supervision from a tray, and start at sign-in
 - `beals-ipc`: local IPC endpoints and JSON-RPC over lines
