@@ -48,10 +48,21 @@ jobs:
             echo "::error::Test didn't start on main for $GITHUB_SHA within 5 minutes"
             exit 1
           fi
-          if ! gh run watch "$run" --exit-status --interval 30 > /dev/null; then
-            echo "::error::Test failed on $GITHUB_SHA"
-            exit 1
-          fi
+          # Only waits: the conclusion decides.
+          gh run watch "$run" --interval 30 > /dev/null || true
+          conclusion=$(gh run view "$run" --json conclusion --jq .conclusion)
+          case "$conclusion" in
+            success) ;;
+            # GitHub drops a run that waits behind another one on main when a newer push queues.
+            cancelled)
+              echo "::error::Test was cancelled on $GITHUB_SHA, probably by a newer push to main. Nothing was published. Re-run Test (run $run), then the failed jobs of this release"
+              exit 1
+              ;;
+            *)
+              echo "::error::Test didn't pass on $GITHUB_SHA (run $run: ${conclusion:-not finished}). Nothing was published"
+              exit 1
+              ;;
+          esac
 
   # Without caches, so that nothing from another run gets into a release.
   build:

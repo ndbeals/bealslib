@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  # From templates/release, with a message of its own for a cancelled Test.
+  # The same checks as in templates/release: release_template.rs compares them.
   check:
     runs-on: ubuntu-latest
     # Includes waiting for Test.

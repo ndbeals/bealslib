@@ -94,6 +94,21 @@ fn only_the_last_job_may_write() {
     }
 }
 
+/// This repo's release.yml has the same checks, so a fix to one belongs in both.
+#[test]
+fn checks_a_tag_as_this_repo_does() {
+    let checks = |text: &str| {
+        let (_, rest) = text
+            .split_once("      - name: The tag is the version in Cargo.toml\n")
+            .unwrap();
+        rest.split_once("\n\n  ").unwrap().0.to_owned()
+    };
+    let ours = checks(&workflow(""));
+    assert!(ours.contains("Test was cancelled on"), "{ours}");
+    let repo = include_str!("../../../.github/workflows/release.yml").replace("\r\n", "\n");
+    assert_eq!(ours, checks(&repo));
+}
+
 #[test]
 fn the_installer_is_on_with_the_msi_template() {
     let templates = builtin().unwrap();
