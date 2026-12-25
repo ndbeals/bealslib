@@ -2,7 +2,7 @@
 //! its own non-default instance, stops its daemon and removes the instance directory, even on
 //! failure.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -647,6 +647,72 @@ async fn a_supervisor_brings_back_a_killed_daemon_and_not_a_stopped_one() {
     assert_eq!(supervisor.stop().await.unwrap(), StopOutcome::Stopped);
     assert_eq!(supervisor.ended(Ended::Requested).await, Err(Down::Stopped));
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
+}
+
+/// The test daemon, but it answers nothing while `hangs`.
+struct Hangs<'a> {
+    daemon: &'a TestDaemon,
+    hangs: Cell<bool>,
+}
+
+impl Hangs<'_> {
+    async fn answer(&self) {
+        if self.hangs.get() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+impl Daemon for Hangs<'_> {
+    type Client = SocketAddr;
+    type Error = io::Error;
+    type Info = String;
+
+    async fn connect(&self, instance: &Instance) -> Result<SocketAddr, Connect<io::Error>> {
+        self.daemon.connect(instance).await
+    }
+
+    async fn info(&self, client: &SocketAddr) -> io::Result<String> {
+        self.answer().await;
+        self.daemon.info(client).await
+    }
+
+    fn protocol_of(info: &String) -> &str {
+        info
+    }
+
+    async fn shutdown(&self, client: &SocketAddr) -> io::Result<()> {
+        self.answer().await;
+        self.daemon.shutdown(client).await
+    }
+}
+
+/// The clock is paused while the old daemon is waited for, and runs again for the start of the new one.
+#[tokio::test]
+async fn a_supervisor_asked_to_restart_a_hung_daemon_kills_it() {
+    let t = TestInstance::new();
+    let home = home();
+    let daemon = Hangs {
+        daemon: &t.daemon,
+        hangs: Cell::new(true),
+    };
+    connect_or_start(&daemon, &home, &t.instance, &opts())
+        .await
+        .unwrap();
+    let old = probe(&t.paths(), STEM).unwrap();
+    let hook = |mut cmd: std::process::Command| {
+        tokio::time::resume();
+        daemon.hangs.set(false);
+        spawn_detached(&mut cmd).map(Started::Child)
+    };
+    let mut start = opts();
+    start.hook = Some(&hook);
+    let mut supervisor = Supervisor::new(&daemon, &home, &t.instance, "0.1.0", STEM, start);
+    tokio::time::pause();
+    let down = supervisor.start().await.unwrap_err();
+    assert_eq!(down, Down::NotAnswering);
+    supervisor.restart(down).await.unwrap();
+    assert_ne!(probe(&t.paths(), STEM).unwrap(), old);
 }
 
 /// A long-running process that is not the daemon.

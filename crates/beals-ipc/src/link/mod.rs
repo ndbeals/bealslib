@@ -82,7 +82,7 @@ pub async fn check<D: Daemon<Client = Client>>(
     match tokio::time::timeout(PATIENCE, info).await {
         Ok(Ok(_)) => Ok(client),
         Ok(Err(CompatError::Incompatible { daemon, .. })) => Err(Down::Incompatible { daemon }),
-        Ok(Err(e @ CompatError::Protocol(_))) => Err(Down::failed(e)),
+        Ok(Err(e)) => Err(Down::failed(e)),
         Err(_) => Err(Down::NotAnswering),
     }
 }

@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// A program to find: its base name and the environment variable that overrides its path.
+#[derive(Debug, Clone, Copy)]
 pub struct ExeSpec {
     /// Base name, without `.exe`.
     pub name: &'static str,

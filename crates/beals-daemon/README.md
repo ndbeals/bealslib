@@ -109,6 +109,8 @@ pass an explicit path (`StartOptions::explicit_exe`); there is no opt-out. `find
 in the variable or next to the current executable only, and gives `None` instead of an error. After connecting,
 `ensure_compatible(&daemon, &client, ours)` checks the protocol version (semver; a `0.x` minor
 change breaks) and gives back the daemon's whole `Info`; `protocol_compatible` is the bare check.
+`compatible_within` does the same with a limit: a daemon that takes the connection and then says nothing
+is `CompatError::NotAnswering`.
 
 ## Start at sign-in: `Autostart`
 
@@ -197,8 +199,10 @@ a daemon that runs as that user.
 
 ## Keep it running from a tray: `Supervisor`
 
-It starts the daemon again after a crash, and gives up after three within 60 s. Each step ends with a connection
-to a compatible daemon or with the reason there is none, so the app keeps its own commands and events:
+It starts the daemon again after a crash, and gives up after three within 60 s. A start that fails counts as a
+crash, however long it takes, and is tried again after a pause: 5 s if it was the only one lately, else 20 s. Each
+step ends with a connection to a compatible daemon or with the reason there is none, so the app keeps its own
+commands and events:
 
 ```rust,no_run
 # use beals_daemon::{Connect, Daemon, Down, Ended, ExeSpec, StartOptions, Supervisor};
@@ -237,6 +241,7 @@ loop {
                 Down::Stopped => "stopped",
                 Down::GaveUp => "stopped working: click to try again",
                 Down::NeedsRestart => "needs a restart: click to restart it",
+                Down::NotAnswering => "doesn't answer: click to restart it",
             });
             tokio::select! {
                 next = supervisor.wait(down) => next, // someone else started one
@@ -252,6 +257,10 @@ supervisor.stop().await?;
 # Ok(())
 # }
 ```
+
+`restart` asks an incompatible or hung daemon to stop. One that doesn't answer, and doesn't go within 10 s either,
+is killed, as by `force_stop`. If that refuses, the reason stays `Down::NotAnswering` and the log says why.
+`stop` never kills: a hung daemon makes it fail after 20 s at most.
 
 `Ended::Requested` is for a daemon that said it was asked to stop; the app's own events have to tell. At the end of
 the user's session (`beals_platform::SessionEvent::Ending`) leave the loop, or it would start the daemon again.

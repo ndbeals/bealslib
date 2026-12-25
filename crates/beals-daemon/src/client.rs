@@ -271,11 +271,15 @@ pub fn protocol_compatible(ours: &str, theirs: &str) -> bool {
     maj == tmaj && (maj != 0 || min == tmin)
 }
 
-/// Why [`ensure_compatible`] failed.
+/// Why there is a connection to a daemon but no use in it: what [`ensure_compatible`] and [`compatible_within`]
+/// found.
 #[derive(Debug)]
 pub enum CompatError<E> {
     /// Asking the daemon for its info failed.
     Protocol(E),
+    /// The daemon took the connection, but gave no info within `after`: it hangs. Only from
+    /// [`compatible_within`].
+    NotAnswering { after: Duration },
     Incompatible {
         daemon: String,
         ours: String,
@@ -290,6 +294,11 @@ impl<E: fmt::Display> fmt::Display for CompatError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Protocol(e) => write!(f, "asking the daemon for its info failed: {e}"),
+            Self::NotAnswering { after } => write!(
+                f,
+                "the daemon accepted the connection but didn't answer within {}",
+                show_duration(*after)
+            ),
             Self::Incompatible {
                 daemon,
                 ours,
@@ -307,12 +316,13 @@ impl<E: std::error::Error + 'static> std::error::Error for CompatError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Protocol(e) => Some(e),
-            Self::Incompatible { .. } => None,
+            Self::NotAnswering { .. } | Self::Incompatible { .. } => None,
         }
     }
 }
 
-/// Asks the daemon for its info and checks its protocol against `ours`; returns the info.
+/// Asks the daemon for its info and checks its protocol against `ours`; returns the info. It waits for as long as
+/// the daemon takes: [`compatible_within`] has a limit.
 ///
 /// # Errors
 ///
@@ -337,6 +347,23 @@ pub async fn ensure_compatible<D: Daemon>(
                 .unwrap_or_else(|| "restart the daemon".to_owned()),
         })
     }
+}
+
+/// [`ensure_compatible`], but a daemon that doesn't answer within `limit` is [`CompatError::NotAnswering`]. For a
+/// program that stays connected, and has to tell a daemon that hangs from one that has gone.
+///
+/// # Errors
+///
+/// As [`ensure_compatible`], and when `limit` ends first.
+pub async fn compatible_within<D: Daemon>(
+    d: &D,
+    client: &D::Client,
+    ours: &str,
+    limit: Duration,
+) -> Result<D::Info, CompatError<D::Error>> {
+    tokio::time::timeout(limit, ensure_compatible(d, client, ours))
+        .await
+        .unwrap_or(Err(CompatError::NotAnswering { after: limit }))
 }
 
 /// What a stop request found.
@@ -607,6 +634,34 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "asking the daemon for its info failed: boom"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_that_says_nothing_is_not_answering() {
+        struct Hung;
+        impl Daemon for Hung {
+            type Client = ();
+            type Error = io::Error;
+            type Info = String;
+
+            async fn connect(&self, _: &Instance) -> Result<(), Connect<io::Error>> {
+                Ok(())
+            }
+            async fn info(&self, (): &()) -> io::Result<String> {
+                std::future::pending().await
+            }
+            fn protocol_of(info: &String) -> &str {
+                info
+            }
+            async fn shutdown(&self, (): &()) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let found = compatible_within(&Hung, &(), "1.0.0", Duration::from_secs(5)).await;
+        assert_eq!(
+            found.unwrap_err().to_string(),
+            "the daemon accepted the connection but didn't answer within 5 seconds"
         );
     }
 
