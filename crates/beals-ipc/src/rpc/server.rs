@@ -1,6 +1,6 @@
 //! Serving a jsonrpsee [`RpcModule`] over line-framed local-socket connections.
 
-use super::line_codec;
+use super::framing::RequestLines;
 use crate::AsyncListener;
 use futures_lite::StreamExt;
 use interprocess::local_socket::tokio::Stream;
@@ -215,7 +215,7 @@ async fn connection(
     module.extensions_mut().insert(peer);
     let module = Arc::new(module);
     let (reader, writer) = tokio::io::split(stream);
-    let mut lines = FramedRead::new(reader, line_codec());
+    let mut lines = FramedRead::new(reader, RequestLines::new());
     let (out, out_rx) = mpsc::channel(SUBSCRIPTION_BUFFER);
     let writer = tokio::spawn(write_lines(writer, out_rx));
     // One task per line: it answers the line, then forwards its subscriptions' notifications.
@@ -243,21 +243,32 @@ async fn connection(
             } => next,
         };
         let (permit, next) = next;
-        let line = match next {
+        match next {
             None => break,
-            Some(Ok(line)) => line,
+            Some(Ok(Some(line))) => {
+                calls.spawn(answer(
+                    module.clone(),
+                    line,
+                    out.clone(),
+                    permit,
+                    hooks.clone(),
+                ));
+            }
+            // Its id is unknown: the line is skipped, not kept.
+            Some(Ok(None)) => {
+                tracing::debug!("refusing an IPC message that is too long");
+                let out = out.clone();
+                calls.spawn(async move {
+                    let refusal = error_response(Id::Null, ErrorCode::OversizedRequest);
+                    let _ = out.send(refusal).await;
+                    drop(permit);
+                });
+            }
             Some(Err(error)) => {
                 tracing::debug!(%error, "closing IPC connection after an unreadable line");
                 break;
             }
-        };
-        calls.spawn(answer(
-            module.clone(),
-            line,
-            out.clone(),
-            permit,
-            hooks.clone(),
-        ));
+        }
         while calls.try_join_next().is_some() {}
     }
 
@@ -712,18 +723,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_line_closes_only_that_connection() {
+    async fn an_oversized_line_is_answered_and_the_connection_stays() {
         let (module, _) = stub_module();
         let (endpoint, _shutdown) = serve_for_test(module);
-        let mut big = LineClient::connect(&endpoint.endpoint).await;
-        let mut line = "x".repeat(MAX_MESSAGE_BYTES + 1);
-        line.push('\n');
-        // The server may close mid-write; a write error is fine.
-        big.try_send_partial(&line).await;
-        assert!(big.recv_eof().await, "connection should be closed");
-
-        let mut other = LineClient::connect(&endpoint.endpoint).await;
-        assert_echo(&mut other).await;
+        let mut client = LineClient::connect(&endpoint.endpoint).await;
+        // Several times the limit, and the next call in the same write: neither gets lost or answered twice.
+        let line = "x".repeat(3 * MAX_MESSAGE_BYTES);
+        client.send(&format!("{line}\n{ECHO}")).await;
+        let mut answers = [client.recv_json().await, client.recv_json().await];
+        // Lines are answered side by side, so in any order.
+        answers.sort_by_key(|answer| answer["id"].as_u64());
+        assert_eq!(answers[0]["id"], Value::Null);
+        assert_eq!(answers[0]["error"]["code"], -32007, "{}", answers[0]);
+        assert_eq!(answers[1]["result"], "hi", "{}", answers[1]);
+        assert_echo(&mut client).await;
     }
 
     /// One connection runs at most `CALLS_PER_CONNECTION` calls at once; the rest wait their turn.

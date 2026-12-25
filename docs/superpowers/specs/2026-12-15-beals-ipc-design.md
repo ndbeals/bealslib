@@ -112,7 +112,7 @@ Exact types are the builder's to design.
 
 ## JSON-RPC layer (feature `rpc`)
 
-Wire format unchanged: one compact JSON-RPC 2.0 message per `\n`-terminated line; the server accepts lines up to 1 MiB and closes a connection that sends a longer one; the client reads any length.
+Wire format unchanged: one compact JSON-RPC 2.0 message per `\n`-terminated line; the server accepts lines up to 1 MiB and answers a longer one with error -32007 and a null id; the client reads any length.
 
 - **Server, `serve(listener, module, shutdown)`**, ported from PCPanel-rs:
   - Takes an `RpcModule<()>` (callers merge their `into_rpc()` into one).
@@ -186,7 +186,7 @@ Ported from PCPanel-rs `schema.rs`. The generic part is identical in both apps a
 
 - On Unix the socket is in the home folder. A home folder on NFS or similar may not support sockets.
 - On macOS the socket mode cannot be set before bind. Until it is set, the uid check on accept keeps other users out.
-- On Windows a client does not check who serves the endpoint: the first-instance rule makes a squatter impossible for other users. On Unix it does (above), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
+- On Windows a client checks who owns the pipe (since v0.4.1): the endpoint's user, SYSTEM or the Administrators group. On Unix it checks the server's user (above), so a socket put in a folder that others can write to (umask 002 or 000) is refused; they can still delete the files there. Root or SYSTEM can always impersonate.
 - The connect timeout is only a "busy" timeout on Windows. A Unix connect to a live socket does not wait.
 - The hooks see member strings the client sent; the app must treat them as untrusted (PCPanel-rs keeps only known client kinds).
 - A root daemon acting for a user cannot bind on Unix (above).
