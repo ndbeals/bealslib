@@ -518,7 +518,8 @@ mod tests {
     const ECHOED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"hi"}"#;
 
     /// `echo` returns its param (-32602 without one), `slow` sleeps for an hour, `fail`
-    /// fails with -32000, `panic` and `panic_later` panic, and `subscribe` (notifications `note`, ended by `unsubscribe`) sends 1,
+    /// fails with -32000, `panic` and `panic_later` panic, and `subscribe` (notifications `note`,
+    /// ended by `unsubscribe`) sends 1,
     /// 2, 3… every 20 ms; the flag is set once its sink reports closed.
     fn stub_module() -> (RpcModule<()>, Arc<AtomicBool>) {
         let closed = Arc::new(AtomicBool::new(false));
