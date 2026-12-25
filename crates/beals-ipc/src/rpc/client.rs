@@ -63,23 +63,34 @@ impl fmt::Debug for Members {
 }
 
 impl Members {
-    fn note(&self, id: &Id<'_>) {
-        if let Some(ask) = &self.ask {
-            let members = ask();
-            let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
-            noted.insert(id.clone().into_owned(), members);
-        }
+    /// Asks for the members of each of the calls `ids`, and notes them if `message`, of so many `entries`, isn't
+    /// too long with them.
+    fn note(
+        &self,
+        message: &impl Serialize,
+        ids: &[&Id<'_>],
+        entries: usize,
+    ) -> Result<(), ClientError> {
+        let Some(ask) = &self.ask else {
+            return self.check_size(message, 0);
+        };
+        let members: Vec<_> = ids.iter().map(|_| ask()).collect();
+        // As the line is written: each entry gets those of the last call that has any.
+        let added = members.iter().rfind(|members| !members.is_empty());
+        let added = added.map_or(0, |members| members_text(members).len() + 1);
+        self.check_size(message, entries * added)?;
+        let mut noted = self.noted.lock().unwrap_or_else(PoisonError::into_inner);
+        noted.extend(ids.iter().map(|id| (*id).clone().into_owned()).zip(members));
+        Ok(())
     }
 
-    /// An error if `message` is longer than the server takes: it would close the connection, and every
-    /// other call on it would fail too. The members aren't counted here, but the room for them is.
-    fn check_size(&self, message: &impl Serialize) -> Result<(), ClientError> {
+    /// An error if `message`, with `added` bytes of members, is longer than the server takes: it would close
+    /// the connection, and every other call on it would fail too.
+    fn check_size(&self, message: &impl Serialize, added: usize) -> Result<(), ClientError> {
         let Some(max) = self.max_line else {
             return Ok(());
         };
-        let room = self.ask.as_ref().map_or(0, |_| ROOM_FOR_MEMBERS);
-        let max = max - room;
-        let mut size = Size(0);
+        let mut size = Size(added);
         serde_json::to_writer(&mut size, message)?;
         if size.0 <= max {
             return Ok(());
@@ -93,8 +104,7 @@ impl Members {
     }
 }
 
-/// How much shorter than the server's limit a request has to be: its [members](MembersFn) are only known
-/// when they are added.
+/// What is kept free for the [members](MembersFn) of a notification: they are only known when it is written.
 const ROOM_FOR_MEMBERS: usize = 4 << 10;
 
 /// Counts what is written to it.
@@ -120,24 +130,21 @@ impl RpcServiceT for Members {
         &self,
         request: Request<'a>,
     ) -> impl Future<Output = Self::MethodResponse> + Send + 'a {
-        let checked = self.check_size(&request);
-        let call = checked.map(|()| {
-            self.note(&request.id);
-            self.inner.call(request)
-        });
+        let noted = self.note(&request, &[&request.id], 1);
+        let call = noted.map(|()| self.inner.call(request));
         async move { call?.await }
     }
 
     fn batch<'a>(&self, batch: Batch<'a>) -> impl Future<Output = Self::BatchResponse> + Send + 'a {
-        let checked = self.check_size(&batch);
-        let call = checked.map(|()| {
-            for entry in batch.iter() {
-                if let Ok(BatchEntry::Call(request)) = entry {
-                    self.note(&request.id);
-                }
-            }
-            self.inner.batch(batch)
-        });
+        let ids: Vec<_> = batch
+            .iter()
+            .filter_map(|entry| match entry {
+                Ok(BatchEntry::Call(request)) => Some(&request.id),
+                _ => None,
+            })
+            .collect();
+        let noted = self.note(&batch, &ids, batch.len());
+        let call = noted.map(|()| self.inner.batch(batch));
         async move { call?.await }
     }
 
@@ -145,7 +152,8 @@ impl RpcServiceT for Members {
         &self,
         notification: Notification<'a>,
     ) -> impl Future<Output = Self::NotificationResponse> + Send + 'a {
-        let checked = self.check_size(&notification);
+        let room = self.ask.as_ref().map_or(0, |_| ROOM_FOR_MEMBERS);
+        let checked = self.check_size(&notification, room);
         let call = checked.map(|()| self.inner.notification(notification));
         async move { call?.await }
     }
@@ -178,17 +186,22 @@ fn take_members(line: &str, noted: &Noted) -> Option<Vec<(&'static str, String)>
     found
 }
 
+/// `members` as they are written into a request, without the comma before them.
+fn members_text(members: &[(&'static str, String)]) -> String {
+    members
+        .iter()
+        .map(|(name, value)| format!("\"{name}\":{}", serde_json::json!(value)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// `line` with `members` added to its request, or to each in a batch. The rest of the text is
 /// kept as it is, as is a line that isn't JSON.
 fn add_members(line: &str, members: &[(&'static str, String)]) -> String {
     if members.is_empty() {
         return line.to_owned();
     }
-    let members = members
-        .iter()
-        .map(|(name, value)| format!("\"{name}\":{}", serde_json::json!(value)))
-        .collect::<Vec<_>>()
-        .join(",");
+    let members = members_text(members);
     let object = |text: &str| match text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
         Some(body) => {
             let comma = if body.trim().is_empty() { "" } else { "," };
@@ -298,8 +311,8 @@ impl TransportReceiverT for LineReceiver {
 /// Connects to the server at `endpoint`; `timeout` is [`connect_async`]'s. `members`, if given, is
 /// called for each request to add string members to it. Must be called inside a tokio runtime.
 ///
-/// A request, batch or notification that is too long for the server ([`MAX_MESSAGE_BYTES`], less 4 KiB with
-/// `members`) isn't sent: it fails with an error object of code [`OVERSIZED_REQUEST_CODE`], and the
+/// A request, batch or notification that is too long for the server ([`MAX_MESSAGE_BYTES`] with its members; those of
+/// a notification count as 4 KiB) isn't sent: it fails with an error object of code [`OVERSIZED_REQUEST_CODE`], and the
 /// connection stays.
 ///
 /// # Errors
@@ -646,6 +659,35 @@ mod tests {
         // `{"jsonrpc":"2.0","id":…,"method":"echo","params":[""]}` around it.
         let fits = "x".repeat(MAX_MESSAGE_BYTES - ROOM_FOR_MEMBERS - 100);
         assert_eq!(client.echo(fits.clone()).await.unwrap(), fits);
+    }
+
+    /// The members are counted as they are written: to the byte, and for each entry of a batch.
+    #[tokio::test]
+    async fn members_count_toward_the_server_limit() {
+        use jsonrpsee::core::params::BatchRequestBuilder;
+        let (endpoint, _shutdown) = serve_for_test(module());
+        let members: MembersFn = Arc::new(|| vec![("client", "\"".repeat(3000))]);
+        let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
+            .await
+            .unwrap();
+        // The ID's digits don't change on the way: one call each.
+        let around = r#"{"jsonrpc":"2.0","id":0,"method":"echo","params":[""],"client":""}"#;
+        let most = MAX_MESSAGE_BYTES - around.len() - 6000;
+        let sent = client.echo("x".repeat(most)).await;
+        assert_eq!(sent.unwrap().len(), most);
+        let sent = client.echo("x".repeat(most + 1)).await;
+        assert!(matches!(sent, Err(ClientError::Call(_))), "{sent:?}");
+
+        for (text, fits) in [(4_300, true), (4_500, false)] {
+            let mut batch = BatchRequestBuilder::new();
+            for _ in 0..100 {
+                let params = jsonrpsee::core::rpc_params!["x".repeat(text)];
+                batch.insert("echo", params).unwrap();
+            }
+            let sent = client.batch_request::<String>(batch).await;
+            assert_eq!(sent.is_ok(), fits, "{:?}", sent.err());
+        }
+        assert_eq!(client.echo("again".into()).await.unwrap(), "again");
     }
 
     /// A response line over the server's own limit reaches the client whole, and the connection
