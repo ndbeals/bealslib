@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use beals_instance::{Home, Instance};
 
-use crate::client::ask_to_stop;
+use crate::client::{Attempt, ask_to_stop, go_on_starting};
 use crate::holder::while_held;
 use crate::{
     CompatError, Connect, Daemon, StartOptions, StopError, StopOptions, StopOutcome,
-    compatible_within, connect_or_start, force_stop, platform, stop_daemon,
+    compatible_within, force_stop, platform, stop_daemon,
 };
 
 /// So many crashes within [`CRASH_WINDOW`] mean that a program can't stay up.
@@ -19,6 +19,8 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
 /// How often [`Supervisor::wait`] looks for a daemon.
 const LOOK: Duration = Duration::from_secs(5);
+/// What a daemon has at least to answer, also when an earlier step that was dropped used up its time.
+const ANSWER: Duration = Duration::from_millis(500);
 
 /// How long [`Supervisor::start`] waits after a failed start, by how many crashes and failed starts there were
 /// lately. With the default start timeout, three failed starts take 25 to 40 s.
@@ -39,11 +41,11 @@ impl CrashLoop {
         self.0.len() >= CRASH_LIMIT
     }
 
-    /// Counts a start that began at `began` and failed at `at` as a crash. The time it took is no part of the 60 s:
-    /// starts that take 30 s to fail would never be three within them.
-    fn start_failed(&mut self, began: Instant, at: Instant) -> bool {
+    /// Counts a start that failed at `at` as a crash. The time it `took` is no part of the 60 s: starts that take
+    /// 30 s to fail would never be three within them.
+    fn start_failed(&mut self, took: Duration, at: Instant) -> bool {
         for crash in &mut self.0 {
-            *crash += at.saturating_duration_since(began);
+            *crash += took;
         }
         self.crashed(at)
     }
@@ -114,12 +116,29 @@ enum Found<C> {
     Nothing,
 }
 
+/// How far the present step has got. It is kept beside the step, so that one that is dropped and called again goes on,
+/// and doesn't begin every wait and start anew.
+#[derive(Default)]
+struct Progress {
+    /// A crash has been counted, and what is left of that daemon has until then to go or to answer.
+    old_until: Option<tokio::time::Instant>,
+    /// No start before this.
+    paused_until: Option<tokio::time::Instant>,
+    attempt: Option<Attempt>,
+    /// Since when a daemon that took a connection hasn't answered.
+    asked: Option<tokio::time::Instant>,
+    /// When `wait` looks next.
+    look_at: Option<tokio::time::Instant>,
+}
+
 /// Keeps the daemon of one instance running, for the program that shows it, such as a tray icon.
 ///
 /// The app holds the connection and follows its own events. Each method here is a step that ends with a
 /// connection to a compatible daemon, or with the reason there is none ([`Down`]). What went wrong is
 /// logged. Dropping a step's future, to handle a click meanwhile, is fine: call [`start`](Self::start),
-/// or the step again.
+/// or the step again, and it goes on with the same start, wait or pause. Only [`restart`](Self::restart) is a new
+/// wish of the user each time, so go on after that with `start`. A step needs the time that one connect takes, or it
+/// never gets on.
 pub struct Supervisor<'a, D> {
     daemon: &'a D,
     home: &'a Home,
@@ -132,8 +151,7 @@ pub struct Supervisor<'a, D> {
     connected: bool,
     /// Whether the daemon has said yes to a shutdown request. It may be saving, so it isn't killed.
     agreed: bool,
-    /// No start before this. Kept here, so that a step that is dropped and called again doesn't skip the pause.
-    paused_until: Option<tokio::time::Instant>,
+    progress: Progress,
 }
 
 impl<'a, D: Daemon> Supervisor<'a, D> {
@@ -160,7 +178,7 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
             crashes: CrashLoop::default(),
             connected: false,
             agreed: false,
-            paused_until: None,
+            progress: Progress::default(),
         }
     }
 
@@ -173,25 +191,73 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     ///
     /// `Down::GaveUp`, `Down::NeedsRestart` or `Down::NotAnswering`.
     pub async fn start(&mut self) -> Result<D::Client, Down> {
+        if let Some(deadline) = self.progress.old_until {
+            let found = self.old_one(deadline).await;
+            self.progress.old_until = None;
+            if let Some(found) = found {
+                return found;
+            }
+        }
         loop {
-            if let Some(until) = self.paused_until {
+            if let Some(until) = self.progress.paused_until {
                 tokio::time::sleep_until(until).await;
             }
-            let began = tokio::time::Instant::now();
-            match connect_or_start(self.daemon, self.home, self.instance, &self.start).await {
+            let called = tokio::time::Instant::now();
+            let attempt = &mut self.progress.attempt;
+            let started =
+                go_on_starting(self.daemon, self.home, self.instance, &self.start, attempt);
+            let started = started.await;
+            let began = self.progress.attempt.as_ref().map(|attempt| attempt.began);
+            // The silence of a daemon before this one doesn't count.
+            if self.progress.asked < began {
+                self.progress.asked = None;
+            }
+            match started {
                 Ok(client) => match self.check(client).await {
                     Found::Ready(client) => return Ok(client),
-                    Found::Unfit(down) => return Err(down),
+                    Found::Unfit(down) => {
+                        self.progress.attempt = None;
+                        return Err(down);
+                    }
                     Found::Broken | Found::Nothing => {}
                 },
                 Err(e) => tracing::warn!("{e}"),
             }
+            self.progress.attempt = None;
             let now = tokio::time::Instant::now();
-            if self.crashes.start_failed(began.into_std(), now.into_std()) {
-                self.paused_until = None;
+            // At most the two waits it has: more is the time since a step that was dropped.
+            let took = (now - began.unwrap_or(called)).min(self.start.timeout.saturating_mul(2));
+            if self.crashes.start_failed(took, now.into_std()) {
+                self.progress.paused_until = None;
                 return Err(Down::GaveUp);
             }
-            self.paused_until = Some(now + PAUSES[self.crashes.0.len() - 1]);
+            self.progress.paused_until = Some(now + PAUSES[self.crashes.0.len() - 1]);
+        }
+    }
+
+    /// Looks for what is left of a crashed daemon, or runs in its place, for as long as something holds the lock. A
+    /// daemon on its way out holds it, and a new one would end with "already running". `None`: it takes a start.
+    async fn old_one(&mut self, deadline: tokio::time::Instant) -> Option<Result<D::Client, Down>> {
+        let paths = self.home.paths(self.instance).ok()?;
+        let stem = self.stop.lock_stem;
+        let mut silent = false;
+        let running = while_held::<_, D::Error>(&paths, stem, deadline, async || {
+            let found = self.look().await;
+            // A crashed one can be silent for a while too, until its crash dump is written.
+            silent = matches!(found, Found::Unfit(Down::NotAnswering));
+            Ok(match found {
+                Found::Ready(client) => Some(Ok(client)),
+                Found::Unfit(down) if !silent => Some(Err(down)),
+                _ => None,
+            })
+        });
+        match running.await {
+            Ok(found) => found,
+            Err(StopError::Timeout) if silent => Some(Err(Down::NotAnswering)),
+            Err(e) => {
+                tracing::warn!("waiting for the old daemon: {e}");
+                None
+            }
         }
     }
 
@@ -213,30 +279,12 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         if how == Ended::Requested {
             return Err(Down::Stopped);
         }
-        let now = tokio::time::Instant::now();
-        if uncounted && self.crashes.crashed(now.into_std()) {
-            return Err(Down::GaveUp);
-        }
-        // One that is still on its way out holds its lock, and a new one would end with "already running".
-        if let Ok(paths) = self.home.paths(self.instance) {
-            let (stem, deadline) = (self.stop.lock_stem, now + self.stop.timeout);
-            let mut silent = false;
-            let running = while_held::<_, D::Error>(&paths, stem, deadline, async || {
-                let found = self.look().await;
-                // A crashed one can be silent for a while too, until its crash dump is written.
-                silent = matches!(found, Found::Unfit(Down::NotAnswering));
-                Ok(match found {
-                    Found::Ready(client) => Some(Ok(client)),
-                    Found::Unfit(down) if !silent => Some(Err(down)),
-                    _ => None,
-                })
-            });
-            match running.await {
-                Ok(Some(found)) => return found,
-                Ok(None) => {}
-                Err(StopError::Timeout) if silent => return Err(Down::NotAnswering),
-                Err(e) => tracing::warn!("waiting for the old daemon: {e}"),
+        if uncounted {
+            let now = tokio::time::Instant::now();
+            if self.crashes.crashed(now.into_std()) {
+                return Err(Down::GaveUp);
             }
+            self.progress.old_until = Some(now + self.stop.timeout);
         }
         self.start().await
     }
@@ -247,9 +295,14 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     ///
     /// The new reason, when that changes: a daemon came that is incompatible or doesn't answer, or it went.
     pub async fn wait(&mut self, down: Down) -> Result<D::Client, Down> {
+        // A start that was dropped is given up with this. What it started is then reaped.
+        self.progress.attempt = None;
         loop {
-            tokio::time::sleep(LOOK).await;
-            let now = match self.look().await {
+            let next = tokio::time::Instant::now() + LOOK;
+            tokio::time::sleep_until(*self.progress.look_at.get_or_insert(next)).await;
+            let found = self.look().await;
+            self.progress.look_at = None;
+            let now = match found {
                 Found::Ready(client) => {
                     self.crashes = CrashLoop::default();
                     return Ok(client);
@@ -281,12 +334,20 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     /// failed. The log says why it wasn't stopped.
     pub async fn restart(&mut self, down: Down) -> Result<D::Client, Down> {
         self.crashes = CrashLoop::default();
-        self.paused_until = None;
+        // A daemon that is still starting is waited for, or every click would start one more.
+        let (attempt, limit) = (self.progress.attempt.take(), self.start.timeout);
+        self.progress = Progress {
+            attempt: attempt.filter(|attempt| attempt.began.elapsed() < limit),
+            ..Progress::default()
+        };
         if matches!(down, Down::NeedsRestart | Down::NotAnswering) {
             // An earlier call that was dropped may have put a good one in its place.
             match self.look().await {
                 Found::Ready(client) => return Ok(client),
-                Found::Unfit(down) => self.stop_old(down).await,
+                Found::Unfit(down) => {
+                    self.progress.attempt = None;
+                    self.stop_old(down).await;
+                }
                 Found::Broken | Found::Nothing => {}
             }
         }
@@ -332,8 +393,12 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     async fn look(&mut self) -> Found<D::Client> {
         match self.daemon.connect(self.instance).await {
             Ok(client) => self.check(client).await,
-            Err(Connect::NotRunning) => Found::Nothing,
+            Err(Connect::NotRunning) => {
+                self.progress.asked = None;
+                Found::Nothing
+            }
             Err(Connect::Failed(e)) => {
+                self.progress.asked = None;
                 tracing::debug!("could not connect to the daemon: {e}");
                 Found::Broken
             }
@@ -342,11 +407,15 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
 
     /// Whether the daemon behind `client` can be used. If so, the app is given it.
     async fn check(&mut self, client: D::Client) -> Found<D::Client> {
-        let limit = self.start.timeout;
-        let Err(e) = compatible_within(self.daemon, &client, self.protocol, limit).await else {
+        let (now, limit) = (tokio::time::Instant::now(), self.start.timeout);
+        let until = *self.progress.asked.get_or_insert(now) + limit;
+        let limit = until.saturating_duration_since(now).max(ANSWER.min(limit));
+        let info = compatible_within(self.daemon, &client, self.protocol, limit).await;
+        self.progress.asked = None;
+        let Err(e) = info else {
             self.connected = true;
             self.agreed = false;
-            self.paused_until = None;
+            self.progress = Progress::default();
             return Found::Ready(client);
         };
         tracing::warn!("{e}");
@@ -556,6 +625,72 @@ mod tests {
                 assert!(step.await.is_err(), "still going");
             }
             assert_eq!(starts.get(), 1);
+        })
+        .await;
+    }
+
+    /// Calls `step` again after each second, as a tray that also redraws its icon does, until it ends.
+    async fn in_seconds<T>(limit: u32, mut step: impl AsyncFnMut() -> T) -> Option<T> {
+        for _ in 0..limit {
+            if let Ok(ended) = tokio::time::timeout(Duration::from_secs(1), step()).await {
+                return Some(ended);
+            }
+        }
+        None
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_that_is_dropped_every_second_is_one_start_and_gives_up() {
+        let (daemon, starts) = (Fake::default(), Cell::new(0));
+        supervised(&daemon, &|| starts.set(starts.get() + 1), async |s| {
+            s.start.timeout = Duration::from_secs(5);
+            assert!(in_seconds(9, async || s.start().await).await.is_none());
+            assert_eq!(starts.get(), 1, "5 s for it, and a pause of 5 s");
+            assert!(in_seconds(1, async || s.start().await).await.is_none());
+            assert!(starts.get() <= 2);
+            let ended = in_seconds(40, async || s.start().await).await;
+            assert_eq!(ended, Some(Err(Down::GaveUp)));
+            assert_eq!(starts.get(), CRASH_LIMIT);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_daemon_is_found_by_steps_dropped_every_second() {
+        let daemon = Fake::default();
+        daemon.running.replace(Some("1.0.0"));
+        daemon.silent.set(true);
+        supervised(&daemon, &|| panic!("it runs"), async |s| {
+            s.start.timeout = Duration::from_secs(5);
+            let ended = in_seconds(7, async || s.start().await).await;
+            assert_eq!(ended, Some(Err(Down::NotAnswering)));
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_daemon_is_not_waited_for_anew_after_each_drop() {
+        let (daemon, starts) = (Fake::default(), Cell::new(0));
+        daemon.running.replace(Some("1.0.0"));
+        supervised(&daemon, &|| starts.set(starts.get() + 1), async |s| {
+            let _lock = acquire(&s.home.paths(s.instance).unwrap(), "fake").unwrap();
+            s.start().await.unwrap();
+            daemon.running.replace(None);
+            in_seconds(9, async || s.ended(Ended::Crashed).await).await;
+            assert_eq!(starts.get(), 0);
+            in_seconds(3, async || s.ended(Ended::Crashed).await).await;
+            assert_eq!(starts.get(), 1);
+        })
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_that_is_dropped_every_second_still_looks() {
+        let daemon = Fake::default();
+        daemon.running.replace(Some("1.0.0"));
+        supervised(&daemon, &|| panic!("it runs"), async |s| {
+            let found = in_seconds(6, async || s.wait(Down::Stopped).await).await;
+            assert_eq!(found, Some(Ok(())));
         })
         .await;
     }

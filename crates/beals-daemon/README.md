@@ -262,7 +262,8 @@ supervisor.stop().await?;
 `restart` asks an incompatible or hung daemon to stop. A hung one that doesn't answer that within 10 s, nor a last
 look after it, is killed, as by `force_stop`. One that answered is shutting down and is never killed. If the old
 one stays, `restart` ends with `Down::NotAnswering` again, or `Down::GaveUp` if it takes no connections any more.
-`stop` never kills: a hung daemon makes it fail after 20 s at most.
+Every step can be dropped, to handle a click say. Called again, it goes on with the same start, wait or pause; after a
+`restart` that is `start`, since `restart` begins anew. `stop` never kills: a hung daemon makes it fail after 20 s at most.
 
 `Ended::Requested` is for a daemon that said it was asked to stop; the app's own events have to tell. At the end of
 the user's session (`beals_platform::SessionEvent::Ending`) leave the loop, or it would start the daemon again.

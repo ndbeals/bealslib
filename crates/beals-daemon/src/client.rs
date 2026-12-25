@@ -200,13 +200,29 @@ pub async fn connect_or_start<D: Daemon>(
     instance: &Instance,
     opts: &StartOptions<'_>,
 ) -> Result<D::Client, StartError<D::Error>> {
-    match d.connect(instance).await {
-        Ok(c) => return Ok(c),
-        Err(Connect::NotRunning) => {}
-        Err(Connect::Failed(e)) => return Err(StartError::Connect(e)),
-    }
-    let exe = daemon_exe(&opts.exe, opts.explicit_exe.as_deref()).map_err(exe_error)?;
+    go_on_starting(d, home, instance, opts, &mut None).await
+}
+
+/// A daemon that was started and can't be reached yet.
+pub(crate) struct Attempt {
+    pub(crate) began: Instant,
+    child: Watched,
+    found_another: bool,
+    /// The next pause between two looks.
+    delay: Duration,
+}
+
+/// [`connect_or_start`], which keeps what it has begun in `attempt`. With that, a call after one that was dropped
+/// waits for the same daemon until the same deadline, instead of starting another.
+pub(crate) async fn go_on_starting<D: Daemon>(
+    d: &D,
+    home: &Home,
+    instance: &Instance,
+    opts: &StartOptions<'_>,
+    attempt: &mut Option<Attempt>,
+) -> Result<D::Client, StartError<D::Error>> {
     let start = || {
+        let exe = daemon_exe(&opts.exe, opts.explicit_exe.as_deref()).map_err(exe_error)?;
         let mut cmd = daemon_command(instance, &exe);
         let started = match opts.hook {
             Some(hook) => hook(cmd),
@@ -219,27 +235,42 @@ pub async fn connect_or_start<D: Daemon>(
             Err(e) => Err(StartError::Spawn(e)),
         }
     };
-    let mut child = start()?;
-    let mut found_another = false;
     let log_dir = || home.paths(instance).map_or_default(|p| p.log_dir);
-    let deadline = Instant::now() + opts.timeout;
-    let mut delay = Duration::from_millis(50);
     loop {
-        tokio::time::sleep(delay).await;
-        // A just-starting daemon may yield "not running" or an error; retry on any.
-        if let Ok(c) = d.connect(instance).await {
-            return Ok(c);
+        match d.connect(instance).await {
+            Ok(c) => return Ok(c),
+            Err(Connect::Failed(e)) if attempt.is_none() => return Err(StartError::Connect(e)),
+            // A just-starting daemon may yield "not running" or an error; retry on any.
+            Err(_) => {}
         }
+        let Some(begun) = attempt else {
+            let child = start()?;
+            let delay = Duration::from_millis(50);
+            *attempt = Some(Attempt {
+                began: Instant::now(),
+                child,
+                found_another: false,
+                delay: delay * 2,
+            });
+            tokio::time::sleep(delay).await;
+            continue;
+        };
+        let deadline = begun.began + opts.timeout;
         // Another daemon was running and still can't be reached: it is starting, or on its way out. In
         // the second case it takes a new one, which ends again at once in the first.
-        if std::mem::take(&mut found_another) && Instant::now() < deadline {
-            child = start()?;
+        if std::mem::take(&mut begun.found_another) && Instant::now() < deadline {
+            begun.child = start()?;
         }
         // Report a daemon that died at startup now rather than at the deadline.
-        if let Some(status) = child.0.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
-            child.0 = None;
-            found_another = status.code() == Some(EXIT_ALREADY_RUNNING);
-            if !found_another {
+        if let Some(status) = begun
+            .child
+            .0
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
+        {
+            begun.child.0 = None;
+            begun.found_another = status.code() == Some(EXIT_ALREADY_RUNNING);
+            if !begun.found_another {
                 return Err(StartError::Exited {
                     code: status.code(),
                     log_dir: log_dir(),
@@ -252,7 +283,9 @@ pub async fn connect_or_start<D: Daemon>(
                 after: opts.timeout,
             });
         }
-        delay = (delay * 2).min(Duration::from_millis(500));
+        let delay = begun.delay;
+        begun.delay = (delay * 2).min(Duration::from_millis(500));
+        tokio::time::sleep(delay).await;
     }
 }
 
