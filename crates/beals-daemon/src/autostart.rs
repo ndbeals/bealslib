@@ -47,7 +47,7 @@ impl<'a> Autostart<'a> {
     ///
     /// # Errors
     ///
-    /// - `InvalidInput`: `program` isn't absolute, or an argument has a control character. On Windows
+    /// - `InvalidInput`: `program` isn't absolute, or it or an argument has a control character. On Windows
     ///   also: a plain entry's command line is over 260 characters, the most the `Run` key takes. On
     ///   Linux also: `program` has a `=` in it, which a desktop entry can't start.
     /// - `NotFound`: `program` isn't a file.
@@ -62,6 +62,10 @@ impl<'a> Autostart<'a> {
                 "{} is not an absolute path",
                 program.display()
             )));
+        }
+        // In a desktop file, a line break in it would begin another entry of the file.
+        if program.to_string_lossy().contains(char::is_control) {
+            return Err(invalid(format!("{program:?} has a control character")));
         }
         if !program.is_file() {
             return Err(io::Error::new(
@@ -161,6 +165,8 @@ mod tests {
         let relative = Path::new("appd");
         assert_eq!(kind(relative, &[]), io::ErrorKind::InvalidInput);
         assert_eq!(kind(&exe, &["a\0b"]), io::ErrorKind::InvalidInput);
+        let two_lines = exe.with_file_name("app\nHidden=true");
+        assert_eq!(kind(&two_lines, &[]), io::ErrorKind::InvalidInput);
         let missing = exe.with_file_name("no-such-program");
         assert_eq!(kind(&missing, &[]), io::ErrorKind::NotFound);
         // A folder is there, but can't be run.
