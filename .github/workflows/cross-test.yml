@@ -111,7 +111,8 @@ jobs:
         run: |
           . .github/cross/env.sh
           mkdir archives
-          cargo nextest archive --cargo-quiet --workspace --exclude beals --all-features \
+          # beals-build is for build scripts, which run on this machine: its embed-resource links for Windows only when built on it.
+          cargo nextest archive --cargo-quiet --workspace --exclude beals --exclude beals-build --all-features \
             -E 'platform(target) and not binary(compile_fail) and not binary(plan_fail)' \
             --archive-file archives/workspace.tar.zst
           cargo nextest archive --cargo-quiet -p beals --all-features --archive-file archives/beals.tar.zst
