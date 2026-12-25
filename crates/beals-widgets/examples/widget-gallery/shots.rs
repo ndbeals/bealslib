@@ -4,14 +4,12 @@
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
+use beals_gui::testing::Picture;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext, HeadlessAppContext, Window, base, platform, px, size,
-};
+use gpui_kit::{App, AppContext, Window, px, size};
 
 use super::page::looks::{Icons, Look, PICTURES, load_fonts};
 use super::page::{self, Page};
@@ -112,25 +110,23 @@ fn draw(
     act: Option<Act>,
     to: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    // A first window, tall enough for any of them, to measure it.
-    let (mut cx, window) = open(look, mode, section, (width, 4000.))?;
-    let height = cx.update_window(window, |_, window, _| window.find("only").bounds().bottom())?;
-    drop(cx);
+    // A first one, tall enough for any of them, to measure it.
+    let mut whole = open(look, mode, section, (width, 4000.))?;
+    let height = whole.update(|window, _| window.find("only").bounds().bottom())?;
+    drop(whole);
     let height = f32::from(height + px(24.)).max(least);
 
-    let (mut cx, window) = open(look, mode, section, (width, height))?;
+    let mut picture = open(look, mode, section, (width, height))?;
     if let Some(act) = act {
-        let before = cx.capture_screenshot(window)?;
-        cx.update_window(window, |_, window, cx| act(window, cx))?;
+        let before = picture.pixels()?;
+        picture.update(act)?;
         // A tooltip waits.
-        cx.advance_clock(Duration::from_secs(1));
-        settle(&mut cx, window)?;
-        if *cx.capture_screenshot(window)?.as_raw() == *before.as_raw() {
+        picture.wait(Duration::from_secs(1))?;
+        if picture.pixels()? == before {
             return Err(format!("{}: nothing happened", to.display()).into());
         }
     }
-    cx.capture_screenshot(window)?.save(to)?;
-    Ok(())
+    Ok(picture.save(to)?)
 }
 
 fn open(
@@ -138,42 +134,23 @@ fn open(
     mode: ThemeMode,
     section: &'static str,
     (width, height): (f32, f32),
-) -> Result<(HeadlessAppContext, AnyWindowHandle), Box<dyn Error>> {
-    let mut cx = HeadlessAppContext::with_platform(
-        platform::current_text_system(),
-        Arc::new(Icons),
-        platform::current_headless_renderer,
-    );
-    let missing = cx.update(|cx| {
-        gpui_kit::init(cx);
+) -> Result<Picture, Box<dyn Error>> {
+    let init = |cx: &mut App| {
         page::init(cx);
-        // Else a picture can catch a control halfway through its animation.
-        cx.set_reduce_motion(true);
         load_fonts(cx)
-    });
-    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let page = cx.new(|cx| {
-            let mut page = Page::new(&missing, window, cx);
-            (page.look, page.mode, page.only) = (look, mode, Some(section));
-            page.apply(cx);
-            page
-        });
-        cx.new(|cx| base::Root::new(page, window, cx))
-    })?;
-    let window = window.into();
-    cx.update_window(window, |_, window, _| window.activate_window())?;
-    settle(&mut cx, window)?;
-    Ok((cx, window))
-}
-
-/// Some parts are only as wide as they should be in the frame after the one that measured them.
-fn settle(cx: &mut HeadlessAppContext, window: AnyWindowHandle) -> Result<(), Box<dyn Error>> {
-    for _ in 0..4 {
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.simulate_next_frame(cx);
-        })?;
-        cx.run_until_parked();
-    }
-    Ok(())
+    };
+    let picture = Picture::open(
+        size(px(width), px(height)),
+        Icons,
+        init,
+        |missing, window, cx| {
+            cx.new(|cx| {
+                let mut page = Page::new(&missing, window, cx);
+                (page.look, page.mode, page.only) = (look, mode, Some(section));
+                page.apply(cx);
+                page
+            })
+        },
+    )?;
+    Ok(picture)
 }

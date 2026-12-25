@@ -5,19 +5,16 @@
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use beals_config::{Seg, Value};
 use beals_gui::settings::{
     self, Controls, Depth, FileStore, Form, Layout, Open, Options, Preset, SearchStyle,
     SettingsView, key_path,
 };
+use beals_gui::testing::Picture;
 use gpui_kit::assets::Assets;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    App, AppContext, AssetSource, Entity, HeadlessAppContext, Window, base, platform, px, size,
-};
+use gpui_kit::{App, AppContext, AssetSource, Entity, Window, px, size};
 
 use super::sample::{START, Sample, controls};
 
@@ -153,7 +150,7 @@ pub fn run(folder: &Path) -> Result<(), Box<dyn Error>> {
                 Theme::change(mode, None, cx);
                 controls()
             };
-            draw(shot, Arc::new(Assets), kit, &file)?;
+            draw(shot, Assets, kit, &file)?;
         }
     }
     #[cfg(feature = "widgets")]
@@ -187,7 +184,7 @@ fn widgets(folder: &Path) -> Result<(), Box<dyn Error>> {
                 looks::apply(look, mode, &fonts, cx);
                 controls().with_widgets()
             };
-            draw(shot, Arc::new(looks::Icons), dressed, &file)?;
+            draw(shot, looks::Icons, dressed, &file)?;
         }
     }
     Ok(())
@@ -196,7 +193,7 @@ fn widgets(folder: &Path) -> Result<(), Box<dyn Error>> {
 /// `dress` sets the theme before the window opens, and says how the controls are drawn.
 fn draw(
     shot: Shot,
-    assets: Arc<dyn AssetSource>,
+    assets: impl AssetSource,
     dress: impl FnOnce(&mut App) -> Controls,
     to: &Path,
 ) -> Result<(), Box<dyn Error>> {
@@ -205,44 +202,26 @@ fn draw(
     fs::write(&path, START)?;
     let store = FileStore::<Sample>::open("beals-gui-shots", path)?;
 
-    let mut cx = HeadlessAppContext::with_platform(
-        platform::current_text_system(),
-        assets,
-        platform::current_headless_renderer,
-    );
-    let (form, controls) = cx.update(|cx| {
-        gpui_kit::init(cx);
+    let mut opened = None;
+    let init = |cx: &mut App| {
         settings::init(cx);
-        // Else a picture can catch a control halfway through its animation.
-        cx.set_reduce_motion(true);
         let controls = dress(cx);
         (cx.new(|_| Form::new(store)), controls)
-    });
-    let (width, height) = shot.size;
-    let mut view = None;
-    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        let settings =
-            cx.new(|cx| SettingsView::new(&form, controls, shot.options.clone(), window, cx));
-        view = Some(settings.clone());
-        cx.new(|cx| base::Root::new(settings, window, cx))
-    })?;
-    let view = view.expect("the window has built it");
-    // Some parts are only as wide as they should be in the frame after the one that measured them.
-    let settle = |cx: &mut HeadlessAppContext| -> Result<(), Box<dyn Error>> {
-        for _ in 0..4 {
-            cx.update_window(window.into(), |_, window, cx| {
-                window.render_frame(cx);
-                window.simulate_next_frame(cx);
-            })?;
-            cx.run_until_parked();
-        }
-        Ok(())
     };
-    settle(&mut cx)?;
+    let (width, height) = shot.size;
+    let mut picture = Picture::open(
+        size(px(width), px(height)),
+        assets,
+        init,
+        |(form, controls), window, cx| {
+            let view = cx.new(|cx| SettingsView::new(&form, controls, shot.options, window, cx));
+            opened = Some((form, view.clone()));
+            view
+        },
+    )?;
+    let (form, view) = opened.expect("the window has built it");
     if let Some(act) = shot.act {
-        cx.update_window(window.into(), |_, window, cx| act(&form, &view, window, cx))?;
-        settle(&mut cx)?;
+        picture.update(|window, cx| act(&form, &view, window, cx))?;
     }
-    cx.capture_screenshot(window.into())?.save(to)?;
-    Ok(())
+    Ok(picture.save(to)?)
 }

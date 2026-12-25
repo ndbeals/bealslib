@@ -4,17 +4,15 @@
 #[path = "../examples/widget-gallery/page/mod.rs"]
 mod page;
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
+use beals_gui::testing::TestWindow;
 use beals_widgets::{close_dialogs, dialog_is_open};
 use gpui_kit::component::{ActiveTheme, WindowExt};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, ElementId, Entity, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, PlatformInput, TestAppContext, Window, WindowBounds, WindowOptions, point, px,
-    rgb, size,
+    AppContext, ElementId, Entity, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    PlatformInput, TestAppContext, point, px, rgb, size,
 };
 use page::Page;
 
@@ -22,53 +20,21 @@ fn part(id: &'static str, name: &'static str) -> ElementId {
     ElementId::NamedChild(Arc::new(id.into()), name.into())
 }
 
-fn update<R>(
-    window: AnyWindowHandle,
-    cx: &mut TestAppContext,
-    act: impl FnOnce(&mut Window, &mut App) -> R,
-) -> R {
-    let result = cx.update_window(window, |_, window, cx| {
-        window.render_frame(cx);
-        act(window, cx)
-    });
-    cx.run_until_parked();
-    result.expect("the window is open")
-}
-
-fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Page>) {
-    let opened = Rc::new(RefCell::new(None));
-    let page = Rc::new(RefCell::new(None));
-    let shown = page.clone();
+fn open(cx: &mut TestAppContext) -> (TestWindow, Entity<Page>) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         page::init(cx);
-        let options = WindowOptions {
-            // Tall enough for all of it: what is scrolled away can't be clicked.
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(0.), px(0.)),
-                size(px(1100.), px(4000.)),
-            ))),
-            ..WindowOptions::default()
-        };
-        let task = gpui_kit::open_window(options, cx, move |window, cx| {
-            let page = cx.new(|cx| Page::new(&["tavo"], window, cx));
-            *shown.borrow_mut() = Some(page.clone());
-            page
-        });
-        let opened = opened.clone();
-        cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
-            .detach();
     });
-    cx.run_until_parked();
-    let window = opened.take().expect("the window opened").0;
-    update(window, cx, |window, _| window.activate_window());
-    (window, page.take().expect("it has a page"))
+    // Tall enough for all of it: what is scrolled away can't be clicked.
+    TestWindow::open(size(px(1100.), px(4000.)), cx, |window, cx| {
+        cx.new(|cx| Page::new(&["tavo"], window, cx))
+    })
 }
 
 #[gpui_kit::test]
 fn the_slider_can_be_dragged(cx: &mut TestAppContext) {
     let (window, page) = open(cx);
-    let slider = update(window, cx, |window, _| window.find("slider").bounds());
+    let slider = window.update(cx, |window, _| window.find("slider").bounds());
     let value = |cx: &mut TestAppContext| {
         let slider = page.read_with(cx, |page, _| page.fields.slider.clone());
         slider.read_with(cx, |state, _| state.value().end())
@@ -90,7 +56,7 @@ fn the_slider_can_be_dragged(cx: &mut TestAppContext) {
     });
     let mut values = Vec::new();
     for event in [down, to(40.), to(80.)] {
-        update(window, cx, |window, cx| {
+        window.update(cx, |window, cx| {
             window.dispatch_event(event, cx);
         });
         values.push(value(cx));
@@ -110,10 +76,8 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
         ("Plain", "menu button", plain),
     ];
     for (look, menu, fill) in looks {
-        update(window, cx, |window, cx| {
-            window.click(part("look", look), cx)
-        });
-        update(window, cx, |window, _| {
+        window.update(cx, |window, cx| window.click(part("look", look), cx));
+        window.update(cx, |window, _| {
             let quads = window.painted_quads();
             assert!(
                 quads.iter().any(|quad| quad.background == fill.into()),
@@ -130,10 +94,10 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
             }
         });
         for control in ["default Chosen", "default switch", "checkbox", "row switch"] {
-            update(window, cx, |window, cx| window.click(control, cx));
+            window.update(cx, |window, cx| window.click(control, cx));
         }
         let painted =
-            |cx: &mut TestAppContext| update(window, cx, |window, _| window.painted_quads().len());
+            |cx: &mut TestAppContext| window.update(cx, |window, _| window.painted_quads().len());
         for opener in [
             "popover button",
             "above button",
@@ -147,17 +111,17 @@ fn every_section_in_every_look(cx: &mut TestAppContext) {
             "full picker",
         ] {
             let before = painted(cx);
-            update(window, cx, |window, cx| match opener {
+            window.update(cx, |window, cx| match opener {
                 "area" => window.right_click(opener, cx),
                 _ => window.click(opener, cx),
             });
             // Not always more: what lies under it is left out.
             assert_ne!(painted(cx), before, "{look}: {opener} opens");
-            update(window, cx, |window, cx| window.press("escape", cx));
+            window.update(cx, |window, cx| window.press("escape", cx));
         }
-        update(window, cx, |window, cx| window.click("default notice", cx));
-        update(window, cx, |window, cx| window.click("danger dialog", cx));
-        update(window, cx, |window, cx| {
+        window.update(cx, |window, cx| window.click("default notice", cx));
+        window.update(cx, |window, cx| window.click("danger dialog", cx));
+        window.update(cx, |window, cx| {
             assert!(!window.notifications(cx).is_empty(), "{look}");
             assert!(dialog_is_open(window, cx), "{look}");
             window.clear_notifications(cx);

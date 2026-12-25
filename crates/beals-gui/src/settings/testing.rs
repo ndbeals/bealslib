@@ -1,17 +1,17 @@
 //! A window with settings in it, for the tests of the controls and layouts.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Deref;
 use std::rc::Rc;
 
 use beals_config::{
     Field, FileType, KeyRule, Labels, Layout, MapOptions, Presence, Shape, TableShape, Value,
 };
 use gpui_kit::component::v_flex;
-use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Styled, Task, TestAppContext, VisualTestContext, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    App, AppContext, Context, ElementId, Entity, IntoElement, ParentElement, Render, Styled, Task,
+    TestAppContext, Window, point, px, size,
 };
 
 use super::row::row;
@@ -19,6 +19,7 @@ use super::{
     Controls, Descriptions, Failure, Form, Options, SaveMode, SettingField, SettingsView, Store,
     Stored, key_path,
 };
+use crate::testing::TestWindow;
 
 /// The crate's controls, and the same drawn with `beals-widgets` if they are there.
 pub fn both() -> Vec<Controls> {
@@ -126,9 +127,18 @@ impl Render for Rows {
 
 pub struct Page {
     pub form: Entity<Form>,
-    pub window: AnyWindowHandle,
+    window: TestWindow,
     pub sent: Rc<RefCell<Vec<Value>>>,
     rows: Option<Entity<Rows>>,
+}
+
+/// What isn't about the form.
+impl Deref for Page {
+    type Target = TestWindow;
+
+    fn deref(&self) -> &TestWindow {
+        &self.window
+    }
 }
 
 impl Page {
@@ -182,58 +192,19 @@ impl Page {
         cx: &mut TestAppContext,
         view: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) -> (Page, Entity<V>) {
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..WindowOptions::default()
-        };
-        let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             gpui_kit::init(cx);
             #[cfg(feature = "widgets")]
             beals_widgets::init(cx);
-            let task = gpui_kit::open_window(options, cx, view);
-            let opened = opened.clone();
-            cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
-                .detach();
         });
-        cx.run_until_parked();
-        let (window, view) = opened.take().expect("the window opened");
+        let (window, view) = TestWindow::open(size(px(width), px(height)), cx, view);
         let page = Page {
             form,
             window,
             sent: Rc::default(),
             rows: None,
         };
-        // GPUI only tells an active window's inputs that they lost the focus.
-        page.update(cx, |window, _| window.activate_window());
         (page, view)
-    }
-
-    /// Something in the window, after a frame. Then lets everything that follows from it happen.
-    pub fn update<R>(
-        &self,
-        cx: &mut TestAppContext,
-        act: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> R {
-        let result = cx.update_window(self.window, |_, window, cx| {
-            window.render_frame(cx);
-            act(window, cx)
-        });
-        cx.run_until_parked();
-        result.expect("the window is open")
-    }
-
-    pub fn draw(&self, cx: &mut TestAppContext) {
-        self.update(cx, |_, _| ());
-    }
-
-    /// Draws until what waits for a frame has had its turn.
-    pub fn settle(&self, cx: &mut TestAppContext) {
-        for _ in 0..4 {
-            self.update(cx, |window, cx| window.simulate_next_frame(cx));
-        }
-        self.draw(cx);
     }
 
     /// Takes the rows off the page, or puts them back.
@@ -249,83 +220,19 @@ impl Page {
     }
 
     pub fn has(&self, id: &str, cx: &mut TestAppContext) -> bool {
-        self.update(cx, |window, _| window.try_find(name(id)).is_some())
-    }
-
-    /// Whether this text is on the page.
-    pub fn shows(&self, text: &str, cx: &mut TestAppContext) -> bool {
-        self.update(cx, |window, _| {
-            let texts = gpui_kit::base::test_support::texts(window);
-            texts.iter().any(|shown| shown.text() == text)
-        })
-    }
-
-    /// Where each text that says this is.
-    pub fn texts(&self, text: &str, cx: &mut TestAppContext) -> Vec<Bounds<Pixels>> {
-        self.update(cx, |window, _| {
-            let texts = gpui_kit::base::test_support::texts(window);
-            let found = texts.iter().filter(|shown| shown.text() == text);
-            found.map(|shown| shown.bounds()).collect()
-        })
+        self.window.has(name(id), cx)
     }
 
     pub fn click(&self, id: &str, cx: &mut TestAppContext) {
-        self.update(cx, |window, cx| window.click(name(id), cx));
-    }
-
-    /// Clicks what has this accessible label.
-    pub fn click_label(&self, label: &str, cx: &mut TestAppContext) {
-        self.update(cx, |window, cx| {
-            let at = window.find_by_label(label).bounds().center();
-            window.pointer_down(at, MouseButton::Left, cx);
-            window.pointer_up(at, MouseButton::Left, cx);
-        });
-    }
-
-    /// Clicks the input with this label and types over what it has.
-    pub fn type_into(&self, label: &str, text: &str, cx: &mut TestAppContext) {
-        self.click_label(label, cx);
-        self.update(cx, |window, cx| {
-            window.press("ctrl-a", cx);
-            if text.is_empty() {
-                window.press("backspace", cx);
-            } else {
-                window.input(text, cx);
-            }
-        });
+        self.window.click(name(id), cx);
     }
 
     /// [`Page::type_into`] for the input in the row with this id: two rows can have the same label.
     pub fn type_into_at(&self, row: &str, text: &str, cx: &mut TestAppContext) {
-        self.update(cx, |window, cx| {
-            let row = window.find(name(row)).bounds();
-            // The controls are at the right end.
-            let at = point(row.right() - px(80.), row.center().y);
-            window.pointer_down(at, MouseButton::Left, cx);
-            window.pointer_up(at, MouseButton::Left, cx);
-        });
-        self.update(cx, |window, cx| {
-            window.press("ctrl-a", cx);
-            window.input(text, cx);
-        });
-    }
-
-    pub fn press(&self, key: &str, cx: &mut TestAppContext) {
-        self.update(cx, |window, cx| window.press(key, cx));
-    }
-
-    /// Takes the focus from whatever has it.
-    pub fn blur(&self, cx: &mut TestAppContext) {
-        self.update(cx, |window, cx| window.blur(cx));
-        self.draw(cx);
-    }
-
-    /// Brings another window to the front, and then this one again.
-    pub fn switch_away(&self, cx: &mut TestAppContext) {
-        VisualTestContext::from_window(self.window, cx).deactivate_window();
-        self.settle(cx);
-        self.update(cx, |window, _| window.activate_window());
-        self.settle(cx);
+        let row = self.update(cx, |window, _| window.find(name(row)).bounds());
+        // The controls are at the right end.
+        self.click_at(point(row.right() - px(80.), row.center().y), cx);
+        self.type_over(text, cx);
     }
 
     /// What [`Form::save_and_wait`] answers.
@@ -340,14 +247,6 @@ impl Page {
         .detach();
         self.settle(cx);
         answer.take()
-    }
-
-    /// The text that the input or the dropdown with this label shows.
-    pub fn text(&self, label: &str, cx: &mut TestAppContext) -> String {
-        self.update(cx, |window, _| {
-            let found = window.find_by_label(label);
-            found.value().unwrap_or_default().to_owned()
-        })
     }
 
     /// The form's value.

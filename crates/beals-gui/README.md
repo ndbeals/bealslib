@@ -9,6 +9,7 @@ same gpui-kit: types of two GPUI versions don't mix.
 | `icons` | `icon_image`: an icon from `beals-platform` as a GPUI image |
 | `settings` | settings from a `beals-config` struct: `Tree`, `Form`, `FileStore`, `Controls`, `row`, `SettingsView` |
 | `widgets` | `Controls::with_widgets`: the settings pages drawn with `beals-widgets`, so they look like the rest of the app. A middle click then scrolls a page too |
+| `testing` | `testing::TestWindow` for tests of windows, and `testing::Picture`, which draws a view to a PNG without a desktop |
 
 ## Settings from a config struct
 
@@ -371,6 +372,72 @@ fn show(cx: &mut App) {
         cx.new(|_| Empty)
     })
     .detach();
+}
+```
+
+## Tests and pictures of windows
+
+With the feature `testing`, on in `dev-dependencies`, `TestWindow` is a window in a `#[gpui_kit::test]`: `click`, `press`,
+`type_into`, `has`, `shows`, `settle`. Each draws a frame first and lets everything that follows happen, so that the next line sees
+it. A window that the app opened itself becomes one with `TestWindow::from`, and `update` gives the kit's window for the
+rest, such as a drag.
+
+```rust,no_run
+use beals_gui::testing::TestWindow;
+use gpui_kit::component::button::Button;
+use gpui_kit::{
+    AppContext, Context, IntoElement, ParentElement, Render, TestAppContext, Window, div, px, size,
+};
+
+struct Page {
+    saved: bool,
+}
+
+impl Render for Page {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let save = cx.listener(|page, _, _, _| page.saved = true);
+        div().child(Button::new("save").label("Save").on_click(save))
+    }
+}
+
+// With `#[gpui_kit::test]`.
+fn the_button_saves(cx: &mut TestAppContext) {
+    // What the app does before its window opens: its theme, fonts and keys too.
+    cx.update(gpui_kit::init);
+    let (window, page) = TestWindow::open(size(px(800.), px(600.)), cx, |_, cx| {
+        cx.new(|_| Page { saved: false })
+    });
+    window.click("save", cx);
+    assert!(page.read_with(cx, |page, _| page.saved));
+}
+```
+
+`Picture` draws a view with the system's fonts and GPU, but without a window or a desktop, for a page to look at after a change
+or a table of an app's screens. Its clock stands still and animations are off, so the same view gives the same file.
+
+```rust,no_run
+use std::path::Path;
+
+use beals_gui::testing::Picture;
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext, Render, Window, px, size};
+
+# struct Page;
+# impl Render for Page {
+#     fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl gpui_kit::IntoElement {
+#         gpui_kit::div()
+#     }
+# }
+fn draw(to: &Path) -> gpui_kit::Result<()> {
+    let init = |cx: &mut gpui_kit::App| Theme::change(ThemeMode::Dark, None, cx);
+    let size = size(px(1280.), px(760.));
+    let mut picture = Picture::open(size, gpui_kit::assets::Assets, init, |(), _, cx| {
+        cx.new(|_| Page)
+    })?;
+    // What the user did before, if anything: a click, an open menu.
+    picture.update(|window, cx| window.click("menu", cx))?;
+    picture.save(to)
 }
 ```
 

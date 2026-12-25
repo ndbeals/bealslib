@@ -30,7 +30,8 @@ more):
 - `beals-build`: for build scripts, the version info, icon and manifest of a Windows exe
 - `beals-golden`: golden-file checks for tests
 - `beals-gui`: GUI code for apps on gpui-kit (GPUI): text contrast, embedded files and fonts, theme files, overlay
-  windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct; empty on macOS.
+  windows, icons, settings pages (layouts, controls, checks, saving) from a `beals-config` struct, windows in
+  tests and pictures of views; empty on macOS.
   Building it on Linux needs `libfontconfig-dev` and `libxkbcommon-dev` (Debian's names)
 - `beals-widgets`: widgets for apps on gpui-kit (buttons, fields, selects, menus, dialogs, notices, a colour picker and more), whose
   whole look is data that an app sets once; empty on macOS, and needs the same packages on Linux

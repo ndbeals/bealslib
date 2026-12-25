@@ -11,6 +11,7 @@ description = "GUI code shared by apps on gpui-kit"
 # Each builds alone.
 icons = ["dep:beals-platform", "dep:image"]
 settings = ["dep:beals-config", "dep:beals-files"]
+testing = ["gpui-kit/test-support"]
 widgets = ["settings", "dep:beals-widgets"]
 
 # Not on macOS, where the crate is empty (see lib.rs).
@@ -44,11 +45,11 @@ tempfile.workspace = true
 # A window with every layout and control, to look at.
 [[example]]
 name = "gallery"
-required-features = ["settings"]
+required-features = ["settings", "testing"]
 
 [[test]]
 name = "gallery"
-required-features = ["settings"]
+required-features = ["settings", "testing"]
 
 [lints]
 workspace = true

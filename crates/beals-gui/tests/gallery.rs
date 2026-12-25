@@ -13,12 +13,11 @@ use beals_gui::settings::{
     self, Depth, FileStore, Form, FormEvent, Layout, Open, Options, Page, Preset, SaveMode,
     SearchStyle, SettingsView, key_path,
 };
+use beals_gui::testing::TestWindow;
 use gpui_kit::component::v_flex;
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, ParentElement, StatefulInteractiveElement, Styled, TestAppContext, Window,
-    WindowBounds, WindowOptions, point, px, size,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, TestAppContext, Window, px, size,
 };
 use sample::{START, Sample};
 use tempfile::TempDir;
@@ -34,7 +33,7 @@ fn form(cx: &mut TestAppContext) -> (Entity<Form>, TempDir) {
 
 /// The one window that every look is drawn in.
 struct Gallery {
-    window: AnyWindowHandle,
+    window: TestWindow,
     view: Entity<SettingsView>,
     _folder: TempDir,
 }
@@ -42,55 +41,17 @@ struct Gallery {
 impl Gallery {
     fn open(cx: &mut TestAppContext) -> Gallery {
         let (form, folder) = form(cx);
-        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(900.)));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            ..WindowOptions::default()
-        };
-        let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             gpui_kit::init(cx);
             settings::init(cx);
-            let task = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| {
-                    SettingsView::new(&form, sample::controls(), Preset::Desktop, window, cx)
-                })
-            });
-            let opened = opened.clone();
-            cx.spawn(async move |_| *opened.borrow_mut() = task.await.ok())
-                .detach();
         });
-        cx.run_until_parked();
-        let (window, view) = opened.take().expect("the window opened");
-        let gallery = Gallery {
+        let (window, view) = TestWindow::open(size(px(1200.), px(900.)), cx, move |window, cx| {
+            cx.new(|cx| SettingsView::new(&form, sample::controls(), Preset::Desktop, window, cx))
+        });
+        Gallery {
             window,
             view,
             _folder: folder,
-        };
-        gallery.update(cx, |window, _| window.activate_window());
-        gallery
-    }
-
-    /// Something in the window, after a frame. Then lets everything that follows from it happen.
-    fn update<R>(
-        &self,
-        cx: &mut TestAppContext,
-        act: impl FnOnce(&mut Window, &mut App) -> R,
-    ) -> R {
-        let result = cx.update_window(self.window, |_, window, cx| {
-            window.render_frame(cx);
-            act(window, cx)
-        });
-        cx.run_until_parked();
-        result.expect("the window is open")
-    }
-
-    /// Draws until what waits for a frame has had its turn.
-    fn settle(&self, cx: &mut TestAppContext) {
-        for _ in 0..4 {
-            self.update(cx, |window, cx| {
-                window.simulate_next_frame(cx);
-            });
         }
     }
 
@@ -99,18 +60,14 @@ impl Gallery {
         let options = options.into();
         self.view
             .update(cx, |view, cx| view.set_options(options, cx));
-        self.settle(cx);
-        self.update(cx, |window, cx| {
+        self.window.settle(cx);
+        self.window.update(cx, |window, cx| {
             self.view.update(cx, |view, cx| {
                 view.show(&key_path("general.delay"), window, cx);
             });
         });
-        self.settle(cx);
-        let found = self.update(cx, |window, _| {
-            let row = ElementId::Name("setting:general.delay".into());
-            window.try_find(row).is_some()
-        });
-        assert!(found, "{look}");
+        self.window.settle(cx);
+        assert!(self.window.has("setting:general.delay", cx), "{look}");
     }
 }
 

@@ -1189,7 +1189,7 @@ mod tests {
                         });
                     } else {
                         cx.update(give_up);
-                        gpui_kit::AppContext::update_window(cx, page.window, |_, window, _| {
+                        gpui_kit::AppContext::update_window(cx, page.handle(), |_, window, _| {
                             window.remove_window()
                         })
                         .unwrap();
