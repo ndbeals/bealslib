@@ -3,7 +3,7 @@
 
 use crate::connect::connect_by;
 use crate::platform::timed::Timed;
-use crate::{ConnectError, Endpoint};
+use crate::{ConnectError, Endpoint, Stream};
 use interprocess::local_socket::Stream as ServerStream;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -56,8 +56,19 @@ pub fn ask(
     max_answer: u32,
     timeout: Duration,
 ) -> Result<Vec<u8>, AskError> {
-    let deadline = after(timeout);
+    ask_by(endpoint, request, max_answer, after(timeout), |_| {})
+}
+
+/// [`ask`] until `deadline`. `connected` runs before the request is sent.
+pub(crate) fn ask_by(
+    endpoint: &Endpoint,
+    request: &[u8],
+    max_answer: u32,
+    deadline: Instant,
+    connected: impl FnOnce(&Stream),
+) -> Result<Vec<u8>, AskError> {
     let stream = connect_by(endpoint, deadline).map_err(AskError::Connect)?;
+    connected(&stream);
     let exchange = || {
         let mut timed = Timed::client(&stream, deadline)?;
         send(&mut timed, request)?;

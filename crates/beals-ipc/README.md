@@ -10,6 +10,7 @@ crate holds no app names: the app's `Home` and instance name decide every addres
 - **Binding and connecting**, sync (`bind`, `connect`) and, with `tokio`, async (`bind_async`,
   `connect_async`).
 - **One request and one answer** (`ask`, `answer`): a message each way within a time limit, without tokio.
+- **One window per instance** (`claim_window`): a later start brings the open window to the front, without tokio.
 - **JSON-RPC** (feature `rpc`): a server (`rpc::serve`) and a client (`rpc::connect`), one message
   per `\n`-terminated line.
 - **`rpc::RpcDaemon`**: [beals-daemon](https://github.com/ndbeals/bealslib/tree/main/crates/beals-daemon)'s `Daemon` over that client, so
@@ -249,6 +250,46 @@ match ask(&endpoint, b"ping", 64 << 20, Duration::from_secs(2)) {
 - **A message over the limit is refused by its length**, before any memory is taken for it.
 - `answer` doesn't limit the time its closure takes. If the closure gives an error, the connection is closed and the
   client gets `AskError::Io`. On Windows `answer` returns once the client has read the answer and closed its end.
+
+## One window per instance: `claim_window`
+
+The first process keeps the window; a later one has it brought to the front and exits. It needs a lock and an endpoint of its own
+(a role), no tokio and no GPUI.
+
+```rust,no_run
+use beals_instance::{App, Home, Instance};
+use beals_ipc::{Claim, Endpoint, Show, claim_window};
+
+# fn run_the_gui(_: std::sync::mpsc::Receiver<Show>) {}
+# fn run() -> Result<(), Box<dyn std::error::Error>> {
+let home = Home::new(App::new("myapp", "myapp", "MYAPP"))?;
+let instance = Instance::default_instance();
+let endpoint = Endpoint::for_instance(&home, &instance, Some("gui"))?;
+// Any channel will do; for GPUI, one whose receiver can be awaited.
+let (shows, shown) = std::sync::mpsc::channel();
+let on_show = move |show| drop(shows.send(show));
+// Before anything of the GUI starts. An error says why the open window didn't come: log it and exit.
+let window = match claim_window(&home.paths(&instance)?, "myapp-gui", &endpoint, on_show)? {
+    Claim::First(window) => window,
+    Claim::Shown => return Ok(()),
+};
+run_the_gui(shown); // for each `Show`: raise the window, then `show.raised()`
+drop(window);
+# Ok(())
+# }
+```
+
+In GPUI, await the receiver in a task of the window: `window.update(cx, |_, window, _| window.activate_window())`, which also
+restores a minimized one, and then `show.raised()`. When that `update` fails, the window has closed: drop the `Show`.
+
+- **The later process waits 2 s at most** (`SHOW_TIMEOUT`). A window that doesn't answer by then is hung, or still opening:
+  `ClaimError::NoAnswer`, with its process ID. `raised` has to come from the window's thread, or a hang goes unnoticed.
+- **If the first process ends meanwhile**, the later one gets the window (`Claim::First`).
+- **Windows: the later process passes on its right to the foreground**, or `SetForegroundWindow` would only flash the taskbar.
+  It has that right when the user started it; one that a daemon starts in the background has none to pass on.
+- **An elevated window counts too:** a normal start brings it to the front. An app that doesn't want that skips the claim
+  when it is elevated.
+- **Wayland** gives a window the focus only for a token of its compositor, which isn't passed on.
 
 ## Tests: `testing`
 

@@ -36,3 +36,15 @@ Found while building `crates/beals-ipc` (plan: `2026-12-15-beals-ipc.md`). Check
 - Done (`6d3feeb`): client members are added to notifications and jsonrpsee's own unsubscribe lines too. For those the app's closure runs on jsonrpsee's task, where the caller's span and task-locals are not set. `client_over` ignores members, as PCPanel-rs does.
 - On Windows, `Listener::accept` returns a `local_socket::Stream` but `connect` returns a `DuplexPipeStream<Bytes>`: two types for the two ends.
 - The Unix-only tests of tasks 1 to 7 ran only in WSL (Linux). macOS runs only in CI.
+
+## One window, events and the link (2026-12-24)
+
+Design of the link: [2026-12-24-beals-ipc-link-design.md](../specs/2026-12-24-beals-ipc-link-design.md). No app uses any of it yet.
+
+- `claim_window`: that the foreground is passed on was checked by hand in the Windows VM, once with a normal first process and once with an
+  elevated one, with a small program that isn't in the repo. Without `AllowSetForegroundWindow` the window stayed behind. No test repeats this.
+- A window's later start speaks `ask`'s framing, tavo's own wrote bare bytes. A new `tavo-gui` beside an open old one gives up after 2 s.
+- Wayland: the token that lets a window take the focus isn't passed on.
+- `link`: the loop polls events before answers (`biased` in `drive.rs`), so what the daemon wrote first is told first. No test fails without it,
+  because the daemon may write an event and an answer in either order.
+- An event that can't be read is left out with a warning. For an app with revisions, an answer that waits for that very event comes with the next one.
