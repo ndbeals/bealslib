@@ -25,6 +25,16 @@ known limits. What is open in one crate is in that crate's file: [template files
   closing it with a popup open and nothing unsaved still panics. A fix is under review as
   longbridge/gpui-fast#307 (that repository takes no issues). Once a release has it: raise the version here, close with a popup open to see
   that it holds, and take out the wait in the gallery and the limit in the `beals-gui` README.
+  - **The fix was tried on 2026-12-24 and holds**, as a local patch on 0.1.24: with a dropdown, a menu and a colour picker open, closing
+    panics 15 of 15 times each without it and 0 of 7 with it. `mise run gui test` passes with it and without the wait. The result is a
+    comment on #307, which was approved but not merged then. Only headless sway was tried, not KDE or GNOME.
+  - [ ] **The rest waits, uncommitted, in the worktree `.claude/worktrees/gpui-popup-close`** (branch `gpui-popup-close`, no commits of
+    its own, behind `main`): the gallery without the wait, and the drafts `tmp-dropdown`, `tmp-menu` and `tmp-picker` in
+    `scripts/linux-gui/tests/`. They need real names and the comment with their rule. `mise run lint` and `mise run test` were not run there.
+    First see that the release was made after #307 was merged.
+  - [ ] **The `close-*` tests don't guard the wait.** Without the fix and the wait they mostly pass. `close-discards-colour` failed 4 times and
+    `close-saves-colour` once in 6 runs of seven tests at once, then neither in 8 more such runs. The logs weren't kept, so the
+    cause isn't known: this panic, or a flaky test. If one fails again, read `app.log` in its folder in `target/linux-gui/` before the next run.
 - [ ] **CI doesn't run them.** They need Docker and take about a minute after the build.
 - [x] **The lost click was the driver's**, not the debug build's. It made its mouse at the start but sent that only with the first move, so
   to the app the mouse was plugged in at that moment, and the press came before the app listened to it: the log of the protocol has the
