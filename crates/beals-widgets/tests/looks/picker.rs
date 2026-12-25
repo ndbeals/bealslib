@@ -3,8 +3,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use beals_widgets::{Picker, PickerItem, Style};
-use gpui_kit::component::Theme;
+use beals_widgets::{Face, Picker, PickerItem, Style};
+use gpui_kit::component::{Theme, ThemeColor};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, ParentElement, SharedString, Styled, TestAppContext, div, px};
 
@@ -119,4 +119,35 @@ fn enter_takes_the_row_that_the_pointer_or_the_keys_lit_last(cx: &mut TestAppCon
     bench.hover("field", cx);
     bench.press("enter", cx);
     assert!(said.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_row_that_enter_takes_looks_lit(cx: &mut TestAppContext) {
+    // Not `Theme::default()`, whose colours are empty.
+    let mut plain = Style::plain(&Theme::from(&*ThemeColor::light()));
+    // `painted_quads` misses what a round corner cuts.
+    plain.picker.surface.radius = px(0.);
+    // One whose keys add nothing to the hover face.
+    let mut bare = plain.clone();
+    bare.picker.keys = Face::default();
+    for style in [plain, bare] {
+        let (bench, _) = picker(style, false, cx);
+        let lit = |cx: &mut TestAppContext| {
+            let mut lit = vec!["spotify.exe", "discord.exe", "steam.exe"];
+            lit.retain(|key| {
+                let is_there = bench.update(cx, |window, _| window.try_find(row(key)).is_some());
+                is_there && bench.boxed(row(key), cx).0 != 0
+            });
+            lit
+        };
+        assert!(lit(cx).is_empty());
+        bench.press("down", cx);
+        assert_eq!(lit(cx), ["spotify.exe"]);
+        bench.hover(row("steam.exe"), cx);
+        assert_eq!(lit(cx), ["steam.exe"]);
+        bench.press("up", cx);
+        assert_eq!(lit(cx), ["discord.exe"]);
+        bench.update(cx, |window, cx| window.input("s", cx));
+        assert_eq!(lit(cx), ["spotify.exe"]);
+    }
 }

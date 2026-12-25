@@ -351,12 +351,10 @@ impl RenderOnce for Picker {
                 };
                 let mut face = look.row.face(state);
                 if light.row == Some(at) {
-                    let lit = if light.by_keys {
-                        &look.keys
-                    } else {
-                        &look.row.hover
-                    };
-                    face = lit.clone().over(&face);
+                    face = look.row.hover.clone().over(&face);
+                    if light.by_keys {
+                        face = look.keys.clone().over(&face);
+                    }
                 }
                 let (key, choose) = (item.key.clone(), choose.clone());
                 let end =
