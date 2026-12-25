@@ -675,47 +675,83 @@ async fn a_supervisor_brings_back_a_killed_daemon_and_not_a_stopped_one() {
     assert_eq!(probe(&t.paths(), STEM).unwrap(), LockState::Free);
 }
 
-/// The test daemon, but it answers nothing while `hangs`.
+/// What a hung daemon still does with a shutdown request.
+#[derive(Clone, Copy, Default)]
+enum Asked {
+    #[default]
+    SaysNothing,
+    /// But it doesn't get done with it.
+    SaysYes,
+    SaysYesAndGoes,
+}
+
+/// The test daemon, but the first ones of an instance hang. The clock is paused while one doesn't answer, and
+/// runs again for the start of the next.
 struct Hangs<'a> {
     daemon: &'a TestDaemon,
-    hangs: Cell<bool>,
-    /// It still says yes to the first shutdown request, but doesn't get done with it.
-    agrees: Cell<bool>,
+    /// How many daemons hang from now on.
+    hung: Cell<u32>,
+    /// For the first request only.
+    asked: Cell<Asked>,
+    paused: Cell<bool>,
+}
+
+impl Hangs<'_> {
+    async fn hang(&self) {
+        if !self.paused.replace(true) {
+            tokio::time::pause();
+        }
+        std::future::pending().await
+    }
+
+    fn next(&self) {
+        self.hung.set(self.hung.get().saturating_sub(1));
+        if self.paused.replace(false) {
+            tokio::time::resume();
+        }
+    }
 }
 
 impl Daemon for Hangs<'_> {
-    type Client = SocketAddr;
+    type Client = (SocketAddr, Paths);
     type Error = io::Error;
     type Info = String;
 
-    async fn connect(&self, instance: &Instance) -> Result<SocketAddr, Connect<io::Error>> {
-        self.daemon.connect(instance).await
+    async fn connect(&self, instance: &Instance) -> Result<Self::Client, Connect<io::Error>> {
+        let paths = self.daemon.home.paths(instance).map_err(Connect::Failed)?;
+        Ok((self.daemon.connect(instance).await?, paths))
     }
 
-    async fn info(&self, client: &SocketAddr) -> io::Result<String> {
-        if self.hangs.get() {
-            std::future::pending::<()>().await;
+    async fn info(&self, (addr, _): &Self::Client) -> io::Result<String> {
+        if self.hung.get() > 0 {
+            self.hang().await;
         }
-        self.daemon.info(client).await
+        self.daemon.info(addr).await
     }
 
     fn protocol_of(info: &String) -> &str {
         info
     }
 
-    async fn shutdown(&self, _: &SocketAddr) -> io::Result<()> {
-        if !self.agrees.take() {
-            std::future::pending::<()>().await;
+    async fn shutdown(&self, (addr, paths): &Self::Client) -> io::Result<()> {
+        match self.asked.take() {
+            Asked::SaysNothing => self.hang().await,
+            Asked::SaysYes => {}
+            Asked::SaysYesAndGoes => {
+                self.daemon.shutdown(addr).await?;
+                // Here, as the paused clock would run ahead of a real exit.
+                while probe(paths, STEM)? != LockState::Free {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
         Ok(())
     }
 }
 
-/// Restarts a hung daemon, twice if need be, with a supervisor that takes it for `exe`. Gives what came of it, and
-/// whether the old daemon is still there.
-///
-/// The clock is paused while the old daemon is waited for, and runs again for the start of the new one.
-async fn restart_a_hung_daemon(exe: ExeSpec, agrees: bool) -> (Result<(), Down>, bool) {
+/// Restarts a daemon that hangs, as `hung` of them do, twice if need be, with a supervisor that takes it for `exe`.
+/// Gives what came of it, and whether the old daemon is still there.
+async fn restart_a_hung_daemon(exe: ExeSpec, hung: u32, asked: Asked) -> (Result<(), Down>, bool) {
     let t = TestInstance::new();
     let home = home();
     connect_or_start(&t.daemon, &home, &t.instance, &opts())
@@ -724,19 +760,18 @@ async fn restart_a_hung_daemon(exe: ExeSpec, agrees: bool) -> (Result<(), Down>,
     let old = probe(&t.paths(), STEM).unwrap();
     let daemon = Hangs {
         daemon: &t.daemon,
-        hangs: Cell::new(true),
-        agrees: Cell::new(agrees),
+        hung: Cell::new(hung),
+        asked: Cell::new(asked),
+        paused: Cell::new(false),
     };
     let hook = |mut cmd: std::process::Command| {
-        tokio::time::resume();
-        daemon.hangs.set(false);
+        daemon.next();
         spawn_detached(&mut cmd).map(Started::Child)
     };
     let mut start = opts();
     start.exe = exe;
     start.hook = Some(&hook);
     let mut supervisor = Supervisor::new(&daemon, &home, &t.instance, "0.1.0", STEM, start);
-    tokio::time::pause();
     let down = supervisor.start().await.unwrap_err();
     assert_eq!(down, Down::NotAnswering);
     let mut restarted = supervisor.restart(down).await;
@@ -749,13 +784,21 @@ async fn restart_a_hung_daemon(exe: ExeSpec, agrees: bool) -> (Result<(), Down>,
 
 #[tokio::test]
 async fn a_supervisor_asked_to_restart_a_hung_daemon_kills_it() {
-    assert_eq!(restart_a_hung_daemon(SPEC, false).await, (Ok(()), false));
+    let restarted = restart_a_hung_daemon(SPEC, 1, Asked::SaysNothing).await;
+    assert_eq!(restarted, (Ok(()), false));
+}
+
+/// The first one's yes to the shutdown is no reason to spare the second.
+#[tokio::test]
+async fn a_restart_kills_a_hung_daemon_that_came_after_one_that_stopped() {
+    let restarted = restart_a_hung_daemon(SPEC, 2, Asked::SaysYesAndGoes).await;
+    assert_eq!(restarted, (Ok(()), false));
 }
 
 #[tokio::test]
 async fn a_restart_never_kills_a_daemon_that_is_shutting_down() {
     let left = (Err(Down::NotAnswering), true);
-    assert_eq!(restart_a_hung_daemon(SPEC, true).await, left);
+    assert_eq!(restart_a_hung_daemon(SPEC, 1, Asked::SaysYes).await, left);
 }
 
 #[tokio::test]
@@ -765,7 +808,10 @@ async fn a_hung_daemon_that_can_not_be_proven_to_be_one_stays() {
         ..SPEC
     };
     let left = (Err(Down::NotAnswering), true);
-    assert_eq!(restart_a_hung_daemon(exe, false).await, left);
+    assert_eq!(
+        restart_a_hung_daemon(exe, 1, Asked::SaysNothing).await,
+        left
+    );
 }
 
 /// A long-running process that is not the daemon.

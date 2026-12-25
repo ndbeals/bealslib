@@ -208,6 +208,10 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
                 go_on_starting(self.daemon, self.home, self.instance, &self.start, attempt);
             let started = started.await;
             let began = self.progress.attempt.as_ref().map(|attempt| attempt.began);
+            if began.is_some() {
+                // There was none, so this is a new one.
+                self.agreed = false;
+            }
             // The silence of a daemon before this one doesn't count.
             if self.progress.asked < began {
                 self.progress.asked = None;
@@ -325,7 +329,8 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     ///
     /// One that doesn't answer is killed ([`force_stop`], for the executable `start.exe` names) if it gives no
     /// answer to the shutdown request within 10 s either, and then still takes a connection without a word. One that
-    /// answered the request is shutting down and is never killed, however long that takes.
+    /// answered the request is shutting down and is never killed, however long that takes. But if this is dropped
+    /// before the answer comes, the answer is lost, and the next call may kill it.
     ///
     /// # Errors
     ///
@@ -357,8 +362,13 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     async fn stop_old(&mut self, down: Down) {
         let (d, agreed) = (self.daemon, &mut self.agreed);
         let asked = ask_to_stop(d, self.home, self.instance, &self.stop, agreed).await;
-        let Err(e) = asked else { return };
+        let Err(e) = asked else {
+            // The next daemon hasn't said anything yet.
+            self.agreed = false;
+            return;
+        };
         tracing::warn!("could not stop the old daemon: {e}");
+        // A yes that came after a restart was dropped was heard by nobody: that daemon can be killed here.
         if down == Down::NotAnswering
             && !self.agreed
             && matches!(e, StopError::Timeout)
@@ -394,6 +404,7 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         match self.daemon.connect(self.instance).await {
             Ok(client) => self.check(client).await,
             Err(Connect::NotRunning) => {
+                self.agreed = false;
                 self.progress.asked = None;
                 Found::Nothing
             }
