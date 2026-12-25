@@ -29,9 +29,9 @@ pub enum FlushReport {
 static FLUSHED: AtomicBool = AtomicBool::new(false);
 
 /// Writes what's pending and stops recording: spans, logs, then the metrics and the readable log's
-/// off-thread writers at the same time, as either can hang. Returns within `limit` whatever they do. Only the first call after [`start`](crate::start) does anything;
-/// telemetry records nothing after it. Before `start` (or with telemetry off), it only drains the
-/// off-thread writers.
+/// off-thread writers at the same time, as either can hang. Returns within `limit` whatever they do.
+/// Only the first call after [`start`](crate::start) does anything; telemetry records nothing after
+/// it. Before `start` (or with telemetry off), it only drains the off-thread writers.
 pub fn flush(limit: Duration) -> FlushReport {
     let providers = PROVIDERS.get();
     // Not set before `start`, so a later flush still shuts the providers down.
