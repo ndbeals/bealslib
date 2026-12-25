@@ -547,6 +547,20 @@ What was wrong and why: [2026-12-24-architecture-review-2.md](2026-12-24-archite
 - **A few batches that the server keeps failing** no longer slow down the others.
 - **A `target_prefix` that matches `beals_telemetry`** no longer takes this crate's own lines.
 
+**`beals-widgets`** (no signature changed)
+
+- **Tab closes an open select, menu or colour picker,** and `on_open_change` hears `false`. An app's own `Popover` stays open.
+- **A select or colour picker that is disabled while open closes** and gives the focus back.
+- **A held Enter or Space does one thing.** After it chose a row, confirmed a dialog or moved the focus, its repeats press nothing, also when the
+  focus comes back. Look for code that counted on the repeats. A held Enter in a text field of a dialog without a confirm gives one `PressEnter`.
+- **An interceptor of all keys (`cx.intercept_keystrokes`) can see one press of Enter or Space twice:** the first one in a window, and one that comes
+  while an earlier press may still be held. Bindings get it once.
+- **A press on a switch's label gives the switch the focus,** if the style lets a press do so. `FocusRing::always` does that for buttons, switches,
+  checkboxes and tags too, as its doc says.
+- **Disabled controls inside `Dimmed` fade once,** so some look stronger than before.
+- **A `Picker` lights one row,** the one that Enter takes: the last that the pointer or the keys lit. The first match of a search is lit, so "down"
+  goes to the second.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

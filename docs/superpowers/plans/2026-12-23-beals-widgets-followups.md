@@ -54,7 +54,10 @@ needs it today, unless it says so.
   one.
 - Shift+Tab onto a disabled field goes forward if a key arrives in another window at that very moment: the direction is one for the
   whole app.
-- Enter held on after it chose a row or an item opens the list or menu again, once. It chooses nothing more.
+- A held Escape can still close several things in a row.
+- An app's `cx.intercept_keystrokes` can see one press of Enter or Space twice: `press.rs` sends it again where a press may still be held.
+- Turning the wheel under a resting pointer lights no row of a picker or select until the mouse moves.
+- A slider's focus without rings is a pale edge.
 - A kit call that closes a dialog (`window.close_dialog`) leaves a list in it open until the dialog is gone. The dialog's own ways of
   closing don't.
 - A dialog's `handle` is for one opening: a clone of it given to a second dialog while the first is open closes the wrong one.
