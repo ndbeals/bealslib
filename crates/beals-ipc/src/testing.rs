@@ -1,13 +1,14 @@
 //! Helpers for tests of servers and clients: a fresh endpoint, a server on it and a raw line
 //! client.
 
-use crate::rpc::{NoHooks, serve};
+use crate::rpc::{Hooks, NoHooks, serve};
 use crate::{AsyncStream, Endpoint, bind_async, connect_async};
 use jsonrpsee::RpcModule;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// A fresh endpoint. On Unix its socket lives in a temporary folder, removed on drop.
@@ -54,11 +55,21 @@ pub fn unique_endpoint() -> TestEndpoint {
 /// Panics when the endpoint cannot be bound, or when called outside a tokio runtime.
 #[must_use]
 pub fn serve_for_test(module: RpcModule<()>) -> (TestEndpoint, CancellationToken) {
+    let shutdown = CancellationToken::new();
+    let (endpoint, _) = serve_with(module, shutdown.clone(), Arc::new(NoHooks));
+    (endpoint, shutdown)
+}
+
+/// [`serve_for_test`] with hooks and a token of the caller's. The task ends when [`serve`] returns.
+pub(crate) fn serve_with(
+    module: RpcModule<()>,
+    shutdown: CancellationToken,
+    hooks: Arc<dyn Hooks>,
+) -> (TestEndpoint, JoinHandle<()>) {
     let endpoint = unique_endpoint();
     let listener = bind_async(&endpoint.endpoint, None).expect("bind test endpoint");
-    let shutdown = CancellationToken::new();
-    tokio::spawn(serve(listener, module, shutdown.clone(), Arc::new(NoHooks)));
-    (endpoint, shutdown)
+    let server = tokio::spawn(serve(listener, module, shutdown, hooks));
+    (endpoint, server)
 }
 
 /// How long a test client waits for a line or a connection before failing.

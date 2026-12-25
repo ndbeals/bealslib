@@ -472,13 +472,13 @@ fn error_response(id: Id<'_>, code: ErrorCode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bind_async;
     use crate::rpc::MAX_MESSAGE_BYTES;
-    use crate::testing::{LineClient, serve_for_test, unique_endpoint};
+    use crate::testing::{LineClient, serve_for_test, serve_with};
     use jsonrpsee::types::ErrorObjectOwned;
     use serde_json::{Value, json};
     use std::fmt::Debug;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+    use tokio::task::JoinHandle;
 
     const ECHO: &str = r#"{"jsonrpc":"2.0","id":1,"method":"echo","params":["hi"]}"#;
     const ECHOED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"hi"}"#;
@@ -543,6 +543,13 @@ mod tests {
         })
         .await
         .expect("not done within 2 s");
+    }
+
+    async fn returns(server: JoinHandle<()>) {
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("serve did not return within 2 s")
+            .unwrap();
     }
 
     async fn wait_for(flag: &AtomicBool) {
@@ -699,9 +706,7 @@ mod tests {
                 }
             })
             .unwrap();
-        let endpoint = unique_endpoint();
-        let listener = bind_async(&endpoint.endpoint, None).unwrap();
-        let server = tokio::spawn(serve(listener, module, shutdown.clone(), Arc::new(NoHooks)));
+        let (endpoint, server) = serve_with(module, shutdown.clone(), Arc::new(NoHooks));
         let mut client = LineClient::connect(&endpoint.endpoint).await;
         let sub = client
             .request(r#"{"jsonrpc":"2.0","id":1,"method":"watch"}"#)
@@ -716,10 +721,7 @@ mod tests {
             client.recv_eof().await,
             "connection should close after the notification"
         );
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .expect("serve did not return within 2 s")
-            .unwrap();
+        returns(server).await;
     }
 
     #[tokio::test]
@@ -807,11 +809,9 @@ mod tests {
                     "nap"
                 })
                 .unwrap();
-            let endpoint = unique_endpoint();
-            let listener = bind_async(&endpoint.endpoint, None).unwrap();
             let shutdown = CancellationToken::new();
             let _stop = shutdown.clone().drop_guard();
-            tokio::spawn(serve(listener, module, shutdown, Arc::new(Calls(calls))));
+            let (endpoint, _) = serve_with(module, shutdown, Arc::new(Calls(calls)));
             let mut client = LineClient::connect(&endpoint.endpoint).await;
             client
                 .send(r#"{"jsonrpc":"2.0","id":9,"method":"nap"}"#)
@@ -825,11 +825,8 @@ mod tests {
     #[tokio::test]
     async fn serve_returns_after_shutdown() {
         let (module, _) = stub_module();
-        let endpoint = unique_endpoint();
-        let listener = bind_async(&endpoint.endpoint, None).unwrap();
         let shutdown = CancellationToken::new();
-        let server = tokio::spawn(serve(listener, module, shutdown.clone(), Arc::new(NoHooks)));
-
+        let (endpoint, server) = serve_with(module, shutdown.clone(), Arc::new(NoHooks));
         let mut client = LineClient::connect(&endpoint.endpoint).await;
         assert_echo(&mut client).await;
         client
@@ -837,10 +834,7 @@ mod tests {
             .await;
 
         shutdown.cancel();
-        tokio::time::timeout(Duration::from_secs(2), server)
-            .await
-            .expect("serve did not return within 2 s")
-            .unwrap();
+        returns(server).await;
         drop(client);
     }
 
@@ -1174,11 +1168,9 @@ mod tests {
     #[tokio::test]
     async fn connections_hook_counts_up_and_down() {
         let (module, _) = stub_module();
-        let endpoint = unique_endpoint();
-        let listener = bind_async(&endpoint.endpoint, None).unwrap();
         let recorder = Arc::new(Recorder::default());
         let shutdown = CancellationToken::new();
-        tokio::spawn(serve(listener, module, shutdown.clone(), recorder.clone()));
+        let (endpoint, _) = serve_with(module, shutdown.clone(), recorder.clone());
         let counts = || {
             recorder
                 .seen()

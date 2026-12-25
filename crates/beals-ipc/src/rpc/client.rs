@@ -359,9 +359,9 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::{Hooks, MAX_MESSAGE_BYTES, serve};
-    use crate::testing::{serve_for_test, unique_endpoint};
-    use crate::{CONNECT_TIMEOUT, bind_async};
+    use crate::CONNECT_TIMEOUT;
+    use crate::rpc::{Hooks, MAX_MESSAGE_BYTES};
+    use crate::testing::{serve_for_test, serve_with, unique_endpoint};
     use jsonrpsee::core::client::ClientT as _;
     use jsonrpsee::core::{RpcResult, SubscriptionResult};
     use jsonrpsee::proc_macros::rpc;
@@ -489,16 +489,10 @@ mod tests {
     /// task-locals (and span) are visible, not on the client's background task.
     #[tokio::test]
     async fn members_run_in_the_callers_context() {
-        let endpoint = unique_endpoint();
-        let listener = bind_async(&endpoint.endpoint, None).unwrap();
         let recorder = Arc::new(Recorder::default());
         let shutdown = CancellationToken::new();
-        tokio::spawn(serve(
-            listener,
-            module(),
-            shutdown.clone(),
-            Arc::new(recorder.clone()),
-        ));
+        let hooks = Arc::new(recorder.clone());
+        let (endpoint, _) = serve_with(module(), shutdown.clone(), hooks);
         let members: MembersFn = Arc::new(|| {
             vec![(
                 "client",
@@ -544,17 +538,11 @@ mod tests {
     /// nobody noted them for the request: the members are asked for as the line is written.
     #[tokio::test]
     async fn a_notification_and_an_unsubscribe_carry_the_members() {
-        let endpoint = unique_endpoint();
-        let listener = bind_async(&endpoint.endpoint, None).unwrap();
         let recorder = Arc::new(Recorder::default());
         let shutdown = CancellationToken::new();
         let _stop = shutdown.clone().drop_guard();
-        tokio::spawn(serve(
-            listener,
-            module(),
-            shutdown.clone(),
-            Arc::new(recorder.clone()),
-        ));
+        let hooks = Arc::new(recorder.clone());
+        let (endpoint, _) = serve_with(module(), shutdown, hooks);
         let members: MembersFn = Arc::new(|| vec![("client", "cli".to_owned())]);
         let client = connect(&endpoint.endpoint, CONNECT_TIMEOUT, Some(members))
             .await
