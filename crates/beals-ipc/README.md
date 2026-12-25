@@ -82,10 +82,16 @@ The server takes lines up to 1 MiB (it answers a longer one with error -32007 an
 connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
 calls are answered one at a time, in the order they were sent.
 
-A connection is over when its client has left, when that hasn't taken a line for 30 s, or at the shutdown, whatever its
-calls are doing. They may go on for 250 ms, then they are aborted and `Peer::closed` fires.
+A connection is over when its client has left or sent a line that is too long, or at the shutdown, whatever its calls are doing.
+They may go on for 250 ms (not after a bad line), then they are aborted and `Peer::closed` fires. What is left to send has 30 s
+more, or 250 ms at a shutdown. While the connection lives, a client may take as long as it likes to read.
 
-A method that panics is answered with code -32603, without the panic's message, and the connection lives on.
+To see a client leave while its calls take every slot, the server reads up to 1 MiB of lines that wait. One whose waiting lines
+fill that is noticed only when a call ends or an answer can't be written.
+
+A method that panics is answered with code -32603, without the panic's message, and the connection lives on. **A subscription
+method that panics or returns before `accept` or `reject` answers nothing and keeps its slot** (jsonrpsee-core 0.26.2): call
+`pending.reject(error).await` where it can fail.
 
 ## Events: `rpc::send_events`
 
@@ -150,7 +156,8 @@ The third argument adds string members to each request and batch (a trace parent
 closure in an `Arc`. It runs in the caller's future, so the caller's span is current. A
 notification, and the line jsonrpsee sends by itself when a subscription is dropped, get the
 members too, but the closure runs when the line is written, where the caller's span is not
-current. The client takes lines of any length.
+current. So their length isn't known in time, and a notification is only checked with 4 KiB kept free for them: longer members can push
+a notification near 1 MiB over the server's limit, which closes the connection. The client takes lines of any length.
 
 ## Start the daemon when it isn't running: `RpcDaemon`
 

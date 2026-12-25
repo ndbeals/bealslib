@@ -61,7 +61,7 @@ pub(crate) fn connect_by(endpoint: &Endpoint, deadline: Instant) -> Result<Strea
     }
 }
 
-/// [`connect`] for tokio.
+/// [`connect`] for tokio. It needs a runtime with time enabled (`enable_time` or `enable_all`).
 ///
 /// # Errors
 ///

@@ -37,6 +37,9 @@ pub type Client = jsonrpsee::core::client::Client<RpcLogger<Members>>;
 /// and the line jsonrpsee sends by itself when a subscription is dropped. If the closure panics
 /// there, the line goes out without members (the panic costs only those), so read a task-local
 /// with `try_with`, not `with`.
+///
+/// Their length is counted toward [`MAX_MESSAGE_BYTES`] before a request is sent. For a notification only 4 KiB are kept
+/// free: with longer members, one near the limit can still go over it, and the server then closes the connection.
 pub type MembersFn = Arc<dyn Fn() -> Vec<(&'static str, String)> + Send + Sync>;
 
 /// The members noted per request not yet written (an empty list too: the request has its answer

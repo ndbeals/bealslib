@@ -39,11 +39,11 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// to be written.
 const GRACE: Duration = Duration::from_millis(250);
 
-/// How long a client may take to read one line. One that takes longer has hung.
+/// How long a client may take to read the answers that are left once its connection is over.
 const WRITE_LIMIT: Duration = Duration::from_secs(30);
 
 /// How many bytes of lines are read before they can run. Reading on is what tells that a client has left while its
-/// calls take every slot.
+/// calls take every slot. One whose waiting lines fill this is noticed only when a call ends or an answer is written.
 const READ_AHEAD: usize = MAX_MESSAGE_BYTES;
 
 /// Notifications of one call; ends at once for anything but a subscription.
@@ -55,8 +55,8 @@ type Notifications = mpsc::Receiver<Box<RawValue>>;
 pub struct Peer {
     /// Unique among this server's connections.
     pub id: ConnectionId,
-    /// Cancelled once the connection has closed, after its running calls have been aborted: a
-    /// call that needs it must await it from a spawned task, not inline.
+    /// Cancelled once the connection is over, after its running calls have been aborted: a
+    /// call that needs it must await it from a spawned task, not inline. The last answers may still be on their way.
     pub closed: CancellationToken,
 }
 
@@ -81,6 +81,9 @@ pub trait Hooks: Send + Sync + 'static {
     ///
     /// A batch takes one slot, however many calls it holds. With 1, a slow call also holds up a
     /// `daemon.shutdown` sent after it on the same connection.
+    ///
+    /// The server reads up to 1 MiB of the lines that wait. A client that leaves is noticed at once unless they fill
+    /// that; then only when a call ends or an answer can't be written.
     ///
     /// A [`Link`](crate::link::Link) has up to ten calls under way: eight reads, a change, and the ping that tells a
     /// slow daemon from one that hangs. With fewer than ten here, a call of over 10 s can hold up the ping, and the
@@ -163,11 +166,9 @@ pub async fn serve(
                     shutdown.clone(),
                     ConnectionId(next_id),
                     hooks.clone(),
+                    counted,
                 );
-                connections.spawn(async move {
-                    client.await;
-                    drop(counted);
-                });
+                connections.spawn(client);
             }
             Err(error) => {
                 tracing::warn!(%error, "accepting an IPC connection failed");
@@ -214,20 +215,21 @@ impl Drop for Counted {
 /// hold up the ones behind it (each response carries its id); each line's task then forwards its
 /// subscription notifications into the same writer.
 ///
-/// It is over when the client has gone, the writer has failed or is stuck, or the server stops, whatever the calls
-/// are doing.
+/// It is over when the client has gone, a write has failed, or the server stops, whatever the calls are doing. Until
+/// then a client may take as long as it likes to read: one that is stopped in a debugger goes on afterwards.
 async fn connection(
     stream: Stream,
     module: Arc<RpcModule<()>>,
     shutdown: CancellationToken,
     id: ConnectionId,
     hooks: Arc<dyn Hooks>,
+    counted: Counted,
 ) {
     let peer = Peer {
         id,
         closed: CancellationToken::new(),
     };
-    let _closed = peer.closed.clone().drop_guard();
+    let closed = peer.closed.clone().drop_guard();
     // A clone shares the methods; only the extensions are this connection's own.
     let mut module = RpcModule::clone(&module);
     module.extensions_mut().insert(peer);
@@ -260,7 +262,7 @@ async fn connection(
             // Subscriptions end with a "shutting down" error notification on the same token, and calls
             // still running may finish (a shutdown method answers). What waits is not begun.
             () = shutdown.cancelled(), if until.is_none() => {
-                waiting.clear();
+                (waiting, ahead) = (VecDeque::new(), 0);
                 until = Some(Instant::now() + GRACE);
             }
             () = async { sleep_until(until.expect("checked")).await }, if until.is_some() => break,
@@ -292,10 +294,11 @@ async fn connection(
     }
 
     // Aborting the calls drops their notification receivers, so server-side subscriptions see
-    // closed sinks. Then the writer drains what's queued and ends once every sender is gone, but a client
-    // that isn't reading would hold it forever. A shutdown leaves it only the grace, also one that comes now.
+    // closed sinks. Then the connection counts as closed, and the writer drains what's queued and ends once every
+    // sender is gone. A client that isn't reading would hold it forever, so it has a limit. A shutdown leaves it
+    // only the grace, also one that comes now.
     calls.shutdown().await;
-    drop(out);
+    drop((closed, counted, out));
     let enough = async {
         let _ = timeout(WRITE_LIMIT, shutdown.cancelled()).await;
         sleep(GRACE).await;
@@ -339,12 +342,11 @@ async fn answer(
     forwarders.join_all().await;
 }
 
-/// Ends when a write fails or takes longer than [`WRITE_LIMIT`], or when every sender is gone.
+/// Ends when a write fails, or when every sender is gone.
 async fn write_lines(mut writer: impl AsyncWrite + Unpin, mut lines: mpsc::Receiver<String>) {
     while let Some(mut line) = lines.recv().await {
         line.push('\n');
-        let write = timeout(WRITE_LIMIT, writer.write_all(line.as_bytes()));
-        if let Err(error) = write.await.unwrap_or_else(|late| Err(late.into())) {
+        if let Err(error) = writer.write_all(line.as_bytes()).await {
             tracing::debug!(%error, "IPC write failed; closing the connection");
             return;
         }
@@ -395,7 +397,8 @@ async fn handle_line(
 
 /// One message through the module, in the span [`Hooks::span`] gives, which [`Hooks::finished`]
 /// gets back. Nothing of the params or the result reaches the hooks. A method that panics is answered with an
-/// internal error, without its message: that is for the panic hook alone.
+/// internal error, without its message: that is for the panic hook alone. Not so a subscription whose own task panics
+/// or returns before it accepts or rejects: jsonrpsee-core 0.26.2 then waits for ever.
 async fn call(
     module: &RpcModule<()>,
     message: &str,
@@ -826,28 +829,65 @@ mod tests {
         assert_eq!(started.load(Ordering::SeqCst), total);
     }
 
+    /// [`Hooks`] that keep the last number of open connections.
+    #[derive(Default)]
+    struct Open(AtomicU64);
+
+    impl Hooks for Open {
+        fn connections(&self, open: u64) {
+            self.0.store(open, Ordering::SeqCst);
+        }
+    }
+
+    impl Open {
+        async fn none(&self) {
+            wait_until(|| self.0.load(Ordering::SeqCst) == 0).await;
+        }
+    }
+
+    /// The stub with `big`, whose answer is more than every buffer on the way holds, and `peer`, which has the token
+    /// sent on when the caller's connection is over.
+    fn stub_with_peer() -> (RpcModule<()>, mpsc::UnboundedReceiver<()>) {
+        let (mut module, _) = stub_module();
+        let (told, closed) = mpsc::unbounded_channel();
+        module
+            .register_method("big", |_, (), _| "x".repeat(4 << 20))
+            .unwrap();
+        module
+            .register_method("peer", move |_, (), ext| {
+                let (peer, told) = (ext.get::<Peer>().unwrap().clone(), told.clone());
+                tokio::spawn(async move {
+                    peer.closed.cancelled().await;
+                    let _ = told.send(());
+                });
+            })
+            .unwrap();
+        (module, closed)
+    }
+
     /// Whatever its calls are doing, and however many wait for them.
     #[tokio::test]
     async fn a_client_that_leaves_is_noticed() {
         const SLOW: &str = r#"{"jsonrpc":"2.0","id":9,"method":"slow"}"#;
+        const FULL: usize = CALLS_PER_CONNECTION;
         // More than is read ahead, so only the writer can notice. It has an answer that nobody reads.
-        let too_many = CALLS_PER_CONNECTION + 3 * READ_AHEAD / SLOW.len();
-        for slow in [0, CALLS_PER_CONNECTION, CALLS_PER_CONNECTION + 9, too_many] {
-            let (mut module, _) = stub_module();
-            let (told, mut closed) = mpsc::unbounded_channel();
-            module
-                .register_method("big", move |_, (), ext| {
-                    let (peer, told) = (ext.get::<Peer>().unwrap().clone(), told.clone());
-                    tokio::spawn(async move {
-                        peer.closed.cancelled().await;
-                        let _ = told.send(());
-                    });
-                    "x".repeat(4 << 20)
-                })
-                .unwrap();
-            let (endpoint, _shutdown) = serve_for_test(module);
+        let too_many = FULL + 3 * READ_AHEAD / SLOW.len();
+        // With `false` there is nothing to write, so only the reader can notice.
+        for (unread, slow) in [
+            (false, 0),
+            (false, FULL),
+            (false, FULL + 2),
+            (true, FULL),
+            (true, too_many),
+        ] {
+            let (module, mut closed) = stub_with_peer();
+            let (open, shutdown) = (Arc::new(Open::default()), CancellationToken::new());
+            let (endpoint, _) = serve_with(module, shutdown, open.clone());
             let mut client = LineClient::connect(&endpoint.endpoint).await;
-            client.send(&ECHO.replace("echo", "big")).await;
+            client.request(&ECHO.replace("echo", "peer")).await;
+            if unread {
+                client.send(&ECHO.replace("echo", "big")).await;
+            }
             let lines = format!("{SLOW}\n").repeat(slow);
             let send = client.try_send_partial(&lines);
             let _ = tokio::time::timeout(Duration::from_millis(500), send).await;
@@ -855,29 +895,55 @@ mod tests {
             drop(client);
             tokio::time::timeout(Duration::from_secs(2), closed.recv())
                 .await
-                .unwrap_or_else(|_| panic!("not noticed within 2 s with {slow} slow calls"));
+                .unwrap_or_else(|_| panic!("not noticed within 2 s: {unread}, {slow}"));
+            open.none().await;
         }
     }
 
     /// The connection is over by a bad line, and its last answer isn't read, when the shutdown comes.
     #[tokio::test]
     async fn serve_returns_though_a_client_does_not_read() {
-        let (mut module, _) = stub_module();
-        module
-            .register_method("big", |_, (), _| "x".repeat(4 << 20))
-            .unwrap();
-        let shutdown = CancellationToken::new();
-        let (endpoint, server) = serve_with(module, shutdown.clone(), Arc::new(NoHooks));
+        let (module, mut closed) = stub_with_peer();
+        let (open, shutdown) = (Arc::new(Open::default()), CancellationToken::new());
+        let (endpoint, server) = serve_with(module, shutdown.clone(), open.clone());
         let mut client = LineClient::connect(&endpoint.endpoint).await;
+        client.request(&ECHO.replace("echo", "peer")).await;
         client.send(&ECHO.replace("echo", "big")).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         let bad = "x".repeat(MAX_MESSAGE_BYTES + 1);
         let send = client.try_send_partial(&bad);
         let _ = tokio::time::timeout(Duration::from_millis(500), send).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        // That doesn't wait for the writer.
+        tokio::time::timeout(Duration::from_secs(2), closed.recv())
+            .await
+            .expect("not closed within 2 s");
+        open.none().await;
+        assert!(!server.is_finished());
         shutdown.cancel();
         returns(server).await;
         drop(client);
+    }
+
+    /// One that is stopped in a debugger, say.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_reads_nothing_for_long_gets_everything_afterwards() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
+        let (module, _closed) = stub_with_peer();
+        let (endpoint, _shutdown) = serve_for_test(module);
+        let mut stream = crate::connect_async(&endpoint.endpoint, WRITE_LIMIT)
+            .await
+            .unwrap();
+        let lines = format!("{}\n{ECHO}\n", ECHO.replace("echo", "big"));
+        stream.write_all(lines.as_bytes()).await.unwrap();
+        // The answer has begun.
+        stream.read_u8().await.unwrap();
+        sleep(10 * WRITE_LIMIT).await;
+        let mut stream = tokio::io::BufReader::new(stream);
+        let (mut big, mut echoed) = (String::new(), String::new());
+        stream.read_line(&mut big).await.unwrap();
+        stream.read_line(&mut echoed).await.unwrap();
+        assert!(big.len() > 4 << 20, "{}", big.len());
+        assert_eq!(echoed.trim_end(), ECHOED);
     }
 
     /// Only a socket can be closed for sending alone.
@@ -896,18 +962,6 @@ mod tests {
         let mut answers = String::new();
         stream.read_to_string(&mut answers).await.unwrap();
         assert_eq!(answers.lines().count(), calls);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_client_that_reads_nothing_for_long_is_given_up_on() {
-        let (_client, stream) = tokio::io::duplex(8);
-        let (out, lines) = mpsc::channel(1);
-        let started = tokio::time::Instant::now();
-        let writer = tokio::spawn(write_lines(stream, lines));
-        out.send("more than fits".to_owned()).await.unwrap();
-        out.closed().await;
-        assert_eq!(started.elapsed().as_secs(), WRITE_LIMIT.as_secs());
-        writer.await.unwrap();
     }
 
     /// A call that takes long doesn't hold up the calls behind it on the same connection.
