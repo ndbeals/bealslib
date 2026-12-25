@@ -3,7 +3,7 @@
 use super::MAX_MESSAGE_BYTES;
 use super::framing::RequestLines;
 use crate::AsyncListener;
-use futures_lite::StreamExt;
+use futures_lite::{FutureExt as _, StreamExt as _};
 use interprocess::local_socket::tokio::Stream;
 use jsonrpsee::types::{
     ErrorCode, ErrorObject, Id, InvalidRequest, Notification, Response, ResponsePayload,
@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
@@ -389,7 +390,8 @@ async fn handle_line(
 }
 
 /// One message through the module, in the span [`Hooks::span`] gives, which [`Hooks::finished`]
-/// gets back. Nothing of the params or the result reaches the hooks.
+/// gets back. Nothing of the params or the result reaches the hooks. A method that panics is answered with an
+/// internal error, without its message: that is for the panic hook alone.
 async fn call(
     module: &RpcModule<()>,
     message: &str,
@@ -399,7 +401,14 @@ async fn call(
     let method = method_name(module, message);
     let members = members(message, hooks.members());
     let span = hooks.span(method, &members);
-    let answer = dispatch(module, message).instrument(span.clone()).await;
+    let answer = AssertUnwindSafe(dispatch(module, message))
+        .catch_unwind()
+        .instrument(span.clone())
+        .await
+        .unwrap_or_else(|_| {
+            let error = error_response(id_of(message), ErrorCode::InternalError);
+            (Some(error), None)
+        });
     let outcome = outcome(answer.0.as_deref());
     hooks.finished(&span, method, &members, &outcome, started.elapsed());
     answer
@@ -485,6 +494,11 @@ fn rejection(message: &str) -> String {
     error_response(id, code)
 }
 
+/// The `id` of a request, or null if it has none that can be read.
+fn id_of(message: &str) -> Id<'_> {
+    serde_json::from_str::<InvalidRequest>(message).map_or(Id::Null, |request| request.id)
+}
+
 fn error_response(id: Id<'_>, code: ErrorCode) -> String {
     let response = Response::<()>::new(ResponsePayload::error(ErrorObject::from(code)), id);
     serde_json::to_string(&response).expect("a JSON-RPC error response serializes")
@@ -504,7 +518,7 @@ mod tests {
     const ECHOED: &str = r#"{"jsonrpc":"2.0","id":1,"result":"hi"}"#;
 
     /// `echo` returns its param (-32602 without one), `slow` sleeps for an hour, `fail`
-    /// fails with -32000, and `subscribe` (notifications `note`, ended by `unsubscribe`) sends 1,
+    /// fails with -32000, `panic` and `panic_later` panic, and `subscribe` (notifications `note`, ended by `unsubscribe`) sends 1,
     /// 2, 3… every 20 ms; the flag is set once its sink reports closed.
     fn stub_module() -> (RpcModule<()>, Arc<AtomicBool>) {
         let closed = Arc::new(AtomicBool::new(false));
@@ -521,6 +535,17 @@ mod tests {
         module
             .register_method("fail", |_, (), _| {
                 Err::<(), _>(ErrorObjectOwned::owned(-32000, "failed", None::<()>))
+            })
+            .unwrap();
+        module
+            .register_method("panic", |_, (), _| -> u32 { panic!("hunter2") })
+            .unwrap();
+        module
+            .register_async_method("panic_later", |_, _, _| async {
+                tokio::task::yield_now().await;
+                if true {
+                    panic!("hunter2");
+                }
             })
             .unwrap();
         let flag = closed.clone();
@@ -1228,6 +1253,30 @@ mod tests {
                 finished("unknown", [None, Some("gui")], Outcome::Error(-32601)),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_method_that_panics_is_an_internal_error() {
+        let internal = |id: u32| json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "Internal error"}});
+        for method in ["panic", "panic_later"] {
+            let call = json!({"jsonrpc": "2.0", "id": 7, "method": method}).to_string();
+            let (_, seen) = hooked(&call).await;
+            assert_eq!(
+                seen,
+                [
+                    span(method, [None, None]),
+                    finished(method, [None, None], Outcome::Error(-32603))
+                ]
+            );
+
+            let (module, _) = stub_module();
+            let (endpoint, _shutdown) = serve_for_test(module);
+            let mut client = LineClient::connect(&endpoint.endpoint).await;
+            assert_eq!(client.request(&call).await, internal(7));
+            let batch = client.request(&format!("[{call},{ECHO}]")).await;
+            let echoed: Value = serde_json::from_str(ECHOED).unwrap();
+            assert_eq!(batch, json!([internal(7), echoed]));
+        }
     }
 
     /// A hook records on the span from `finished`, and a subscriber sees it: on the span
