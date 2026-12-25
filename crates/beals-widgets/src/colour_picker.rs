@@ -16,6 +16,7 @@ use gpui_kit::{
     relative, size, transparent_black, white,
 };
 
+use crate::awaited::Awaited;
 use crate::dimmed::is_dimmed;
 use crate::pending::{HasPending, Link, connect};
 use crate::popover::tell_later;
@@ -97,11 +98,8 @@ struct Edit {
     hsv: Hsv,
     alpha: f32,
     with_alpha: bool,
-    /// The value taken in or given out last.
     /// `None` for one that isn't set, which is shown as black in the panel.
-    last: Option<Rgba8>,
-    /// The value before and those given out since, until the last comes back in. The others are late then.
-    awaited: Vec<Option<Rgba8>>,
+    value: Awaited<Option<Rgba8>>,
     /// What runs now.
     part: Option<Part>,
     /// A drag that ended for the app only: the button is still down, and the next move goes on with it.
@@ -119,8 +117,7 @@ impl Edit {
             hsv: Hsv::of(color),
             alpha: f32::from(color.a) / 255.,
             with_alpha,
-            last: value,
-            awaited: Vec::new(),
+            value: Awaited::new(value),
             part: None,
             paused: None,
             by_pointer: false,
@@ -139,18 +136,12 @@ impl Edit {
     /// Follows the caller's value, also an old one if what was here is `given_up`. Whether that changed the colour.
     fn take_in(&mut self, value: impl Into<Option<Rgba8>>, given_up: bool) -> bool {
         let value = value.into();
-        if self.awaited.last() == Some(&value) {
-            self.awaited.clear();
+        self.value.see(&value);
+        let is_new = self.part.is_none() && self.value.take_in(&value, given_up);
+        if is_new {
+            self.set(value.unwrap_or(BLACK));
         }
-        let is_known = self.last == value || self.awaited.contains(&value);
-        if self.part.is_some() || (is_known && !given_up) {
-            return false;
-        }
-        // Else another one, which the app made of it.
-        self.awaited.clear();
-        self.set(value.unwrap_or(BLACK));
-        self.last = value;
-        true
+        is_new
     }
 
     fn set(&mut self, value: Rgba8) {
@@ -192,16 +183,9 @@ impl Edit {
     /// The colour to give out, if it is a new one.
     fn give_out(&mut self) -> Option<Rgba8> {
         let color = self.color();
-        if self.last == Some(color) {
-            return None;
-        }
-        if self.awaited.is_empty() {
-            self.awaited.push(self.last);
-        }
-        self.awaited.retain(|other| *other != Some(color));
-        self.awaited.push(Some(color));
-        (self.last, self.changed) = (Some(color), true);
-        Some(color)
+        let is_new = self.value.give_out(Some(color));
+        self.changed |= is_new;
+        is_new.then_some(color)
     }
 
     /// Ends what runs. The colour that it chose, if it did.
@@ -218,7 +202,7 @@ impl Edit {
 
     /// Nothing for a colour that isn't set.
     fn text(&self, sign: bool) -> String {
-        if self.last.is_none() {
+        if self.value.last().is_none() {
             return String::new();
         }
         let digits = self.color().hex(self.with_alpha);
@@ -650,7 +634,7 @@ impl RenderOnce for ColourPicker {
             if memory.edit.take_in(value, memory.link.given_up) {
                 memory.write_hex(window, cx);
             }
-            memory.edit.last.map(|_| memory.edit.color())
+            memory.edit.value.last().map(|_| memory.edit.color())
         });
         connect(&memory, self.pending, cx);
 

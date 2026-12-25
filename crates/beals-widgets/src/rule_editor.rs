@@ -12,6 +12,7 @@ use gpui_kit::{
     Subscription, TestSupportExt, Window, div, px, rems,
 };
 
+use crate::awaited::Awaited;
 use crate::pending::{HasPending, Link, connect};
 use crate::{Button, Card, Entry, Input, Kind, PendingInput, Select, style};
 
@@ -162,10 +163,8 @@ impl RuleEditor {
 /// A text field in the rule.
 struct Field {
     state: Entity<InputState>,
-    /// The text that the rule had here.
-    given: SharedString,
-    /// The last text that was given to the app, until it has a new one: it may have refused it.
-    sent: Option<SharedString>,
+    /// The text that the rule has here. The app may refuse one that it is given, or apply it later.
+    text: Awaited<SharedString>,
     /// Whether what is typed is given at Enter only.
     waits: bool,
     _typed: Subscription,
@@ -175,8 +174,8 @@ impl Field {
     /// What is typed, if the app doesn't have it.
     fn news(&self, cx: &App) -> Option<SharedString> {
         let text = self.state.read(cx).value();
-        let is_new = text != self.given && self.sent.as_ref() != Some(&text);
-        is_new.then_some(text)
+        let is_back = self.waits && text == *self.text.of_app();
+        (text != *self.text.last() && !is_back).then_some(text)
     }
 }
 
@@ -236,9 +235,10 @@ impl Memory {
                     InputEvent::PressEnter { .. } => {
                         // Once more, also if it was refused.
                         if let Some(field) = memory.fields.get_mut(&at)
+                            && waits
                             && !memory.is_asked
                         {
-                            field.sent = None;
+                            field.text.take_back();
                         }
                         waits
                     }
@@ -254,8 +254,7 @@ impl Memory {
             });
             let field = Field {
                 state,
-                given: text.clone(),
-                sent: None,
+                text: Awaited::new(text.clone()),
                 waits,
                 _typed: typed,
             };
@@ -263,15 +262,11 @@ impl Memory {
         }
         let given_up = waits && self.link.given_up;
         let field = self.fields.get_mut(path).expect("it was just made");
-        if field.given != *text || given_up {
-            field.given = text.clone();
-            field.sent = None;
-            if field.state.read(cx).value() != *text {
-                let text = text.clone();
-                field
-                    .state
-                    .update(cx, |state, cx| state.set_value(text, window, cx));
-            }
+        if field.text.take_in(text, given_up) && field.state.read(cx).value() != *text {
+            let text = text.clone();
+            field
+                .state
+                .update(cx, |state, cx| state.set_value(text, window, cx));
         }
         field.state.clone()
     }
@@ -300,7 +295,7 @@ impl Memory {
             return;
         }
         if let Some(text) = field.news(cx) {
-            field.sent = Some(text.clone());
+            field.text.give_out(text.clone());
             self.tell(path, RuleEdit::Text(text), cx);
         }
     }

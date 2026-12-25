@@ -473,3 +473,29 @@ fn a_waiting_text_goes_with_an_editor_whose_app_does_not_ask_for_it(cx: &mut Tes
         assert!(scene.edits().is_empty(), "closes: {closes}");
     }
 }
+
+#[gpui_kit::test]
+fn a_late_value_leaves_what_was_typed_since(cx: &mut TestAppContext) {
+    let scene = Scene::new(cx);
+    let comes_back = |text, cx: &mut TestAppContext| {
+        scene.rule.borrow_mut().items[0] = typed(text);
+        scene.redraw(cx);
+    };
+    scene.click("value 0", cx);
+    scene.bench.press("end", cx);
+    scene.type_text("a", cx);
+    scene.type_text("b", cx);
+    comes_back("Maila", cx);
+    scene.type_text("c", cx);
+    assert_eq!(scene.edits().last(), Some(&(vec![0], text("Mailabc"))));
+    // Back to what the rule had at first, which the app has to hear of too.
+    for _ in 0..3 {
+        scene.bench.press("backspace", cx);
+    }
+    assert_eq!(scene.edits().last(), Some(&(vec![0], text("Mail"))));
+    comes_back("Mail", cx);
+    // An undo is no late one.
+    comes_back("Maila", cx);
+    scene.type_text("d", cx);
+    assert_eq!(scene.edits().last(), Some(&(vec![0], text("Mailad"))));
+}

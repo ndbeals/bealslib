@@ -3,6 +3,7 @@
 #![cfg(not(target_os = "macos"))]
 
 mod around;
+mod awaited;
 mod banner;
 mod button;
 mod card;
