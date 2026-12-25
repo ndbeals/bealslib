@@ -40,6 +40,37 @@ Template fixes: SCCACHE_CLIENT_SIDE differs (alt-tab "1", PCPanel-rs "0", lghub-
 | 11 | Tray with supervision (give up after 3 crashes in 60 s; also alt-tab restart.rs) (**built:** `beals-daemon`'s `Supervisor` and `run_restarting`, `beals-platform`'s `MessageLoop`) | tray-icon covers the icon | 1 day |
 | 12 | MSI template (**built:** `templates/msi`) | alt-tab and PCPanel-rs only | half day |
 
+## Second look (2026-12-24)
+
+The apps' code of that day against `main`. Paths are in the apps: `tavo` (called lghub-rs above), `PCPanel-rs`, `alt-tab`. Apart from
+20, little is copied line for line: it is one design written in each app, so what bealslib gets is an interface that all of them can move to.
+
+| # | What | Where it is today | Home |
+|---|---|---|---|
+| 13 | A broken map entry blocks saving a good one (**done**) | PCPanel-rs's follow-ups | `beals-config` |
+| 14 | A daemon start while the old one stops (**done**) | tavo has a start lock | `beals-daemon` |
+| 15 | A request over 1 MiB closes the connection (**done**) | both daemons | `beals-ipc` |
+| 16 | Refusing links as administrator (**done**: `RealFs::refusing_links`, `links`) | `tavo-daemon/src/links.rs` | `beals-files` |
+| 17 | GPUI crate list for gpui-kit 1.1 (**done**) | tavo's `Cargo.toml` | `templates/rust` |
+| 18 | CI: fewer tools, lock file, formatting (**done**) | tavo's `test.yml` | `templates/rust-ci` |
+| 19 | `Home::instance_dir` public (**done**) | alt-tab uses it | `beals-instance` |
+| 20 | Config store for a daemon: several files, one undo history, a save of all or none | `tavo-daemon/src/config/`, `pcpanel-daemon/src/config/` (`mod`, `core`, `transaction`, `edit`); tavo's is ahead | `beals-config` or a new crate |
+| 21 | A link to the daemon that reconnects, for windows and trays | `tavo-gui/src/session/ipc.rs`, `pcpanel-gui/src/session/ipc/`, both `session/client.rs` | `beals-ipc`, without GPUI |
+| 22 | One window per instance, and raising it | `tavo-gui/src/process.rs` (the best one), `alt-tab-windows/src/settings_window.rs`, PCPanel-rs's `os/launch.rs` | `beals-ipc`, with a few lines in `beals-gui` |
+| 23 | A state file that the program owns | `tavo-daemon/src/state.rs`, `pcpanel-daemon/src/config/core.rs`, `alt-tab/src/store.rs` | `beals-files` |
+| 24 | Helpers for tests and pictures of GPUI windows | each app's tests; here `beals-gui/src/settings/testing.rs` and both galleries, all private | `beals-gui`, feature `testing` |
+| 25 | Applying, following and reloading a theme | `tavo-gui/src/theme/controller.rs`, `pcpanel-gui/src/theme/controller.rs`, `alt-tab-ui/src/theme.rs` | `beals-gui` |
+| 26 | Release: version check, build, provenance, changelog | tavo's `.github/workflows/release.yml`, `package.yml`, `cliff.toml`, `mise-tasks/prepare-release` | a template |
+| 27 | Event subscriptions and shared error codes | `tavo-daemon/src/rpc.rs`, `pcpanel-daemon/src/rpc/mod.rs`, both `ipc/src/types.rs` | `beals-ipc` |
+| 28 | Bringing another app's window to the front; facts about monitors | `alt-tab-windows/src/activate.rs` (the best one), `pcpanel-daemon/src/os/windows.rs`, `os/displays.rs` | `beals-platform` |
+| 29 | Version info, icon and manifest of an exe | tavo's four `build.rs` and `version.rc`; the others have no version info | a small build crate |
+| 30 | Starting a program without admin rights from an elevated one | `tavo-daemon/src/tray.rs`; alt-tab's Settings needs it, with arguments | `beals-platform` |
+| 31 | Reading telemetry files: DuckDB views, import, tasks | `scripts/diagnostics.sql` in PCPanel-rs and alt-tab, `xtask/src/view.rs`, `import-run.ps1` | an optional template |
+| 32 | Key recorder | `pcpanel-gui/src/assignments/fields/key_recorder.rs` (the one to copy), alt-tab's `shortcuts.rs`. Key names stay in the apps: they are in users' files | `beals-widgets` |
+| 33 | Smaller: dragging list items, an icon cache that frees its images, bundled theme files, random round trips from a `Shape`, low-level `SendInput` | alt-tab, PCPanel-rs; tavo | `beals-gui`, `beals-config`, `beals-platform` |
+
+Left out: a problem report as a zip without secrets (only PCPanel-rs has it), and what only one app needs.
+
 ## Skip
 
 Error types (convention only), HID, OS audio, CEL rules engine, game scanner.

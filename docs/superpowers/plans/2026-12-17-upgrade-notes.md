@@ -396,6 +396,31 @@ Run `beals update` with nothing uncommitted, and commit the result. Then run `mi
   the template that gives it up is updated alone, before the one that takes it over.
 - **`beals update --set`** can set one name in two templates that give it different types.
 
+## Past v0.4.0: small fixes from the apps
+
+Nothing here needs a change in an app to build. What an app can drop or turn on:
+
+- **`beals-config`: a broken map entry no longer blocks a good one.** A value saved under the key of an entry that the reader dropped
+  replaces it, and keeps the comments above it; those inside it go. A key that the map doesn't allow stays in the file, and its
+  neighbours can be edited. PCPanel-rs: rewrite the `*-broken-*` goldens.
+- **`beals-daemon`: `connect_or_start` starts the daemon again** while another one that can't be reached holds the lock, until
+  `StartOptions::timeout`. So a hook can be called more than once. A daemon started through a task (`Started::Elsewhere`) gets no
+  second try. An app whose daemon takes longer than 5 s to stop sets a longer timeout. tavo's `start.lock` does another job (one start at a
+  time) and can stay.
+- **`beals-ipc`: a request over 1 MiB fails by itself** with code -32007 and a message that says so, and the connection stays. With
+  members, the limit is 4 KiB less.
+- **`beals-files`: `RealFs::refusing_links(is_elevated())`** for a program that runs as administrator in the user's folders, and
+  `links::check_folder` before something else writes there, such as a log. Off unless an app asks for it. tavo can drop `links.rs`; its
+  check at a save is part of `RealFs` then. alt-tab has none today.
+- **`beals-instance`: `Home::instance_dir` is public,** the folder of an instance without making it.
+
+Projects that use the templates, after `beals update`:
+
+- **`rust` with `gui`:** the list of GPUI crates is for gpui-kit 1.1. On an older one, keep your list.
+- **`rust-ci`: CI fails if `Cargo.lock` is out of date or missing, or if `cargo fmt` would change something.** Run both once before.
+- **`rust-ci`: the new list `tools`** names the tools in `mise.toml` that the tests and clippy need. CI then installs only these and its
+  own: `beals update --set tools=cmake,buf`. Without it, all are installed, as before.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
