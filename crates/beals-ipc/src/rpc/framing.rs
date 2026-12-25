@@ -1,9 +1,10 @@
 //! Line framing: one JSON-RPC message per `\n`-terminated line; the server accepts at most
 //! [`MAX_MESSAGE_BYTES`], the client reads any length.
 
-use tokio_util::codec::LinesCodec;
+use tokio_util::bytes::BytesMut;
+use tokio_util::codec::{Decoder, LinesCodec, LinesCodecError};
 
-/// Longest accepted line (excluding the `\n`); a longer one closes the connection.
+/// Longest accepted line (excluding the `\n`); a longer one is skipped and answered with an error.
 pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
 
 /// The server's codec: lines of at most [`MAX_MESSAGE_BYTES`], so a client can't make it buffer
@@ -11,6 +12,38 @@ pub const MAX_MESSAGE_BYTES: usize = 1 << 20;
 #[must_use]
 pub fn line_codec() -> LinesCodec {
     LinesCodec::new_with_max_length(MAX_MESSAGE_BYTES)
+}
+
+/// [`line_codec`], with `None` for a line that is too long. As an item, because `FramedRead` takes an error for
+/// the end of the stream; the codec itself skips the rest of the line and goes on.
+pub(super) struct RequestLines(LinesCodec);
+
+impl RequestLines {
+    pub(super) fn new() -> Self {
+        RequestLines(line_codec())
+    }
+}
+
+fn too_long_as_item(
+    line: Result<Option<String>, LinesCodecError>,
+) -> Result<Option<Option<String>>, LinesCodecError> {
+    match line {
+        Err(LinesCodecError::MaxLineLengthExceeded) => Ok(Some(None)),
+        line => line.map(|line| line.map(Some)),
+    }
+}
+
+impl Decoder for RequestLines {
+    type Item = Option<String>;
+    type Error = LinesCodecError;
+
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        too_long_as_item(self.0.decode(src))
+    }
+
+    fn decode_eof(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        too_long_as_item(self.0.decode_eof(src))
+    }
 }
 
 /// The client's codec: no limit, because the server is trusted and a response can be one line
@@ -23,8 +56,6 @@ pub fn client_line_codec() -> LinesCodec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_util::bytes::BytesMut;
-    use tokio_util::codec::Decoder;
 
     #[test]
     fn splits_merged_and_partial_lines() {

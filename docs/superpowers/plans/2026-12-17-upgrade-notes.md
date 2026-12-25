@@ -487,6 +487,11 @@ Projects that use the templates:
   `TELEMETRY_DIR`, and an import takes all instances. alt-tab: `mode` is `resource['alt_tab.mode']`, and `-Run X` is `-- X`.
 - **`rust` with `gui`: `mise run icon`** makes the app's icon files.
 
+## Past v0.4.1
+
+- **`beals-ipc`: the server answers a line over 1 MiB** with error -32007 and a null id, and keeps the connection. It used to
+  close it. Only programs with a client of their own notice: ours refuses to send such a line.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked
