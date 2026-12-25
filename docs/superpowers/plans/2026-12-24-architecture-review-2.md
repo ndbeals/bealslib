@@ -1,17 +1,51 @@
 # Second architecture review: candidates and likely bugs
 
 2026-12-24, on `ae38d5f`. What the [first review](2026-12-24-architecture-review-report.md) left out: `beals-telemetry` (deepest),
-`beals-daemon`, `beals-ipc` and the insides of `beals-widgets`, without `pending.rs` and `beals-otlp-file`. Nothing is changed yet.
+`beals-daemon`, `beals-ipc` and the insides of `beals-widgets`, without `pending.rs` and `beals-otlp-file`. **All of it is done now**: see [What was done](#what-was-done). The rest of this file is the
+review as it was written before.
 
 - **12 candidates**, seven of them strong. **35 likely bugs**: 32 reproduced, one in part, two only read.
 - The pattern is that of the first review: where one rule is written several times, a fix reached some of the copies.
-- The failing tests are on the local branch `review-repro` (`repro_*`, 39 of them). They were run on Linux only. Run some with
-  `mise exec -- cargo nextest run -p <crate> --all-features repro`.
+- Each reproduced bug had a failing test (`repro_*`, run on Linux only). The fixes took them over under other names.
 - Words: a **module** is anything with an interface; it is **deep** when a lot sits behind a small one. A **seam** is where an interface
   lives. **Locality**: a change or bug is in one place. **Leverage**: many callers gain from it.
 
 **First choice: D1.** One rule was mended in four commits, three reproduced bugs are left in it, and no app uses `Supervisor` yet, so
 it is cheapest now. In telemetry, take T1 first.
+
+## What was done
+
+One writer per area, tests first, and a review of each by another model, whose findings were worked in. What the apps will notice is in the
+[upgrade notes](2026-12-17-upgrade-notes.md), and what is left open in the crates' `*-followups.md` files.
+
+| | Outcome |
+|---|---|
+| T1 | `beals-telemetry/src/files/` owns names, clocks, the day change and what is deleted. `max_log_files` isn't used any more. |
+| T2 | `delivery::Plan` decides send, leave or delete, and each row of the README's table is a test. `no_delivery.rs` stands in without the feature. |
+| T3 | `flush` and the panic hook share one way to wait for the log's lines. The metrics are written beside it, so neither can cost the other. |
+| D1 | `beals-daemon/src/holder.rs` knows who holds the lock and whether that one has gone. |
+| D2 | The supervisor counts a crash once, pauses between tries and runs on Tokio's clock. `CrashLoop` stays public, on the standard clock. |
+| C1 | `rpc/answer.rs` says what a call told about the daemon: given, refused, gone or hung. `compatible_within` asks a daemon with a limit, for `Supervisor` and `Link`. |
+| I1 | A server connection is over when its client has gone, whatever its calls do: it reads on while they take every slot. |
+| I2 | One sequence for `connect`, `connect_async` and `ask`. |
+| W1 | `beals-widgets/src/press.rs` knows whose press a held key is. |
+| W2 | `control.rs` is one frame for press, focus and fading. |
+| W3 | The popover owns what is open, and Tab closes a select, menu or colour picker. |
+| W4 | The picker takes its lit row from `rows.rs`, as the select does. |
+
+Decided on the way:
+
+- **Bug 2:** a token or an endpoint that no request can use costs no batches. White space around them is ignored, the process that sends warns
+  once, and the spool keeps the files.
+- **Bug 18:** a link doesn't ask the daemon on a second connection whether it hangs. That was built and taken out again: it ran the app's
+  whole connect every 10 s during a long call. After a change was given up, a missing pong is `Lost`, and the next attempt tells.
+- **Bug 20:** a client may take as long as it likes to read while its connection lives, so one in a debugger isn't cut. Only what is left once the
+  connection is over has a limit.
+- **Bug 24:** members are counted as they will be written, not with a flat 4 KiB. Notifications keep the 4 KiB.
+- **Bug 29:** Tab closes the three widgets, not an app's own `Popover`.
+
+Tests that held a wrong rule in place were changed: `readable_keeps_today_and_14_days` and `how_many_daily_files_are_kept_can_be_chosen`
+(bug 3) and one key press in a picker's test (bug 33).
 
 ## Candidates
 
