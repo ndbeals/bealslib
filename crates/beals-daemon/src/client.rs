@@ -499,6 +499,18 @@ pub async fn stop_daemon<D: Daemon>(
     instance: &Instance,
     opts: &StopOptions,
 ) -> Result<StopOutcome, StopError<D::Error>> {
+    ask_to_stop(d, home, instance, opts, &mut false).await
+}
+
+/// [`stop_daemon`]. It sets `agreed` once the daemon has said yes to the request: `StopError::Timeout` doesn't tell
+/// one that never answered from one that takes long to exit.
+pub(crate) async fn ask_to_stop<D: Daemon>(
+    d: &D,
+    home: &Home,
+    instance: &Instance,
+    opts: &StopOptions,
+    agreed: &mut bool,
+) -> Result<StopOutcome, StopError<D::Error>> {
     let paths = home.paths(instance)?;
     let deadline = Instant::now() + opts.timeout;
     let connect = async || match d.connect(instance).await {
@@ -514,6 +526,7 @@ pub async fn stop_daemon<D: Daemon>(
     let left = deadline.saturating_duration_since(Instant::now());
     let asked = tokio::time::timeout(opts.timeout, d.shutdown(&client)).await;
     drop(client);
+    *agreed |= matches!(asked, Ok(Ok(())));
     let (deadline, error) = match asked {
         Ok(Ok(())) => (Instant::now() + left, StopError::Timeout),
         Ok(Err(e)) => (deadline, StopError::Shutdown(e)),

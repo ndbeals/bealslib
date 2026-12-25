@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use beals_instance::{Home, Instance};
 
+use crate::client::ask_to_stop;
 use crate::holder::while_held;
 use crate::{
     CompatError, Connect, Daemon, StartOptions, StopError, StopOptions, StopOutcome,
@@ -129,6 +130,8 @@ pub struct Supervisor<'a, D> {
     crashes: CrashLoop,
     /// Whether the app has had a connection whose end isn't counted yet.
     connected: bool,
+    /// Whether the daemon has said yes to a shutdown request. It may be saving, so it isn't killed.
+    agreed: bool,
     /// No start before this. Kept here, so that a step that is dropped and called again doesn't skip the pause.
     paused_until: Option<tokio::time::Instant>,
 }
@@ -156,6 +159,7 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
             stop: StopOptions::new(lock_stem),
             crashes: CrashLoop::default(),
             connected: false,
+            agreed: false,
             paused_until: None,
         }
     }
@@ -263,14 +267,18 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     }
 
     /// Starts the daemon because the user asked for it: forgets earlier crashes, and first stops one that is
-    /// incompatible or doesn't answer, if `down` says so and it is still there. One that doesn't answer and doesn't
-    /// stop when asked either is killed ([`force_stop`], for the executable `start.exe` names). With the default
-    /// limits that takes about 20 s at most, and then comes the start.
+    /// incompatible or doesn't answer, if `down` says so and it is still there. With the default limits that takes
+    /// about 25 s at most, and then comes the start.
+    ///
+    /// One that doesn't answer is killed ([`force_stop`], for the executable `start.exe` names) if it gives no
+    /// answer to the shutdown request within 10 s either, and then still takes a connection without a word. One that
+    /// answered the request is shutting down and is never killed, however long that takes.
     ///
     /// # Errors
     ///
-    /// As [`start`](Self::start). `Down::NeedsRestart` or `Down::NotAnswering` when the old one could not be stopped;
-    /// the log says why.
+    /// As [`start`](Self::start). When the old one is still there, that finds it: `Down::NeedsRestart` or
+    /// `Down::NotAnswering` if it takes connections, and if it doesn't, `Down::GaveUp` once the starts beside it have
+    /// failed. The log says why it wasn't stopped.
     pub async fn restart(&mut self, down: Down) -> Result<D::Client, Down> {
         self.crashes = CrashLoop::default();
         self.paused_until = None;
@@ -285,10 +293,16 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         self.start().await
     }
 
-    async fn stop_old(&self, down: Down) {
-        let Err(e) = self.stop().await else { return };
+    async fn stop_old(&mut self, down: Down) {
+        let (d, agreed) = (self.daemon, &mut self.agreed);
+        let asked = ask_to_stop(d, self.home, self.instance, &self.stop, agreed).await;
+        let Err(e) = asked else { return };
         tracing::warn!("could not stop the old daemon: {e}");
-        if down == Down::NotAnswering {
+        if down == Down::NotAnswering
+            && !self.agreed
+            && matches!(e, StopError::Timeout)
+            && matches!(self.look().await, Found::Unfit(Down::NotAnswering))
+        {
             match self.kill().await {
                 Ok(_) => tracing::warn!("killed the old daemon, which didn't answer"),
                 Err(e) => tracing::error!("could not kill the old daemon either: {e}"),
@@ -331,6 +345,7 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         let limit = self.start.timeout;
         let Err(e) = compatible_within(self.daemon, &client, self.protocol, limit).await else {
             self.connected = true;
+            self.agreed = false;
             self.paused_until = None;
             return Found::Ready(client);
         };
@@ -662,10 +677,9 @@ mod tests {
         daemon.running.replace(Some("1.0.0"));
         daemon.silent.set(true);
         supervised(&daemon, &|| panic!("it runs"), async |s| {
-            let _lock = acquire(&s.home.paths(s.instance).unwrap(), "fake").unwrap();
             assert_eq!(s.start().await, Err(Down::NotAnswering));
             assert_eq!(s.wait(Down::GaveUp).await, Err(Down::NotAnswering));
-            // Asked to stop, but not killed: this process, which has the lock, isn't called "fake".
+            // Nothing holds the lock, so there is nothing to kill: tests/lifecycle.rs does that to a real daemon.
             let restarted = s.restart(Down::NotAnswering).await;
             assert_eq!(restarted, Err(Down::NotAnswering));
             assert_eq!(daemon.stops.get(), 1);

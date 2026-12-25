@@ -679,14 +679,8 @@ async fn a_supervisor_brings_back_a_killed_daemon_and_not_a_stopped_one() {
 struct Hangs<'a> {
     daemon: &'a TestDaemon,
     hangs: Cell<bool>,
-}
-
-impl Hangs<'_> {
-    async fn answer(&self) {
-        if self.hangs.get() {
-            std::future::pending::<()>().await;
-        }
-    }
+    /// It still says yes to the first shutdown request, but doesn't get done with it.
+    agrees: Cell<bool>,
 }
 
 impl Daemon for Hangs<'_> {
@@ -699,7 +693,9 @@ impl Daemon for Hangs<'_> {
     }
 
     async fn info(&self, client: &SocketAddr) -> io::Result<String> {
-        self.answer().await;
+        if self.hangs.get() {
+            std::future::pending::<()>().await;
+        }
         self.daemon.info(client).await
     }
 
@@ -707,38 +703,69 @@ impl Daemon for Hangs<'_> {
         info
     }
 
-    async fn shutdown(&self, client: &SocketAddr) -> io::Result<()> {
-        self.answer().await;
-        self.daemon.shutdown(client).await
+    async fn shutdown(&self, _: &SocketAddr) -> io::Result<()> {
+        if !self.agrees.take() {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
     }
 }
 
+/// Restarts a hung daemon, twice if need be, with a supervisor that takes it for `exe`. Gives what came of it, and
+/// whether the old daemon is still there.
+///
 /// The clock is paused while the old daemon is waited for, and runs again for the start of the new one.
-#[tokio::test]
-async fn a_supervisor_asked_to_restart_a_hung_daemon_kills_it() {
+async fn restart_a_hung_daemon(exe: ExeSpec, agrees: bool) -> (Result<(), Down>, bool) {
     let t = TestInstance::new();
     let home = home();
-    let daemon = Hangs {
-        daemon: &t.daemon,
-        hangs: Cell::new(true),
-    };
-    connect_or_start(&daemon, &home, &t.instance, &opts())
+    connect_or_start(&t.daemon, &home, &t.instance, &opts())
         .await
         .unwrap();
     let old = probe(&t.paths(), STEM).unwrap();
+    let daemon = Hangs {
+        daemon: &t.daemon,
+        hangs: Cell::new(true),
+        agrees: Cell::new(agrees),
+    };
     let hook = |mut cmd: std::process::Command| {
         tokio::time::resume();
         daemon.hangs.set(false);
         spawn_detached(&mut cmd).map(Started::Child)
     };
     let mut start = opts();
+    start.exe = exe;
     start.hook = Some(&hook);
     let mut supervisor = Supervisor::new(&daemon, &home, &t.instance, "0.1.0", STEM, start);
     tokio::time::pause();
     let down = supervisor.start().await.unwrap_err();
     assert_eq!(down, Down::NotAnswering);
-    supervisor.restart(down).await.unwrap();
-    assert_ne!(probe(&t.paths(), STEM).unwrap(), old);
+    let mut restarted = supervisor.restart(down).await;
+    if let Err(down) = restarted {
+        restarted = supervisor.restart(down).await;
+    }
+    let restarted = restarted.map(drop);
+    (restarted, probe(&t.paths(), STEM).unwrap() == old)
+}
+
+#[tokio::test]
+async fn a_supervisor_asked_to_restart_a_hung_daemon_kills_it() {
+    assert_eq!(restart_a_hung_daemon(SPEC, false).await, (Ok(()), false));
+}
+
+#[tokio::test]
+async fn a_restart_never_kills_a_daemon_that_is_shutting_down() {
+    let left = (Err(Down::NotAnswering), true);
+    assert_eq!(restart_a_hung_daemon(SPEC, true).await, left);
+}
+
+#[tokio::test]
+async fn a_hung_daemon_that_can_not_be_proven_to_be_one_stays() {
+    let exe = ExeSpec {
+        name: "another-daemon",
+        ..SPEC
+    };
+    let left = (Err(Down::NotAnswering), true);
+    assert_eq!(restart_a_hung_daemon(exe, false).await, left);
 }
 
 /// A long-running process that is not the daemon.
