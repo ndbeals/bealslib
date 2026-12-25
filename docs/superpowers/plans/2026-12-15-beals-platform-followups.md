@@ -123,3 +123,16 @@ The plan was written against windows 0.62. Names that differ, or needed a new Ca
   text for `RPC_E_DISCONNECTED`. None of them was seen in those restarts. Windows 10 wasn't tried.
 - alt-tab also reads each window's desktop ID (`GetWindowDesktopId`), which `Facts` doesn't have, so it still
   needs an object of its own for that.
+
+## Switching windows, monitors, input, starting without admin rights (2026-12-24)
+
+Checked on Windows 11 with `mise run vm test activate typing unelevated monitors`. By hand: another administrator's account, a locked PC, and an
+elevated window in front.
+
+- **Not on Linux:** wlroots' and KDE's protocols can both bring a window to the front and close it. No app asked for it yet.
+- **Not tried:** several monitors, a scale other than 100 %, Windows 10, and whether a program from `start_unelevated` can bring its own window
+  to the front after `AllowSetForegroundWindow`.
+- **The tap's inner key matters:** with Alt alone, the check hung in the menu of the window in front.
+- **A minimized window comes to the front without the tap:** restoring it is enough on Windows 11. A covered one doesn't.
+- **`start_unelevated` looks like parent process spoofing** to security software, as every way to do this does. None was tried.
+- Input that the app sends has no mark (`dwExtraInfo`). alt-tab's own hook tells its mask key by one, so that key stays in alt-tab.

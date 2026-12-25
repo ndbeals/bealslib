@@ -128,3 +128,77 @@ function Test-Desktops($log) {
     [Win]::Keys(0x5B, 0x11, 0x73); Pump 3000 # Win+Ctrl+F4: closes it, or an open clone would keep it
     $probe.WaitForExit()
 }
+
+# Runs the probe until it has ended, while the windows here go on. $meanwhile runs once it has started.
+function Invoke-Probe($meanwhile) {
+    $probe = Start-Process C:\t\probe.exe -ArgumentList $args -WindowStyle Hidden -PassThru # path-ok
+    if ($meanwhile) { & $meanwhile }
+    while (!$probe.HasExited) { Pump 50 }
+    Pump 300
+}
+
+# What a program in the background can do with a window that another covers, with a minimized one, and with one of an app that hangs.
+# The Alt that it taps must open no menu.
+function Test-Activate($log) {
+    $hangs = '. C:\t\desktop.ps1; $w = Window T-Hung; Pump 500; for (;;) {}' # path-ok
+    $hung = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $hangs -NoNewWindow -PassThru
+    $other = Start-Process winver -PassThru
+    $a = Window 'T-A'; Pump 9000 # Windows calls an app hung after 5 s.
+    $hung.Refresh(); $other.Refresh()
+    Say "windows $($a.Handle) $($hung.MainWindowHandle) $($other.MainWindowHandle)"
+    foreach ($try in ('plain', 'Normal'), ('tap', 'Normal'), ('tap', 'Normal'), ('tap', 'Minimized')) {
+        Invoke-Probe {
+            $a.WindowState = $try[1]; Pump 500
+            [Win]::Front($other.MainWindowHandle); Pump 500
+            if ([Win]::GetForegroundWindow() -ne $other.MainWindowHandle) { Say 'the other window is not in front'; exit 1 }
+        } activate $log $try[0] $a.Handle
+        Say "$try $([Win]::GetForegroundWindow() -eq $a.Handle) $($a.WindowState)"
+    }
+    Invoke-Probe $null activate $log tap $hung.MainWindowHandle
+    Stop-Process $hung.Id
+    Invoke-Probe $null activate $log tap $hung.MainWindowHandle
+
+    $menu = Window 'T-Menu'
+    $menu.Menu = New-Object Windows.Forms.MainMenu
+    [void]$menu.Menu.MenuItems.Add('File')
+    $menu.add_MenuStart({ $script:menus++ })
+    Invoke-Probe { [Win]::Front($menu.Handle) } activate $log tap $a.Handle
+    Invoke-Probe $null close $log $other.MainWindowHandle
+    Say "closed $($other.HasExited), menus opened $([int]$script:menus)"
+}
+
+# What arrives in a text box of the keys, clicks and the wheel that another program sends.
+function Test-Typing($log) {
+    $form = Window 'T-Type'
+    $box = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; AcceptsTab = $true; Dock = 'Fill' }
+    $form.Controls.Add($box); [void]$box.Focus()
+    # What a handler puts out is lost, so it is kept for the end.
+    $script:seen = @()
+    $box.add_MouseDown({ $script:seen += "button $($_.Button)" })
+    $box.add_MouseWheel({ $script:seen += "wheel $($_.Delta)" })
+    [Win]::Front($form.Handle); Pump 500
+    [Windows.Forms.Cursor]::Position = $box.PointToScreen((New-Object Drawing.Point 50, 50)); Pump 300
+    Invoke-Probe $null type $log
+    $script:seen | ForEach-Object { Say $_ }
+    Say "text $(($box.Text.ToCharArray() | ForEach-Object { '{0:x}' -f [int]$_ }) -join ' ')"
+}
+
+# A program without admin rights from this elevated one: from the desktop, and from none that then comes back.
+function Test-Unelevated($log) {
+    foreach ($desktop in 'there', 'gone') {
+        if ($desktop -eq 'gone') { Stop-Process -Name explorer -Force }
+        Say $desktop
+        Start-Process "$env:ProgramFiles\beals-probe\probe.exe" -ArgumentList 'unelevated', $log, $env:windir -WindowStyle Hidden -Wait
+        Pump 1500
+    }
+    Pump 8000
+}
+
+function Test-Monitors($log) {
+    function Area($name, $a) { "${name}: Area { x: $($a.X), y: $($a.Y), width: $($a.Width), height: $($a.Height) }" }
+    Invoke-Probe $null monitors $log
+    foreach ($s in [Windows.Forms.Screen]::AllScreens) {
+        $areas = "$(Area bounds $s.Bounds), $(Area work_area $s.WorkingArea)"
+        Say "Monitor { name: ""$($s.DeviceName -replace '\\', '\\')"", $areas, scale: 1.0, primary: $("$($s.Primary)".ToLower()) }"
+    }
+}

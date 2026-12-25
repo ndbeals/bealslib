@@ -408,6 +408,79 @@ def check_desktops(vm):
     return "there, away and back"
 
 
+def on_desktop(vm, name, function, elevated=False):
+    """Runs a function of desktop.ps1. Gives what it said and what the probe wrote."""
+    log = f"{name}-probe.txt"
+    script = f"Remove-Item C:\\t\\run\\{log} -ErrorAction Ignore; . C:\\t\\desktop.ps1; {function} C:\\t\\run\\{log}"  # path-ok
+    code, output = vm.desktop(name, script, elevated)
+    expect(code == 0, output[-1500:])
+    return events(output), events(vm.read(log))
+
+
+def check_activate(vm):
+    """Another app's window to the front, one that hangs, and closing one."""
+    said, wrote = on_desktop(vm, "activate", "Test-Activate")
+    said, wrote = [what for _, what in said], [what for _, what in wrote]
+    a, hung, other = said[0].split()[1:]
+    results = [re.sub(r" after \d+$", "", what) for what in wrote]
+    tap = f"activate tap {a}: Ok(())"
+    gone = [f"activate tap {hung}: Err({why})" for why in ("Hung", "Closed")]
+    wanted = [f"activate plain {a}: Err(NotInFront)", tap, tap, tap, *gone, tap, f"close {other}: Ok(())"]
+    expect(results == wanted, f"{results}, not {wanted}")
+    took = [int(what.split()[-1]) for what in wrote if "Err(Hung)" in what]
+    expect(took[0] < 100, f"it waited {took[0]} ms for the hung window")
+    covered = "tap Normal True Normal"
+    there = ["plain Normal False Normal", covered, covered, "tap Minimized True Normal"]
+    expect(said[1:] == [*there, "closed True, menus opened 0"], str(said))
+    return "from the background only with the tap; hung and closed ones refused; no menu opened"
+
+
+def check_typing(vm):
+    """Keys, text, clicks and the wheel that arrive in another app."""
+    said, wrote = on_desktop(vm, "typing", "Test-Typing")
+    expect([what for _, what in wrote] == ["type: Ok(())"], str(wrote))
+    text = " ".join(f"{unit:x}" for unit in (0xDF, 0xD83C, 0xDF9B, 0x0D, 0x0A, *b"1\t2bA"))
+    wanted = ["button Left", "button XButton1", "wheel -240", f"text {text}"]
+    expect([what for _, what in said] == wanted, f"{said}, not {wanted}")
+    return "text, scan codes, virtual keys, buttons and the wheel"
+
+
+def check_unelevated(vm):
+    """A program without admin rights from an elevated one, and with UAC off."""
+    child = 'child ran, elevated false, ["two words", "a\\"quote", "", "end\\\\"]'
+    started = ["Ok", child, "in C:\\WINDOWS"]  # path-ok
+    none, admin = "NotConnected", "PermissionDenied"
+
+    def outcome():
+        said, wrote = on_desktop(vm, "unelevated", "Test-Unelevated", elevated=True)
+        gone = said[1][0]
+        # Without the process ID, and of an error only its kind.
+        short = [(at, re.sub(r"unelevated (?:(Ok).*|.*kind: (\w+).*)", r"\1\2", what)) for at, what in wrote]
+        return [what for at, what in short if at < gone], [what for at, what in short if at >= gone]
+
+    def uac(on):
+        key = "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
+        vm.ssh(f"Set-ItemProperty {key} EnableLUA {int(on)}")
+        vm.restart()
+
+    there, gone = outcome()
+    expect((there, gone) == (started, [none, *started]), f"{there}, {gone}")
+    uac(False)
+    try:
+        there, gone = outcome()
+    finally:
+        uac(True)
+    expect((there, gone) == ([admin], [none, admin]), f"UAC off: {there}, {gone}")
+    return "with its arguments and folder; again once Explorer was back; refused with UAC off"
+
+
+def check_monitors(vm):
+    """The monitors, as Windows Forms sees them."""
+    said, wrote = on_desktop(vm, "monitors", "Test-Monitors")
+    expect(said and [what for _, what in said] == [re.sub(r"id: .*?\), ", "", what) for _, what in wrote], f"{said}, {wrote}")
+    return f"{len(said)} the same"
+
+
 def check_lock(vm):
     """A real lock and unlock."""
     read = vm.watch_session("lock", 0)
@@ -507,6 +580,10 @@ CHECKS = {
     "explorer": check_explorer,
     "explorer-elevated": check_explorer_elevated,
     "desktops": check_desktops,
+    "activate": check_activate,
+    "typing": check_typing,
+    "unelevated": check_unelevated,
+    "monitors": check_monitors,
     "lock": check_lock,
     "sign-in": check_sign_in,
     "log-off": check_log_off,
