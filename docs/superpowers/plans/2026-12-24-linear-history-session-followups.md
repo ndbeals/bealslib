@@ -5,10 +5,10 @@ are the same as at the old end, `3eda178`.
 
 ## To do
 
-- [ ] **The new history is only local.** 85 of the old commits are on `origin/main`, so it takes
+- [x] **The new history is only local.** Done: it is on `origin/main`. 85 of the old commits are on `origin/main`, so it takes
   `git push --force-with-lease=main:8b8182e origin main`. If that is refused, something new was pushed: look at it first. Until it is
   pushed, no `git pull` on `main`, which would bring the old commits back. Other clones then reset to the new `origin/main`.
-- [ ] **See the Windows job of CI pass after the push.** On `8b8182e` its build failed to link the tests of `beals-build`
+- [x] **See the Windows job of CI pass after the push.** Done with `95fdcb2`, run `51736466156`. On `8b8182e` its build failed to link the tests of `beals-build`
   (`vswhom_find_visual_studio_and_windows_sdk`), so its tests were skipped, those of the parts merged that day included. `6325bdd` leaves
   that crate out, which should fix it, but it has not run on CI.
 - [ ] **Delete the branch `backup/main-before-linear`**, the old history, once the new one is pushed and fine:

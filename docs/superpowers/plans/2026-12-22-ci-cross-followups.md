@@ -48,6 +48,7 @@ Linux; the Linux job took 358 s. All jobs passed.
 - **`.github/cross/zigcc-macos.sh` copies the flags cargo-zigbuild passes itself,** as of 0.25.1. Compare them when it is
   upgraded.
 - **`env.sh` for Windows was never run outside CI,** because it accepts Microsoft's licence. For macOS it was run on a
-  Linux PC too.
+  Linux PC too. Clippy for Windows works without it and without the SDK (2026-12-24): `RUSTC_WRAPPER=` set to nothing, and
+  `CC_`, `CXX_`, `AR_` and `RC_x86_64_pc_windows_msvc` set to scripts that only create the output file.
 - **`actionlint` is not pinned and CI doesn't run it.** It was run by hand on each change, at its newest version.
 - No one but the author reviewed any of this.
