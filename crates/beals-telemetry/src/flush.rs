@@ -8,15 +8,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pipeline::{PROVIDERS, Providers};
-use crate::readable::{GUARDS, Mark, OffThread};
+use crate::readable::{GUARDS, drain};
 
 /// What [`flush`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlushReport {
     /// Everything pending was written.
     Flushed,
-    /// The limit passed first. What wasn't exported yet may be lost; the shutdown goes on in the
-    /// background.
+    /// The limit passed first. What wasn't exported yet, or was still waiting for the readable log's own
+    /// thread, may be lost; the shutdown goes on in the background.
     TimedOut,
     /// Telemetry wasn't started (or is off): only the readable log's off-thread writers were
     /// drained.
@@ -46,17 +46,15 @@ pub fn flush(limit: Duration) -> FlushReport {
         .name("telemetry-flush".into())
         .spawn(move || {
             EXPORTING.set(true);
-            shut_down(providers, started, limit);
-            let _ = done.send(());
+            let _ = done.send(shut_down(providers, started, limit));
         });
     let in_time = if spawned.is_err() {
-        shut_down(providers, started, limit);
-        started.elapsed() <= limit
+        shut_down(providers, started, limit) && started.elapsed() <= limit
     } else {
         // On a timeout the thread is left running: it can't be stopped, and it may still finish.
         finished
             .recv_timeout(limit.saturating_sub(started.elapsed()))
-            .is_ok()
+            .unwrap_or(false)
     };
     match (providers, in_time) {
         (None, _) => FlushReport::NotStarted,
@@ -65,14 +63,16 @@ pub fn flush(limit: Duration) -> FlushReport {
     }
 }
 
-fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
+/// Whether the readable log's lines were all written in time.
+fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) -> bool {
     let remaining = || limit.saturating_sub(started.elapsed());
     if let Some(providers) = providers {
         let _ = providers.tracer.shutdown_with_timeout(remaining());
         let _ = providers.logger.shutdown_with_timeout(remaining());
     }
     // Before the meters: their shutdown can stall, and the readable lines must not wait behind it.
-    // Dropped outside the lock: each guard can wait about a second for its writer.
+    let drained = drain(remaining());
+    // Dropped outside the lock: a guard waits for its writer, but gives up after about a second.
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
     if let Some(providers) = providers {
@@ -81,6 +81,7 @@ fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) {
         // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
         let _ = providers.meters.shutdown();
     }
+    drained
 }
 
 thread_local! {
@@ -130,17 +131,9 @@ pub(crate) fn export(limit: Duration) {
     }
     let started = Instant::now();
     let remaining = || limit.saturating_sub(started.elapsed());
-    // On this thread, so that the readable log is written even when the exporters are stuck.
-    let marks: Vec<Mark> = GUARDS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .map(OffThread::mark)
-        .collect();
     let exported = start_export();
-    for mark in marks {
-        mark.wait(remaining());
-    }
+    // On this thread, so that the readable log is written even when the exporters are stuck.
+    drain(remaining());
     if let Some(exported) = exported {
         // On a timeout the thread is left running, as in `flush`.
         let _ = exported.recv_timeout(remaining());

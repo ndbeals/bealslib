@@ -123,7 +123,7 @@ const MARK: &[u8] = b"\0beals-telemetry drain ";
 struct Answered(Mutex<u64>, Condvar);
 
 /// A mark sent by [`OffThread::mark`].
-pub(crate) struct Mark {
+struct Mark {
     number: u64,
     queue: NonBlocking,
     answered: Arc<Answered>,
@@ -135,7 +135,7 @@ const RESEND: Duration = Duration::from_millis(50);
 impl OffThread {
     /// Puts a mark behind what is queued. `tracing-appender` can only drain by dropping the guard,
     /// which ends the log, so the writer it calls answers these (see [`Answering`]).
-    pub(crate) fn mark(&self) -> Mark {
+    fn mark(&self) -> Mark {
         // A higher number is only taken after the lines before a lower one were queued, so an answer
         // to it holds for the lower one too.
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -156,8 +156,9 @@ impl Mark {
         let _ = (self.queue.clone()).write_all(&[MARK, &self.number.to_le_bytes()].concat());
     }
 
-    /// Waits until everything queued before the mark is written, or `limit` has passed.
-    pub(crate) fn wait(&self, limit: Duration) {
+    /// Waits until everything queued before the mark is written, or `limit` has passed. Says whether
+    /// it is written.
+    fn wait(&self, limit: Duration) -> bool {
         let start = Instant::now();
         loop {
             let left = limit.saturating_sub(start.elapsed());
@@ -165,14 +166,33 @@ impl Mark {
             let (reached, _) = (self.answered.1)
                 .wait_timeout_while(reached, left.min(RESEND), |reached| *reached < self.number)
                 .unwrap_or_else(PoisonError::into_inner);
-            if *reached >= self.number || left <= RESEND {
-                return;
+            if *reached >= self.number {
+                return true;
+            }
+            if left <= RESEND {
+                return false;
             }
             drop(reached);
             // The queue may have been full. A second answer to the same mark does no harm.
             self.send();
         }
     }
+}
+
+/// Waits until every off-thread writer has written what was queued before the call, or `limit` has
+/// passed. Says whether they have. The writers go on.
+pub(crate) fn drain(limit: Duration) -> bool {
+    let started = Instant::now();
+    // All sent before the first wait, and waited for outside the lock.
+    let marks: Vec<Mark> = GUARDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(OffThread::mark)
+        .collect();
+    marks
+        .iter()
+        .all(|mark| mark.wait(limit.saturating_sub(started.elapsed())))
 }
 
 /// Passes lines on to `writer`, and answers marks. The thread gives it each queued line whole.
@@ -1032,6 +1052,95 @@ mod tests {
         let start = Instant::now();
         mark.wait(Duration::from_secs(30));
         assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    /// Flushes with `limit` while a slow writer has 2 s of lines to write: more than the 1.1 s that
+    /// dropping a guard waits at most. Gives the report, and whether all of them were written.
+    fn flush_a_slow_log(limit: Duration) -> (crate::FlushReport, bool) {
+        #[derive(Clone, Default)]
+        struct Slow(Arc<AtomicU64>);
+        impl Write for Slow {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(5));
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        const LINES: u64 = 400;
+        // Starts the global pipeline: relies on nextest running each test in its own process.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let options = Options::new("appd", "app", "APP", "1.2.3", dir.path(), data);
+        let telemetry = crate::pipeline::start_with(options, |_| None).unwrap();
+        let slow = Slow::default();
+        let writer = slow.clone();
+        let readable = Readable {
+            file: false,
+            off_thread: true,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (subscriber, parts) =
+            subscriber(&telemetry, readable, dir.path(), move || writer.clone()).unwrap();
+        let _ = parts.keep();
+        tracing::subscriber::with_default(subscriber, || {
+            for n in 0..LINES {
+                tracing::info!(target: "app::x", "line {n}");
+            }
+        });
+        let report = crate::flush(limit);
+        (report, slow.0.load(Ordering::SeqCst) == LINES)
+    }
+
+    #[test]
+    fn flush_waits_for_a_slow_log() {
+        let flushed = flush_a_slow_log(Duration::from_secs(30));
+        assert_eq!(flushed, (crate::FlushReport::Flushed, true));
+    }
+
+    #[test]
+    fn flush_says_that_lines_are_left() {
+        let flushed = flush_a_slow_log(Duration::from_millis(1500));
+        assert_eq!(flushed, (crate::FlushReport::TimedOut, false));
+    }
+
+    #[test]
+    fn several_writers_share_the_limit_of_a_drain() {
+        /// Never gets anything written.
+        struct Stuck;
+        impl Write for Stuck {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_hours(1));
+                Ok(0)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        // Uses the global GUARDS: relies on nextest running each test in its own process.
+        assert!(drain(Duration::ZERO), "nothing to wait for");
+        let mut parts = Parts {
+            set_level: None,
+            guards: Vec::new(),
+            dropped: Vec::new(),
+            lost: None,
+        };
+        for _ in 0..4 {
+            off_thread(Stuck, &mut parts);
+        }
+        for guard in &parts.guards {
+            guard.queue.clone().write_all(b"line\n").unwrap();
+        }
+        let _ = parts.keep();
+        let start = Instant::now();
+        assert!(!drain(Duration::from_millis(500)));
+        assert!(start.elapsed() < Duration::from_millis(1500));
+        std::mem::take(&mut *GUARDS.lock().unwrap())
+            .into_iter()
+            .for_each(std::mem::forget);
     }
 
     #[test]
