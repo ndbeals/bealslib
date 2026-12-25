@@ -203,3 +203,21 @@ fn pcpanels_field(cx: &mut TestAppContext) {
     let key = 4. + line + 4. + 1. + 2.;
     assert!((height - (12. + key + 12. + 2.)).abs() < 1., "{height}");
 }
+
+#[gpui_kit::test]
+fn the_focus_goes_back_to_what_had_it_before_any_recorder(cx: &mut TestAppContext) {
+    for order in [["below", "above"], ["above", "below"]] {
+        let build = || {
+            let both = ["above", "below"].map(KeyRecorder::new);
+            div().w(px(300.)).children(both)
+        };
+        let bench = open(Style::plain(&Theme::default()), build, cx);
+        let field = bench.field.clone();
+        bench.update(cx, |window, cx| field.focus(window, cx));
+        for id in order {
+            bench.update(cx, |window, cx| window.click(id, cx));
+        }
+        bench.press("escape", cx);
+        assert!(field_has_focus(&bench, cx), "{order:?}");
+    }
+}

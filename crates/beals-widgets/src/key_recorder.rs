@@ -7,10 +7,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt, App, ClickEvent, Context, Edges, ElementId, Entity, FocusHandle, Hsla,
     InteractiveElement, IntoElement, Keystroke, ParentElement, Pixels, Refineable, RenderOnce,
-    SharedString, StyleRefinement, Styled, Subscription, WeakFocusHandle, Window, div, px,
+    SharedString, StyleRefinement, Styled, Subscription, WeakEntity, WeakFocusHandle, Window, div,
+    px,
 };
 
 use crate::button::Button;
+use crate::per_window::per_window;
 use crate::style::Drawn;
 use crate::{Face, Font, InputLook, Kind, Look, Shape, TextLook, style};
 
@@ -262,6 +264,7 @@ impl Memory {
                 take(&memory, &event.keystroke, window, cx);
             }
         }));
+        *recording(window, cx) = vec![cx.weak_entity()];
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -282,6 +285,11 @@ impl Memory {
         }
         cx.notify();
     }
+}
+
+/// The recorder of the window that has the focus, and gives it back once it is done.
+fn recording<'a>(window: &Window, cx: &'a mut App) -> &'a mut Vec<WeakEntity<Memory>> {
+    per_window(window, cx)
 }
 
 /// A key while it records, before anything else gets it.
@@ -402,13 +410,16 @@ impl RenderOnce for KeyRecorder {
         let mut around = div()
             .flex()
             .capture_any_mouse_down(move |_, window, cx| {
+                if presses.read(cx).now != Now::Idle {
+                    return;
+                }
+                // Another one gives the focus back first.
+                for other in std::mem::take(recording(window, cx)) {
+                    _ = other.update(cx, |other, cx| other.stop(window, cx));
+                }
                 // The press may give the field the focus.
                 let before = window.focused(cx).map(|focus| focus.downgrade());
-                presses.update(cx, |memory, _| {
-                    if memory.now == Now::Idle {
-                        memory.before = Some(before);
-                    }
-                });
+                presses.update(cx, |memory, _| memory.before = Some(before));
             })
             .on_mouse_down_out(move |_, window, cx| {
                 leaves.update(cx, |memory, cx| memory.stop(window, cx));
