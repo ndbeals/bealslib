@@ -81,6 +81,10 @@ pub trait Hooks: Send + Sync + 'static {
     ///
     /// A batch takes one slot, however many calls it holds. With 1, a slow call also holds up a
     /// `daemon.shutdown` sent after it on the same connection.
+    ///
+    /// A [`Link`](crate::link::Link) has up to ten calls under way: eight reads, a change, and the ping that tells a
+    /// slow daemon from one that hangs. With fewer than ten here, a call of over 10 s can hold up the ping, and the
+    /// daemon looks hung.
     fn calls_per_connection(&self) -> usize {
         CALLS_PER_CONNECTION
     }

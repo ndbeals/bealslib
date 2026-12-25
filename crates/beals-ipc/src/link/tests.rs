@@ -227,7 +227,7 @@ impl<const LIMIT: u64> Connector for Reacher<LIMIT> {
         ms => Some(Duration::from_millis(ms)),
     };
 
-    async fn connect(&self, reach: Reach) -> Result<Client, Down> {
+    async fn connect(&mut self, reach: Reach) -> Result<Client, Down> {
         lock(&self.0.0.reached).push(reach);
         if reach == Reach::Restart {
             self.0.stop().await;
@@ -612,24 +612,58 @@ async fn a_change_that_takes_too_long_lets_the_next_one_go() {
     assert_eq!(window.fake.done(), ["next"]);
 }
 
-/// Then a ping doesn't get through on the link's own connection.
+/// One that was given up counts only until the daemon has answered it: then a slow read, and not that change,
+/// keeps the ping waiting.
 #[tokio::test]
-async fn a_slow_call_that_takes_the_last_slot_is_waited_for() {
+async fn a_change_that_was_given_up_but_ended_is_forgotten() {
+    let timing = Timing {
+        patience: Duration::from_millis(200),
+        ..QUICK
+    };
+    for (ends, down) in [(true, Down::NotAnswering), (false, Down::Lost)] {
+        let fake = Fake::new();
+        fake.0.slots.store(2, Ordering::SeqCst);
+        let mut window = open_with::<50>(fake, timing);
+        window.expect_connected().await;
+        let change = match ends {
+            true => window.answer(window.set("late", 100)).await.0.map(drop),
+            false => window.answer(window.stuck()).await.0,
+        };
+        assert!(matches!(change, Err(CallError::NoAnswer)), "{change:?}");
+        if ends {
+            window.until(|fake| fake.done() == ["late"]).await;
+        }
+        let read = || {
+            window
+                .link
+                .read(async |c| c.request::<(), _>("stuck", rpc_params![]).await)
+        };
+        let _reads = (read(), read());
+        let told = loop {
+            match window.next().await {
+                Update::Down(told) => break told,
+                _ => continue,
+            }
+        };
+        assert_eq!(told, down);
+    }
+}
+
+/// The attempt that follows says so.
+#[tokio::test]
+async fn a_daemon_that_hangs_with_a_change_given_up_is_noticed() {
     let timing = Timing {
         patience: Duration::from_millis(100),
         ..QUICK
     };
-    let fake = Fake::new();
-    fake.0.slots.store(1, Ordering::SeqCst);
-    let mut window = open_with::<0>(fake, timing);
-    window.expect_connected().await;
-    let slow = window.set("slow", 700);
-    let (slow, told) = window.answer(slow).await;
-    assert_eq!(slow.unwrap(), 1);
-    assert!(
-        told.iter().all(|u| matches!(u, Update::Event(_))),
-        "{told:?}"
-    );
+    let mut window = connected::<50>(timing).await;
+    window.fake.0.hung.send_replace(true);
+    let change = window.set("sent", 0);
+    let (change, _) = window.answer(change).await;
+    assert!(matches!(change, Err(CallError::NoAnswer)), "{change:?}");
+    assert_eq!(window.next().await, Update::Down(Down::Lost));
+    // [`check`] waits for 5 s.
+    assert_eq!(window.next().await, Update::Down(Down::NotAnswering));
 }
 
 /// The daemon is still at them, but it doesn't look hung, and the changes get through again.

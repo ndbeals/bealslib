@@ -198,7 +198,7 @@ struct MyApp { home: Home, instance: Instance }
 impl Connector for MyApp {
     type Event = serde_json::Value;
 
-    async fn connect(&self, reach: Reach) -> Result<Client, Down> {
+    async fn connect(&mut self, reach: Reach) -> Result<Client, Down> {
         let daemon = RpcDaemon::new(&self.home);
         if reach == Reach::Restart {
             let stop = StopOptions::new("myappd");
@@ -253,8 +253,11 @@ while let Some(update) = updates.next().await {
 - **An answer comes after the updates that came before it**, because `updates.next()` gives it. So never await a call in the
   loop around `updates.next()`: the answer wouldn't come. When the daemon numbers its states, `change_at_revision` also waits for the event
   that belongs to the change (needs `Connector::revision`).
-- **A daemon that hangs is told from a slow one** by a ping after 5 s, also on a second connection (`Connector::connect` with
-  `Reach::Connect`), as slow calls may hold up the first: `Down::NotAnswering`. `Connector::CHANGE_LIMIT` limits each change as well.
+- **A daemon that hangs is told from a slow one** by a ping after 5 s, which has 5 s for its answer: `Down::NotAnswering`. A link has up to ten
+  calls under way (eight reads, a change and the ping), so a daemon whose `Hooks::calls_per_connection` is lower can look hung during a
+  call of over 10 s.
+- **`Connector::CHANGE_LIMIT` limits each change as well.** The daemon may still be at one that was given up. When a ping gets no answer
+  meanwhile, the link tells `Down::Lost` and connects anew, which ends such changes, and the new attempt says whether the daemon hangs.
 - **At quit, await `link.close()`** (in GPUI, from `cx.on_app_quit`), so that the last changes are still made. It waits as long as they take: GPUI
   gives up by itself, elsewhere add a time limit.
 

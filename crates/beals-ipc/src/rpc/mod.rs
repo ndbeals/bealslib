@@ -11,6 +11,7 @@ mod framing;
 mod server;
 
 pub(crate) use answer::Answer;
+pub(crate) use client::CALL;
 pub use client::{Client, LineError, Members, MembersFn, client_over, connect};
 pub use daemon::{
     DaemonInfo, INFO_METHOD, ProtocolInfo, RpcDaemon, RpcDaemonError, SHUTDOWN_METHOD,
