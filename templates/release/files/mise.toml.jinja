@@ -1,0 +1,22 @@
+[tools]
+# Writes the notes of a release from the commits, as cliff.toml says.
+"aqua:orhun/git-cliff" = "2.14.2"
+
+# The release tasks commit and tag locally, then push main and the tag to origin (--push), where the tag
+# becomes a GitHub release (.github/workflows/release.yml).
+
+[tasks.release-patch]
+description = "Bump the workspace patch version, commit, tag and push it"
+run = "beals semver release patch --push"
+
+[tasks.release-minor]
+description = "Bump the workspace minor version, commit, tag and push it"
+run = "beals semver release minor --push"
+
+[tasks.release-major]
+description = "Bump the workspace major version, commit, tag and push it"
+run = "beals semver release major --push"
+
+[tasks.release-notes]
+description = "Print what the notes of the next release would say"
+run = "git-cliff --unreleased"

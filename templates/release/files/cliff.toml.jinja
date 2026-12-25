@@ -1,0 +1,46 @@
+# git-cliff writes the notes of a GitHub release with this. See them before: mise run release-notes
+
+{% raw %}
+[changelog]
+body = """
+{% set breaking = commits | filter(attribute="breaking", value=true) -%}
+{% if breaking %}
+### Breaking changes
+
+{% for commit in breaking -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endif -%}
+{% for group, commits in commits | filter(attribute="breaking", value=false) | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+
+{% for commit in commits -%}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | split(pat="\n") | first | trim }}
+{% endfor -%}
+{% endfor %}
+"""
+{% endraw %}
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+filter_commits = false
+protect_breaking_commits = true
+tag_pattern = "v[0-9].*"
+sort_commits = "oldest"
+# The HTML comments only set the order of the groups; striptags removes them. Breaking changes
+# get their own section first, in the body template.
+commit_parsers = [
+  # Merge commits repeat what they merge, and "chore(release): v<version>" commits only bump the version.
+  { message = "^Merge ", skip = true },
+  # Not for users. A breaking one is kept (protect_breaking_commits).
+  { message = "^(chore|build|ci|test|style)(\\(.+\\))?!?:", skip = true },
+  { message = "^feat(\\(.+\\))?!?:", group = "<!-- 1 -->Features" },
+  { message = "^fix(\\(.+\\))?!?:", group = "<!-- 2 -->Fixes" },
+  { message = "^docs(\\(.+\\))?!?:", group = "<!-- 3 -->Docs" },
+  { message = "^refactor(\\(.+\\))?!?:", group = "<!-- 4 -->Refactoring" },
+  { message = "^perf(\\(.+\\))?!?:", group = "<!-- 5 -->Performance" },
+  { message = "^revert(\\(.+\\))?!?:", group = "<!-- 6 -->Reverted" },
+  # Subjects of another kind.
+  { message = ".*", skip = true },
+]

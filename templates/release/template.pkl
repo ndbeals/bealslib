@@ -1,0 +1,35 @@
+amends "beals:/Template.pkl"
+
+description = "GitHub releases for a project on the rust and rust-ci templates: a tag that `beals semver release --push` pushed becomes one, with programs, checksums, provenance and notes"
+
+vars {
+  ["programs"] {
+    type = "array"
+    description = "The programs to publish, without .exe, as one archive for each OS"
+    minItems = 1
+    uniqueItems = true
+    items { pattern = "^[A-Za-z0-9][A-Za-z0-9_-]*$" }
+  }
+  ["windows"] { type = "boolean"; description = "Build for Windows"; initial = true }
+  ["msi"] {
+    type = "boolean"
+    description = "Publish the installer of the msi template too"
+    default_expr = "exists('packaging/windows/main.wxs')"
+    `when` = "windows"
+  }
+  ["linux"] {
+    type = "boolean"
+    description = "Build for Linux, as static programs (musl) that need no libraries of the system. Not for GPUI"
+    initial = false
+  }
+  ["tools"] {
+    type = "array"
+    description = "Tools in mise.toml that the build needs, named as there (cmake, say)"
+    initial = new Listing {}
+    uniqueItems = true
+    items { pattern = "^[^\\s\"\\\\]+$" }
+  }
+}
+
+// What `beals template upgrade-deps` moves.
+tools { ["aqua:orhun/git-cliff"] {} }

@@ -377,6 +377,9 @@ fn arrays_that_builtin_templates_share_are_tagged() {
         .map(|t| {
             let mut vars = common::value_defaults(&t);
             vars.entry("license").or_insert(false.into());
+            vars.entry("msi").or_insert(false.into());
+            vars.entry("programs")
+                .or_insert(toml::Value::Array(vec!["test".into()]));
             vars.entry("holder").or_insert("Test Holder".into());
             for required in ["project_name", "product_name", "main"] {
                 vars.entry(required).or_insert("test".into());

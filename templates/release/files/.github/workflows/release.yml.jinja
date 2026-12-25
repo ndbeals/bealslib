@@ -1,0 +1,183 @@
+{% if windows or linux %}
+{# Hidden without windows. #}
+{% set msi = windows and msi %}
+{% raw %}
+name: Release
+
+# A version tag (`mise run release-*` pushes it, with main) becomes a GitHub release, once Test has passed on
+# its commit. Started by hand on a branch, it only builds: a try before release day.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # Includes waiting for Test.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml has $version"
+            exit 1
+          fi
+      # The push of the tag brought main along, so Test has only just started. One that has finished returns at once.
+      - name: Test passes on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=
+          for _ in $(seq 30); do
+            run=$(gh run list --workflow test.yml --commit "$GITHUB_SHA" --event push --branch main --json databaseId --jq '.[0].databaseId // empty')
+            [ -n "$run" ] && break
+            sleep 10
+          done
+          if [ -z "$run" ]; then
+            echo "::error::Test didn't start on main for $GITHUB_SHA within 5 minutes"
+            exit 1
+          fi
+          if ! gh run watch "$run" --exit-status --interval 30 > /dev/null; then
+            echo "::error::Test failed on $GITHUB_SHA"
+            exit 1
+          fi
+
+  # Without caches, so that nothing from another run gets into a release.
+  build:
+    strategy:
+      matrix:
+        include:
+{% endraw %}
+{% if windows %}
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+{% endif %}
+{% if linux %}
+          # musl: static programs, whatever glibc the machine has.
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+{% endif %}
+{% raw %}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+{% endraw %}
+{% if windows %}
+      # Static C runtime: users then don't need the Visual C++ redistributable.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+{% endif %}
+{% if msi or tools %}
+      # Only the tools that install_args names: a task would install all of mise.toml first.
+      MISE_TASK_RUN_AUTO_INSTALL: "false"
+{% endif %}
+      # Off: .cargo/config.toml asks for sccache, which has nothing to offer without a cache.
+      RUSTC_WRAPPER: ""
+{% raw %}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The version rust-toolchain.toml pins.
+      - run: rustup toolchain install && rustup target add "$TARGET"
+{% endraw %}
+{% if msi or tools %}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+{% if msi and not tools %}
+        if: runner.os == 'Windows'
+{% endif %}
+        with:
+          # mise.toml pins the versions, and makes its tasks use sccache.
+          install_args: "{{ ["rust", "sccache"] | chain(tools) | unique | join(" ") }}{{ " ${{ runner.os == 'Windows' && 'cargo:cargo-packager' || '' }}" if msi }}"
+          cache: false
+{% endif %}
+{% if msi %}
+      # Builds the programs too, and packs what it finds in target/release. The rest of this job looks for them in
+      # the target's folder.
+      - if: runner.os == 'Windows'
+        run: |
+          mise run package:msi
+          mkdir -p "target/$TARGET" && mv target/release "target/$TARGET/"
+{% endif %}
+{% set build %}cargo build --release --locked --target "$TARGET"{% for program in programs %} --bin {{ program }}{% endfor %}{% endset %}
+{% if not msi %}
+      - run: {{ build }}
+{% elif linux %}
+      - if: runner.os != 'Windows'
+        run: {{ build }}
+{% endif %}
+      - name: Pack
+        run: |
+          mkdir stage out
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          for program in {{ programs | join(" ") }}; do
+            cp "target/$TARGET/release/$program$exe" stage/
+          done
+          for file in README.md LICENSE*; do
+            if [ -f "$file" ]; then cp "$file" stage/; fi
+          done
+          name="{{ project_name }}-$TARGET"
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd stage && 7z a -tzip -mx=9 "../out/$name.zip" .)
+          else
+            tar -czf "out/$name.tar.gz" -C stage .
+          fi
+{% if msi %}
+          if [ "$RUNNER_OS" = Windows ]; then cp dist/*.msi out/; fi
+{% endif %}
+{% raw %}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  # The only job that may write. It builds nothing.
+  release:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The notes come from the commits since the last tag.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: aqua:orhun/git-cliff
+          cache: false
+      - run: git-cliff --current --output notes.md
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - run: cd files && sha256sum -- * > SHA256SUMS
+      # Anyone can check a file with `gh attestation verify <file> --repo <owner>/<repo>`.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: files/*
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md files/*
+{% endraw %}
+{% endif %}
