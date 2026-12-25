@@ -142,6 +142,7 @@ impl<'a> Plan<'a> {
                         if skip {
                             tracing::warn!(stage = shape.name, "shutdown stage skipped: a stage it needs did not succeed");
                             report.stages.push((shape.name, Outcome::Skipped));
+                            discard(shape.name, f);
                         } else {
                             // The check keeps every `until` within the limit, and each end too.
                             let until = if shape.rest { Some(limit) } else { shape.until };
@@ -170,7 +171,7 @@ impl<'a> Plan<'a> {
                             }
                         };
                         report.stages.push((shape.name, outcome.clone()));
-                        states[i] = State::Done(outcome);
+                        discard(shape.name, std::mem::replace(&mut states[i], State::Done(outcome)));
                         changed = true;
                     }
                 }
@@ -183,6 +184,13 @@ impl<'a> Plan<'a> {
         })
         .await;
         report
+    }
+}
+
+/// Drops what is left of a stage. A panic in that is logged and doesn't end the plan.
+fn discard<T>(stage: &str, left: T) {
+    if catch_unwind(AssertUnwindSafe(|| drop(left))).is_err() {
+        tracing::warn!(stage, "shutdown stage panicked as it was dropped");
     }
 }
 
@@ -349,6 +357,28 @@ mod tests {
         .await;
         assert_eq!(outcome(&report, "bad"), Outcome::Panicked);
         assert_eq!(outcome(&report, "good"), Outcome::Ok);
+        assert_eq!(outcome(&report, "next"), Outcome::Ok);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stage_that_panics_as_it_is_dropped_does_not_stop_the_others() {
+        struct Bad;
+        impl Drop for Bad {
+            fn drop(&mut self) {
+                panic!("in drop");
+            }
+        }
+        let bad = Bad;
+        let report = stop_plan! {
+            limit: secs(4);
+            slow (ms(100)) => async { let _bad = Bad; pending::<()>().await },
+            skipped (ms(100), needs [slow]) => async { drop(bad) },
+            next (ms(100), after [slow, skipped]) => async {},
+        }
+        .run()
+        .await;
+        assert_eq!(outcome(&report, "slow"), Outcome::TimedOut);
+        assert_eq!(outcome(&report, "skipped"), Outcome::Skipped);
         assert_eq!(outcome(&report, "next"), Outcome::Ok);
     }
 

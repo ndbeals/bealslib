@@ -317,8 +317,8 @@ let report = stop.run().await; // report.stages: (name, Outcome) in the order th
   `store (ms(500), rest_of_limit, after [ipc])`. Nothing can come after one.
 - `until t`, in the same place, is for stages that others come after: the stage may run until `t` has
   passed since the plan started, so stages in a row can share one point (below).
-- A stage past its time limit is dropped (`TimedOut`); a failure or panic is logged and does not
-  stop the other stages.
+- A stage past its time limit is dropped (`TimedOut`); a failure or panic, also in that drop, is logged and
+  does not stop the other stages.
 - A stage returns `()` or `Result<(), E: Display>`. The limits are constant expressions.
 
 Here `ipc` often ends at once. `devices`, `overlay` and `audio` then have nearly 2 s between them, and
