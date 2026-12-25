@@ -14,7 +14,7 @@ backup = ["dep:jiff", "dep:tracing"]
 history = []
 memory = []
 testing = []
-serde-file = ["dep:serde", "dep:toml_edit"]
+serde-file = ["dep:serde", "dep:toml_edit", "dep:tracing"]
 
 [dependencies]
 beals-platform = { path = "../beals-platform" }

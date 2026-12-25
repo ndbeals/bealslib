@@ -31,6 +31,8 @@ mod memory;
 mod platform;
 #[cfg(feature = "serde-file")]
 pub mod serde_file;
+#[cfg(feature = "serde-file")]
+mod state_file;
 #[cfg(feature = "testing")]
 mod testing;
 #[cfg(feature = "watch")]
@@ -45,6 +47,8 @@ pub use fs::{EntryKind, Fs, Meta, RealFs, Replaced, Times, is_temp_name, refuse_
 pub use history::{History, Step};
 #[cfg(feature = "memory")]
 pub use memory::{Changed, MemoryFs, OverlayFs};
+#[cfg(feature = "serde-file")]
+pub use state_file::StateFile;
 #[cfg(feature = "testing")]
 pub use testing::{Op, TestFs};
 #[cfg(feature = "watch")]

@@ -8,7 +8,8 @@ used to copy:
 - **A watcher** that notices hand edits (feature `watch`).
 - **Rolling backups** and kept copies (feature `backup`).
 - **An undo history** (feature `history`).
-- **A file only the app writes** (feature `serde-file`): a TOML value loaded and saved, a bad file moved aside.
+- **A file only the app writes** (feature `serde-file`): a TOML value loaded and saved, a bad file moved aside, and
+  `StateFile`, which keeps such a value and saves its changes on a thread of its own.
 - **File systems in memory** (feature `memory`): an empty one, and changes laid over a real one for a dry run.
 - **A fault-injecting file system** for your own tests (feature `testing`).
 
@@ -275,6 +276,42 @@ save(&fs, &path, &data, HEADER).unwrap();
 assert_eq!(load::<Data>(&fs, &path).value, data);
 # }
 ```
+
+### Kept and saved for you: `StateFile`
+
+For a program that runs on, such as a daemon: the value stays in memory, each change of it is saved in the background, and
+many changes at once become one save with the newest.
+
+```rust
+# #[cfg(feature = "serde-file")] {
+use beals_files::{RealFs, StateFile};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct State {
+    profile: String,
+    presses: u64,
+}
+
+# let tmp = tempfile::tempdir().unwrap();
+# let path = tmp.path().join("state.toml");
+let (state, problem) = StateFile::<State>::open(RealFs::new("myapp"), path, "# Written by myappd.\n\n");
+if let Some(problem) = problem {
+    eprintln!("starting without the state file: {problem}");
+}
+state.update(|state| state.profile = "game".to_owned());
+// What changes at every press is written two seconds later, or with the next change that is saved at once.
+state.update_within(Duration::from_secs(2), |state| state.presses += 1);
+// At the end: whatever still waits, but no longer than a second.
+state.flush(Duration::from_secs(1)).unwrap();
+# }
+```
+
+A file that is there but can't be read is tried again for half a second. Then the program runs with the defaults and never
+writes the file, so they don't replace what it holds. Pass a `RealFs` with `refusing_links` as anywhere else, and in tests
+a `MemoryFs`. It blocks in `open` and `flush` only.
 
 ## Testing: `TestFs`
 
