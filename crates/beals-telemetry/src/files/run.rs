@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 
-use crate::daily::{Clock, Daily, local_date, oldest_kept, on_new_day, prune_files};
+use super::daily::{Clock, Daily, Name, local_date, oldest_kept};
 
 /// The start of a run folder's name. Names sort by time, and Windows forbids `:`.
 const STAMP: &str = "%Y-%m-%d_%H-%M-%S";
@@ -57,33 +57,29 @@ fn create(log_dir: &Path, start: DateTime, pid: u32) -> io::Result<PathBuf> {
     Err(taken)
 }
 
-/// Appends to `<stem>-<day>.<ext>` in the run folder `dir`, in a new file each local day. When the day
-/// changes, it deletes its own old files and the old runs.
-pub(crate) fn writer(
+/// Appends to `<stem>-<day>.<ext>` in the run folder `dir`, in a new file each day that `today` gives.
+/// When the day changes, it deletes its own old files and the old runs.
+pub(crate) fn writer_at(
     dir: &Path,
     stem: &str,
-    ext: &'static str,
+    ext: &str,
     keep_days: Option<u32>,
+    mut today: Clock,
 ) -> io::Result<Daily> {
-    writer_at(dir, stem, ext, keep_days, Box::new(local_date))
-}
-
-fn writer_at(
-    dir: &Path,
-    stem: &str,
-    ext: &'static str,
-    keep_days: Option<u32>,
-    today: Clock,
-) -> io::Result<Daily> {
-    let (own, name) = (dir.to_owned(), stem.to_owned());
-    let today = on_new_day(today, move |day| {
-        let Some(days) = keep_days else { return };
-        prune_files(&own, &name, ext, day, days);
-        if let Some(log_dir) = own.parent() {
-            prune(log_dir, &own, day, days);
+    let own = dir.to_owned();
+    let mut last = today();
+    let today = move || {
+        let day = today();
+        if day != last {
+            last = day;
+            if let (Some(days), Some(log_dir)) = (keep_days, own.parent()) {
+                prune(log_dir, &own, day, days);
+            }
         }
-    });
-    Daily::with_ext(dir, stem.to_owned(), ext, today)
+        day
+    };
+    let name = Name::new(format!("{stem}-"), format!(".{ext}"));
+    Daily::open(dir, name, keep_days, Box::new(today))
 }
 
 /// Deletes the run folders in `log_dir` last written to more than `keep_days` (at least 1) before

@@ -1,6 +1,6 @@
 //! The OpenTelemetry providers: spans, metrics and logs as OTLP JSON lines in the log folder.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -22,12 +22,11 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::Layer;
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::daily::{Daily, KEEP_DAYS, local_date, on_new_day, prune};
 #[cfg(feature = "delivery")]
 use crate::delivery::Sending;
+use crate::files::{Daily, KEEP_DAYS, LogFiles};
 use crate::options::{Files, Options};
 use crate::panic::PANIC_TARGET;
-use crate::run;
 use crate::tee::Tee;
 
 /// The target for events that only feed metrics:
@@ -78,9 +77,7 @@ pub(crate) static PROVIDERS: OnceLock<Providers> = OnceLock::new();
 pub struct Telemetry {
     /// `None` when off.
     providers: Option<Providers>,
-    log_dir: PathBuf,
-    files: Files,
-    keep_days: Option<u32>,
+    files: LogFiles,
     target_prefix: &'static str,
     extra_targets: Vec<&'static str>,
     private_targets: Vec<&'static str>,
@@ -96,9 +93,11 @@ impl Telemetry {
     ) -> Telemetry {
         Telemetry {
             providers: None,
-            log_dir,
-            files: Files::Daily,
-            keep_days: Some(KEEP_DAYS.unsigned_abs()),
+            files: LogFiles {
+                dir: log_dir,
+                layout: Files::Daily,
+                keep_days: Some(KEEP_DAYS.unsigned_abs()),
+            },
             target_prefix,
             extra_targets: Vec::new(),
             private_targets,
@@ -109,9 +108,7 @@ impl Telemetry {
     fn with(providers: Option<Providers>, options: &Options) -> Telemetry {
         Telemetry {
             providers,
-            log_dir: options.log_dir.clone(),
-            files: options.files,
-            keep_days: options.keep_days,
+            files: LogFiles::of(options),
             target_prefix: options.target_prefix,
             extra_targets: options.extra_targets.clone(),
             private_targets: options.private_targets.clone(),
@@ -131,10 +128,7 @@ impl Telemetry {
     /// [`init_logging`](crate::init_logging) for the readable log when `start` hasn't.
     #[must_use]
     pub fn run_dir(&self) -> Option<PathBuf> {
-        match self.files {
-            Files::Daily => None,
-            Files::PerRun => run::current(),
-        }
+        self.files.run_dir()
     }
 
     #[must_use]
@@ -142,16 +136,8 @@ impl Telemetry {
         self.providers.is_some()
     }
 
-    pub(crate) fn log_dir(&self) -> &Path {
-        &self.log_dir
-    }
-
-    pub(crate) fn files(&self) -> Files {
-        self.files
-    }
-
-    pub(crate) fn keep_days(&self) -> Option<u32> {
-        self.keep_days
+    pub(crate) fn files(&self) -> &LogFiles {
+        &self.files
     }
 
     pub(crate) fn target_prefix(&self) -> &'static str {
@@ -261,14 +247,8 @@ pub(crate) fn start_with(
         }
         return Ok(Telemetry::with(None, &options));
     }
-    // Old run folders are deleted as this run's is made.
-    if let (true, Files::Daily, Some(days)) =
-        (options.local_files, options.files, options.keep_days)
-    {
-        // A refused folder is an error further down.
-        if crate::folder::check(&options.log_dir).is_ok() {
-            prune(&options.log_dir, options.service, local_date(), days);
-        }
+    if options.local_files {
+        LogFiles::of(&options).prune_otlp(options.service);
     }
     if let Some(providers) = PROVIDERS.get() {
         return Ok(Telemetry::with(Some(providers.clone()), &options));
@@ -394,18 +374,8 @@ impl LocalFiles {
         if !options.local_files {
             return Ok(LocalFiles::default());
         }
-        let keep = options.keep_days;
-        let run = match options.files {
-            Files::Daily => {
-                crate::folder::create(&options.log_dir)?;
-                None
-            }
-            Files::PerRun => Some(run::folder(&options.log_dir, keep)?),
-        };
-        let open = |signal: &str| match &run {
-            Some(dir) => run::writer(dir, signal, "jsonl", keep),
-            None => daily(&options.log_dir, options.service, signal, keep),
-        };
+        let files = LogFiles::of(options);
+        let open = |signal| files.otlp(options.service, signal);
         Ok(LocalFiles {
             traces: Some(open("traces")?),
             logs: Some(open("logs")?),
@@ -460,22 +430,6 @@ fn purge_spool(options: &Options) {
 #[must_use]
 pub fn meter() -> opentelemetry::metrics::Meter {
     opentelemetry::global::meter(SCOPE)
-}
-
-/// One signal's file for today, deleting this service's old files when the day changes.
-fn daily(
-    dir: &Path,
-    service: &'static str,
-    signal: &str,
-    keep_days: Option<u32>,
-) -> std::io::Result<Daily> {
-    let folder = dir.to_owned();
-    let today = on_new_day(Box::new(local_date), move |day| {
-        if let Some(days) = keep_days {
-            prune(&folder, service, day, days);
-        }
-    });
-    Daily::with_clock(dir, format!("{service}-{signal}"), today)
 }
 
 fn resource(service: &'static str, version: &'static str, attributes: &[KeyValue]) -> Resource {
@@ -679,6 +633,7 @@ mod recorded {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
 
     use opentelemetry::Key;
     use opentelemetry_sdk::metrics::data::{
@@ -690,6 +645,7 @@ mod tests {
     use tracing_subscriber::{fmt, registry};
 
     use super::*;
+    use crate::files::local_date;
 
     /// Runs `f` with the layer of an in-memory pipeline as this thread's subscriber, next to a
     /// layer that takes everything, as a binary's readable log can: without it, spans the pipeline

@@ -4,9 +4,9 @@ use std::io::{self, Write};
 #[cfg(feature = "delivery")]
 use std::sync::{Arc, mpsc};
 
-use crate::daily::Daily;
 #[cfg(feature = "delivery")]
 use crate::delivery::{Signal, Spool, warn};
+use crate::files::Daily;
 
 /// Puts each line in the spool as one body for the drain.
 #[cfg(feature = "delivery")]

@@ -17,9 +17,9 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::reload;
 use tracing_subscriber::util::{SubscriberInitExt as _, TryInitError};
 
+use crate::files::LogFiles;
 use crate::options::Files;
 use crate::pipeline::{Telemetry, is_private, meter, not_metrics};
-use crate::run;
 
 /// What a process writes to its readable log, and how.
 #[derive(Debug, Clone)]
@@ -233,7 +233,7 @@ pub fn init_logging(
     telemetry: &Telemetry,
     readable: Readable,
 ) -> Result<Option<SetLevel>, LogError> {
-    let (subscriber, parts) = subscriber(telemetry, readable, telemetry.log_dir(), io::stderr)?;
+    let (subscriber, parts) = subscriber(telemetry, readable, &telemetry.files().dir, io::stderr)?;
     subscriber.try_init()?;
     if let Some(lost) = &parts.lost {
         tracing::warn!(target: "beals_telemetry::readable", "no readable log file: {lost}");
@@ -401,12 +401,16 @@ fn open(
     dir: &Path,
     parts: &mut Parts,
 ) -> Result<BoxMakeWriter, LogError> {
-    let (prefix, keep_days) = (readable.file_prefix.as_str(), telemetry.keep_days());
+    let files = LogFiles {
+        dir: dir.to_owned(),
+        ..telemetry.files().clone()
+    };
+    let (prefix, keep_days) = (readable.file_prefix.as_str(), files.keep_days);
     let lost = |dir: &Path, source| LogError::Dir {
         dir: dir.to_owned(),
         source,
     };
-    match telemetry.files() {
+    match files.layout {
         Files::Daily => {
             crate::folder::create(dir).map_err(|e| lost(dir, e))?;
             let mut file = RollingFileAppender::builder()
@@ -426,9 +430,9 @@ fn open(
         }
         // Not the appender above: it starts its files at midnight UTC.
         Files::PerRun => {
-            let run = run::folder(dir, keep_days).map_err(|e| lost(dir, e))?;
             let stem = prefix.strip_suffix(".log").unwrap_or(prefix);
-            let file = run::writer(&run, stem, "log", keep_days).map_err(|e| lost(&run, e))?;
+            let file = (files.in_run(stem, "log"))
+                .map_err(|e| lost(files.run_dir().as_deref().unwrap_or(dir), e))?;
             Ok(if readable.off_thread {
                 off_thread(file, parts)
             } else {

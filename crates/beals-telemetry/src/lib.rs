@@ -2,9 +2,9 @@
 //!
 #![cfg_attr(feature = "delivery", doc = include_str!("../README.md"))]
 
-mod daily;
 #[cfg(feature = "delivery")]
 mod delivery;
+mod files;
 mod flush;
 mod folder;
 mod options;
@@ -14,12 +14,11 @@ mod pipeline;
 mod process_gauges;
 mod propagate;
 mod readable;
-mod run;
 mod tee;
 
-pub use daily::KEEP_DAYS;
 #[cfg(feature = "delivery")]
 pub use delivery::{Delivery, install_id, mark_notice_seen, notice_pending};
+pub use files::KEEP_DAYS;
 pub use flush::{FlushReport, flush};
 pub use options::{Files, Options};
 pub use panic::{PanicMessages, install_panic_hook, withhold_panic_messages};
