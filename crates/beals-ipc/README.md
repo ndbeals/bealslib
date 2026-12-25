@@ -81,6 +81,40 @@ The server takes lines up to 1 MiB (the client refuses to send a longer one, wit
 connection and per subscription. `Hooks::calls_per_connection` changes the 16: with 1, a connection's
 calls are answered one at a time, in the order they were sent.
 
+## Events: `rpc::send_events`
+
+The body of a subscription method: a snapshot first, then each event. Subscribe to the source before you take the snapshot.
+
+```rust
+use beals_ipc::rpc::send_events;
+use jsonrpsee::RpcModule;
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+# fn run(events: broadcast::Sender<String>, shutdown: CancellationToken) -> Result<(), Box<dyn std::error::Error>> {
+let mut module = RpcModule::new(());
+module.register_subscription("subscribe", "event", "unsubscribe", move |_, pending, _, _| {
+    let (live, shutdown) = (events.subscribe(), shutdown.clone());
+    async move {
+        let mut sink = pending.accept().await?;
+        let snapshot = vec!["the state now".to_owned()];
+        // `?` tells the client why it ended: an error object with a code.
+        send_events(&mut sink, snapshot, live, &shutdown).await?;
+        Ok(())
+    }
+})?;
+# Ok(())
+# }
+```
+
+- **A client that doesn't keep up is ended** with code -32002 (`rpc::codes::LAGGED`), when its buffer is full or the
+  `broadcast` channel lagged: it subscribes again and gets a fresh snapshot. Only the snapshot waits for the client.
+- **A shutdown ends it** with -32001 (`SHUTTING_DOWN`), also while the snapshot waits. For a last event of the app's own, match
+  on `EventsEnded::ShuttingDown` and use `sink.try_send` before returning the error.
+- For several sources, or events to leave out, implement `rpc::EventSource` on a struct of your own.
+
+`rpc::codes` has the five codes that the apps share, -32001 to -32005, as constants for `error_codes!` (below).
+
 ## A client
 
 ```rust,no_run
@@ -132,9 +166,10 @@ let client = connect_or_start(&daemon, &home, &Instance::default_instance(), &op
 # }
 ```
 
-`RpcDaemon` asks for `daemon.info` (only `protocol_version` is read, into `rpc::DaemonInfo`) and sends
-`daemon.shutdown`. Set its `timeout` and `members` fields to change the defaults, and `name` and `restart_hint` for how a
-protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`").
+`RpcDaemon` asks for `daemon.info` and sends `daemon.shutdown`. Of the info it reads `protocol_version`, into `rpc::DaemonInfo`;
+`with_info::<T>()` reads a type of your own instead, which implements `rpc::ProtocolInfo`. Set its `timeout` and `members` fields to change the defaults, and `name` and `restart_hint` for how a
+protocol mismatch reads ("myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`"). `connect_hint` ends the
+text of a failed connection with what helps ("the endpoint is busy; if this persists, `myapp daemon stop --force` ends it").
 
 ## Document the API: `schema::Api`
 
@@ -145,8 +180,10 @@ use beals_ipc::schema::{Api, method, param};
 beals_ipc::error_codes! {
     /// The app's JSON-RPC errors.
     pub enum ErrorCode {
+        /// A subscriber fell behind.
+        Lagged = beals_ipc::rpc::codes::LAGGED => "The subscriber fell behind.",
         /// The profile is not there.
-        NotFound = -32001 => "No such profile.",
+        NotFound = -32006 => "No such profile.",
     }
 }
 
@@ -169,7 +206,7 @@ let api = Api {
 let openrpc = api.openrpc_document();      // serve it as `rpc.discover`
 let types = api.json_schema_bundle();      // for the typed clients
 assert_eq!(api.method_names(), ["daemon.info", "profile.get"]);
-assert_eq!(ErrorCode::NotFound.code(), -32001);
+assert_eq!((ErrorCode::Lagged.code(), ErrorCode::NotFound.code()), (-32002, -32006));
 # let _ = (openrpc, types);
 ```
 

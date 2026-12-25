@@ -8,18 +8,20 @@ use jsonrpsee::core::ClientError;
 use jsonrpsee::core::client::ClientT;
 use jsonrpsee::core::rpc_params;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::fmt;
+use std::marker::PhantomData;
 use std::time::Duration;
 
-/// The method a daemon answers with its info; only `protocol_version` is read.
+/// The method a daemon answers with its info.
 pub const INFO_METHOD: &str = "daemon.info";
 /// The method that asks a daemon to shut down.
 pub const SHUTDOWN_METHOD: &str = "daemon.shutdown";
 
 /// The [Daemon] of an app whose daemon serves [`INFO_METHOD`] and [`SHUTDOWN_METHOD`] on the
-/// instance's endpoint.
+/// instance's endpoint. `I` is what it reads of the info.
 #[derive(Clone)]
-pub struct RpcDaemon<'a> {
+pub struct RpcDaemon<'a, I = DaemonInfo> {
     pub home: &'a Home,
     /// The connect timeout.
     pub timeout: Duration,
@@ -29,6 +31,10 @@ pub struct RpcDaemon<'a> {
     pub name: String,
     /// The instruction that ends that message (see [`Daemon::restart_hint`]).
     pub restart_hint: Option<String>,
+    /// What the user can do about a failed connection, such as "if this persists, `myapp daemon stop
+    /// --force` ends it" for [`ConnectError::Busy`]. It ends the error's text.
+    pub connect_hint: Option<fn(&ConnectError) -> Option<&'static str>>,
+    info: PhantomData<fn() -> I>,
     /// Set by tests: connect here instead of at the instance's endpoint.
     fixed: Option<Endpoint>,
 }
@@ -43,7 +49,24 @@ impl<'a> RpcDaemon<'a> {
             members: None,
             name: "the daemon".to_owned(),
             restart_hint: None,
+            connect_hint: None,
+            info: PhantomData,
             fixed: None,
+        }
+    }
+
+    /// The same daemon, but `ensure_compatible` returns the app's own `I`.
+    #[must_use]
+    pub fn with_info<I: ProtocolInfo>(self) -> RpcDaemon<'a, I> {
+        RpcDaemon {
+            home: self.home,
+            timeout: self.timeout,
+            members: self.members,
+            name: self.name,
+            restart_hint: self.restart_hint,
+            connect_hint: self.connect_hint,
+            info: PhantomData,
+            fixed: self.fixed,
         }
     }
 
@@ -55,7 +78,9 @@ impl<'a> RpcDaemon<'a> {
             ..Self::new(home)
         }
     }
+}
 
+impl<I> RpcDaemon<'_, I> {
     /// The one path both [`RpcDaemon::new`] and [`RpcDaemon::at`] connect through.
     async fn open(&self, instance: &Instance) -> Result<Client, ConnectError> {
         let endpoint = match &self.fixed {
@@ -71,16 +96,32 @@ fn closed_by_server(error: &ClientError) -> bool {
     matches!(error, ClientError::Transport(e) if matches!(e.downcast_ref(), Some(LineError::Closed)))
 }
 
-/// What [`RpcDaemon`] reads of the [`INFO_METHOD`] reply.
+/// What an [`RpcDaemon`] reads of the [`INFO_METHOD`] reply: [`DaemonInfo`], or a type of the app's with
+/// more in it (see [`RpcDaemon::with_info`]).
+pub trait ProtocolInfo: DeserializeOwned {
+    fn protocol_version(&self) -> &str;
+}
+
+/// Only the version of the protocol.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DaemonInfo {
     pub protocol_version: String,
 }
 
+impl ProtocolInfo for DaemonInfo {
+    fn protocol_version(&self) -> &str {
+        &self.protocol_version
+    }
+}
+
 /// Why a [`RpcDaemon`] call failed.
 #[derive(Debug)]
 pub enum RpcDaemonError {
-    Connect(ConnectError),
+    Connect {
+        error: ConnectError,
+        /// What [`RpcDaemon::connect_hint`] says to it.
+        hint: Option<&'static str>,
+    },
     /// The call failed, or the daemon's answer was not what was expected (such as an info result
     /// without `protocol_version`).
     Call(ClientError),
@@ -89,7 +130,10 @@ pub enum RpcDaemonError {
 impl fmt::Display for RpcDaemonError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RpcDaemonError::Connect(e) => e.fmt(f),
+            RpcDaemonError::Connect { error, hint } => {
+                error.fmt(f)?;
+                hint.map_or(Ok(()), |hint| write!(f, "; {hint}"))
+            }
             RpcDaemonError::Call(e) => write!(f, "the daemon call failed: {e}"),
         }
     }
@@ -98,33 +142,36 @@ impl fmt::Display for RpcDaemonError {
 impl std::error::Error for RpcDaemonError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            RpcDaemonError::Connect(e) => Some(e),
+            RpcDaemonError::Connect { error, .. } => Some(error),
             RpcDaemonError::Call(e) => Some(e),
         }
     }
 }
 
-impl Daemon for RpcDaemon<'_> {
+impl<I: ProtocolInfo> Daemon for RpcDaemon<'_, I> {
     type Client = Client;
     type Error = RpcDaemonError;
-    type Info = DaemonInfo;
+    type Info = I;
 
     async fn connect(&self, instance: &Instance) -> Result<Client, Connect<RpcDaemonError>> {
         self.open(instance).await.map_err(|e| match e {
             ConnectError::NotRunning => Connect::NotRunning,
-            e => Connect::Failed(RpcDaemonError::Connect(e)),
+            error => Connect::Failed(RpcDaemonError::Connect {
+                hint: self.connect_hint.and_then(|hint| hint(&error)),
+                error,
+            }),
         })
     }
 
-    async fn info(&self, client: &Client) -> Result<DaemonInfo, RpcDaemonError> {
+    async fn info(&self, client: &Client) -> Result<I, RpcDaemonError> {
         client
             .request(INFO_METHOD, rpc_params![])
             .await
             .map_err(RpcDaemonError::Call)
     }
 
-    fn protocol_of(info: &DaemonInfo) -> &str {
-        &info.protocol_version
+    fn protocol_of(info: &I) -> &str {
+        info.protocol_version()
     }
 
     /// A daemon that closes the connection before it answers is going down as asked, so that is
@@ -226,6 +273,69 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "myappd speaks protocol 9.0.0, this client expects 1.0.0; run `myapp daemon restart`"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_app_reads_its_own_info() {
+        #[derive(Deserialize)]
+        struct Info {
+            protocol_version: String,
+            pid: u32,
+        }
+        impl ProtocolInfo for Info {
+            fn protocol_version(&self) -> &str {
+                &self.protocol_version
+            }
+        }
+        let (endpoint, _shutdown) =
+            serve_for_test(info_module(json!({"protocol_version": "1.2.0", "pid": 7})));
+        let home = home();
+        let daemon = RpcDaemon::at(&home, endpoint.endpoint.clone()).with_info::<Info>();
+        let client = daemon
+            .connect(&Instance::default_instance())
+            .await
+            .unwrap_or_else(|_| panic!("connect"));
+        let info = ensure_compatible(&daemon, &client, "1.0.0").await.unwrap();
+        assert_eq!(info.pid, 7);
+    }
+
+    #[test]
+    fn a_failed_connection_says_what_helps() {
+        let hint = |hint| RpcDaemonError::Connect {
+            error: ConnectError::Busy,
+            hint,
+        };
+        assert_eq!(hint(None).to_string(), "the endpoint is busy");
+        assert_eq!(
+            hint(Some("`myapp daemon stop --force` ends it")).to_string(),
+            "the endpoint is busy; `myapp daemon stop --force` ends it"
+        );
+    }
+
+    /// A daemon is there, but its socket lets nobody in.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_hint_is_asked_for_the_error() {
+        use std::os::unix::fs::PermissionsExt;
+        if beals_instance::is_elevated() {
+            return; // root may connect to anything
+        }
+        let endpoint = unique_endpoint();
+        let _listener = bind_async(&endpoint.endpoint, None).unwrap();
+        let none = std::fs::Permissions::from_mode(0o0);
+        std::fs::set_permissions(endpoint.endpoint.address(), none).unwrap();
+        let home = home();
+        let mut daemon = RpcDaemon::at(&home, endpoint.endpoint.clone());
+        daemon.connect_hint =
+            Some(|error| matches!(error, ConnectError::AccessDenied).then_some("ask its owner"));
+        let Err(Connect::Failed(error)) = daemon.connect(&Instance::default_instance()).await
+        else {
+            panic!("connected");
+        };
+        assert_eq!(
+            error.to_string(),
+            "access to the endpoint was denied; ask its owner"
         );
     }
 

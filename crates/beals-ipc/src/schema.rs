@@ -79,6 +79,8 @@ pub struct ErrorDoc {
 /// `#[default]`) are kept on it; an attribute that has to apply to the variant's other uses, such
 /// as `#[cfg]`, is not supported.
 ///
+/// A number can be a constant, such as those that the apps share (`rpc::codes`, feature `rpc`).
+///
 /// There is no builder for an error object: it needs jsonrpsee, which a macro can't check for.
 /// Add one in an `impl` block of your own.
 ///
@@ -114,7 +116,7 @@ macro_rules! error_codes {
         $vis:vis enum $name:ident {
             $(
                 $(#[$variant_meta:meta])*
-                $variant:ident = $code:literal => $description:literal
+                $variant:ident = $code:expr => $description:literal
             ),* $(,)?
         }
     ) => {
