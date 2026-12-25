@@ -113,15 +113,6 @@ pub struct FocusRing {
 }
 
 impl FocusRing {
-    /// Gives a border the edge's colour while the ring shows. GPUI draws a border over what is in the box, so also over
-    /// a line of ours.
-    pub(crate) fn on_border(shape: &Shape, face: &mut Face) {
-        let edge = shape.focus.as_ref().and_then(|ring| ring.edge);
-        if edge.is_some() && shape.border.top > px(0.) {
-            face.border = edge;
-        }
-    }
-
     pub(crate) fn shows(&self, focus: &FocusHandle, window: &Window) -> bool {
         focus.is_focused(window) && (self.always || window.last_input_was_keyboard())
     }
@@ -1355,13 +1346,6 @@ pub fn style(cx: &App) -> &Style {
         .style
 }
 
-/// At a press on a widget, which would get the focus.
-pub(crate) fn on_press(window: &mut Window, cx: &App) {
-    if !style(cx).press_moves_focus {
-        window.prevent_default();
-    }
-}
-
 /// Draws with a look. For an element, and for the style of one of its states.
 pub(crate) trait Drawn: Styled {
     fn draw_face(mut self, face: &Face) -> Self {
@@ -1460,11 +1444,18 @@ pub(crate) trait Drawn: Styled {
 impl<T: Styled> Drawn for T {}
 
 /// The ring around an element of this shape, as children of it. Children, as a shadow would replace the look's own
-/// and show through an element without a fill.
-pub(crate) fn focus_ring(shape: &Shape) -> Vec<Div> {
+/// and show through an element without a fill. But GPUI draws a border over them, so the border of `faces` gets the edge's
+/// colour.
+pub(crate) fn focus_ring<const N: usize>(shape: &Shape, faces: [&mut Face; N]) -> Vec<Div> {
     let Some(ring) = &shape.focus else {
         return Vec::new();
     };
+    let has_border = shape.border.top > px(0.);
+    if ring.edge.is_some() && has_border {
+        for face in faces {
+            face.border = ring.edge;
+        }
+    }
     let line = |out: Pixels, width: Pixels, color: Hsla| {
         let at = |border: Pixels| -(out + border);
         div()
@@ -1477,8 +1468,7 @@ pub(crate) fn focus_ring(shape: &Shape) -> Vec<Div> {
             .border(width)
             .border_color(color)
     };
-    // A border has its colour instead: `FocusRing::on_border`.
-    let edge = ring.edge.filter(|_| shape.border.top == px(0.));
+    let edge = ring.edge.filter(|_| !has_border);
     let edge = edge.map(|color| line(px(0.), px(1.), color));
     let out = if ring.inside { px(0.) } else { ring.width };
     let ring = line(out, ring.width, ring.color);

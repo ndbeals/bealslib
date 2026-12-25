@@ -10,6 +10,7 @@ mod card;
 mod checkbox;
 mod colour;
 mod colour_picker;
+mod control;
 mod diagram;
 mod dialog;
 mod dimmed;

@@ -6,13 +6,12 @@ use gpui_kit::base::{Checkbox as Base, CheckboxIndicator, CheckboxState, spring}
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, Background, CursorStyle, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, Styled, Window, px,
+    App, Background, CursorStyle, ElementId, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, Window, px,
 };
 
-use crate::around::Around;
+use crate::control::{Frame, focus_of};
 use crate::dimmed::is_dimmed;
-use crate::style::{focus_ring, on_press};
 use crate::{FocusRing, Kind, Shape, TextLook, style};
 
 type OnChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -130,13 +129,13 @@ impl RenderOnce for Checkbox {
         if fades {
             look.label.color = look.label_disabled.or(look.label.color);
         }
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
-        let ring = Shape {
+        let focus = focus_of(&self.id, window, cx);
+        let shape = Shape {
             radius: look.focus_radius,
-            focus: look.focus.filter(|ring| ring.shows(&focus, window)),
+            focus: look.focus,
             ..Shape::default()
         };
+        let frame = Frame::new(&shape, &focus, [], window);
         let motion = cx.theme().motion_tokens().spring_control;
         let shown = if on { 1. } else { 0. };
         let shown = spring((self.id.clone(), "mark"), shown, motion, window, cx);
@@ -178,14 +177,13 @@ impl RenderOnce for Checkbox {
             .items_start()
             .gap(look.gap)
             .when_some(look.cursor.filter(|_| !disabled), Styled::cursor)
-            .on_any_mouse_down(|_, window, cx| on_press(window, cx))
+            .map(|checkbox| frame.pressed(checkbox, disabled))
             .when_some(self.name.or(self.label), Base::accessibility_label)
             .when_some(self.on_change.filter(|_| !disabled), |checkbox, handler| {
                 checkbox.on_change(move |_, _, window, cx| handler(&!on, window, cx))
             })
             .child(square)
-            .children(label)
-            .children(focus_ring(&ring));
-        Around::guarding(checkbox)
+            .children(label);
+        frame.around(checkbox)
     }
 }

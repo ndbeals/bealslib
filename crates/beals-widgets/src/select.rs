@@ -17,13 +17,13 @@ use gpui_kit::{
     Subscription, TestSupportExt, Window, canvas, div, point, px, rems,
 };
 
-use crate::dimmed::is_dimmed;
+use crate::control::{self, Frame};
 use crate::middle_scroll::with_middle_scroll;
 use crate::popover::tell_later;
 use crate::press::on_enter;
 use crate::rows::{Step, by_letter};
-use crate::style::{Drawn, focus_ring};
-use crate::{Face, FocusRing, Kind, Look, Popover, Side, State, Surface, TextLook, style};
+use crate::style::Drawn;
+use crate::{Face, Kind, Look, Popover, Side, State, Surface, TextLook, style};
 
 type OnChange<V> = Rc<dyn Fn(V, &mut Window, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -494,9 +494,6 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Select<V> {
         if let Some(change) = &self.change {
             change(&mut look);
         }
-        if is_dimmed() {
-            look.trigger.disabled.opacity = None;
-        }
         let memory = window.use_keyed_state(self.id.clone(), cx, |_, cx| Memory::new(cx));
 
         let rows = self.entries.iter().filter_map(Entry::row);
@@ -612,23 +609,20 @@ impl RenderOnce for Trigger {
             disabled: self.disabled,
             ..State::default()
         };
-        let mut face = look.trigger.face(state);
+        let mut face = control::face(&look.trigger, state);
         if self.open {
             face = look.open.over(&face);
         }
-        let mut over = look.trigger.face(State {
+        let hovered = State {
             hover: true,
             ..state
-        });
+        };
+        let mut over = control::face(&look.trigger, hovered);
         let focus = self.memory.read(cx).field.clone();
-        let always = shape.focus.as_ref().is_some_and(|ring| ring.always);
-        let shows = |ring: &FocusRing| ring.shows(&focus, window);
-        let ringed = shape.focus.as_ref().is_some_and(shows) || (always && self.open);
-        if ringed {
-            for face in [&mut face, &mut over] {
-                FocusRing::on_border(&shape, face);
-            }
-        }
+        let ring = shape.focus.as_ref();
+        let always = ring.is_some_and(|ring| ring.always);
+        let shows = ring.is_some_and(|ring| ring.shows(&focus, window)) || (always && self.open);
+        let frame = Frame::showing(shows, &shape, &focus, [&mut face, &mut over]);
 
         let color = match self.is_value {
             true => None,
@@ -671,7 +665,7 @@ impl RenderOnce for Trigger {
             .left(-border.left)
             .right(-border.right)
             .w_auto();
-        div()
+        let field = div()
             .id(self.id)
             .test_support()
             .role(Role::ComboBox)
@@ -718,8 +712,8 @@ impl RenderOnce for Trigger {
             .children(self.prefix.map(|text| look.prefix.draw(text)))
             .child(text)
             .children(chevron)
-            .child(measure)
-            .when(ringed, |field| field.children(focus_ring(&shape)))
+            .child(measure);
+        frame.around(field)
     }
 }
 

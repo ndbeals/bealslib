@@ -10,7 +10,7 @@ use gpui_kit::{
     Role, SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use crate::dimmed::is_dimmed;
+use crate::control;
 use crate::style::Drawn;
 use crate::{Button, Face, Kind, Look, State, style};
 
@@ -144,9 +144,6 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Segmented<V> {
         if let Some(change) = &self.change {
             change(&mut look);
         }
-        if is_dimmed() {
-            look.track.disabled.opacity = None;
-        }
         if let Some((padding, gap)) = look.filled.filter(|_| self.fill) {
             look.track.shape.padding = padding;
             look.gap = gap;
@@ -181,10 +178,11 @@ impl<V: Clone + PartialEq + 'static> RenderOnce for Segmented<V> {
                 })
                 .look(move |look| *look = own.clone())
         });
-        let face = look.track.face(State {
+        let state = State {
             disabled: self.disabled,
             ..State::default()
-        });
+        };
+        let face = control::face(&look.track, state);
         div()
             .id(self.id)
             .role(Role::Group)

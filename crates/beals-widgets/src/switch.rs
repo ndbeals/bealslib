@@ -11,9 +11,9 @@ use gpui_kit::{
     TestSupportExt, Window, div,
 };
 
-use crate::around::Around;
+use crate::control::{Frame, focus_of};
 use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring, on_press};
+use crate::style::Drawn;
 use crate::{FocusRing, Font, Kind, Shape, style};
 
 type OnChange = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
@@ -139,11 +139,18 @@ impl RenderOnce for Switch {
         };
 
         let handler = self.on_change.filter(|_| !disabled);
+        let focus = focus_of(&self.id, window, cx);
+        let shape = Shape {
+            radius: look.radius.unwrap_or(look.track.height / 2.),
+            focus: look.focus,
+            ..Shape::default()
+        };
+        let mut frame = Frame::new(&shape, &focus, [], window);
         let label = self.label.clone().map(|label| {
             let id = ElementId::NamedChild(self.id.clone().into(), "label".into());
-            div()
-                .id(id)
-                .test_support()
+            let part = div().id(id).test_support();
+            frame
+                .pressed(part, disabled)
                 .draw_font(&look.label)
                 .when(fades, |label| {
                     let label = label.opacity(look.label_disabled_opacity);
@@ -165,14 +172,6 @@ impl RenderOnce for Switch {
             false => left,
         };
 
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
-        let clicks_focus = look.focus.as_ref().is_some_and(|ring| ring.always);
-        let shape = Shape {
-            radius: look.radius.unwrap_or(look.track.height / 2.),
-            focus: look.focus.filter(|ring| ring.shows(&focus, window)),
-            ..Shape::default()
-        };
         let track = SwitchTrack::new((self.id.clone(), "track"))
             .relative()
             .size_full()
@@ -187,8 +186,7 @@ impl RenderOnce for Switch {
                     .size(look.knob)
                     .rounded(shape.radius)
                     .bg(face.knob),
-            )
-            .children(focus_ring(&shape));
+            );
         let switch = Base::new(self.id)
             .checked(on)
             .disabled(disabled)
@@ -202,17 +200,15 @@ impl RenderOnce for Switch {
                 look.cursor
             })
             .when(fades, |switch| switch.opacity(look.disabled_opacity))
-            .when(!clicks_focus, |switch| {
-                switch.on_any_mouse_down(|_, window, cx| on_press(window, cx))
-            })
+            .map(|switch| frame.pressed(switch, disabled))
             .when_some(self.name.or(self.label), |switch, name| {
                 switch.accessibility_label(name)
             })
             .when_some(handler, |switch, handler| {
                 switch.on_change(move |on, _, window, cx| handler(&on, window, cx))
             })
-            .child(track);
+            .child(track.children(frame.take_ring()));
         let both = div().flex().flex_none().items_center().gap(look.gap);
-        Around::guarding(both.child(switch).children(label))
+        both.child(frame.around(switch)).children(label)
     }
 }

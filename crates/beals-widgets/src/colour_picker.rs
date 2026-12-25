@@ -17,13 +17,11 @@ use gpui_kit::{
 };
 
 use crate::awaited::Awaited;
-use crate::dimmed::is_dimmed;
+use crate::control::{self, Frame, focus_of};
 use crate::pending::{HasPending, Link, connect};
 use crate::popover::tell_later;
-use crate::style::{Drawn, focus_ring};
-use crate::{
-    Face, FocusRing, Hsv, Look, PendingInput, Popover, Rgba8, Side, State, Surface, TextLook, style,
-};
+use crate::style::Drawn;
+use crate::{Face, Hsv, Look, PendingInput, Popover, Rgba8, Side, State, Surface, TextLook, style};
 
 type Handler = Rc<dyn Fn(Rgba8, &mut Window, &mut App)>;
 type PickAtClose = Rc<dyn Fn(Rgba8, &mut App)>;
@@ -601,10 +599,6 @@ impl RenderOnce for ColourPicker {
         if let Some(change) = &self.change {
             change(&mut look);
         }
-        if is_dimmed() {
-            look.swatch.disabled.opacity = None;
-            look.row.disabled.opacity = None;
-        }
         let value = self.value.map(|value| match self.alpha {
             true => value,
             false => Rgba8 { a: 255, ..value },
@@ -715,23 +709,14 @@ impl RenderOnce for Trigger {
             hover: !self.open,
             ..state
         };
-        let (mut face, mut over) = (look.face(state), look.face(over));
+        let [mut face, mut over] = [state, over].map(|state| control::face(look, state));
         let color = self.color.map(Hsla::from);
         if self.label.is_none() {
             (face.fill, over.fill) = (color.map(Into::into), color.map(Into::into));
         }
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
+        let focus = focus_of(&self.id, window, cx);
         let shape = &look.shape;
-        let ringed = shape
-            .focus
-            .as_ref()
-            .is_some_and(|ring| ring.shows(&focus, window));
-        if ringed {
-            for face in [&mut face, &mut over] {
-                FocusRing::on_border(shape, face);
-            }
-        }
+        let frame = Frame::new(shape, &focus, [&mut face, &mut over], window);
         let hex = match self.color {
             Some(color) => format!("#{}", color.hex(self.alpha)),
             None => "not set".to_owned(),
@@ -742,7 +727,7 @@ impl RenderOnce for Trigger {
         };
         let small = &self.look.row_swatch;
         let line = window.text_style().line_height;
-        Base::new(self.id)
+        let trigger = Base::new(self.id)
             .line_height(line)
             .flex_none()
             .when(self.label.is_some(), |row| {
@@ -764,8 +749,8 @@ impl RenderOnce for Trigger {
                 };
                 row.child(label)
                     .child(swatch.draw_face(&face).when_some(color, Styled::bg))
-            })
-            .when(ringed, |trigger| trigger.children(focus_ring(shape)))
+            });
+        frame.around(trigger)
     }
 }
 
@@ -780,14 +765,10 @@ struct Preset {
 impl RenderOnce for Preset {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (color, memory, shape) = (self.color, self.memory, &self.look.shape);
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
-        let ringed = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
+        let focus = focus_of(&self.id, window, cx);
         let mut face = self.look.rest.clone();
-        if ringed {
-            FocusRing::on_border(shape, &mut face);
-        }
-        Base::new(self.id)
+        let frame = Frame::new(shape, &focus, [&mut face], window);
+        let preset = Base::new(self.id)
             .draw_shape(shape)
             .draw_face(&face)
             .bg(Hsla::from(color))
@@ -802,8 +783,8 @@ impl RenderOnce for Preset {
                     }
                     memory.choose(color, window, cx);
                 });
-            })
-            .when(ringed, |preset| preset.children(focus_ring(shape)))
+            });
+        frame.around(preset)
     }
 }
 
@@ -889,21 +870,20 @@ impl Drawing {
 
     fn hex(&self, hex: &Entity<InputState>, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let look = &self.look.hex;
-        let is_focused = hex.focus_handle(cx).is_focused(window);
+        let focus = hex.focus_handle(cx);
+        let is_focused = focus.is_focused(window);
         let mut face = look.face(State {
             selected: is_focused,
             ..State::default()
         });
-        if is_focused {
-            FocusRing::on_border(&look.shape, &mut face);
-        }
+        let frame = Frame::showing(is_focused, &look.shape, &focus, [&mut face]);
         let sign = self.look.hex_sign.as_ref().map(|sign| sign.draw("#"));
         let typing = hex.clone();
         let input = Input::new(hex)
             .appearance(false)
             .p_0()
             .draw_font(&look.shape.font);
-        div()
+        let field = div()
             .id(self.child("hex"))
             .test_support()
             .relative()
@@ -921,8 +901,8 @@ impl Drawing {
                 }
             })
             .children(sign)
-            .child(div().flex_1().min_w_0().child(input))
-            .when(is_focused, |field| field.children(focus_ring(&look.shape)))
+            .child(div().flex_1().min_w_0().child(input));
+        frame.around(field)
     }
 
     fn square(&self, edit: &Edit, cx: &App) -> impl IntoElement + use<> {

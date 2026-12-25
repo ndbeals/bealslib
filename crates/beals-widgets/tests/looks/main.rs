@@ -20,6 +20,7 @@ mod button;
 mod card_banner;
 mod checkbox;
 mod colour_picker;
+mod controls;
 mod diagram;
 mod dialog;
 mod input;

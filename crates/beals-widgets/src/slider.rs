@@ -124,6 +124,14 @@ impl RenderOnce for Slider {
             pointer.update(cx, |pointer, _| *pointer = Pointer::default());
         }
 
+        let edge = look
+            .focus
+            .as_ref()
+            .filter(|ring| ring.shows(&focus, window));
+        let edge = edge.and_then(|ring| ring.edge).map(|color| {
+            let line = div().absolute().inset_0().rounded_full();
+            line.border_1().border_color(color)
+        });
         let ring = look.focus.map(|ring| {
             let Pointer { over, pressed } = *pointer.read(cx);
             // Pressed too: a drag moves the thumb from under the pointer for a frame.
@@ -194,7 +202,8 @@ impl RenderOnce for Slider {
                     .capture_any_mouse_up(move |_, _, cx| up(cx))
                     .on_mouse_up_out(MouseButton::Left, move |_, _, cx| up_out(cx))
             })
-            .children(ring);
+            .children(ring)
+            .children(edge);
         let fill = div()
             .absolute()
             .left_0()

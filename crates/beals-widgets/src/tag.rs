@@ -13,9 +13,8 @@ use gpui_kit::{
     div,
 };
 
-use crate::around::Around;
-use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring, on_press};
+use crate::control::{self, Frame, focus_of};
+use crate::style::Drawn;
 use crate::{Kind, Look, Shape, State, style};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -150,29 +149,27 @@ impl Selectable for Tag {
 
 impl RenderOnce for Tag {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut look = style(cx).tag.get(self.kind).clone();
-        if is_dimmed() {
-            look.look.disabled.opacity = None;
-        }
+        let look = style(cx).tag.get(self.kind).clone();
         let shape = &look.look.shape;
-        let face = look.look.face(State {
+        let state = State {
             selected: self.toggled == Some(true),
             disabled: self.disabled,
             ..State::default()
-        });
+        };
+        let mut face = control::face(&look.look, state);
         let is_button = self.on_click.is_some() || self.open.is_some();
         let remove = self.on_remove.map(|on_remove| {
             let id = self.remove_id.unwrap_or_else(|| {
                 ElementId::NamedChild(Arc::new(self.id.clone()), "remove".into())
             });
-            let focus = window.use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle());
-            let focus = focus.read(cx).clone();
+            let focus = focus_of(&id, window, cx);
             let (path, side, color) = look.remove.clone();
-            let ring = Shape {
+            let round = Shape {
                 radius: side / 2.,
-                focus: (shape.focus.clone()).filter(|ring| ring.shows(&focus, window)),
+                focus: shape.focus.clone(),
                 ..Shape::default()
             };
+            let frame = Frame::new(&round, &focus, [], window);
             let icon = Icon::empty().path(path).size(side).flex_none();
             let button = Base::new(id)
                 .relative()
@@ -183,15 +180,13 @@ impl RenderOnce for Tag {
                 .track_focus(&focus)
                 .accessibility_label(format!("Remove {}", self.text))
                 .when(!self.disabled, |button| {
-                    button
-                        .cursor_pointer()
-                        .on_any_mouse_down(move |_, window, cx| {
-                            on_press(window, cx);
-                            if is_button {
-                                cx.stop_propagation();
-                            }
-                        })
+                    button.cursor_pointer().on_any_mouse_down(move |_, _, cx| {
+                        if is_button {
+                            cx.stop_propagation();
+                        }
+                    })
                 })
+                .map(|button| frame.pressed(button, self.disabled))
                 .on_click(move |_, window, cx| {
                     // Not a click on the tag too.
                     if is_button {
@@ -200,7 +195,7 @@ impl RenderOnce for Tag {
                     on_remove(window, cx);
                 })
                 .child(icon.when_some(color, Styled::text_color));
-            button.children(focus_ring(&ring)).into_any_element()
+            frame.around(button).into_any_element()
         });
         let icon = self.icon.map(|icon| {
             let icon = icon.size(shape.icon).flex_none().mr(look.icon_margin);
@@ -238,9 +233,8 @@ impl RenderOnce for Tag {
                 .children(parts)
                 .into_any_element();
         }
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = focus.read(cx).clone();
-        let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
+        let focus = focus_of(&self.id, window, cx);
+        let frame = Frame::new(shape, &focus, [&mut face], window);
         // The base button's own line height is the font's size.
         let line = window.text_style().line_height;
         let tag = Base::new(self.id)
@@ -257,14 +251,11 @@ impl RenderOnce for Tag {
             .when_some(self.toggled, |button, on| {
                 button.aria_toggled(if on { Toggled::True } else { Toggled::False })
             })
-            .when(!self.disabled, |button| {
-                button.on_any_mouse_down(|_, window, cx| on_press(window, cx))
-            })
+            .map(|button| frame.pressed(button, self.disabled))
             .when_some(self.on_click, |button, on_click| {
                 button.on_click(move |event, window, cx| on_click(event, window, cx))
             })
-            .children(parts)
-            .when(is_focused, |button| button.children(focus_ring(shape)));
-        Around::guarding(tag).into_any_element()
+            .children(parts);
+        frame.around(tag).into_any_element()
     }
 }

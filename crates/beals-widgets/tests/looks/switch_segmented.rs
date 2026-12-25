@@ -126,6 +126,8 @@ fn a_switch_gives_the_other_value(cx: &mut TestAppContext) {
     bench.update(cx, |window, cx| window.click(label("one"), cx));
     bench.update(cx, |window, cx| window.click(label("dead"), cx));
     assert_eq!(took(), ["one true"]);
+    // From the start: a press on the label gave the switch the focus.
+    bench.update(cx, |window, cx| window.blur(cx));
     bench.press("tab", cx);
     bench.press("space", cx);
     bench.press("tab", cx);

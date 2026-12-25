@@ -11,8 +11,8 @@ use gpui_kit::{
     WeakFocusHandle, Window, div,
 };
 
-use crate::around::Around;
-use crate::style::{Drawn, focus_ring};
+use crate::control::{self, Frame};
+use crate::style::Drawn;
 use crate::{Face, Font, Kind, Look, Shape, State, style};
 
 type Change = Box<dyn FnOnce(&mut InputLook)>;
@@ -195,17 +195,17 @@ impl RenderOnce for Input {
             change(&mut look);
         }
         let name = self.name.or_else(|| self.label.clone());
-        let focused = !self.disabled && state.focus_handle(cx).is_focused(window);
-        let mut face = look.field.face(State {
+        // A text field shows where typing goes however it got the focus, not only after a key.
+        let focused = !self.disabled && handle.is_focused(window);
+        let state_now = State {
             disabled: self.disabled,
             ..State::default()
-        });
+        };
+        let mut face = control::face(&look.field, state_now);
         if focused {
             face = look.focus.over(&face);
         }
         let mut shape = look.field.shape;
-        // A text field shows where typing goes however it got the focus, not only after a key.
-        shape.focus = shape.focus.filter(|_| focused);
 
         let icon_color = face.icon.or(face.text);
         let apart = if self.right {
@@ -245,10 +245,11 @@ impl RenderOnce for Input {
             let input = input.gap(shape.gap).draw_shape(&shape).draw_face(&face);
             let input = input.when_some(self.color, Styled::text_color);
             let field = div().relative().w_full().child(input);
-            return Around::guarding(field.children(focus_ring(&around)));
+            return Frame::showing(focused, &around, &handle, []).around(field);
         };
 
         shape.height = None;
+        let frame = Frame::showing(focused, &shape, &handle, [&mut face]);
         let caption = div()
             .draw_font(&look.label)
             .when_some(look.label_color, Styled::text_color)
@@ -273,9 +274,8 @@ impl RenderOnce for Input {
                 })
             })
             .child(caption)
-            .child(input)
-            .children(focus_ring(&shape));
-        Around::guarding(field)
+            .child(input);
+        frame.around(field)
     }
 }
 
@@ -317,10 +317,11 @@ impl RenderOnce for TextArea {
         pass_on_if_disabled(self.state.entity_id(), &focus, self.disabled, window, cx);
         let look = style(cx).input.get(Kind::DEFAULT);
         let focused = !self.disabled && focus.is_focused(window);
-        let mut face = look.field.face(State {
+        let state = State {
             disabled: self.disabled,
             ..State::default()
-        });
+        };
+        let mut face = control::face(&look.field, state);
         if focused {
             face = look.focus.clone().over(&face);
         }
@@ -328,7 +329,7 @@ impl RenderOnce for TextArea {
             border: look.field.shape.border,
             radius: look.field.shape.radius,
             font: look.field.shape.font.clone(),
-            focus: look.field.shape.focus.clone().filter(|_| focused),
+            focus: look.field.shape.focus.clone(),
             ..Shape::default()
         };
         let area = Textarea::new(&self.state)
@@ -338,11 +339,8 @@ impl RenderOnce for TextArea {
             .w_full()
             .draw_shape(&shape)
             .draw_face(&face);
-        div()
-            .relative()
-            .w_full()
-            .child(area)
-            .children(focus_ring(&shape))
+        let field = div().relative().w_full().child(area);
+        Frame::showing(focused, &shape, &focus, []).around(field)
     }
 }
 

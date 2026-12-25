@@ -11,10 +11,9 @@ use gpui_kit::{
     StatefulInteractiveElement, StyleRefinement, Styled, Window, accesskit::Toggled, div, px,
 };
 
-use crate::around::Around;
-use crate::dimmed::is_dimmed;
-use crate::style::{Drawn, focus_ring, on_press, warn_once};
-use crate::{FocusRing, Kind, Look, Spinner, State, style, tooltip};
+use crate::control::{self, Frame, focus_of};
+use crate::style::{Drawn, warn_once};
+use crate::{Kind, Look, Spinner, State, style, tooltip};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Change = Rc<dyn Fn(&mut Look)>;
@@ -228,9 +227,6 @@ impl RenderOnce for Button {
         if let Some(change) = &self.change {
             change(&mut look);
         }
-        if is_dimmed() {
-            look.disabled.opacity = None;
-        }
         let shape = &look.shape;
 
         // GPUI gives the hover's text colour to text and icons too late, so the button itself knows the pointer.
@@ -244,25 +240,22 @@ impl RenderOnce for Button {
             disabled: self.disabled,
             loading: self.loading,
         };
-        let mut face = look.face(state);
+        let mut face = control::face(&look, state);
         let on = |hover, pressed| {
-            look.face(State {
+            let state = State {
                 hover: hover && hovers,
                 pressed: pressed && hovers,
                 ..state
-            })
+            };
+            control::face(&look, state)
         };
         // Also as GPUI's own states: while a press is held, it says "not hovered" at the first move.
         let (mut over, mut pressed) = (on(true, false), on(true, true));
 
-        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle());
-        let focus = self.focus.unwrap_or_else(|| focus.read(cx).clone());
-        let is_focused = (shape.focus.as_ref()).is_some_and(|ring| ring.shows(&focus, window));
-        if is_focused {
-            for face in [&mut face, &mut over, &mut pressed] {
-                FocusRing::on_border(shape, face);
-            }
-        }
+        let own = focus_of(&self.id, window, cx);
+        let focus = self.focus.unwrap_or(own);
+        let faces = [&mut face, &mut over, &mut pressed];
+        let frame = Frame::new(shape, &focus, faces, window);
 
         let name = self.name.or_else(|| self.label.clone());
         let name = name.or_else(|| self.tooltip.clone());
@@ -348,13 +341,11 @@ impl RenderOnce for Button {
                 });
             })
             .when(!self.disabled, |button| {
-                button.on_any_mouse_down(move |event, window, cx| {
-                    on_press(window, cx);
-                    if event.button == MouseButton::Left {
-                        GlobalState::suppress_text_selection(cx);
-                    }
+                button.on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    GlobalState::suppress_text_selection(cx);
                 })
             })
+            .map(|button| frame.pressed(button, self.disabled))
             // The base button keeps such a press to itself.
             .when(self.disabled && style(cx).press_moves_focus, |button| {
                 button.capture_any_mouse_down(move |_, window, cx| focus.focus(window, cx))
@@ -371,9 +362,8 @@ impl RenderOnce for Button {
                     button.child(row().gap(gap).child(spinner).children(content))
                 }
                 None => button.children(content),
-            })
-            .when(is_focused, |button| button.children(focus_ring(shape)));
+            });
         button.style().refine(&self.style);
-        Around::guarding(button)
+        frame.around(button)
     }
 }
