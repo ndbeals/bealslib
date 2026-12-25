@@ -1073,19 +1073,48 @@ mod tests {
         assert_eq!(flushed, (crate::FlushReport::TimedOut, false));
     }
 
+    /// Never gets anything written, as a console with text selected.
+    struct Stuck;
+    impl Write for Stuck {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_hours(1));
+            Ok(0)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_log_that_hangs_costs_no_metrics() {
+        // Starts the global pipeline: relies on nextest running each test in its own process.
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let options = Options::new("appd", "app", "APP", "1.2.3", dir.path(), data);
+        let telemetry = crate::pipeline::start_with(options, |_| None).unwrap();
+        let readable = Readable {
+            off_thread: true,
+            stderr: Stderr::SameAsFile,
+            ..Readable::new("app.log")
+        };
+        let (subscriber, parts) = subscriber(&telemetry, readable, dir.path(), || Stuck).unwrap();
+        let _ = parts.keep();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "app::x", "a line");
+            tracing::event!(target: METRICS, Level::INFO, monotonic_counter.actions = 1_u64);
+        });
+        let start = Instant::now();
+        let report = crate::flush(Duration::from_secs(1));
+        // At once, as a process that ends would leave it.
+        let metrics = file_text(dir.path(), "appd-metrics-");
+        assert_eq!(report, crate::FlushReport::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(metrics.contains("\"actions\""), "{metrics}");
+        assert!(file_text(dir.path(), "app.log").contains("a line"));
+    }
+
     #[test]
     fn several_writers_share_the_limit_of_a_drain() {
-        /// Never gets anything written.
-        struct Stuck;
-        impl Write for Stuck {
-            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-                std::thread::sleep(Duration::from_hours(1));
-                Ok(0)
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
         // Uses the global GUARDS: relies on nextest running each test in its own process.
         assert!(drain(Duration::ZERO), "nothing to wait for");
         let mut parts = Parts {

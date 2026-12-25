@@ -28,9 +28,8 @@ pub enum FlushReport {
 /// Whether `flush` has run, so later calls return at once.
 static FLUSHED: AtomicBool = AtomicBool::new(false);
 
-/// Writes what's pending and stops recording: spans, logs, then the readable log's off-thread
-/// writers, then metrics (whose shutdown can stall, so nothing waits behind it). Returns within
-/// `limit` whatever they do. Only the first call after [`start`](crate::start) does anything;
+/// Writes what's pending and stops recording: spans, logs, then the metrics and the readable log's
+/// off-thread writers at the same time, as either can hang. Returns within `limit` whatever they do. Only the first call after [`start`](crate::start) does anything;
 /// telemetry records nothing after it. Before `start` (or with telemetry off), it only drains the
 /// off-thread writers.
 pub fn flush(limit: Duration) -> FlushReport {
@@ -41,20 +40,13 @@ pub fn flush(limit: Duration) -> FlushReport {
     }
     // Measured from the start rather than as an `Instant` deadline, which `Duration::MAX` overflows.
     let started = Instant::now();
-    let (done, finished) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("telemetry-flush".into())
-        .spawn(move || {
-            EXPORTING.set(true);
-            let _ = done.send(shut_down(providers, started, limit));
-        });
-    let in_time = if spawned.is_err() {
-        shut_down(providers, started, limit) && started.elapsed() <= limit
-    } else {
+    let shutdown = move || shut_down(providers, started, limit);
+    let in_time = match on_a_thread("telemetry-flush", shutdown) {
+        None => shutdown() && started.elapsed() <= limit,
         // On a timeout the thread is left running: it can't be stopped, and it may still finish.
-        finished
+        Some(finished) => finished
             .recv_timeout(limit.saturating_sub(started.elapsed()))
-            .unwrap_or(false)
+            .unwrap_or(false),
     };
     match (providers, in_time) {
         (None, _) => FlushReport::NotStarted,
@@ -63,25 +55,47 @@ pub fn flush(limit: Duration) -> FlushReport {
     }
 }
 
-/// Whether the readable log's lines were all written in time.
-fn shut_down(providers: Option<&Providers>, started: Instant, limit: Duration) -> bool {
+/// Runs `work` on a thread of its own, and gives where its result arrives. `None` without a thread to
+/// spare: then `work` doesn't run.
+fn on_a_thread<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<mpsc::Receiver<T>> {
+    let (done, finished) = mpsc::channel();
+    let run = move || {
+        EXPORTING.set(true);
+        let _ = done.send(work());
+    };
+    let spawned = thread::Builder::new().name(name.into()).spawn(run);
+    spawned.is_ok().then_some(finished)
+}
+
+/// Whether the readable log's lines and the metrics were all written in time.
+fn shut_down(providers: Option<&'static Providers>, started: Instant, limit: Duration) -> bool {
     let remaining = || limit.saturating_sub(started.elapsed());
     if let Some(providers) = providers {
         let _ = providers.tracer.shutdown_with_timeout(remaining());
         let _ = providers.logger.shutdown_with_timeout(remaining());
     }
-    // Before the meters: their shutdown can stall, and the readable lines must not wait behind it.
-    let drained = drain(remaining());
+    // Beside the readable log: a console can hang, and so can this. SDK 0.33.1 ignores a timeout here.
+    let meters = providers.map(|providers| {
+        let shutdown = move || drop(providers.meters.shutdown());
+        (shutdown, on_a_thread("telemetry-meter", shutdown))
+    });
+    let logged = drain(remaining());
     // Dropped outside the lock: a guard waits for its writer, but gives up after about a second.
     let guards = std::mem::take(&mut *GUARDS.lock().unwrap_or_else(PoisonError::into_inner));
     drop(guards);
-    if let Some(providers) = providers {
-        // The guards are gone by now, so anything logged during this shutdown (the SDK's own
-        // warnings, the drain's) no longer reaches the readable file.
-        // SDK 0.33.1 ignores the timeout here, which is why this runs on a helper thread.
-        let _ = providers.meters.shutdown();
-    }
-    drained
+    let exported = match meters {
+        None => true,
+        Some((_, Some(exported))) => exported.recv_timeout(remaining()).is_ok(),
+        // Without a thread to spare, after the log: waiting for that ends at the limit.
+        Some((shutdown, None)) => {
+            shutdown();
+            true
+        }
+    };
+    logged && exported
 }
 
 thread_local! {
@@ -151,24 +165,18 @@ fn start_export() -> Option<mpsc::Receiver<()>> {
     }
     let providers = PROVIDERS.get()?;
     let under_way = Export::start()?;
-    let (done, finished) = mpsc::channel();
-    let spawned = thread::Builder::new()
-        .name("telemetry-export".into())
-        .spawn(move || {
-            EXPORTING.set(true);
-            let _under_way = under_way;
-            let _ = providers.logger.force_flush();
-            let _ = providers.tracer.force_flush();
-            // Not while another one waits for them: a stuck metrics exporter would keep every thread.
-            if let Ok(mut written) = METRICS_WRITTEN.try_lock()
-                && written.is_none_or(|at| at.elapsed() >= METRICS_EVERY)
-            {
-                let _ = providers.meters.force_flush();
-                *written = Some(Instant::now());
-            }
-            let _ = done.send(());
-        });
-    spawned.is_ok().then_some(finished)
+    on_a_thread("telemetry-export", move || {
+        let _under_way = under_way;
+        let _ = providers.logger.force_flush();
+        let _ = providers.tracer.force_flush();
+        // Not while another one waits for them: a stuck metrics exporter would keep every thread.
+        if let Ok(mut written) = METRICS_WRITTEN.try_lock()
+            && written.is_none_or(|at| at.elapsed() >= METRICS_EVERY)
+        {
+            let _ = providers.meters.force_flush();
+            *written = Some(Instant::now());
+        }
+    })
 }
 
 #[cfg(test)]
