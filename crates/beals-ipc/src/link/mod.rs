@@ -38,7 +38,8 @@ pub enum Reach {
 pub enum Down {
     /// No daemon is running.
     NotRunning,
-    /// The connection has ended: the daemon stopped or crashed.
+    /// The connection has ended: the daemon stopped or crashed, or changes that were
+    /// [given up](Connector::CHANGE_LIMIT) had used it up.
     Lost,
     /// The daemon runs, but answers nothing.
     NotAnswering,
@@ -105,10 +106,17 @@ pub trait Connector {
 
     /// The most time that a [change](Link::change) may take, for a daemon in which one call can hang while the
     /// others are answered. The next one goes out then. `None`: as long as the daemon answers a ping.
+    ///
+    /// The daemon may still be at a change that was given up, and that takes one of the
+    /// [calls that it runs at once](crate::rpc::Hooks::calls_per_connection). When none is left, the link connects
+    /// anew, which ends them: [`Down::Lost`], and the next attempt follows.
     const CHANGE_LIMIT: Option<Duration> = None;
 
     /// Connects as `reach` says, and [`check`]s the protocol. It may be dropped when the user asks for more.
-    async fn connect(&mut self, reach: Reach) -> Result<Client, Down>;
+    ///
+    /// With [`Reach::Connect`] it is also called during a connection, when a call has no answer for 5 s: a daemon
+    /// that answers a second connection doesn't hang. That one is closed again.
+    async fn connect(&self, reach: Reach) -> Result<Client, Down>;
 
     /// Subscribes to the events.
     async fn subscribe(&self, client: &Client) -> Result<Subscription<Self::Event>, ClientError>;

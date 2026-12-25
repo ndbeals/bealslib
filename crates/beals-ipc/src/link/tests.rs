@@ -2,7 +2,7 @@
 
 use super::drive::Timing;
 use super::*;
-use crate::rpc::{EventSource, NoHooks, RpcDaemon, connect, send_events, serve};
+use crate::rpc::{EventSource, Hooks, RpcDaemon, connect, send_events, serve};
 use crate::testing::{TestEndpoint, unique_endpoint};
 use crate::{CONNECT_TIMEOUT, bind_async};
 use beals_instance::{App, Home, Instance};
@@ -12,7 +12,7 @@ use jsonrpsee::core::client::{ClientT, SubscriptionClientT};
 use jsonrpsee::core::rpc_params;
 use jsonrpsee::types::ErrorObjectOwned;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tokio::runtime::Handle;
 use tokio::sync::{broadcast, watch};
@@ -46,6 +46,8 @@ struct State {
     hung: watch::Sender<bool>,
     events: broadcast::Sender<Event>,
     revision: AtomicU64,
+    /// How many calls it runs at once for a connection.
+    slots: AtomicUsize,
     server: Mutex<Option<(CancellationToken, TaskTracker)>>,
     /// Runs as an attempt is about to succeed.
     connecting: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -57,6 +59,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[derive(Clone)]
 struct Fake(Arc<State>);
+
+impl Hooks for Fake {
+    fn calls_per_connection(&self) -> usize {
+        self.0.slots.load(Ordering::SeqCst)
+    }
+}
 
 struct Lagging(broadcast::Receiver<Event>);
 
@@ -84,6 +92,7 @@ impl Fake {
             hung: watch::Sender::new(false),
             events: broadcast::channel(16).0,
             revision: AtomicU64::new(0),
+            slots: AtomicUsize::new(16),
             server: Mutex::default(),
             connecting: Mutex::default(),
         }))
@@ -123,7 +132,12 @@ impl Fake {
         let (stop, running) = (CancellationToken::new(), TaskTracker::new());
         let listener = bind_async(&self.0.endpoint.endpoint, None).unwrap();
         let module = self.module(&stop);
-        running.spawn(serve(listener, module, stop.clone(), Arc::new(NoHooks)));
+        running.spawn(serve(
+            listener,
+            module,
+            stop.clone(),
+            Arc::new(self.clone()),
+        ));
         running.close();
         *server = Some((stop, running));
     }
@@ -213,7 +227,7 @@ impl<const LIMIT: u64> Connector for Reacher<LIMIT> {
         ms => Some(Duration::from_millis(ms)),
     };
 
-    async fn connect(&mut self, reach: Reach) -> Result<Client, Down> {
+    async fn connect(&self, reach: Reach) -> Result<Client, Down> {
         lock(&self.0.0.reached).push(reach);
         if reach == Reach::Restart {
             self.0.stop().await;
@@ -596,6 +610,62 @@ async fn a_change_that_takes_too_long_lets_the_next_one_go() {
     assert_eq!(told, []);
     window.answer(next).await.0.unwrap();
     assert_eq!(window.fake.done(), ["next"]);
+}
+
+/// Then a ping doesn't get through on the link's own connection.
+#[tokio::test]
+async fn a_slow_call_that_takes_the_last_slot_is_waited_for() {
+    let timing = Timing {
+        patience: Duration::from_millis(100),
+        ..QUICK
+    };
+    let fake = Fake::new();
+    fake.0.slots.store(1, Ordering::SeqCst);
+    let mut window = open_with::<0>(fake, timing);
+    window.expect_connected().await;
+    let slow = window.set("slow", 700);
+    let (slow, told) = window.answer(slow).await;
+    assert_eq!(slow.unwrap(), 1);
+    assert!(
+        told.iter().all(|u| matches!(u, Update::Event(_))),
+        "{told:?}"
+    );
+}
+
+/// The daemon is still at them, but it doesn't look hung, and the changes get through again.
+#[tokio::test]
+async fn changes_that_were_given_up_free_their_slots() {
+    let timing = Timing {
+        patience: Duration::from_millis(100),
+        ..QUICK
+    };
+    let mut window = connected::<50>(timing).await;
+    for _ in 0..16 {
+        let stuck = window.stuck();
+        let (stuck, told) = window.answer(stuck).await;
+        assert!(matches!(stuck, Err(CallError::NoAnswer)), "{stuck:?}");
+        assert_eq!(told, []);
+    }
+    let mut told = Vec::new();
+    let again = async {
+        loop {
+            let next = window.set("next", 0);
+            let (next, more) = window.answer(next).await;
+            told.extend(more);
+            if next.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(LONG, again)
+        .await
+        .expect("no change got through");
+    let downs: Vec<_> = told
+        .iter()
+        .filter(|u| matches!(u, Update::Down(_)))
+        .collect();
+    assert_eq!(downs, [&Update::Down(Down::Lost)]);
 }
 
 /// The daemon answers before it sends the event.

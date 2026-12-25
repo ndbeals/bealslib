@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-/// How many reads are under way at once. The daemon runs 16 calls a connection, and a ping has to get through.
+/// How many reads are under way at once, so that many of them don't hold up the changes for long.
 const READS: usize = 8;
 
 /// How long calls may take to notice that the connection has ended. Each should at once.
@@ -91,7 +91,7 @@ fn is_news(shown: Option<&(Down, Reach)>, down: &Down) -> bool {
 }
 
 pub(super) async fn run<C: Connector>(
-    mut connector: C,
+    connector: C,
     mut commands: UnboundedReceiver<Command>,
     out: UnboundedSender<Message<C::Event>>,
     timing: Timing,
@@ -103,7 +103,7 @@ pub(super) async fn run<C: Connector>(
     let mut shown = None;
     loop {
         let opened = {
-            let mut attempt = pin!(open(&mut connector, reach, timing.patience));
+            let mut attempt = pin!(open(&connector, reach, timing.patience));
             loop {
                 tokio::select! {
                     opened = &mut attempt => break Some(opened),
@@ -183,7 +183,7 @@ pub(super) async fn run<C: Connector>(
 }
 
 async fn open<C: Connector>(
-    connector: &mut C,
+    connector: &C,
     reach: Reach,
     patience: Duration,
 ) -> Result<(Client, Subscription<C::Event>), Down> {
@@ -247,42 +247,73 @@ impl Held {
     }
 }
 
-type Ping = Pin<Box<dyn Future<Output = ()>>>;
+/// Where a ping was answered.
+enum Pong {
+    /// On the link's own connection.
+    Here,
+    /// Only on a new one: the calls under way hold this one up.
+    Elsewhere,
+    Nowhere,
+}
+
+/// Asks the daemon whether it still answers. How many calls it runs at once for a connection is its own choice, and
+/// slow ones may take them all. So it is asked on a second connection as well.
+async fn ping<C: Connector>(connector: &C, client: Arc<Client>, patience: Duration) -> Pong {
+    let end = Instant::now() + patience;
+    let here = client.request::<IgnoredAny, _>(INFO_METHOD, rpc_params![]);
+    let elsewhere = async {
+        let other = timeout_at(end, connector.connect(Reach::Connect)).await;
+        // Not before the time is up for the other.
+        sleep_until(end).await;
+        matches!(other, Ok(Ok(_)))
+    };
+    tokio::select! {
+        // An error is an answer too. A lost connection is noticed by the events.
+        Ok(_) = timeout_at(end, here) => Pong::Here,
+        answered = elsewhere => match answered {
+            true => Pong::Elsewhere,
+            false => Pong::Nowhere,
+        },
+    }
+}
 
 /// Notices that the daemon answers nothing.
-struct Watch {
+struct Watch<'a> {
     patience: Duration,
     /// Since when an answer is overdue: from the first call, or the last answer.
     waiting: Option<Instant>,
-    ping: Option<(Instant, Ping)>,
+    ping: Option<Pin<Box<dyn Future<Output = Pong> + 'a>>>,
+    /// The daemon may still be at a call that nobody waits for.
+    gave_up: bool,
 }
 
-impl Watch {
+impl<'a> Watch<'a> {
     /// An answer came, and calls are still under way or not.
     fn answered(&mut self, busy: bool) {
         self.ping = None;
         self.waiting = busy.then(Instant::now);
     }
 
-    /// Ends when the daemon hasn't answered a call and then a ping. `busy`: whether calls are under way.
-    /// Dropping it forgets nothing.
-    async fn hung(&mut self, client: &Arc<Client>, busy: bool) {
+    /// Ends when the daemon hasn't answered a call and then a ping, or when this connection is used up. `busy`:
+    /// whether calls are under way. Dropping it forgets nothing.
+    async fn hung<C: Connector>(
+        &mut self,
+        connector: &'a C,
+        client: &Arc<Client>,
+        busy: bool,
+    ) -> Down {
         loop {
-            if let Some((since, ping)) = &mut self.ping {
-                if timeout_at(*since + self.patience, ping).await.is_err() {
-                    return;
+            if let Some(ping) = &mut self.ping {
+                match ping.await {
+                    Pong::Nowhere => return Down::NotAnswering,
+                    // The calls that were given up may never end. A new connection is rid of them.
+                    Pong::Elsewhere if self.gave_up => return Down::Lost,
+                    Pong::Here | Pong::Elsewhere => self.answered(busy),
                 }
-                self.answered(busy);
             } else if let Some(since) = self.waiting {
                 sleep_until(since + self.patience).await;
-                let client = client.clone();
-                let ping = async move {
-                    // An error is an answer too. A lost connection is noticed by the events.
-                    let _ = client
-                        .request::<IgnoredAny, _>(INFO_METHOD, rpc_params![])
-                        .await;
-                };
-                self.ping = Some((Instant::now(), Box::pin(ping)));
+                let ping = ping(connector, client.clone(), self.patience);
+                self.ping = Some(Box::pin(ping));
             } else {
                 pending::<()>().await;
             }
@@ -331,6 +362,7 @@ async fn serve<C: Connector>(
         patience: timing.patience,
         waiting: None,
         ping: None,
+        gave_up: false,
     };
     let mut closing = false;
     // What the user asked for as the connection went, and a call that noticed that.
@@ -371,7 +403,7 @@ async fn serve<C: Connector>(
             ended = next_ended(&mut calls), if busy => {
                 match ended.how {
                     How::Answered => watch.answered(!calls.is_empty()),
-                    How::Unanswered => {}
+                    How::Unanswered => watch.gave_up = true,
                     How::Cut => {
                         cut = Some(ended);
                         break Down::Lost;
@@ -392,10 +424,11 @@ async fn serve<C: Connector>(
             () = async { sleep_until(limit.expect("checked")).await }, if limit.is_some() => {
                 let late = calls.iter().position(|call| call.limit == limit);
                 if let Some(late) = late {
+                    watch.gave_up = true;
                     out.fail(calls.swap_remove(late).slot, CallError::NoAnswer);
                 }
             }
-            () = watch.hung(&client, busy) => break Down::NotAnswering,
+            down = watch.hung(connector, &client, busy) => break down,
         }
     };
 
