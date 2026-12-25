@@ -195,14 +195,14 @@ pub(crate) fn is_private(target: &str, private: &[&str]) -> bool {
 /// What telemetry takes: the app's targets and the `extra` ones, except its private ones, at `info` and
 /// above, and the panic hook's errors.
 fn ours(meta: &Metadata, prefix: &str, extra: &[&str], private: &[&str]) -> bool {
+    let target = meta.target();
     // Not this crate's own warnings: one about a batch that can't be sent would make the next batch.
-    let extra = !meta.target().starts_with("beals_telemetry")
-        && extra.iter().any(|p| meta.target().starts_with(p));
-    let panic = meta.target() == PANIC_TARGET && *meta.level() == Level::ERROR;
-    panic
-        || ((extra || meta.target().starts_with(prefix))
-            && !is_private(meta.target(), private)
-            && *meta.level() <= Level::INFO)
+    if target.starts_with("beals_telemetry") {
+        return target == PANIC_TARGET && *meta.level() == Level::ERROR;
+    }
+    (target.starts_with(prefix) || extra.iter().any(|p| target.starts_with(p)))
+        && !is_private(target, private)
+        && *meta.level() <= Level::INFO
 }
 
 /// Starts recording to `options.log_dir` (created if missing) when `options.local_files` is on, and
@@ -711,6 +711,20 @@ mod tests {
         assert_eq!(logs.len(), 2, "{logs:?}");
         assert!(format!("{:?}", logs[0].record.body()).contains("from-app"));
         assert!(format!("{:?}", logs[1].record.body()).contains("from-files"));
+    }
+
+    #[test]
+    fn a_prefix_that_matches_this_crates_own_lines_does_not_take_them() {
+        for prefix in ["beals", ""] {
+            let (telemetry, recorded) = in_memory("appd", prefix, vec![]);
+            tracing::subscriber::with_default(registry().with(telemetry.layer()), || {
+                tracing::warn!(target: "beals_telemetry", "from-own");
+                tracing::warn!(target: "beals_files::watch", "from-files");
+                tracing::error!(target: PANIC_TARGET, "from-panic");
+            });
+            let logs = recorded.logs();
+            assert_eq!(logs.len(), 2, "{prefix:?}: {logs:?}");
+        }
     }
 
     #[test]

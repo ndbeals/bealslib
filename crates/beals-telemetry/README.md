@@ -220,7 +220,8 @@ files, the readable log and stderr show it.
   can't be written to, and nothing is sent from such a data folder. `Options::log_dir` has the rules.
 - Telemetry takes only targets that start with `Options::target_prefix`. Add `"beals_"` to
   `Options::extra_targets` for the warnings of the other shared crates (a backup that failed, a shutdown stage
-  that timed out); they can hold paths.
+  that timed out); they can hold paths. Whatever these two say, this crate's own lines stay out, except the
+  panic hook's.
 - `<ENV_PREFIX>_TELEMETRY=off` (any case) turns all telemetry off for the run, delivery included.
 - A run that doesn't send deletes what is waiting in the spool:
 
