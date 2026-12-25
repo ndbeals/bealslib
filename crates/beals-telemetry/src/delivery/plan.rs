@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{Delivery, Sending, is_nowhere, purge, warn};
+use super::{Delivery, HttpSender, Sending, is_nowhere, purge, warn};
 use crate::options::Options;
 
 /// Decided from the options alone: until [`Plan::carry_out`], nothing is made, opened or deleted.
@@ -19,10 +19,16 @@ impl<'a> Plan<'a> {
     /// `off`: telemetry is turned off for this run.
     pub(crate) fn of(options: &'a Options, off: bool) -> Plan<'a> {
         let (delivery, data_dir) = (options.delivery.as_ref(), options.data_dir.as_path());
-        let sending = delivery.filter(|d| !off && is_https(&d.endpoint));
+        let sending = delivery.filter(|d| !off && is_https(d.endpoint.trim()));
         match sending {
             _ if is_nowhere(data_dir) => Plan::Leave(sending.map(|_| "there is no data folder")),
-            Some(delivery) => Plan::Send(delivery, data_dir),
+            Some(delivery) => {
+                match HttpSender::new(&delivery.endpoint, &delivery.token).unusable() {
+                    // Not deleted: a build with the right ones may share this folder.
+                    Some(why) => Plan::Leave(Some(why)),
+                    None => Plan::Send(delivery, data_dir),
+                }
+            }
             // Another build that can send may share this folder.
             None if delivery.is_some_and(|d| d.keep_unsent) => Plan::Leave(None),
             None => Plan::Delete(data_dir),
@@ -134,6 +140,41 @@ mod tests {
             let unsent = if keep_unsent { Did::Leave } else { Did::Delete };
             assert_eq!(to_server(true), quiet(unsent));
         }
+    }
+
+    /// Every request would fail before it's sent, which looks like "no network": the spool would only
+    /// grow. Another build may have the right ones, so what waits stays, whatever `keep_unsent` says.
+    #[test]
+    fn an_endpoint_or_token_that_no_request_can_use_is_warned_about() {
+        let unusable = [
+            ("https://", "secret"),
+            ("https:///secret", "token"),
+            ("https://:443", "secret"),
+            ("https://secret host", "token"),
+            ("https://secret\nhost", "token"),
+            (HTTPS, "sec\nsecret"),
+            (HTTPS, "secr\u{e9}t secret"),
+        ];
+        for (endpoint, token) in unusable {
+            for keep_unsent in [false, true] {
+                let (did, warned) = run(false, delivery(endpoint, token, keep_unsent));
+                assert_eq!(did, Did::Leave, "{endpoint:?}, {token:?}");
+                assert_eq!(warned.len(), 1, "{endpoint:?}, {token:?}: {warned:?}");
+                assert!(!warned[0].contains("secret"), "{warned:?}");
+            }
+            // Turned off, the run wouldn't have sent.
+            let off = run(true, delivery(endpoint, token, false));
+            assert_eq!(off, (Did::Delete, Vec::new()));
+        }
+    }
+
+    #[test]
+    fn white_space_around_the_endpoint_and_the_token_does_no_harm() {
+        let (did, warned) = run(
+            false,
+            delivery(&format!(" {HTTPS}/\r\n"), "\ttoken\n", false),
+        );
+        assert_eq!((did, warned.len()), (Did::Send, 0));
     }
 
     #[test]

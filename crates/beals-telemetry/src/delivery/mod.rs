@@ -31,7 +31,9 @@ pub(crate) use spool::{Entry, Signal, Spool, is_ours};
 
 /// Where this process sends its telemetry, and how.
 pub struct Delivery {
-    /// The collector's `https://` base URL.
+    /// The collector's `https://` base URL. White space around it is ignored, as around the token. If no
+    /// request can be made with the two (this isn't a valid URL, or the token has a line break in it, say),
+    /// that is warned about once, and the spool is left alone: nothing is added, sent or deleted.
     pub endpoint: String,
     /// The bearer token.
     pub token: String,
@@ -59,7 +61,7 @@ pub struct Delivery {
 
 impl Delivery {
     /// Delivery with a request every 667 ms (1.5 a second), a 1 GiB cap, refused batches kept for 14
-    /// days and no install ID. An endpoint that can't be used clears the spool.
+    /// days and no install ID. An endpoint that isn't `https://` clears the spool.
     #[must_use]
     pub fn new(endpoint: &str, token: &str, drain: bool) -> Delivery {
         Delivery {

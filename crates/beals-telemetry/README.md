@@ -229,8 +229,11 @@ files, the readable log and stderr show it.
   | `Options::delivery` is `None` (the user opted out for good) | deleted | (no `Delivery`) |
   | `<ENV_PREFIX>_TELEMETRY=off` | deleted | left as it is |
   | the endpoint isn't `https://` | deleted | left as it is |
+  | no request can use the endpoint (it isn't a valid URL) or the token (a line break in it, say) | left as it is | left as it is |
 
-  "Left as it is" means nothing is sent, added or deleted.
+  "Left as it is" means nothing is sent, added or deleted. The last row is warned about once, without the
+  endpoint or the token. White space around either is ignored. An empty `Options::data_dir` means that
+  there is no spool: nothing is sent, and the current folder isn't touched.
 - Batches the server refused for good stay in `spool/rejected/` for `Delivery::keep_rejected` (14
   days; `None` is until the space is needed). When a new batch doesn't fit in `max_bytes`, the oldest
   of them are deleted to make room. Only batches that wait to be sent can fill the spool. A warning on

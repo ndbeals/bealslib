@@ -211,11 +211,11 @@ fn ours(meta: &Metadata, prefix: &str, extra: &[&str], private: &[&str]) -> bool
 /// `<ENV_PREFIX>_TELEMETRY=off` (any case) the result records nothing, and this deletes no log file.
 ///
 /// With `options.delivery` (an `https://` endpoint, the scheme in any case, and not switched off)
-/// every batch also goes to
-/// the spool in `options.data_dir`, and the process that `drain`s sends it. Without delivery the
-/// spool's unsent files are deleted. They are too for another endpoint and with
+/// every batch also goes to the spool in `options.data_dir`, and the process that `drain`s sends it.
+/// Without delivery the spool's unsent files are deleted. They are too for another endpoint and with
 /// `<ENV_PREFIX>_TELEMETRY=off`, unless `Delivery::keep_unsent` is on: then the spool is left as it
-/// is. A spool that can't be opened is warned about, and the process goes on with local files only.
+/// is. A spool that can't be opened, or an endpoint or token that no request can use, is warned about,
+/// and the process goes on with local files only.
 ///
 /// # Errors
 ///

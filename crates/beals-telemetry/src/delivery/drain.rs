@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use ureq::Agent;
+use ureq::http::{HeaderValue, Uri};
 
 use super::{Entry, Signal, Spool, warn};
 
@@ -54,6 +55,7 @@ pub(crate) struct HttpSender {
 }
 
 impl HttpSender {
+    /// White space around `endpoint` and `token` doesn't count.
     pub(crate) fn new(endpoint: &str, token: &str) -> HttpSender {
         let agent = Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
@@ -65,10 +67,27 @@ impl HttpSender {
             .into();
         HttpSender {
             agent,
-            endpoint: endpoint.trim_end_matches('/').to_owned(),
-            auth: format!("Bearer {token}"),
+            endpoint: endpoint.trim().trim_end_matches('/').to_owned(),
+            auth: format!("Bearer {}", token.trim()),
             warned_token: AtomicBool::new(false),
             auth_failures: Arc::default(),
+        }
+    }
+
+    fn url(&self, signal: Signal) -> String {
+        format!("{}{}", self.endpoint, signal.path())
+    }
+
+    /// Why no request can even be made, if so. Then each one would fail like one without a network, and
+    /// be tried again for ever.
+    pub(crate) fn unusable(&self) -> Option<&'static str> {
+        let url = self.url(Signal::Logs).parse::<Uri>();
+        if !url.is_ok_and(|url| url.host().is_some_and(|host| !host.is_empty())) {
+            Some("the endpoint isn't a valid URL")
+        } else if HeaderValue::from_str(&self.auth).is_err() {
+            Some("the token has a character that a request can't carry")
+        } else {
+            None
         }
     }
 
@@ -87,10 +106,9 @@ impl fmt::Debug for HttpSender {
 
 impl Sender for HttpSender {
     fn post(&self, signal: Signal, body: &[u8]) -> Outcome {
-        let url = format!("{}{}", self.endpoint, signal.path());
         let sent = self
             .agent
-            .post(&url)
+            .post(self.url(signal))
             .header("Content-Type", "application/json")
             .header("Authorization", &self.auth)
             .send(body);
@@ -666,6 +684,22 @@ mod tests {
         assert!(head.contains("content-type: application/json"));
         assert_eq!(seen[0].1, b"{\"a\":1}");
         assert!(seen[1].0.starts_with("POST /v1/logs "));
+    }
+
+    /// A secret from a file or a CI job often ends in a line break.
+    #[test]
+    fn http_sender_trims_the_endpoint_and_the_token() {
+        let (url, server) =
+            serve(&["HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        let sender = HttpSender::new(&format!(" {url}/\n"), "secret-token\r\n");
+        assert_eq!(sender.post(Signal::Traces, b"{}"), Outcome::Sent);
+        let head = &server.join().unwrap()[0].0;
+        assert!(head.starts_with("POST /v1/traces HTTP/1.1"), "{head}");
+        let head = head.to_ascii_lowercase();
+        assert!(
+            head.lines()
+                .any(|l| l == "authorization: bearer secret-token")
+        );
     }
 
     #[test]
