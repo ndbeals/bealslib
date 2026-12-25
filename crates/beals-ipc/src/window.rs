@@ -1,7 +1,7 @@
 //! One window per instance: the first process keeps it, and a later one has it brought to the front.
 
 use crate::connect::connect_by;
-use crate::message::ask_by;
+use crate::message::{after, ask_by};
 use crate::{AskError, ConnectError, Endpoint, Listener, answer, bind};
 use beals_instance::{InstanceLock, LockError, Paths, acquire_as};
 use std::fmt;
@@ -166,6 +166,29 @@ fn claim_within(
         }
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// [`ask`](crate::ask), for a request that brings the other process's window to the front.
+///
+/// On Windows it passes on this process's right to take the foreground, as [`claim_window`] does, so
+/// that the other one's `SetForegroundWindow` works. Elsewhere it is the same as `ask`.
+///
+/// # Errors
+///
+/// Those of [`ask`](crate::ask).
+pub fn ask_to_front(
+    endpoint: &Endpoint,
+    request: &[u8],
+    max_answer: u32,
+    timeout: Duration,
+) -> Result<Vec<u8>, AskError> {
+    ask_by(
+        endpoint,
+        request,
+        max_answer,
+        after(timeout),
+        pass_foreground,
+    )
 }
 
 fn listen(
@@ -381,6 +404,25 @@ mod tests {
             test.claim(Duration::from_secs(1), nobody),
             Ok(Claim::Shown)
         ));
+    }
+
+    /// It is `ask` with one step before the request, which must not get in the way. Whether a window may
+    /// come to the front only a desktop tells.
+    #[test]
+    fn a_request_to_come_to_the_front_is_answered() {
+        let place = Place::new();
+        let endpoint = place.endpoint("doc");
+        let listener = bind(&endpoint, None).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let stream = listener.accept().unwrap();
+                answer(stream, 16, SHOW_TIMEOUT, |request| {
+                    Ok([&request[..], b"!"].concat())
+                })
+            });
+            let answered = ask_to_front(&endpoint, b"line 3", 16, SHOW_TIMEOUT).unwrap();
+            assert_eq!(answered, b"line 3!");
+        });
     }
 
     /// Nothing else is taken for a request to show.

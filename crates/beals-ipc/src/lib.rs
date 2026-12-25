@@ -27,4 +27,4 @@ pub use connect::{AsyncStream, connect_async};
 pub use connect::{CONNECT_TIMEOUT, Stream, connect};
 pub use endpoint::{ConnectError, Endpoint};
 pub use message::{AskError, answer, ask};
-pub use window::{Claim, ClaimError, OnlyWindow, SHOW_TIMEOUT, Show, claim_window};
+pub use window::{Claim, ClaimError, OnlyWindow, SHOW_TIMEOUT, Show, ask_to_front, claim_window};

@@ -105,7 +105,7 @@ pub fn answer(
 }
 
 /// When `timeout` is over. At most a year, which a clock can always add.
-fn after(timeout: Duration) -> Instant {
+pub(crate) fn after(timeout: Duration) -> Instant {
     Instant::now() + timeout.min(Duration::from_secs(365 * 24 * 60 * 60))
 }
 

@@ -369,6 +369,8 @@ match ask(&endpoint, b"ping", 64 << 20, Duration::from_secs(2)) {
 - **After a timeout the connection is closed**, and nothing is left behind. The server isn't told to stop: its write
   fails, but what the request asked for may still happen. `AskError::Connect` means that it never got the request.
 - **A message over the limit is refused by its length**, before any memory is taken for it.
+- For a request that brings a window of the server to the front, use `ask_to_front`: on Windows it passes on the
+  client's right to take the foreground, or `SetForegroundWindow` would only flash the taskbar.
 - `answer` doesn't limit the time its closure takes. If the closure gives an error, the connection is closed and the
   client gets `AskError::Io`. On Windows `answer` returns once the client has read the answer and closed its end.
 
