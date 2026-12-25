@@ -133,9 +133,9 @@ impl Sender for HttpSender {
 pub(crate) enum Round {
     /// Nothing was waiting.
     Empty,
-    /// Every file was tried, and the server answered.
+    /// The server took or refused at least one file, or none could be read.
     Done,
-    /// Posts failed in a way that may work later; the rest wait.
+    /// Nothing got through, but may later.
     Backoff,
 }
 
@@ -166,8 +166,8 @@ impl Drainer {
     }
 
     /// Posts each pending file once, `pace` apart, oldest first, with the ones that failed before
-    /// last. A `Retry` followed by another `Retry` ends the round with `Backoff`; so does a
-    /// `Retry` at the end of a round where nothing got through.
+    /// last. A `Retry` followed by another `Retry` ends the round. It's a `Backoff` only if nothing got
+    /// through: a few bodies that the server keeps failing must not slow down the others.
     pub(crate) fn drain_once(&mut self, spool: &Spool, sender: &dyn Sender) -> Round {
         self.settled
             .retain(|(entry, outcome)| settle(spool, entry, *outcome).is_err());
@@ -196,7 +196,7 @@ impl Drainer {
             if outcome == Outcome::Retry {
                 self.failed.insert(entry.path);
                 if retried {
-                    return Round::Backoff;
+                    break;
                 }
                 retried = true;
                 continue;
@@ -442,6 +442,26 @@ mod tests {
             bodies[3..],
             [b"four".to_vec(), b"one".to_vec(), b"one".to_vec()]
         );
+    }
+
+    /// A round that got something through shows that the server is there.
+    #[test]
+    fn two_failing_bodies_do_not_slow_down_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = spool_with(dir.path(), &[b"good", b"bad", b"bad"]);
+        let (sender, _) = fake(|b| classify(if b == b"bad" { 500 } else { 200 }));
+        let (mut drainer, mut delay) = (drainer(), BACKOFF_MIN);
+        for _ in 0..4 {
+            spool.put(Signal::Traces, b"good").unwrap();
+            let round = drainer.drain_once(&spool, &sender);
+            assert_eq!(next_wait(round, &mut delay), (IDLE, true));
+        }
+        assert_eq!(left(&spool), [b"bad".to_vec(), b"bad".to_vec()]);
+        // Nothing gets through: now the wait doubles.
+        for wait in [BACKOFF_MIN, BACKOFF_MIN * 2] {
+            let round = drainer.drain_once(&spool, &sender);
+            assert_eq!(next_wait(round, &mut delay), (wait, false));
+        }
     }
 
     #[test]
