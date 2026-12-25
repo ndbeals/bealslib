@@ -208,8 +208,6 @@ pub(crate) struct Attempt {
     pub(crate) began: Instant,
     child: Watched,
     found_another: bool,
-    /// The next pause between two looks.
-    delay: Duration,
 }
 
 /// [`connect_or_start`], which keeps what it has begun in `attempt`. With that, a call after one that was dropped
@@ -243,17 +241,13 @@ pub(crate) async fn go_on_starting<D: Daemon>(
             // A just-starting daemon may yield "not running" or an error; retry on any.
             Err(_) => {}
         }
-        let Some(begun) = attempt else {
-            let child = start()?;
-            let delay = Duration::from_millis(50);
-            *attempt = Some(Attempt {
+        let begun = match attempt {
+            Some(begun) => begun,
+            None => attempt.insert(Attempt {
+                child: start()?,
                 began: Instant::now(),
-                child,
                 found_another: false,
-                delay: delay * 2,
-            });
-            tokio::time::sleep(delay).await;
-            continue;
+            }),
         };
         let deadline = begun.began + opts.timeout;
         // Another daemon was running and still can't be reached: it is starting, or on its way out. In
@@ -283,9 +277,10 @@ pub(crate) async fn go_on_starting<D: Daemon>(
                 after: opts.timeout,
             });
         }
-        let delay = begun.delay;
-        begun.delay = (delay * 2).min(Duration::from_millis(500));
-        tokio::time::sleep(delay).await;
+        // Often at first, then ever less.
+        let delay = begun.began.elapsed();
+        tokio::time::sleep(delay.clamp(Duration::from_millis(50), Duration::from_millis(500)))
+            .await;
     }
 }
 

@@ -19,8 +19,6 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
 /// How often [`Supervisor::wait`] looks for a daemon.
 const LOOK: Duration = Duration::from_secs(5);
-/// What a daemon has at least to answer, also when an earlier step that was dropped used up its time.
-const ANSWER: Duration = Duration::from_millis(500);
 
 /// How long [`Supervisor::start`] waits after a failed start, by how many crashes and failed starts there were
 /// lately. With the default start timeout, three failed starts take 25 to 40 s.
@@ -116,8 +114,8 @@ enum Found<C> {
     Nothing,
 }
 
-/// How far the present step has got. It is kept beside the step, so that one that is dropped and called again goes on,
-/// and doesn't begin every wait and start anew.
+/// How far the present step has got. It is kept beside the step, so that one that is dropped and called again starts no
+/// second daemon and skips no pause.
 #[derive(Default)]
 struct Progress {
     /// A crash has been counted, and what is left of that daemon has until then to go or to answer.
@@ -125,10 +123,6 @@ struct Progress {
     /// No start before this.
     paused_until: Option<tokio::time::Instant>,
     attempt: Option<Attempt>,
-    /// Since when a daemon that took a connection hasn't answered.
-    asked: Option<tokio::time::Instant>,
-    /// When `wait` looks next.
-    look_at: Option<tokio::time::Instant>,
 }
 
 /// Keeps the daemon of one instance running, for the program that shows it, such as a tray icon.
@@ -136,9 +130,9 @@ struct Progress {
 /// The app holds the connection and follows its own events. Each method here is a step that ends with a
 /// connection to a compatible daemon, or with the reason there is none ([`Down`]). What went wrong is
 /// logged. Dropping a step's future, to handle a click meanwhile, is fine: call [`start`](Self::start),
-/// or the step again, and it goes on with the same start, wait or pause. Only [`restart`](Self::restart) is a new
-/// wish of the user each time, so go on after that with `start`. A step needs the time that one connect takes, or it
-/// never gets on.
+/// or the step again, and it goes on with the same start or pause. Only [`restart`](Self::restart) is a new
+/// wish of the user each time, so go on after that with `start`. The wait for a daemon's answer, and that for the next
+/// look, begin anew, so don't drop a step every second or so.
 pub struct Supervisor<'a, D> {
     daemon: &'a D,
     home: &'a Home,
@@ -212,10 +206,6 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
                 // There was none, so this is a new one.
                 self.agreed = false;
             }
-            // The silence of a daemon before this one doesn't count.
-            if self.progress.asked < began {
-                self.progress.asked = None;
-            }
             match started {
                 Ok(client) => match self.check(client).await {
                     Found::Ready(client) => return Ok(client),
@@ -281,6 +271,7 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
     pub async fn ended(&mut self, how: Ended) -> Result<D::Client, Down> {
         let uncounted = std::mem::take(&mut self.connected);
         if how == Ended::Requested {
+            self.progress = Progress::default();
             return Err(Down::Stopped);
         }
         if uncounted {
@@ -302,11 +293,8 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
         // A start that was dropped is given up with this. What it started is then reaped.
         self.progress.attempt = None;
         loop {
-            let next = tokio::time::Instant::now() + LOOK;
-            tokio::time::sleep_until(*self.progress.look_at.get_or_insert(next)).await;
-            let found = self.look().await;
-            self.progress.look_at = None;
-            let now = match found {
+            tokio::time::sleep(LOOK).await;
+            let now = match self.look().await {
                 Found::Ready(client) => {
                     self.crashes = CrashLoop::default();
                     return Ok(client);
@@ -405,11 +393,9 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
             Ok(client) => self.check(client).await,
             Err(Connect::NotRunning) => {
                 self.agreed = false;
-                self.progress.asked = None;
                 Found::Nothing
             }
             Err(Connect::Failed(e)) => {
-                self.progress.asked = None;
                 tracing::debug!("could not connect to the daemon: {e}");
                 Found::Broken
             }
@@ -418,12 +404,8 @@ impl<'a, D: Daemon> Supervisor<'a, D> {
 
     /// Whether the daemon behind `client` can be used. If so, the app is given it.
     async fn check(&mut self, client: D::Client) -> Found<D::Client> {
-        let (now, limit) = (tokio::time::Instant::now(), self.start.timeout);
-        let until = *self.progress.asked.get_or_insert(now) + limit;
-        let limit = until.saturating_duration_since(now).max(ANSWER.min(limit));
-        let info = compatible_within(self.daemon, &client, self.protocol, limit).await;
-        self.progress.asked = None;
-        let Err(e) = info else {
+        let limit = self.start.timeout;
+        let Err(e) = compatible_within(self.daemon, &client, self.protocol, limit).await else {
             self.connected = true;
             self.agreed = false;
             self.progress = Progress::default();
@@ -640,7 +622,7 @@ mod tests {
         .await;
     }
 
-    /// Calls `step` again after each second, as a tray that also redraws its icon does, until it ends.
+    /// Calls `step` again after each second until it ends, as if a click came each time.
     async fn in_seconds<T>(limit: u32, mut step: impl AsyncFnMut() -> T) -> Option<T> {
         for _ in 0..limit {
             if let Ok(ended) = tokio::time::timeout(Duration::from_secs(1), step()).await {
@@ -667,19 +649,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_hung_daemon_is_found_by_steps_dropped_every_second() {
-        let daemon = Fake::default();
-        daemon.running.replace(Some("1.0.0"));
-        daemon.silent.set(true);
-        supervised(&daemon, &|| panic!("it runs"), async |s| {
-            s.start.timeout = Duration::from_secs(5);
-            let ended = in_seconds(7, async || s.start().await).await;
-            assert_eq!(ended, Some(Err(Down::NotAnswering)));
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn an_old_daemon_is_not_waited_for_anew_after_each_drop() {
         let (daemon, starts) = (Fake::default(), Cell::new(0));
         daemon.running.replace(Some("1.0.0"));
@@ -691,17 +660,6 @@ mod tests {
             assert_eq!(starts.get(), 0);
             in_seconds(3, async || s.ended(Ended::Crashed).await).await;
             assert_eq!(starts.get(), 1);
-        })
-        .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_wait_that_is_dropped_every_second_still_looks() {
-        let daemon = Fake::default();
-        daemon.running.replace(Some("1.0.0"));
-        supervised(&daemon, &|| panic!("it runs"), async |s| {
-            let found = in_seconds(6, async || s.wait(Down::Stopped).await).await;
-            assert_eq!(found, Some(Ok(())));
         })
         .await;
     }
