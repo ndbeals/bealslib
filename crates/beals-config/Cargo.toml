@@ -12,12 +12,14 @@ json-schema = ["dep:schemars", "dep:serde_json", "beals-config-derive/json-schem
 pkl = ["dep:pklr", "dep:serde_json"]
 regex = ["dep:regex", "beals-config-derive/regex"]
 regress = ["dep:regress", "beals-config-derive/regress"]
+testing = ["dep:proptest"]
 
 [dependencies]
 beals-config-derive = { path = "../beals-config-derive" }
 beals-files = { path = "../beals-files", optional = true }
 gix-imara-diff.workspace = true
 pklr = { workspace = true, optional = true }
+proptest = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 regress = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
@@ -33,6 +35,10 @@ proptest.workspace = true
 trybuild.workspace = true
 # The schema test serialises the schema.
 serde_json.workspace = true
+
+[[test]]
+name = "roundtrip"
+required-features = ["testing"]
 
 [lints]
 workspace = true

@@ -26,6 +26,8 @@ mod pkl;
 #[cfg(feature = "json-schema")]
 mod schema;
 mod shape;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod tuned;
 mod value;
 

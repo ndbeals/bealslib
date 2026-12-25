@@ -5,7 +5,7 @@ then reads the file with line-numbered problems, patches it without touching any
 change, merges hand edits with the program's own, and can describe the shape as a JSON Schema.
 
 Features, all off by default: `json-schema` (`schema_for`), `files` (`load` and `OpenFile`),
-`regex` and `regress` (the two pattern dialects), `pkl` (reading `.pkl` files). The examples here need `json-schema` and
+`regex` and `regress` (the two pattern dialects), `pkl` (reading `.pkl` files), `testing` (random files, with `proptest`). The examples here need `json-schema` and
 `files`, so they are only compiled as doc tests with those on.
 
 ## Declaring a settings type
@@ -630,3 +630,67 @@ assert_eq!(Settings::read(&text).unwrap().value.delay_ms, 400);
 - **A program that has only a `Value`**, such as a settings page, saves with `save_value`. That refuses a file with an item
   that can't be read (`Entry::Raw`), which `save` keeps.
 - **`load` only reads**, and gives the file's bytes too.
+
+## Testing your file types
+
+With the feature `testing`, as a dev-dependency, `testing::RandomFiles` makes random files from a type's shape, and
+`testing::check_round_trip` checks that one can be written, read back and patched into another with every comment either kept or
+gone with what it was about. A setting added later is tested without a change to the test.
+
+```rust
+# #[cfg(feature = "testing")] {
+use beals_config::testing::{RandomFiles, check_round_trip, config, proptest::prelude::*};
+use beals_config::{ConfigFile, FileType, StrCheck, string_type};
+use std::fmt;
+
+/// `none`, or a key such as `f13`.
+#[derive(Clone, Debug, PartialEq)]
+struct Key(String);
+
+fn is_key(text: &str) -> bool {
+    text == "none" || text.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+string_type!(Key, StrCheck { valid: is_key, rule: "not a key" }, |text| is_key(text).then(|| Key(text.to_owned())));
+
+#[derive(Clone, Debug, PartialEq, FileType)]
+struct Settings {
+    key: Key,
+    apps: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { key: Key("none".into()), apps: vec![] }
+    }
+}
+
+impl ConfigFile for Settings {}
+
+fn files() -> BoxedStrategy<Settings> {
+    // What a rule of your own allows can't be guessed. Each text is used wherever a rule allows it.
+    RandomFiles::new().texts(["none", "f13", "f24"]).files()
+}
+
+proptest! {
+    #![proptest_config(config())]
+    # /*
+    #[test]
+    # */
+    fn settings_files(a in files(), b in files()) {
+        check_round_trip(&a, &b)?;
+    }
+}
+# settings_files();
+# }
+```
+
+Where the shape doesn't say all about a value, such as two numbers of which one can't be above the other, `field` makes it by the
+field's key and `named` by the type's name. `files_with` puts a value right by a rule about the whole file, and
+`check_round_trip_from` starts from a text, such as one of an older version. Use `testing::proptest`, so the versions match.

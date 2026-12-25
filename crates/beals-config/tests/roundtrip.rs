@@ -1,318 +1,279 @@
 //! Random files survive being created, read back and patched into each other. They're made from
 //! the files' shapes, so every setting is tested.
 
-use std::fmt::{Debug, Write as _};
-
 mod common;
 
+use beals_config::testing::proptest::collection::vec;
+use beals_config::testing::proptest::prelude::*;
+use beals_config::testing::proptest::sample::select;
+use beals_config::testing::proptest::strategy::ValueTree;
+use beals_config::testing::proptest::test_runner::TestRunner;
+use beals_config::testing::{RandomFiles, check_round_trip, config};
 use beals_config::{
-    ConfigFile, FileType, KeyRule, Node, Presence, ReadCx, Shape, StrCheck, StrRule, TableShape,
+    ConfigFile, Field, FileType, Labels, Layout, Presence, Shape, StrCheck, StrRule, TableShape,
     Value, normalize,
 };
-use common::{BUTTON, MACRO_NAME, ProfileFile, STAGE, SettingsFile, Step};
-use proptest::collection::vec;
-use proptest::prelude::*;
-use proptest::sample::select;
+use common::{ProfileFile, SettingsFile, Step, shortcuts, unit};
 
-/// What the values depend on. Optional fields and map entries are there 60% of the time, so that
-/// the settings deep in a mouse's table show up often.
-#[derive(Copy, Clone)]
-struct Make {
-    /// How many more levels of lists and maps there can be, for a shape that can contain itself.
-    levels: u32,
-}
-
-fn names(prefix: char, count: u8) -> Vec<String> {
-    (1..=count).map(|n| format!("{prefix}{n}")).collect()
-}
-
-fn text() -> BoxedStrategy<String> {
-    let characters = select(vec![
-        'a', 'Z', '0', ' ', '\t', '\'', '"', '\\', '\r', '\n', '#', '=', ',', '[', '}', '@', 'é',
-        'ゲ', '🎮', '\u{7f}', '\u{0}',
-    ]);
-    let characters = vec(characters, 0..6).prop_map(|text| text.into_iter().collect());
-    prop_oneof![characters, "[a-z]{1,4}"].boxed()
-}
-
-impl Make {
-    fn inside(self) -> Make {
-        Make {
-            levels: self.levels.saturating_sub(1),
-        }
-    }
-
-    /// A lighting table: `effect` decides whether there's an `rgb`.
-    fn lighting() -> BoxedStrategy<Value> {
-        let effect = |name: &str| ("effect".to_owned(), Value::Str(name.to_owned()));
-        let off = Value::Table(vec![effect("off")]);
-        let colour = |rgb| ("rgb".to_owned(), Value::Str(rgb));
-        let int = |name: &str, n: i64| (name.to_owned(), Value::Int(n));
-        // Brightness is left out, or 100 (read the same, written without it), or less.
-        let fixed = ("#[0-9a-f]{6}", proptest::option::of(1..=100i64)).prop_map(
-            move |(rgb, brightness)| {
-                let mut table = vec![effect("fixed"), colour(rgb)];
-                table.extend(brightness.map(|b| ("brightness".to_owned(), Value::Int(b))));
-                Value::Table(table)
-            },
-        );
-        let timing = move || (500..=20_000i64, 1..=100i64);
-        let cycle = timing().prop_map(move |(period, brightness)| {
-            Value::Table(vec![
-                effect("cycle"),
-                int("period_ms", period),
-                int("brightness", brightness),
-            ])
-        });
-        let breathing = ("#[0-9a-f]{6}", timing()).prop_map(move |(rgb, (period, brightness))| {
-            Value::Table(vec![
-                effect("breathing"),
-                colour(rgb),
-                int("period_ms", period),
-                int("brightness", brightness),
-            ])
-        });
-        prop_oneof![Just(off), fixed, cycle, breathing].boxed()
-    }
-
-    fn string(rule: &StrRule) -> BoxedStrategy<String> {
-        match rule.check.map(|check| check.rule) {
-            None => text(),
-            Some(rule) if rule == StrCheck::ID.rule => "[a-z0-9_-]{1,3}"
-                .prop_filter("a valid id", |id| (StrCheck::ID.valid)(id))
-                .boxed(),
-            Some(rule) if rule == StrCheck::HEX_COLOR.rule => "#[0-9a-f]{6}".boxed(),
-            Some(rule) => panic!("no strings for {rule:?}"),
-        }
-    }
-
-    fn value(self, shape: &Shape) -> BoxedStrategy<Value> {
-        match shape {
-            Shape::Bool => any::<bool>().prop_map(Value::Bool).boxed(),
-            Shape::Int(range) => range.clone().prop_map(Value::Int).boxed(),
-            Shape::Float(range) => {
-                // A huge number is hundreds of digits long, which would make its list too long for
-                // one line (see `MAKE`).
-                let (min, max) = range.clone().into_inner();
-                let (min, max) = (min.max(-1e9), max.min(1e9));
-                let value = (0..=100u8).prop_map(move |n| min + (max - min) * f64::from(n) / 100.0);
-                value.prop_map(Value::Float).boxed()
-            }
-            Shape::Str(rule) => Self::string(rule).prop_map(Value::Str).boxed(),
-            Shape::Choice { choices, .. } => {
-                let names: Vec<&str> = choices.iter().map(|(name, _)| *name).collect();
-                let name = select(names);
-                name.prop_map(|name| Value::Str(name.to_owned())).boxed()
-            }
-            Shape::List { item, .. } => vec(self.inside().value(item), 0..=3)
-                .prop_map(Value::List)
-                .boxed(),
-            Shape::Table(table) => self.table(table),
-            Shape::Map { keys, .. } => self.map(shape, keys),
-            Shape::Tagged { variants, .. } => {
-                let tables = variants.iter().map(|(_, table)| table.clone());
-                let table = select(tables.collect::<Vec<_>>());
-                table.prop_flat_map(move |table| self.table(&table)).boxed()
-            }
-            Shape::OneOf(shapes) => {
-                // Out of levels: only the shapes that can't contain themselves.
-                let shapes = shapes.iter().filter(|shape| {
-                    self.levels > 0 || !matches!(shape, Shape::List { .. } | Shape::Map { .. })
-                });
-                proptest::strategy::Union::new(shapes.map(|shape| self.value(shape))).boxed()
-            }
-            // `effect` decides whether there's an `rgb`.
-            Shape::Named("Lighting", _) => Self::lighting(),
-            // A button or step is a table with one key whose value must read, which its shape
-            // can't say.
-            Shape::Named("ButtonAction", _) => {
-                let mut actions = vec![Value::Str("off".to_owned())];
-                actions.extend(
-                    [
-                        ("mouse", "back"),
-                        ("key", "ctrl+c"),
-                        ("media", "play_pause"),
-                        ("dpi", "cycle"),
-                        ("profile", "previous"),
-                        ("profile", "a1"),
-                        ("macro", "a1"),
-                        ("stop", "a2"),
-                        ("tilt", "right"),
-                    ]
-                    .map(|(key, value)| one(key, Value::Str(value.to_owned()))),
-                );
-                actions.push(one("gshift", Value::Bool(true)));
-                select(actions).boxed()
-            }
-            Shape::Named("Step", _) => {
-                let step = |key: &str, value: &str| one(key, Value::Str(value.to_owned()));
-                let steps = vec![
-                    step("tap", "a"),
-                    step("down", "ctrl+shift+escape"),
-                    step("up", "w"),
-                    one("wait", Value::Int(50)),
-                    step("click", "middle"),
-                    step("media", "mute"),
-                ];
-                let typed = text().prop_map(|text| one("text", Value::Str(text)));
-                prop_oneof![select(steps), typed].boxed()
-            }
-            // `kind` decides which lists there are.
-            Shape::Named("MacroDef", _) => {
-                let steps = || self.value(&Vec::<Step>::shape());
-                let kind = |name: &str| ("kind".to_owned(), Value::Str(name.to_owned()));
-                let simple = (select(vec!["once", "while_held", "toggle"]), steps()).prop_map(
-                    move |(name, steps)| {
-                        Value::Table(vec![kind(name), ("steps".to_owned(), steps)])
-                    },
-                );
-                let sequence =
-                    (steps(), steps(), steps()).prop_map(move |(press, hold, release)| {
-                        Value::Table(vec![
-                            kind("sequence"),
-                            ("press".to_owned(), press),
-                            ("hold".to_owned(), hold),
-                            ("release".to_owned(), release),
-                        ])
-                    });
-                prop_oneof![simple, sequence].boxed()
-            }
-            Shape::Named(_, shape) => self.value(&shape()),
-            Shape::Any => unreachable!("no test type has any TOML"),
-        }
-    }
-
-    fn table(self, table: &TableShape) -> BoxedStrategy<Value> {
-        let mut fields = Vec::new();
-        for field in &table.fields {
-            let value = match field.name {
-                "version" => Just(Value::Int(1)).boxed(),
-                _ => self.value(&field.shape),
-            };
-            let value = match field.presence {
-                Presence::Required => value.prop_map(Some).boxed(),
-                Presence::Optional | Presence::Default(_) => {
-                    proptest::option::weighted(0.6, value).boxed()
-                }
-            };
-            let name = field.name.to_owned();
-            fields.push(value.prop_map(move |value| Some((name.clone(), value?))));
-        }
-        let table = fields.prop_map(|fields| Value::Table(fields.into_iter().flatten().collect()));
-        table.boxed()
-    }
-
-    fn map(self, shape: &Shape, keys: &KeyRule) -> BoxedStrategy<Value> {
-        let keys = match keys.rule {
-            rule if rule == KeyRule::ID.rule => names('a', 3),
-            rule if rule == MACRO_NAME.rule => vec!["burst".into(), "Reload burst".into()],
-            rule if rule == BUTTON.rule => vec!["g1".into(), "g4".into(), "g16".into()],
-            rule if rule == STAGE.rule => vec!["1".into(), "2".into(), "255".into()],
-            rule => panic!("no keys for {rule:?}"),
-        };
-        let inside = self.inside();
-        let mut entries = Vec::new();
-        for key in keys {
-            let value = inside.value(&shape.map_value(&key).expect("a valid key"));
-            let entry = proptest::option::weighted(0.6, value);
-            entries.push(entry.prop_map(move |value| Some((key.clone(), value?))));
-        }
-        let map = entries.prop_map(|entries| Value::Table(entries.into_iter().flatten().collect()));
-        map.boxed()
-    }
-
-    fn file<T: ConfigFile + Debug>(self) -> impl Strategy<Value = T> {
-        self.value(&T::shape()).prop_map(|value| {
-            let mut cx = ReadCx::new();
-            let file = T::from_node(&Node::from_value(&value), &mut cx);
-            file.unwrap_or_else(|| panic!("{:#?}\n{value:#?}", cx.into_diagnostics("")))
-        })
-    }
+fn text(value: &str) -> Value {
+    Value::Str(value.to_owned())
 }
 
 fn one(key: &str, value: Value) -> Value {
     Value::Table(vec![(key.to_owned(), value)])
 }
 
-/// Each line of `text`, which can't have multi-line strings, gets a comment above it and one at its
-/// end, such as `#above 3` and `#after 3`.
-fn with_comments(text: &str) -> String {
-    let mut out = String::new();
-    for (i, line) in text.lines().enumerate() {
-        if line.is_empty() {
-            out.push('\n');
-        } else {
-            let indent = &line[..line.len() - line.trim_start().len()];
-            let _ = write!(out, "{indent}#above {i}.\n{line} #after {i}.\n");
-        }
-    }
-    out
+/// The rules that the shapes of these files can't say.
+fn make() -> RandomFiles {
+    RandomFiles::new()
+        // Macro names, buttons and DPI stages.
+        .texts(["burst", "Reload burst", "g1", "g4", "g16", "1", "2", "255"])
+        .named("Lighting", |_| lighting())
+        .named("ButtonAction", |_| button())
+        .named("Step", |_| step())
+        .named("MacroDef", macro_def)
 }
 
-fn read<T: ConfigFile>(text: &str) -> Result<T, TestCaseError> {
-    let parsed = T::read(text);
-    let parsed = parsed.map_err(|e| TestCaseError::fail(format!("{e:#?}\n{text}")))?;
-    Ok(parsed.value)
+/// `effect` decides whether there's an `rgb`.
+fn lighting() -> impl Strategy<Value = Value> {
+    let table = |entries: &[(&str, Value)]| {
+        let entry = |(key, value): &(&str, Value)| ((*key).to_owned(), value.clone());
+        Value::Table(entries.iter().map(entry).collect())
+    };
+    let int = |n: i64| Value::Int(n);
+    let off = table(&[("effect", text("off"))]);
+    // Brightness is left out, or 100 (read the same, written without it), or less.
+    let fixed = ("#[0-9a-f]{6}", proptest_option()).prop_map(move |(rgb, brightness)| {
+        let mut entries = vec![("effect", text("fixed")), ("rgb", Value::Str(rgb))];
+        entries.extend(brightness.map(|b| ("brightness", int(b))));
+        table(&entries)
+    });
+    let timing = || (500..=20_000i64, 1..=100i64);
+    let cycle = timing().prop_map(move |(period, brightness)| {
+        table(&[
+            ("effect", text("cycle")),
+            ("period_ms", int(period)),
+            ("brightness", int(brightness)),
+        ])
+    });
+    let breathing = ("#[0-9a-f]{6}", timing()).prop_map(move |(rgb, (period, brightness))| {
+        table(&[
+            ("effect", text("breathing")),
+            ("rgb", Value::Str(rgb)),
+            ("period_ms", int(period)),
+            ("brightness", int(brightness)),
+        ])
+    });
+    prop_oneof![Just(off), fixed, cycle, breathing]
 }
 
-fn patch<T: ConfigFile>(file: &T, text: &str) -> Result<String, TestCaseError> {
-    let patched = file.patch(text);
-    patched.map_err(|e| TestCaseError::fail(format!("{e:?}\n{text}")))
+fn proptest_option() -> impl Strategy<Value = Option<i64>> {
+    beals_config::testing::proptest::option::of(1..=100i64)
 }
 
-fn check<T: ConfigFile + Debug>(a: &T, b: &T) -> Result<(), TestCaseError> {
-    let text = patch(a, "")?;
-    prop_assert_eq!(&read::<T>(&text)?, a);
-    prop_assert_eq!(&patch(a, &text)?, &text);
-
-    let text = with_comments(&text);
-    prop_assert_eq!(&read::<T>(&text)?, a);
-    prop_assert_eq!(&patch(a, &text)?, &text);
-
-    let patched = patch(b, &text)?;
-    prop_assert_eq!(&read::<T>(&patched)?, b);
-    // What's left can still be edited.
-    let restored = patch(a, &patched)?;
-    prop_assert_eq!(&read::<T>(&restored)?, a);
-
-    // The two comments of each line either both stay, or are both deleted with what they're about.
-    for i in 0..text.lines().count() {
-        let count = |place: &str| patched.matches(&format!("#{place} {i}.\n")).count();
-        let counts = (count("above"), count("after"));
-        prop_assert!(
-            counts == (0, 0) || counts == (1, 1),
-            "line {i}: {counts:?}\n{text}\n{patched}"
-        );
-    }
-    Ok(())
+/// A button is a word, or a table with one key whose value must read.
+fn button() -> impl Strategy<Value = Value> {
+    let actions = [
+        ("mouse", "back"),
+        ("key", "ctrl+c"),
+        ("media", "play_pause"),
+        ("dpi", "cycle"),
+        ("profile", "previous"),
+        ("profile", "a1"),
+        ("macro", "a1"),
+        ("stop", "a2"),
+        ("tilt", "right"),
+    ];
+    let actions = actions.map(|(key, value)| one(key, text(value)));
+    let mut all = vec![text("off"), one("gshift", Value::Bool(true))];
+    all.extend(actions);
+    select(all)
 }
 
-/// 64 cases, unless `PROPTEST_CASES` says otherwise.
-fn config() -> ProptestConfig {
-    let mut config = ProptestConfig::default();
-    if std::env::var_os("PROPTEST_CASES").is_none() {
-        config.cases = 64;
-    }
-    config.failure_persistence = None;
-    config
+fn step() -> impl Strategy<Value = Value> {
+    let steps = vec![
+        one("tap", text("a")),
+        one("down", text("ctrl+shift+escape")),
+        one("up", text("w")),
+        one("wait", Value::Int(50)),
+        one("click", text("middle")),
+        one("media", text("mute")),
+    ];
+    prop_oneof![
+        select(steps),
+        any::<String>().prop_map(|typed| one("text", Value::Str(typed)))
+    ]
 }
 
-/// No shape contains itself now, so the levels don't cut anything short. A value on several lines that becomes a different kind of value is refused when it has
-/// comments inside, because they'd have nowhere to go, and every line here has comments.
-const MAKE: Make = Make { levels: 3 };
+/// `kind` decides which lists there are.
+fn macro_def(files: &RandomFiles) -> impl Strategy<Value = Value> + use<> {
+    let steps = files.value(&Vec::<Step>::shape());
+    let entry = |key: &str, value: Value| (key.to_owned(), value);
+    let simple = (select(vec!["once", "while_held", "toggle"]), steps.clone());
+    let simple = simple.prop_map(move |(name, steps)| {
+        Value::Table(vec![entry("kind", text(name)), entry("steps", steps)])
+    });
+    let sequence = vec(steps, 3).prop_map(move |lists| {
+        let names = ["press", "hold", "release"].into_iter();
+        let mut entries = vec![entry("kind", text("sequence"))];
+        entries.extend(names.zip(lists).map(|(name, steps)| entry(name, steps)));
+        Value::Table(entries)
+    });
+    prop_oneof![simple, sequence]
+}
 
 proptest! {
     #![proptest_config(config())]
 
     #[test]
-    fn profile_files(a in MAKE.file::<ProfileFile>(), b in MAKE.file::<ProfileFile>()) {
-        check(&a, &b)?;
+    fn profile_files(a in make().files::<ProfileFile>(), b in make().files::<ProfileFile>()) {
+        check_round_trip(&a, &b)?;
     }
 
     #[test]
-    fn settings_files(a in MAKE.file::<SettingsFile>(), b in MAKE.file::<SettingsFile>()) {
-        check(&a, &b)?;
+    fn settings_files(a in make().files::<SettingsFile>(), b in make().files::<SettingsFile>()) {
+        check_round_trip(&a, &b)?;
     }
+}
+
+/// A panel's files: lists with ids, maps with keys and an order of their own, a fixed pair, and actions that are one of
+/// many tables.
+fn make_panel() -> RandomFiles {
+    RandomFiles::new()
+        .texts(["k1", "k2", "s1", "l1", "logo", "root.gap", "bar.fill"])
+        // Neither may be above the other.
+        .field("trim", |_| {
+            let pair = (0..=100i64, 0..=100i64);
+            pair.prop_map(|(a, b)| Value::List(vec![Value::Int(a.min(b)), Value::Int(a.max(b))]))
+        })
+}
+
+/// Gives each look a name of its own in the file. One that is only there by its `[[overlay.looks.a1.element]]` can't be
+/// saved without elements (`PatchError::Mismatch`): see the follow-ups of beals-config.
+fn with_named_looks(mut settings: Value) -> Value {
+    fn get<'a>(value: &'a mut Value, key: &str) -> Option<&'a mut Value> {
+        let Value::Table(entries) = value else {
+            return None;
+        };
+        let found = entries.iter_mut().find(|(name, _)| name == key);
+        found.map(|(_, value)| value)
+    }
+    let looks = get(&mut settings, "overlay").and_then(|overlay| get(overlay, "looks"));
+    if let Some(Value::Table(looks)) = looks {
+        for (id, look) in looks {
+            let Value::Table(entries) = look else {
+                continue;
+            };
+            entries.retain(|(key, _)| key != "name");
+            entries.push(("name".to_owned(), text(id)));
+        }
+    }
+    settings
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn panel_files(
+        a in make_panel().files::<unit::DeviceFile>(),
+        b in make_panel().files::<unit::DeviceFile>(),
+    ) {
+        check_round_trip(&a, &b)?;
+    }
+
+    #[test]
+    fn panel_settings(
+        a in make_panel().files_with::<unit::SettingsFile>(with_named_looks),
+        b in make_panel().files_with::<unit::SettingsFile>(with_named_looks),
+    ) {
+        check_round_trip(&a, &b)?;
+    }
+
+    #[test]
+    fn shortcut_settings(
+        a in RandomFiles::new().files::<shortcuts::Settings>(),
+        b in RandomFiles::new().files::<shortcuts::Settings>(),
+    ) {
+        check_round_trip(&a, &b)?;
+    }
+}
+
+/// What the tests above rest on: every text given turns up, and two files have keys in common.
+#[test]
+fn the_random_files_use_every_text() {
+    let mut runner = TestRunner::deterministic();
+    let files = make().files::<ProfileFile>();
+    let mut texts = String::new();
+    let mut shared = 0;
+    let mut last = Vec::new();
+    for _ in 0..300 {
+        let file = files.new_tree(&mut runner).unwrap().current();
+        let names: Vec<String> = file.0.macros.keys().cloned().collect();
+        shared += usize::from(names.iter().any(|name| last.contains(name)));
+        last = names;
+        texts += &file.patch("").unwrap();
+    }
+    for text in ["\"Reload burst\"", "burst", "g16", "255 = ", "a3"] {
+        assert!(texts.contains(text), "{text}");
+    }
+    assert!(shared > 50, "{shared}");
+}
+
+#[test]
+#[should_panic(expected = "use a lower-case letter")]
+fn a_rule_that_no_text_fits_says_so() {
+    let valid = |text: &str| text == "z!";
+    let rule = "use a lower-case letter and an exclamation mark";
+    let shape = Shape::Str(StrRule::checked(StrCheck { valid, rule }));
+    // With one that fits, it's used.
+    let mut runner = TestRunner::deterministic();
+    let value = RandomFiles::new().texts(["no", "z!"]).value(&shape);
+    let value = value.new_tree(&mut runner).unwrap().current();
+    assert_eq!(value, text("z!"));
+    let _ = RandomFiles::new().texts(["no"]).value(&shape);
+}
+
+/// A shape that contains itself ends.
+#[test]
+fn a_shape_that_contains_itself_has_an_end() {
+    fn menu() -> Shape {
+        let field = |name, shape| Field {
+            name,
+            doc: String::new(),
+            shape,
+            presence: Presence::Optional,
+            labels: Labels::default(),
+            layout: Layout::Auto,
+        };
+        let items = Shape::List {
+            item: Box::new(Shape::Named("Menu", menu)),
+            id_key: None,
+            kind_key: None,
+            fixed: false,
+            shipped: None,
+            variants: None,
+        };
+        Shape::Table(TableShape {
+            fields: vec![
+                field("items", items),
+                field("next", Shape::Named("Menu", menu)),
+            ],
+            ..TableShape::default()
+        })
+    }
+    fn depth(value: &Value) -> usize {
+        match value {
+            Value::Table(entries) => 1 + entries.iter().map(|(_, v)| depth(v)).max().unwrap_or(0),
+            Value::List(items) => items.iter().map(depth).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    let mut runner = TestRunner::deterministic();
+    let menus = RandomFiles::new().levels(5).value(&menu());
+    let mut make = || depth(&menus.new_tree(&mut runner).unwrap().current());
+    let deepest = (0..200).map(|_| make()).max();
+    assert!((3..=7).contains(&deepest.unwrap()), "{deepest:?}");
 }
 
 /// The fixture, with every kind of button, step and macro, reads and patches back to itself.

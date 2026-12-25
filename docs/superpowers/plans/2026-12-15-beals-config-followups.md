@@ -145,6 +145,10 @@ Scratch test (not committed) of lghub-rs's `patch` code (`patch/`, `node.rs`, `v
     - Two new lists in one save aren't always in field order: each goes after the tables that the file had.
     - `name = []` in the file counts as inline, so its first item is written inline.
     - A map's entry that is a list in `[[…]]` blocks still can't become an empty list (`Mismatch`).
+    - The same for an entry that is a table but is in the file only by such a list: with nothing but
+      `[[overlay.looks.a1.element]]`, removing the last element is `Mismatch`, because the entry would go with it
+      (found 2026-12-24 by the random files of `testing`). With a `[overlay.looks.a1]` it works. The patcher would have
+      to write that header.
 - `shipped` items (2026-12-22):
     - Only the merge knows of them. `changed_paths` doesn't: a shipped item that one side leaves out is a change there. It
       doesn't honour `missing_is_default` either (the request took it that it did); both could be built together.
