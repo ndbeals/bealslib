@@ -679,10 +679,11 @@ async fn a_supervisor_brings_back_a_killed_daemon_and_not_a_stopped_one() {
 #[derive(Clone, Copy, Default)]
 enum Asked {
     #[default]
-    SaysNothing,
-    /// But it doesn't get done with it.
-    SaysYes,
-    SaysYesAndGoes,
+    Silent,
+    /// It says yes, but doesn't get done with it.
+    Agrees,
+    /// It says yes and goes.
+    Goes,
 }
 
 /// The test daemon, but the first ones of an instance hang. The clock is paused while one doesn't answer, and
@@ -735,9 +736,9 @@ impl Daemon for Hangs<'_> {
 
     async fn shutdown(&self, (addr, paths): &Self::Client) -> io::Result<()> {
         match self.asked.take() {
-            Asked::SaysNothing => self.hang().await,
-            Asked::SaysYes => {}
-            Asked::SaysYesAndGoes => {
+            Asked::Silent => self.hang().await,
+            Asked::Agrees => {}
+            Asked::Goes => {
                 self.daemon.shutdown(addr).await?;
                 // Here, as the paused clock would run ahead of a real exit.
                 while probe(paths, STEM)? != LockState::Free {
@@ -784,21 +785,21 @@ async fn restart_a_hung_daemon(exe: ExeSpec, hung: u32, asked: Asked) -> (Result
 
 #[tokio::test]
 async fn a_supervisor_asked_to_restart_a_hung_daemon_kills_it() {
-    let restarted = restart_a_hung_daemon(SPEC, 1, Asked::SaysNothing).await;
+    let restarted = restart_a_hung_daemon(SPEC, 1, Asked::Silent).await;
     assert_eq!(restarted, (Ok(()), false));
 }
 
 /// The first one's yes to the shutdown is no reason to spare the second.
 #[tokio::test]
 async fn a_restart_kills_a_hung_daemon_that_came_after_one_that_stopped() {
-    let restarted = restart_a_hung_daemon(SPEC, 2, Asked::SaysYesAndGoes).await;
+    let restarted = restart_a_hung_daemon(SPEC, 2, Asked::Goes).await;
     assert_eq!(restarted, (Ok(()), false));
 }
 
 #[tokio::test]
 async fn a_restart_never_kills_a_daemon_that_is_shutting_down() {
     let left = (Err(Down::NotAnswering), true);
-    assert_eq!(restart_a_hung_daemon(SPEC, 1, Asked::SaysYes).await, left);
+    assert_eq!(restart_a_hung_daemon(SPEC, 1, Asked::Agrees).await, left);
 }
 
 #[tokio::test]
@@ -808,10 +809,7 @@ async fn a_hung_daemon_that_can_not_be_proven_to_be_one_stays() {
         ..SPEC
     };
     let left = (Err(Down::NotAnswering), true);
-    assert_eq!(
-        restart_a_hung_daemon(exe, 1, Asked::SaysNothing).await,
-        left
-    );
+    assert_eq!(restart_a_hung_daemon(exe, 1, Asked::Silent).await, left);
 }
 
 /// A long-running process that is not the daemon.
