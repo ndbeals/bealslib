@@ -360,6 +360,28 @@ async fn a_daemon_that_comes_back_is_found() {
     assert_eq!(next, Update::Connected);
 }
 
+/// Only the reason of a failed start stays when nothing runs any more.
+#[tokio::test]
+async fn that_nothing_runs_is_told_after_a_failed_attempt() {
+    let mut window = connected::<0>(QUICK).await;
+    window.fake.stop().await;
+    assert_eq!(window.next().await, Update::Down(Down::Lost));
+    // A daemon that closes the connection before it answers.
+    let listener = bind_async(&window.fake.0.endpoint.endpoint, None).unwrap();
+    let closes = async {
+        let stream = listener.accept().await.unwrap();
+        drop((stream, listener));
+    };
+    tokio::time::timeout(LONG, closes).await.unwrap();
+    let mut told = window.next().await;
+    // It may have been looked for before the listener was there.
+    if told == Update::Down(Down::NotRunning) {
+        told = window.next().await;
+    }
+    assert!(matches!(told, Update::Down(Down::Failed(_))), "{told:?}");
+    assert_eq!(window.next().await, Update::Down(Down::NotRunning));
+}
+
 #[tokio::test]
 async fn why_the_start_failed_is_told_once_and_again_when_asked() {
     let fake = Fake::new();

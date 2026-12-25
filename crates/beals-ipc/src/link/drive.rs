@@ -79,14 +79,14 @@ fn offline<E>(command: Option<Command>, out: &Out<E>) -> Offline {
     }
 }
 
-/// Whether a background attempt's failure is worth telling after `shown`.
-fn is_news(shown: Option<&Down>, down: &Down) -> bool {
+/// Whether a background attempt's failure is worth telling after `shown`, which came of the attempt `Reach`.
+fn is_news(shown: Option<&(Down, Reach)>, down: &Down) -> bool {
     match (shown, down) {
-        // Why it failed says more than that nothing runs now, or what the next attempt met.
-        (Some(Down::Failed(_)), Down::NotRunning | Down::Failed(_)) => false,
-        // It still runs, as far as anyone knows.
-        (Some(Down::NotAnswering), Down::Failed(_)) => false,
-        (shown, down) => shown != Some(down),
+        // Why the start failed says more than that nothing runs now.
+        (Some((Down::Failed(_), reach)), Down::NotRunning) => *reach == Reach::Connect,
+        // One reason is enough. After `NotAnswering` it still runs, as far as anyone knows.
+        (Some((Down::Failed(_) | Down::NotAnswering, _)), Down::Failed(_)) => false,
+        (shown, down) => shown.is_none_or(|(shown, _)| shown != down),
     }
 }
 
@@ -139,7 +139,8 @@ pub(super) async fn run<C: Connector>(
                 let link = (client, events);
                 match serve(&connector, link, &mut commands, &out, timing).await {
                     End::Closed => return,
-                    End::Down(down, None) => down,
+                    // Nothing was started to get here.
+                    End::Down(down, None) => (down, Reach::Connect),
                     End::Down(_, Some(wanted)) => {
                         (reach, asked) = (wanted, true);
                         if reach > Reach::Connect {
@@ -153,10 +154,10 @@ pub(super) async fn run<C: Connector>(
                 if asked || is_news(shown.as_ref(), &down) {
                     tracing::info!(?down, "not connected to the daemon");
                     out.tell(Update::Down(down.clone()));
-                    down
+                    (down, reach)
                 } else {
                     tracing::debug!(?down, "still not connected to the daemon");
-                    shown.unwrap_or(down)
+                    shown.unwrap_or((down, reach))
                 }
             }
         };
