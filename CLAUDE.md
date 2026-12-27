@@ -52,6 +52,7 @@ The generic tasks (build, check, fmt, lint, dev) are in `.claude/rules/rust.md`;
 | `guard-test` | tests what keeps `vm` away from the user's other VMs (part of `test`) |
 | `install` | build `beals` from this checkout into cargo's bin dir, and turn off mise's `github:ndbeals/bealslib` in every project on this machine, so this build is the one that runs (undo: `mise settings unset --override disable_tools`) |
 | `release-patch` / `-minor` / `-major` | bump the workspace version, commit and tag it with the installed `beals`, then push `main` and the tag to `origin`, where the tag becomes a GitHub release with `beals` binaries once `Test` has passed on its commit (`.github/workflows/release.yml`) |
+| `release-notes` | print what the notes of the next release would say. git-cliff writes them from the commits (`cliff.toml`, `docs/adr/0001-release-notes-from-commits.md`), so a release needs nothing by hand. After one that breaks something, add how to migrate at the top of the GitHub release |
 | `hooks` | turn on the git hooks in `.config/hk/`, run by hk: path guard, commit subjects, formatting, no pull merges on `main`; and make pulls rebase (once per clone) |
 | `check-paths` / `hooks-test` | run the path guard on unpushed commits / test it |
 
