@@ -87,7 +87,7 @@ pub fn apply(
     let (dir, name) = ask_place(engine, list, place, set, ask)?;
     let mut answers = Answers::new();
     for t in selected {
-        let mut values = engine.proposed_vars(&dir, list, set, &answers)?;
+        let mut values = engine.proposed_vars(&dir, list, set, &answers)?.values;
         if !t.vars.is_empty() {
             values = ask.fill(Questions {
                 title: &t.name,

@@ -407,7 +407,8 @@ fn hold_ctrl_c() -> Result<Arc<AtomicBool>> {
     Ok(released)
 }
 
-/// Shows `diff` through `delta`; false if it is not installed or `NO_COLOR` is set.
+/// Shows `diff` through `delta`; false if it is not installed, `NO_COLOR` is set, or it fails, as mise's
+/// `delta` does in a folder whose `mise.toml` is not trusted.
 fn delta(diff: &str) -> Result<bool> {
     let Some(mut command) = tui::diff::delta_command() else {
         return Ok(false);
@@ -421,7 +422,10 @@ fn delta(diff: &str) -> Result<bool> {
         .take()
         .map_or(Ok(()), |mut stdin| stdin.write_all(diff.as_bytes()));
     let status = child.wait().context("waiting for delta")?;
-    ensure!(status.success(), "delta failed ({status})");
+    if !status.success() {
+        eprintln!("delta failed ({status}); the diff without it:");
+        return Ok(false);
+    }
     match sent {
         // Its pager was closed before the end.
         Err(e) if e.kind() == ErrorKind::BrokenPipe => {}

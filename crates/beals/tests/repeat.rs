@@ -304,3 +304,25 @@ fn a_second_template_shares_the_lists_only_within_one_apply() {
     let plan = e.plan_apply(p.path(), "u", &[]).unwrap();
     assert!(plan.writes.is_empty(), "{:?}", plan.writes);
 }
+
+/// `rust` makes the crate `app-foo` of its program `foo`, so `release` must not build `foo`.
+#[test]
+fn a_list_of_folders_is_no_answer_for_another_template() {
+    let user = "[vars.mods]\ntype = \"array\"\ndefault = [\"own\"]\n";
+    let templates = [
+        template(),
+        Template::new("user", user, &[("u.txt.jinja", "{{ mods | join(' ') }}\n")]).unwrap(),
+    ];
+    let e = engine(&templates);
+    let p = Proj::new();
+    p.put(
+        &e.plan_apply(
+            p.path(),
+            "t",
+            &["project_name=app", "mods=core"].map(str::to_owned),
+        )
+        .unwrap(),
+    );
+    let plan = e.plan_apply(p.path(), "user", &[]).unwrap();
+    assert_eq!(plan.writes["u.txt"], "own\n");
+}

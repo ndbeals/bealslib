@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Seek, Write};
 use std::process::Command;
 
 use ansi_to_tui::IntoText;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -71,8 +71,9 @@ pub struct Shape {
 ///
 /// # Errors
 ///
-/// Fails if `delta` does.
+/// Fails if `delta` cannot be run or read. If it runs and fails, its message is above the plain patch.
 pub fn coloured(patch: &str, shape: Shape) -> Result<Text<'static>> {
+    let mut failed = None;
     if let Some(mut delta) = delta_command() {
         // From a file: with two pipes, each side could wait for the other.
         let mut input = tempfile::tempfile().context("a file for delta's input")?;
@@ -94,13 +95,14 @@ pub fn coloured(patch: &str, shape: Shape) -> Result<Text<'static>> {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             done => {
                 let done = done.context("starting delta")?;
-                ensure!(
-                    done.status.success(),
+                if done.status.success() {
+                    return done.stdout.into_text().context("reading delta's output");
+                }
+                failed = Some(format!(
                     "delta failed ({}): {}",
                     done.status,
                     String::from_utf8_lossy(&done.stderr).trim()
-                );
-                return done.stdout.into_text().context("reading delta's output");
+                ));
             }
         }
     }
@@ -115,7 +117,9 @@ pub fn coloured(patch: &str, shape: Shape) -> Result<Text<'static>> {
         // A tab has no width on this screen.
         Line::styled(line.replace('\t', "    "), colour)
     };
-    Ok(patch.lines().map(line).collect())
+    let failed = failed.iter().flat_map(|text| text.lines());
+    let failed = failed.map(|text| Line::styled(text.to_owned(), Color::Red));
+    Ok(failed.chain(patch.lines().map(line)).collect())
 }
 
 /// Turns a file's patch into what the viewer shows; [`coloured`], but for tests.

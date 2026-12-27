@@ -124,6 +124,14 @@ struct Render<'a> {
 /// Templates to apply, by name and in order, with the values for each.
 pub type Answers = Vec<(String, toml::Table)>;
 
+/// The values a form starts from.
+#[derive(Debug, Default)]
+pub(crate) struct Proposed {
+    pub values: toml::Table,
+    /// Variable to where its value is from, if that is not its default: a template's name or `--set`.
+    pub origins: BTreeMap<String, String>,
+}
+
 /// Template name to its decisions.
 pub type AllDecisions = BTreeMap<String, Decisions>;
 
@@ -162,7 +170,7 @@ impl Engine<'_> {
     pub fn plan_apply(&self, dir: &Path, list: &str, set: &[String]) -> Result<Plan> {
         let mut answers = Answers::new();
         for t in self.selected(list)? {
-            let vars = self.proposed_vars(dir, list, set, &answers)?;
+            let vars = self.proposed_vars(dir, list, set, &answers)?.values;
             answers.push((t.name.clone(), vars));
         }
         let name = match project::given_name(set) {
@@ -185,7 +193,8 @@ impl Engine<'_> {
 
     /// The values an apply form starts from, for the first template in `list` that `answered` does not
     /// have: `set`, else what another template answered, else the default. Those in `set` are not
-    /// validated, so a form can show what is wrong.
+    /// validated, so a form can show what is wrong. What only `apply` uses is not shared: `rust` makes a
+    /// crate `app-foo` of its program `foo`, so `foo` is no program for another template.
     ///
     /// # Errors
     ///
@@ -201,7 +210,7 @@ impl Engine<'_> {
         list: &str,
         set: &[String],
         answered: &Answers,
-    ) -> Result<toml::Table> {
+    ) -> Result<Proposed> {
         let selected = self.selected(list)?;
         let (lock, _) = self.start_apply(dir, &selected)?;
         let t = selected[answered.len()];
@@ -216,8 +225,13 @@ impl Engine<'_> {
                 }
             }
         }
-        let run = shared(t, answered.iter().rev().map(|(_, vars)| vars));
-        starting_vars(t, dir, &lock, run, own)
+        let run = answered.iter().rev();
+        let run = self.shared(t, run.map(|(name, vars)| (name.as_str(), vars)));
+        let given = own.keys().map(|name| (name.clone(), "--set".to_owned()));
+        let origins: Vec<_> = run.origins.into_iter().chain(given).collect();
+        let mut proposed = self.starting_vars(t, dir, &lock, run.values, own)?;
+        proposed.origins.extend(origins);
+        Ok(proposed)
     }
 
     /// Plans applying the templates in `answers` to `dir`, in that order and with exactly these
@@ -558,7 +572,7 @@ impl Engine<'_> {
         for name in names {
             let t = self.find(name)?;
             let mut old = lock.templates.remove(name).expect("listed above");
-            let vars = stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
+            let vars = self.stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
             let render = self.render(dir, t, &vars, lock, &old.files)?;
             let last = std::mem::take(&mut old.files).into_iter();
             let (kept, gone) = last.partition(|(path, _)| render.files.contains_key(path));
@@ -611,6 +625,90 @@ impl Engine<'_> {
             .into());
         }
         Ok(all)
+    }
+
+    /// The values of `t`'s variables, not checked. Each comes from the first of these that has one: `set`;
+    /// `nearer`, the answers of this run for `apply` and the template's own stored values for `update`; the
+    /// other applied templates, in alphabetical order; its default. The origins are only those of the
+    /// other applied templates.
+    fn starting_vars(
+        &self,
+        t: &Template,
+        dir: &Path,
+        lock: &Lock,
+        nearer: toml::Table,
+        set: toml::Table,
+    ) -> Result<Proposed> {
+        let mut values = vars::defaults(&t.vars, dir)?;
+        let others = lock.templates.iter();
+        let mut others = self.shared(
+            t,
+            others.map(|(name, applied)| (name.as_str(), &applied.vars)),
+        );
+        // A list an earlier apply used is done: its folders may be renamed or deleted since.
+        others.values.retain(|name, _| !t.apply_only(name));
+        others.origins.retain(|name, _| !t.apply_only(name));
+        values.extend(others.values);
+        values.extend(nearer);
+        values.extend(set);
+        values.retain(|name, _| t.vars.iter().any(|var| var.name == *name));
+        Ok(Proposed {
+            values,
+            origins: others.origins,
+        })
+    }
+
+    /// The values to render `t` with for an applied template, checked: [`Engine::starting_vars`] with
+    /// `stored`, its values in the lock.
+    fn stored_vars(
+        &self,
+        t: &Template,
+        stored: toml::Table,
+        set: &toml::Table,
+        dir: &Path,
+        lock: &Lock,
+    ) -> Result<toml::Table> {
+        // What only `apply` uses is a record of that apply: not to be set, and no problem if invalid.
+        let settable = t.vars.iter().filter(|var| !t.apply_only(&var.name));
+        let set = settable
+            .filter_map(|var| {
+                // Another template can have typed it, so it is read again as this one's type. One that does
+                // not fit stays as it is, to be reported.
+                let value = set.get(&var.name)?;
+                let own = var.read(&vars::text_of(value));
+                Some((var.name.clone(), own.unwrap_or_else(|_| value.clone())))
+            })
+            .collect();
+        let vars = self.starting_vars(t, dir, lock, stored, set)?.values;
+        let mut problems = vars::problems(&t.vars, &vars, dir)?;
+        problems.retain(|problem| !t.apply_only(&problem.name));
+        ensure_valid(t, &vars, problems)?;
+        Ok(vars)
+    }
+
+    /// For each variable of `t` the first of `answers`, each under its template's name, that has its name
+    /// and a value valid for it. Not one that only `apply` uses in the template that has it.
+    fn shared<'a>(
+        &self,
+        t: &Template,
+        answers: impl Iterator<Item = (&'a str, &'a toml::Table)>,
+    ) -> Proposed {
+        let answers: Vec<_> = answers
+            .map(|(name, vars)| (self.templates.iter().find(|t| t.name == name), name, vars))
+            .collect();
+        let mut shared = Proposed::default();
+        for var in &t.vars {
+            let found = answers.iter().find_map(|(from, name, vars)| {
+                let value = vars.get(&var.name)?;
+                let own = from.is_some_and(|from| from.apply_only(&var.name));
+                (!own && var.check(value).is_ok()).then_some((*name, value))
+            });
+            if let Some((name, value)) = found {
+                shared.values.insert(var.name.clone(), value.clone());
+                shared.origins.insert(var.name.clone(), name.to_owned());
+            }
+        }
+        shared
     }
 
     /// Plans the files of one template against what the lock has of its last render, and records it
@@ -872,72 +970,12 @@ fn set_pairs<'a>(
     Ok(found)
 }
 
-/// The values of `t`'s variables, not checked. Each comes from the first of these that has one: `set`;
-/// `nearer`, the answers of this run for `apply` and the template's own stored values for `update`; the
-/// other applied templates, in alphabetical order; its default.
-fn starting_vars(
-    t: &Template,
-    dir: &Path,
-    lock: &Lock,
-    nearer: toml::Table,
-    set: toml::Table,
-) -> Result<toml::Table> {
-    let mut vars = vars::defaults(&t.vars, dir)?;
-    // A list an earlier apply used is done: its folders may be renamed or deleted since.
-    let others = shared(t, lock.templates.values().map(|applied| &applied.vars));
-    vars.extend(others.into_iter().filter(|(k, _)| !t.apply_only(k)));
-    vars.extend(nearer);
-    vars.extend(set);
-    vars.retain(|name, _| t.vars.iter().any(|var| var.name == *name));
-    Ok(vars)
-}
-
-/// The values to render `t` with for an applied template, checked: [`starting_vars`] with `stored`, its
-/// values in the lock.
-fn stored_vars(
-    t: &Template,
-    stored: toml::Table,
-    set: &toml::Table,
-    dir: &Path,
-    lock: &Lock,
-) -> Result<toml::Table> {
-    // What only `apply` uses is a record of that apply: not to be set, and no problem if invalid.
-    let settable = t.vars.iter().filter(|var| !t.apply_only(&var.name));
-    let set = settable
-        .filter_map(|var| {
-            // Another template can have typed it, so it is read again as this one's type. One that does
-            // not fit stays as it is, to be reported.
-            let value = set.get(&var.name)?;
-            let own = var.read(&vars::text_of(value));
-            Some((var.name.clone(), own.unwrap_or_else(|_| value.clone())))
-        })
-        .collect();
-    let vars = starting_vars(t, dir, lock, stored, set)?;
-    let mut problems = vars::problems(&t.vars, &vars, dir)?;
-    problems.retain(|problem| !t.apply_only(&problem.name));
-    ensure_valid(t, &vars, problems)?;
-    Ok(vars)
-}
-
 /// `diff` has no `--set`: a variable it cannot value is fixed by an update.
 fn for_diff(e: anyhow::Error) -> anyhow::Error {
     match e.downcast::<NeedsVars>() {
         Ok(needs) => anyhow::anyhow!("{}\nrun beals update --set NAME=VALUE first", needs.lines()),
         Err(e) => e,
     }
-}
-
-/// For each variable of `t` the first of `answers` that has its name and a value valid for it.
-fn shared<'a>(t: &Template, answers: impl Iterator<Item = &'a toml::Table>) -> toml::Table {
-    let answers: Vec<&toml::Table> = answers.collect();
-    t.vars
-        .iter()
-        .filter_map(|var| {
-            let mut values = answers.iter().filter_map(|vars| vars.get(&var.name));
-            let value = values.find(|value| var.check(value).is_ok())?;
-            Some((var.name.clone(), value.clone()))
-        })
-        .collect()
 }
 
 /// Plans writing the repeated folders, each only if nothing is there yet. The lock does not record
