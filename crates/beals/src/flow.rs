@@ -1,35 +1,135 @@
 //! From the arguments of `apply` and `update` to a finished plan, asking the user what it needs on the way.
 //! Nothing is written here.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::engine::{AllDecisions, Answers, Engine, NeedsVars, Plan, TemplateConflict};
+use crate::dry_run::{Change, DryRun};
+use crate::engine::{
+    AllDecisions, Answers, Engine, NeedsVars, Plan, Proposed, TemplateConflict, execute,
+};
 use crate::merge::Note;
 use crate::project::{self, NAME_VAR, Place};
+use crate::template::Template;
 use crate::vars::{self, Var};
+
+/// What the user typed or picked, by variable, as text: it may be no valid value yet.
+pub type Typed = BTreeMap<String, String>;
+
+/// Where a question is in the run of a command: the top of every screen.
+#[derive(Debug, Clone, Default)]
+pub struct Head {
+    /// `apply` or `update`.
+    pub command: &'static str,
+    /// The project's name; empty while there is none.
+    pub project: String,
+    pub folder: String,
+    /// The steps of the run by name; none if it is not known what else will be asked.
+    pub steps: Vec<String>,
+    /// Which of `steps` this is.
+    pub at: usize,
+    /// Whether there is an earlier question to go back to.
+    pub back: bool,
+    pub dry_run: bool,
+}
 
 /// Variables to ask for, as one form.
 pub struct Questions<'a> {
+    pub head: Head,
     pub title: &'a str,
+    /// What the template is for.
+    pub about: &'a str,
     pub vars: &'a [Var],
     /// The names of those that are not asked for. They keep their values, valid or not.
     pub hidden: Vec<String>,
     /// What the form starts from: some can be missing or invalid.
     pub values: toml::Table,
+    /// Where a value is from, if not from its default: a template, `--set` or the project.
+    pub origins: BTreeMap<String, String>,
+    /// What the user typed here before, over `values`.
+    pub typed: Typed,
+    /// A variable whose value was refused, and why.
+    pub refused: Option<(String, String)>,
     /// The project, which `when` and `default_expr` look at.
     pub dir: &'a Path,
 }
 
+/// How a form ended. Either way with what was typed, for when the user comes back to it.
+pub enum Filled {
+    /// All of `Questions::values` with the answers over them, valid for each variable that is shown.
+    Next(toml::Table, Typed),
+    /// Only if [`Head::back`] allows it.
+    Back(Typed),
+}
+
+/// A template to choose.
+pub struct Offer<'a> {
+    pub name: &'a str,
+    pub about: &'a str,
+    /// The project has it already, so it cannot be chosen.
+    pub applied: bool,
+}
+
+/// A value that is not its variable's default.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Setting {
+    pub template: String,
+    pub name: String,
+    pub value: String,
+    /// Where it is from, if the user did not enter it.
+    pub from: Option<String>,
+}
+
+/// What `apply` is about to do.
+pub struct Review {
+    pub head: Head,
+    pub settings: Vec<Setting>,
+    /// How many variables there are, with those at their default.
+    pub asked: usize,
+    /// The files it writes, the lock last.
+    pub changes: Vec<Change>,
+    /// The templates that write each file.
+    pub writers: BTreeMap<String, Vec<String>>,
+    pub notes: Vec<Note>,
+    /// Why nothing can be written.
+    pub blocked: Option<String>,
+}
+
+/// The answer to a [`Review`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Go ahead. Not if it is blocked.
+    Write,
+    /// Only if [`Head::back`] allows it.
+    Back,
+    /// Look at the project again, which the user may have changed meanwhile.
+    Again,
+}
+
 /// Whoever answers the questions. An error, also for a user who cancels, ends the command.
 pub trait Ask {
-    /// All of `questions.values` with the answers over them, valid for each variable that is shown.
+    /// The names of the templates to apply, in order and at least one; it starts from `chosen`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ask::fill`].
+    fn pick(&self, head: &Head, offers: &[Offer], chosen: &[String]) -> Result<Vec<String>>;
+
+    /// The answers to one form.
     ///
     /// # Errors
     ///
     /// Fails with "cancelled" if the user cancels, or if the questions cannot be shown.
-    fn fill(&self, questions: Questions) -> Result<toml::Table>;
+    fn fill(&self, questions: Questions) -> Result<Filled>;
+
+    /// Whether to go ahead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ask::fill`].
+    fn confirm(&self, review: &Review) -> Result<Verdict>;
 
     /// What to do with `conflicts`; one left out stays a conflict. `notes` and the number of files
     /// that merge without one are only to show.
@@ -52,108 +152,381 @@ pub struct Applying {
     /// Whether `dir` is a new folder that the project's name chose. It is not made yet.
     pub new: bool,
     pub plan: Plan,
+    /// Whether the user saw what it will do and agreed.
+    pub agreed: bool,
 }
 
 /// Plans applying the templates in `list` to `dir`, or without one to where [`project::place`] says for
-/// `current`. With `ask` it asks for the project's name, unless the lock has one, and then for each
-/// template's variables; without, `set` and the defaults have to do.
+/// `current`. With `ask` it asks for the templates if there is no `list`, for the project's name unless the
+/// lock has one, for each template's variables, and then whether to go ahead; the user can go back to
+/// each. Without, `set` and the defaults have to do. `dry_run` is only to show.
 ///
 /// # Errors
 ///
-/// Fails as [`Engine::plan_apply`] does, before the first question where it can; if a question does; if
-/// a new project's folder is taken; or if the project needs a new folder and there is no `ask`.
+/// Fails as [`Engine::plan_apply`] does, before the first question where it can; if a question does; or if
+/// there is no `ask` and the project needs a new folder or there is no `list`.
 pub fn apply(
     engine: &Engine,
-    list: &str,
+    list: Option<&str>,
     dir: Option<PathBuf>,
     current: &Path,
     set: &[String],
     ask: Option<&dyn Ask>,
+    dry_run: bool,
 ) -> Result<Applying> {
-    let selected = engine.selected(list)?;
-    let place = project::place(dir, current)?;
-    let Some(ask) = ask else {
-        let Place::Here(dir) = place else {
-            bail!("this folder is not empty and is no project; pass a folder, `.` for this one");
-        };
-        let plan = engine.plan_apply(&dir, list, set)?;
-        return Ok(Applying {
-            dir,
-            new: false,
-            plan,
-        });
-    };
-    let new = matches!(place, Place::NewIn(_));
-    let (dir, name) = ask_place(engine, list, place, set, ask)?;
-    let mut answers = Answers::new();
-    for t in selected {
-        let mut values = engine.proposed_vars(&dir, list, set, &answers)?.values;
-        if !t.vars.is_empty() {
-            values = ask.fill(Questions {
-                title: &t.name,
-                vars: &t.vars,
-                hidden: Vec::new(),
-                values,
-                dir: &dir,
-            })?;
-        }
-        answers.push((t.name.clone(), values));
+    if let Some(list) = list {
+        engine.selected(list)?;
     }
-    let plan = engine.plan_apply_vars(&dir, name, answers)?;
-    Ok(Applying { dir, new, plan })
+    let place = project::place(dir, current)?;
+    if let Some(ask) = ask {
+        let mut run = Run {
+            engine,
+            place,
+            set,
+            ask,
+            typed: BTreeMap::new(),
+            dry_run,
+        };
+        return match list {
+            Some(list) => run.walk(list, false)?.context("nothing to go back to"),
+            None => run.pick_and_walk(),
+        };
+    }
+    let Place::Here(dir) = place else {
+        bail!("this folder is not empty and is no project; pass a folder, `.` for this one");
+    };
+    let plan = engine.plan_apply(&dir, list.context("no template given")?, set)?;
+    Ok(Applying {
+        dir,
+        new: false,
+        plan,
+        agreed: false,
+    })
 }
 
-/// The folder to apply to, and the project's name if it is new: asked for, unless the lock has one.
-fn ask_place(
-    engine: &Engine,
-    list: &str,
+const PROJECT: &str = "project";
+
+/// The questions of one `apply`.
+struct Run<'a> {
+    engine: &'a Engine<'a>,
     place: Place,
-    set: &[String],
-    ask: &dyn Ask,
-) -> Result<(PathBuf, Option<String>)> {
-    let given = project::given_name(set);
-    let title = format!("{list}: project");
-    match place {
-        Place::Here(dir) => {
-            // What would fail after the questions fails before them.
-            engine.proposed_vars(&dir, list, set, &Answers::new())?;
-            if engine.stored_name(&dir)?.is_some() {
-                return Ok((dir, given.map(project::checked_name).transpose()?));
-            }
-            let about = format!(
-                "The project's name. It goes in {}",
-                project::full_path(&dir)
-            );
-            let folder = project::folder_name(&dir);
-            let name = ask_name(ask, &title, &about, given.or(folder.as_deref()))?;
-            Ok((dir, Some(name)))
-        }
-        Place::NewIn(parent) => {
-            engine.proposed_vars(&parent, list, set, &Answers::new())?;
-            let about = format!(
-                "The project's name. It gets a new folder with this name in {}",
-                project::full_path(&parent)
-            );
-            let name = ask_name(ask, &title, &about, given)?;
-            let dir = project::new_folder(&parent, &name)?;
-            Ok((dir, Some(name)))
+    set: &'a [String],
+    ask: &'a dyn Ask,
+    /// What was typed in each form so far, by the name of its step.
+    typed: BTreeMap<String, Typed>,
+    dry_run: bool,
+}
+
+impl Run<'_> {
+    /// The folder of the project, or the one its folder will be made in.
+    fn folder(&self) -> &Path {
+        match &self.place {
+            Place::Here(dir) | Place::NewIn(dir) => dir,
         }
     }
+
+    /// The project's name in the lock.
+    fn stored_name(&self) -> Result<Option<String>> {
+        match &self.place {
+            Place::Here(dir) => self.engine.stored_name(dir),
+            Place::NewIn(_) => Ok(None),
+        }
+    }
+
+    fn pick_and_walk(&mut self) -> Result<Applying> {
+        let applied = match &self.place {
+            Place::Here(dir) => self.engine.applied_names(dir)?,
+            Place::NewIn(_) => Vec::new(),
+        };
+        let templates = self.engine.templates.iter();
+        let offers: Vec<Offer> = templates
+            .map(|t| Offer {
+                name: &t.name,
+                about: &t.description,
+                applied: applied.contains(&t.name),
+            })
+            .collect();
+        let head = Head {
+            command: "apply",
+            project: self.stored_name()?.unwrap_or_default(),
+            folder: project::full_path(self.folder()),
+            dry_run: self.dry_run,
+            ..Head::default()
+        };
+        let mut chosen = Vec::new();
+        loop {
+            chosen = self.ask.pick(&head, &offers, &chosen)?;
+            if let Some(done) = self.walk(&chosen.join(","), true)? {
+                return Ok(done);
+            }
+        }
+    }
+
+    /// Asks everything for the templates in `list`. `None` if the user goes back to choosing them, which
+    /// only happens if they were `picked`.
+    ///
+    /// A form starts from the answers before it, so each is worked out again when the user comes to it,
+    /// with what they typed there over it.
+    fn walk(&mut self, list: &str, picked: bool) -> Result<Option<Applying>> {
+        let engine = self.engine;
+        let selected = engine.selected(list)?;
+        // What would fail after the questions fails before them.
+        engine.proposed_vars(self.folder(), list, self.set, &Answers::new())?;
+        let given = project::given_name(self.set);
+        let stored = self.stored_name()?;
+        let ask_name = stored.is_none();
+        let mut name = match stored {
+            Some(_) => given.map(project::checked_name).transpose()?,
+            None => None,
+        };
+        let mut dir = self.folder().to_owned();
+
+        // The steps: choosing the templates, the name, each template, the review.
+        let first = usize::from(picked);
+        let forms = first + usize::from(ask_name);
+        let review = forms + selected.len();
+        let mut steps: Vec<String> = Vec::new();
+        steps.extend(picked.then(|| "templates".to_owned()));
+        steps.extend(ask_name.then(|| PROJECT.to_owned()));
+        steps.extend(selected.iter().map(|t| t.name.clone()));
+        steps.push("review".to_owned());
+        let asks = |at: usize| at < forms || at == review || !selected[at - forms].vars.is_empty();
+
+        let mut answers = Answers::new();
+        let mut proposals: Vec<Proposed> = Vec::new();
+        let mut refused = None;
+        let mut at = first;
+        loop {
+            if at < first {
+                return Ok(None);
+            }
+            let before = (0..at).rev().find(|&step| asks(step));
+            let shown = name.clone().or_else(|| self.stored_name().ok().flatten());
+            let head = Head {
+                command: "apply",
+                project: shown.unwrap_or_default(),
+                folder: project::full_path(&dir),
+                steps: steps.clone(),
+                at,
+                back: before.is_some(),
+                dry_run: self.dry_run,
+            };
+            let next = if at < forms {
+                let (filled, typed) = self.name(head, given, refused.take())?;
+                self.typed.insert(PROJECT.to_owned(), typed);
+                match filled {
+                    None => false,
+                    Some(filled) => {
+                        if let Place::NewIn(parent) = &self.place {
+                            match project::new_folder(parent, &filled) {
+                                Ok(new) => dir = new,
+                                Err(e) => {
+                                    refused = Some((NAME_VAR.to_owned(), format!("{e:#}")));
+                                    continue;
+                                }
+                            }
+                        }
+                        name = Some(filled);
+                        true
+                    }
+                }
+            } else if at < review {
+                let t = selected[at - forms];
+                answers.truncate(at - forms);
+                proposals.truncate(at - forms);
+                let proposed = engine.proposed_vars(&dir, list, self.set, &answers)?;
+                let filled = if t.vars.is_empty() {
+                    Some(proposed.values.clone())
+                } else {
+                    let filled = self.ask.fill(Questions {
+                        head,
+                        title: &t.name,
+                        about: &t.description,
+                        vars: &t.vars,
+                        hidden: Vec::new(),
+                        values: proposed.values.clone(),
+                        origins: proposed.origins.clone(),
+                        typed: self.typed.get(&t.name).cloned().unwrap_or_default(),
+                        refused: None,
+                        dir: &dir,
+                    })?;
+                    let (values, typed) = match filled {
+                        Filled::Next(values, typed) => (Some(values), typed),
+                        Filled::Back(typed) => (None, typed),
+                    };
+                    self.typed.insert(t.name.clone(), typed);
+                    values
+                };
+                match filled {
+                    Some(values) => {
+                        answers.push((t.name.clone(), values));
+                        proposals.push(proposed);
+                        true
+                    }
+                    None => false,
+                }
+            } else {
+                let (settings, asked) = settings(&selected, &answers, &proposals, &dir)?;
+                let plan = engine.plan_apply_vars(&dir, name.clone(), answers.clone());
+                let review = reviewed(head, settings, asked, &plan, &dir)?;
+                match self.ask.confirm(&review)? {
+                    Verdict::Write => {
+                        if let Some(why) = review.blocked {
+                            bail!("{why}");
+                        }
+                        return Ok(Some(Applying {
+                            new: matches!(self.place, Place::NewIn(_)),
+                            dir,
+                            plan: plan?,
+                            agreed: true,
+                        }));
+                    }
+                    Verdict::Back => false,
+                    Verdict::Again => continue,
+                }
+            };
+            at = if next {
+                at + 1
+            } else {
+                before.context("nothing to go back to")?
+            };
+        }
+    }
+
+    /// Asks for the project's name; `None` if the user goes back.
+    fn name(
+        &self,
+        head: Head,
+        given: Option<&str>,
+        refused: Option<(String, String)>,
+    ) -> Result<(Option<String>, Typed)> {
+        let folder = project::full_path(self.folder());
+        let (about, initial) = match &self.place {
+            Place::Here(dir) => (
+                format!("The project's name. It goes in {folder}"),
+                given
+                    .map(str::to_owned)
+                    .or_else(|| project::folder_name(dir)),
+            ),
+            Place::NewIn(_) => (
+                format!("The project's name. It gets a new folder with this name in {folder}"),
+                given.map(str::to_owned),
+            ),
+        };
+        let typed = self.typed.get(PROJECT).cloned().unwrap_or_default();
+        let filled = ask_name(self.ask, head, &about, initial.as_deref(), typed, refused)?;
+        Ok(match filled {
+            Filled::Next(values, typed) => (Some(name_in(&values)?), typed),
+            Filled::Back(typed) => (None, typed),
+        })
+    }
+}
+
+/// The values that are not the default of a variable that is shown, and how many are shown.
+fn settings(
+    selected: &[&Template],
+    answers: &Answers,
+    proposals: &[Proposed],
+    dir: &Path,
+) -> Result<(Vec<Setting>, usize)> {
+    let mut settings = Vec::new();
+    let mut asked = 0;
+    for ((t, (_, values)), proposed) in selected.iter().zip(answers).zip(proposals) {
+        let defaults = vars::defaults(&t.vars, dir)?;
+        for var in &t.vars {
+            if !vars::is_visible(var, values, dir)? {
+                continue;
+            }
+            asked += 1;
+            let Some(value) = values.get(&var.name) else {
+                continue;
+            };
+            if defaults.get(&var.name) == Some(value) {
+                continue;
+            }
+            let as_proposed = proposed.values.get(&var.name) == Some(value);
+            settings.push(Setting {
+                template: t.name.clone(),
+                name: var.name.clone(),
+                value: vars::shown(value),
+                from: proposed
+                    .origins
+                    .get(&var.name)
+                    .filter(|_| as_proposed)
+                    .cloned(),
+            });
+        }
+    }
+    Ok((settings, asked))
+}
+
+/// What to show of `plan`, carried out in memory to find what is in its way.
+fn reviewed(
+    head: Head,
+    settings: Vec<Setting>,
+    asked: usize,
+    plan: &Result<Plan>,
+    dir: &Path,
+) -> Result<Review> {
+    let mut review = Review {
+        head,
+        settings,
+        asked,
+        changes: Vec::new(),
+        writers: BTreeMap::new(),
+        notes: Vec::new(),
+        blocked: None,
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(e) => {
+            review.blocked = Some(format!("{e:#}"));
+            return Ok(review);
+        }
+    };
+    review.changes = plan.changes()?;
+    review.notes.clone_from(&plan.notes);
+    review.blocked = execute(&DryRun::new(dir), dir, plan)
+        .err()
+        .map(|e| format!("{e:#}"));
+    for name in &review.head.steps {
+        let files = plan.lock.templates.get(name).map(|applied| &applied.files);
+        for path in files.into_iter().flat_map(BTreeMap::keys) {
+            let writers = review.writers.entry(path.clone()).or_default();
+            writers.push(name.clone());
+        }
+    }
+    Ok(review)
 }
 
 /// Asks for the project's name; `initial` can be an invalid one, to be edited.
-fn ask_name(ask: &dyn Ask, title: &str, about: &str, initial: Option<&str>) -> Result<String> {
-    let filled = ask.fill(Questions {
-        title,
+fn ask_name(
+    ask: &dyn Ask,
+    head: Head,
+    about: &str,
+    initial: Option<&str>,
+    typed: Typed,
+    refused: Option<(String, String)>,
+) -> Result<Filled> {
+    ask.fill(Questions {
+        head,
+        title: PROJECT,
+        about: "",
         vars: &[project::name_var(about, initial)],
         hidden: Vec::new(),
         values: initial
             .map(|name| (NAME_VAR.to_owned(), name.into()))
             .into_iter()
             .collect(),
+        origins: BTreeMap::new(),
+        typed,
+        refused,
         dir: Path::new("."),
-    })?;
-    let name = filled.get(NAME_VAR).and_then(toml::Value::as_str);
+    })
+}
+
+fn name_in(values: &toml::Table) -> Result<String> {
+    let name = values.get(NAME_VAR).and_then(toml::Value::as_str);
     Ok(name.context("no name")?.to_owned())
 }
 
@@ -188,7 +561,8 @@ pub fn update(
             Ok(plan) => break plan,
             Err(e) => {
                 let needs = e.downcast::<NeedsVars>()?;
-                set.extend(ask_needed(engine, dir, &needs, &mut answered, ask)?);
+                let more = ask_needed(engine, dir, &needs, &set, &mut answered, ask, dry_run)?;
+                set.extend(more);
             }
         }
     };
@@ -211,25 +585,49 @@ fn ask_needed(
     engine: &Engine,
     dir: &Path,
     needs: &NeedsVars,
+    set: &toml::Table,
     answered: &mut Vec<(String, String)>,
     ask: &dyn Ask,
+    dry_run: bool,
 ) -> Result<toml::Table> {
+    let head = Head {
+        command: "update",
+        project: engine.stored_name(dir)?.unwrap_or_default(),
+        folder: project::full_path(dir),
+        dry_run,
+        ..Head::default()
+    };
     if needs.problems.iter().any(|p| p.name == NAME_VAR) {
         let folder = project::folder_name(dir);
         let about = format!("The project's name, which {} now uses", needs.template);
-        let name = ask_name(ask, "project", &about, folder.as_deref())?;
+        let filled = ask_name(ask, head, &about, folder.as_deref(), Typed::new(), None)?;
+        let name = name_in(&no_way_back(filled)?)?;
         return Ok(toml::Table::from_iter([(NAME_VAR.to_owned(), name.into())]));
     }
     check_clash(answered, needs)?;
     let t = engine.find(&needs.template)?;
     let names = t.vars.iter().map(|var| var.name.clone());
-    let mut given = ask.fill(Questions {
+    let origins = needs.vars.keys().map(|name| {
+        let asked = answered.iter().rfind(|(other, _)| other == name);
+        let origin = match asked {
+            Some((_, template)) => template,
+            None if set.contains_key(name) => "--set",
+            None => "the project",
+        };
+        (name.clone(), origin.to_owned())
+    });
+    let mut given = no_way_back(ask.fill(Questions {
+        head,
         title: &t.name,
+        about: &t.description,
         vars: &t.vars,
         hidden: names.filter(|name| t.apply_only(name)).collect(),
         values: needs.vars.clone(),
+        origins: origins.collect(),
+        typed: Typed::new(),
+        refused: None,
         dir,
-    })?;
+    })?)?;
     // One left as it was, or hidden in the end, is no answer for the other templates.
     let mut hidden = Vec::new();
     for var in &t.vars {
@@ -240,6 +638,14 @@ fn ask_needed(
     given.retain(|name, value| needs.vars.get(name) != Some(value) && !hidden.contains(&name));
     answered.extend(given.keys().map(|name| (name.clone(), t.name.clone())));
     Ok(given)
+}
+
+/// The answers of a form that has nothing before it.
+fn no_way_back(filled: Filled) -> Result<toml::Table> {
+    match filled {
+        Filled::Next(values, _) => Ok(values),
+        Filled::Back(_) => bail!("cancelled"),
+    }
 }
 
 /// Fails if a template asks again for a variable it already answered, after another template answered it

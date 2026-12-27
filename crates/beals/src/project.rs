@@ -39,7 +39,11 @@ pub fn name_var(description: &str, default: Option<&str>) -> Var {
         .or_else(|_| build(None))
         .expect("a valid schema");
     // Instead of the patterns, which are no help to read.
-    var.constraints = vec!["letters, digits, - and _, starting with a letter".to_owned()];
+    let rule = "letters, digits, - and _, starting with a letter";
+    var.constraints = vec![rule.to_owned()];
+    var.advice = Some(format!(
+        "must be {rule}, and no name Windows keeps for itself, such as con or nul"
+    ));
     var
 }
 

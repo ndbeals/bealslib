@@ -273,7 +273,7 @@ fn a_list_is_typed_with_commas_and_checked() {
     assert_eq!(names.kind, VarType::List);
     assert_eq!(
         names.constraints,
-        ["uniqueItems: true", "each pattern: ^[a-z]+$"]
+        ["none of them twice", "each pattern: ^[a-z]+$"]
     );
     assert_eq!(
         names.parse(" a, b ,,").unwrap(),

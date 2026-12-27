@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use beals::engine::{AllDecisions, DISK, Engine, Plan, TemplateConflict, execute};
-use beals::flow::{self, Applying, Ask, Questions};
+use beals::flow::{self, Applying, Ask, Filled, Head, Offer, Questions, Review, Typed, Verdict};
 use beals::lock::LOCK_PATH;
 use beals::merge::{Note, NoteKind};
 use beals::template::Template;
@@ -23,9 +23,15 @@ enum Act<'a> {
     Fill(&'a str),
     /// Presses these keys in the resolver, then Enter.
     Keys(&'a str),
+    /// Goes back from a form, with these typed in it.
+    Back(&'a str),
+    /// Chooses these templates.
+    Pick(&'a [&'a str]),
+    /// Answers the review; without one of these it is a yes.
+    Look(Verdict),
     Cancel,
 }
-use Act::{Cancel, Fill, Keys};
+use Act::{Back, Cancel, Fill, Keys, Look, Pick};
 
 /// Answers the questions in order, and notes what each one showed.
 struct Script<'a> {
@@ -59,7 +65,66 @@ impl<'a> Script<'a> {
 }
 
 impl Ask for Script<'_> {
-    fn fill(&self, q: Questions) -> Result<toml::Table> {
+    fn pick(&self, _: &Head, offers: &[Offer], chosen: &[String]) -> Result<Vec<String>> {
+        let offers: Vec<String> = offers
+            .iter()
+            .map(|o| format!("{}{}", o.name, if o.applied { " (applied)" } else { "" }))
+            .collect();
+        match self.next(format!("{} chosen: {chosen:?}", offers.join(", "))) {
+            Pick(names) => Ok(names.iter().map(|name| (*name).to_owned()).collect()),
+            Cancel => bail!("cancelled"),
+            _ => panic!("the picker: {:?}", self.asked.borrow()),
+        }
+    }
+
+    fn confirm(&self, review: &Review) -> Result<Verdict> {
+        if !matches!(self.acts.borrow().front(), Some(Look(_))) {
+            return match &review.blocked {
+                Some(why) => bail!("{why}"),
+                None => Ok(Verdict::Write),
+            };
+        }
+        let settings = review.settings.iter().map(|s| {
+            let from = s.from.as_ref().map(|from| format!(" from {from}"));
+            format!(
+                "{}.{}={}{}",
+                s.template,
+                s.name,
+                s.value,
+                from.unwrap_or_default()
+            )
+        });
+        let settings: Vec<String> = settings.collect();
+        let files = review.changes.iter().map(|c| c.path.as_str());
+        let files: Vec<&str> = files.collect();
+        let blocked = review.blocked.as_deref().unwrap_or("free");
+        let shown = format!(
+            "{} of {}; {}; {blocked}",
+            settings.join(" "),
+            review.asked,
+            files.join(" ")
+        );
+        match self.next(shown) {
+            Look(verdict) => Ok(verdict),
+            _ => unreachable!("looked at above"),
+        }
+    }
+
+    fn fill(&self, mut q: Questions) -> Result<Filled> {
+        for var in q.vars {
+            let typed = q.typed.get(&var.name);
+            if let Some(value) = typed.and_then(|text| var.parse(text).ok()) {
+                q.values.insert(var.name.clone(), value);
+            }
+        }
+        // As a form would return it.
+        let typed = |answers: &toml::Table| -> Typed {
+            let texts = answers.iter().map(|(name, value)| {
+                let text = value.as_str().map(str::to_owned);
+                (name.clone(), text.unwrap_or_else(|| value.to_string()))
+            });
+            q.typed.clone().into_iter().chain(texts).collect()
+        };
         let shown: Vec<String> = q
             .vars
             .iter()
@@ -69,17 +134,28 @@ impl Ask for Script<'_> {
                 None => format!("{}=?", v.name),
             })
             .collect();
-        match self.next(format!("{}: {}", q.title, shown.join(" "))) {
+        let refused = q
+            .refused
+            .as_ref()
+            .map(|(name, why)| format!(" ({name} {why})"));
+        let refused = refused.unwrap_or_default();
+        match self.next(format!("{}: {}{refused}", q.title, shown.join(" "))) {
             Fill(answers) => {
-                let mut values = q.values;
-                values.extend(answers.parse::<toml::Table>().unwrap());
+                let answers = answers.parse::<toml::Table>().unwrap();
+                let typed = typed(&answers);
+                let mut values = q.values.clone();
+                values.extend(answers);
                 let mut wrong = problems(q.vars, &values, q.dir).unwrap();
                 wrong.retain(|p| !q.hidden.contains(&p.name));
                 assert!(wrong.is_empty(), "no form finishes with {wrong:?}");
-                Ok(values)
+                Ok(Filled::Next(values, typed))
+            }
+            Back(answers) => {
+                assert!(q.head.back, "nothing to go back to");
+                Ok(Filled::Back(typed(&answers.parse().unwrap())))
             }
             Cancel => bail!("cancelled"),
-            Keys(_) => panic!("a form, not the resolver: {:?}", self.asked.borrow()),
+            _ => panic!("a form: {:?}", self.asked.borrow()),
         }
     }
 
@@ -108,7 +184,7 @@ impl Ask for Script<'_> {
                 }
             }
             Cancel => bail!("cancelled"),
-            Fill(_) => panic!("the resolver, not a form: {:?}", self.asked.borrow()),
+            _ => panic!("the resolver: {:?}", self.asked.borrow()),
         }
     }
 }
@@ -139,11 +215,12 @@ fn apply(
     let current = Path::new("not looked at");
     flow::apply(
         &engine(templates),
-        list,
+        Some(list),
         Some(dir),
         current,
         &pairs(set),
         Some(script),
+        false,
     )
 }
 
@@ -210,7 +287,7 @@ fn apply_asks_for_the_name_and_then_each_template_in_order() {
     assert_eq!(
         script.asked(),
         [
-            "b,none,a: project: project_name=\"app\"",
+            "project: project_name=\"app\"",
             "b: v=\"db\" w=2",
             "a: v=\"one\"",
         ]
@@ -257,7 +334,8 @@ fn a_new_project_gets_a_folder_only_once_it_has_a_name() {
     )];
     let e = engine(&templates);
     let set = pairs(&["project_name=1st"]);
-    let run = |script: &Script| flow::apply(&e, "a", None, p.path(), &set, Some(script));
+    let run =
+        |script: &Script| flow::apply(&e, Some("a"), None, p.path(), &set, Some(script), false);
     let folders = || std::fs::read_dir(p.path()).unwrap().count();
 
     for acts in [vec![Cancel], vec![Fill("project_name = 'app'"), Cancel]] {
@@ -265,11 +343,16 @@ fn a_new_project_gets_a_folder_only_once_it_has_a_name() {
         assert_eq!(error(run(&script)), "cancelled");
         script.asked();
     }
-    // A taken name ends it before the other questions.
-    let script = Script::new([Fill("project_name = 'taken'")]);
-    assert!(error(run(&script)).contains("not empty"));
+    // A taken name is asked for again before the other questions.
+    let script = Script::new([Fill("project_name = 'taken'"), Cancel]);
+    assert_eq!(error(run(&script)), "cancelled");
+    let asked = script.asked();
     // What --set gave is offered, also if it is invalid.
-    assert_eq!(script.asked(), ["a: project: project_name=\"1st\""]);
+    assert_eq!(asked[0], "project: project_name=\"1st\"");
+    assert!(
+        asked[1].starts_with("project: project_name=\"taken\" (") && asked[1].contains("not empty"),
+        "{asked:?}"
+    );
 
     let script = Script::new([Fill("project_name = 'app'"), Fill("")]);
     let done = run(&script).unwrap();
@@ -281,11 +364,19 @@ fn a_new_project_gets_a_folder_only_once_it_has_a_name() {
 
     // What is wrong with --set comes before the name is asked for.
     let (set, script) = (pairs(&["nope=1"]), Script::new([]));
-    let err = error(flow::apply(&e, "a", None, p.path(), &set, Some(&script)));
+    let err = error(flow::apply(
+        &e,
+        Some("a"),
+        None,
+        p.path(),
+        &set,
+        Some(&script),
+        false,
+    ));
     assert!(err.contains("unknown variable nope"), "{err}");
 
     // With nobody to ask it needs a folder.
-    let err = error(flow::apply(&e, "a", None, p.path(), &[], None));
+    let err = error(flow::apply(&e, Some("a"), None, p.path(), &[], None, false));
     assert!(err.contains("pass a folder"), "{err}");
 }
 
@@ -619,4 +710,141 @@ fn cancelling_an_update_ends_it() {
         assert_eq!(error(update(&p, &v2, &[], &script)), "cancelled");
         script.asked();
     }
+}
+
+/// Three templates that share `v`; `b` has nothing to ask.
+fn sharing() -> [Template; 3] {
+    let file = |name| [(name, "{{ v }}\n")];
+    [
+        template("a", "v = \"x\"\nw = \"w\"\n", &file("a.txt.jinja")),
+        template("b", "", &[("b.txt.jinja", "b\n")]),
+        template("c", "v = \"x\"\nu = \"u\"\n", &file("c.txt.jinja")),
+    ]
+}
+
+#[test]
+fn going_back_changes_an_answer_and_keeps_the_others() {
+    let p = Proj::new();
+    let script = Script::new([
+        Fill("project_name = 'app'"),
+        Fill("v = 'one'"),
+        Fill("u = 'mine'"),
+        Look(Verdict::Back),
+        Back("u = 'more'"),
+        Fill("v = 'two'"),
+        Fill(""),
+        Look(Verdict::Write),
+    ]);
+    let done = apply(&sharing(), "a,b,c", p.path().join("app"), &[], &script).unwrap();
+    assert_eq!(
+        script.asked(),
+        [
+            "project: project_name=\"app\"",
+            "a: v=\"x\" w=\"w\"",
+            "c: v=\"one\" u=\"u\"",
+            "a.v=one c.v=one from a c.u=mine of 4; a.txt b.txt c.txt .config/beals.lock; free",
+            "c: v=\"one\" u=\"mine\"",
+            // Past `b`, which has no form. What `c` took from `a` follows it, what was typed stays.
+            "a: v=\"one\" w=\"w\"",
+            "c: v=\"two\" u=\"more\"",
+            "a.v=two c.v=two from a c.u=more of 4; a.txt b.txt c.txt .config/beals.lock; free",
+        ]
+    );
+    assert!(done.agreed);
+    assert_eq!(done.plan.writes["c.txt"], "two\n");
+    assert_eq!(std::fs::read_dir(p.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_new_name_after_going_back_moves_the_new_folder() {
+    let p = Proj::new();
+    p.write("notes.txt", "");
+    let templates = sharing();
+    let script = Script::new([
+        Fill("project_name = 'one'"),
+        Look(Verdict::Back),
+        Fill("project_name = 'two'"),
+    ]);
+    let e = engine(&templates);
+    let done = flow::apply(&e, Some("b"), None, p.path(), &[], Some(&script), false).unwrap();
+    script.asked();
+    assert_eq!(done.dir, p.path().join("two"));
+    assert_eq!(done.plan.lock.project.unwrap().name, "two");
+}
+
+#[test]
+fn the_review_says_what_is_in_the_way_and_looks_again() {
+    let templates = [template("m", "", &[("m.toml.jinja", "a = 1\n")])];
+    let p = Proj::new();
+    p.write("m.toml", "b = 2\n");
+    p.git_init();
+    let script = Script::new([
+        Fill("project_name = 'x'"),
+        Look(Verdict::Again),
+        Look(Verdict::Write),
+    ]);
+    let err = error(apply(&templates, "m", p.path().to_owned(), &[], &script));
+    let asked = script.asked();
+    assert_eq!(asked[1], asked[2]);
+    assert!(asked[1].contains("cannot restore m.toml"), "{asked:?}");
+    // Blocked, so a yes is an error.
+    assert!(err.contains("cannot restore m.toml"), "{err}");
+
+    p.commit();
+    let script = Script::new([Fill("project_name = 'x'"), Look(Verdict::Write)]);
+    let done = apply(&templates, "m", p.path().to_owned(), &[], &script).unwrap();
+    assert!(script.asked()[1].ends_with("; free"));
+    assert_eq!(p.read("m.toml"), "b = 2\n", "planning writes nothing");
+    assert_eq!(done.plan.changes().unwrap().len(), 2);
+}
+
+/// Before, this was found after the last form and ended the run.
+#[test]
+fn an_answer_that_cannot_be_planned_can_be_changed() {
+    let vars = "mods = [\"m\"]\npattern = \"{{ m }}\"\n[[repeat]]\nfolder = \"src/{{ full }}\"\n\
+                lists = [\"mods\"]\nitem = \"m\"\nname = \"full\"\npattern = \"pattern\"\n";
+    let templates = [template(
+        "r",
+        vars,
+        &[("src/{{ full }}/a.txt.jinja", "x\n")],
+    )];
+    let p = Proj::new();
+    let script = Script::new([
+        Fill("project_name = 'x'"),
+        Fill("pattern = '{{ nope'"),
+        Look(Verdict::Back),
+        Fill("pattern = 'my-{{ m }}'"),
+    ]);
+    let done = apply(&templates, "r", p.path().to_owned(), &[], &script).unwrap();
+    let asked = script.asked();
+    assert!(!asked[2].ends_with("free"), "{asked:?}");
+    assert_eq!(done.plan.writes["src/my-m/a.txt"], "x\n");
+}
+
+#[test]
+fn without_a_list_the_templates_are_chosen_and_can_be_chosen_again() {
+    let templates = sharing();
+    let p = applied(&templates[1..2], &[&["project_name=x"]]);
+    let script = Script::new([
+        Pick(&["a"]),
+        Back("w = 'typed'"),
+        Pick(&["c", "a"]),
+        Fill("v = 'c'"),
+        Fill(""),
+    ]);
+    let e = engine(&templates);
+    let done = flow::apply(&e, None, None, p.path(), &[], Some(&script), false).unwrap();
+    assert_eq!(
+        script.asked(),
+        [
+            "a, b (applied), c chosen: []",
+            "a: v=\"x\" w=\"w\"",
+            "a, b (applied), c chosen: [\"a\"]",
+            "c: v=\"x\" u=\"u\"",
+            "a: v=\"c\" w=\"typed\"",
+        ]
+    );
+    assert_eq!(done.plan.writes["a.txt"], "c\n");
+    let err = error(flow::apply(&e, None, None, p.path(), &[], None, false));
+    assert!(err.contains("no template"), "{err}");
 }

@@ -7,18 +7,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, bail, ensure};
-use beals::dry_run::DryRun;
+use beals::dry_run::{self, DryRun};
 use beals::engine::{DISK, Engine, Plan, execute};
 use beals::flow::{self, Ask};
-use beals::git;
 use beals::hooks::{self, AiHook};
 use beals::list::table;
-use beals::lock::LOCK_PATH;
 use beals::merge::{Note, NoteKind};
 use beals::project;
 use beals::semver::{self, Part};
 use beals::template::{Template, builtin};
-use beals::tui::{self, Screens, diff::Sides, terminal::is_interactive};
+use beals::tui::{self, Screens, WRITES, diff::Sides, terminal::is_interactive};
 use beals::upgrade_deps;
 use ratatui::crossterm::queue;
 use ratatui::crossterm::style::{
@@ -185,7 +183,7 @@ struct SetArgs {
 #[derive(Args)]
 #[usage(after_help = include_str!(concat!(env!("OUT_DIR"), "/apply-help.txt")))]
 struct ApplyArgs {
-    /// Template to apply, or several as `a,b`; without one (or as `list`) print the templates
+    /// Template to apply, or several as `a,b`; without one choose on a terminal, and `list` prints them
     template: Option<String>,
     /// Project directory, created if needed (default: `.` if it is empty or a project, else a new
     /// folder with the project's name)
@@ -299,20 +297,20 @@ fn asker(no_tui: bool) -> Option<&'static dyn Ask> {
 
 fn apply(a: ApplyArgs, mode: Mode) -> Result<()> {
     let templates = builtin()?;
-    let list = match a.template.as_deref() {
-        None | Some("list") => {
-            print!("{}", table(&templates));
-            return Ok(());
-        }
-        Some(list) => list,
-    };
+    let ask = asker(a.no_tui);
+    let list = a.template.as_deref();
+    if list == Some("list") || (list.is_none() && ask.is_none()) {
+        print!("{}", table(&templates));
+        return Ok(());
+    }
     let engine = engine(&templates);
-    let applying = flow::apply(&engine, list, a.dir, &here(), &a.set, asker(a.no_tui))?;
+    let dry_run = mode == Mode::DryRun;
+    let applying = flow::apply(&engine, list, a.dir, &here(), &a.set, ask, dry_run)?;
     if applying.new {
         // The paths listed next are relative to it.
         println!("project folder: {}", project::full_path(&applying.dir));
     }
-    carry_out(&applying.dir, &applying.plan, mode)
+    carry_out(&applying.dir, &applying.plan, mode, applying.agreed)
 }
 
 fn diff(a: DiffArgs) -> Result<()> {
@@ -343,9 +341,6 @@ fn describe(note: &Note) -> String {
     let kind = format!("{:?}", note.kind).to_lowercase();
     format!("{kind} {}: {}", note.path, note.detail)
 }
-
-/// The sides of a diff of what a command would write.
-const WRITES: Sides = ("yours now", "will be written");
 
 /// Prints a patch: on a terminal through `delta` or else coloured, under a line that names its `sides`;
 /// piped as it is.
@@ -441,7 +436,7 @@ fn update(a: UpdateArgs, mode: Mode) -> Result<ExitCode> {
     let only = a.template.as_deref();
     let dry_run = mode == Mode::DryRun;
     let plan = flow::update(&engine, &dir, only, &a.set, asker(a.no_tui), dry_run)?;
-    carry_out(&dir, &plan, mode)?;
+    carry_out(&dir, &plan, mode, false)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {
         return Ok(ExitCode::from(1));
     }
@@ -513,7 +508,7 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
             if mode != Mode::Write {
                 let dry = DryRun::new(&dir);
                 semver::write_version(&dry, &dir, &version)?;
-                preview(&dry)?;
+                preview(&dry, true)?;
                 if mode == Mode::DryRun {
                     println!("would set the version to {version} (dry run, nothing changed)");
                     return Ok(ExitCode::SUCCESS);
@@ -570,12 +565,18 @@ fn run_semver(command: SemverCommands, mode: Mode) -> Result<ExitCode> {
 }
 
 /// Executes the plan, then reports each written file and each note. A dry run executes it in memory;
-/// a review does that first, and the real thing once the user agrees.
-fn carry_out(dir: &Path, plan: &Plan, mode: Mode) -> Result<()> {
+/// a review does that first, and the real thing once the user agrees. One who `agreed` has seen the diff
+/// and is not asked again.
+fn carry_out(dir: &Path, plan: &Plan, mode: Mode, agreed: bool) -> Result<()> {
+    let mode = if agreed && mode == Mode::Review {
+        Mode::Write
+    } else {
+        mode
+    };
     if mode != Mode::Write {
         let dry = DryRun::new(dir);
         execute(&dry, dir, plan)?;
-        let changed = preview(&dry)?;
+        let changed = preview(&dry, !agreed)?;
         print_notes(plan);
         if mode == Mode::DryRun {
             println!("dry run, nothing changed");
@@ -621,20 +622,12 @@ fn approve(question: &str) -> Result<()> {
     Ok(())
 }
 
-/// Shows what a dry run wrote: the diff, then the files. False if it changed nothing.
-fn preview(dry: &DryRun) -> Result<bool> {
+/// Shows what a dry run wrote: the diff if `with_diff`, then the files. False if it changed nothing.
+fn preview(dry: &DryRun, with_diff: bool) -> Result<bool> {
     let changes = dry.changes()?;
-    let mut diff = String::new();
-    // The lock holds every template's text, so its diff would bury the others.
-    for c in changes.iter().filter(|c| c.path != LOCK_PATH) {
-        diff += &git::diff(
-            &c.path,
-            ("project", "updated"),
-            c.before.as_deref(),
-            Some(&c.after),
-        )?;
+    if with_diff {
+        print_diff(&dry_run::diff(&changes)?, WRITES)?;
     }
-    print_diff(&diff, WRITES)?;
     for change in &changes {
         println!("would write {}", change.path);
     }

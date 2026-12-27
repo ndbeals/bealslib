@@ -10,6 +10,7 @@ use semver::Version;
 use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
 use crate::deps::locate;
+use crate::dry_run::Change;
 use crate::git;
 use crate::lock::{Applied, LOCK_PATH, Lock, Project};
 use crate::merge::{Conflict, Decisions, Note, NoteKind, Text};
@@ -46,6 +47,25 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The files that get other content, by path, and the lock last.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lock cannot be serialised.
+    pub fn changes(&self) -> Result<Vec<Change>> {
+        let lock = self.lock.to_toml()?;
+        let writes = self.writes.iter().map(|(p, t)| (p.as_str(), t.as_str()));
+        Ok(writes
+            .chain([(LOCK_PATH, lock.as_str())])
+            .map(|(path, text)| Change {
+                path: path.to_owned(),
+                before: self.seen.get(path).cloned().flatten(),
+                after: text.as_bytes().to_vec(),
+            })
+            .filter(|change| change.before.as_ref() != Some(&change.after))
+            .collect())
+    }
+
     /// Fails, naming each one, if a file this plan read held something else when `shown` read it. The ids
     /// of conflicts count the file's conflicts, so decisions made on `shown` could then settle others.
     ///
@@ -189,6 +209,16 @@ impl Engine<'_> {
     pub(crate) fn stored_name(&self, dir: &Path) -> Result<Option<String>> {
         let project = self.load(dir)?.and_then(|lock| lock.project);
         Ok(project.map(|project| project.name))
+    }
+
+    /// The names of the templates in the lock of `dir`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lock is unreadable or from a newer beals.
+    pub(crate) fn applied_names(&self, dir: &Path) -> Result<Vec<String>> {
+        let lock = self.load(dir)?.unwrap_or_default();
+        Ok(lock.templates.into_keys().collect())
     }
 
     /// The values an apply form starts from, for the first template in `list` that `answered` does not

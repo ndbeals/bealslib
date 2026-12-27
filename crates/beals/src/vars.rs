@@ -40,8 +40,10 @@ pub struct Var {
     pub when: Option<String>,
     /// The `enum` list, if any.
     pub choices: Option<Vec<Value>>,
-    /// The other JSON Schema checks as lines for the form, like `pattern: ^.+$`.
+    /// The other JSON Schema checks as lines for the form, like `not empty` or `pattern: ^.+$`.
     pub constraints: Vec<String>,
+    /// What to say about a value the schema refuses, instead of the schema's own message.
+    pub advice: Option<String>,
     validator: jsonschema::Validator,
 }
 
@@ -254,6 +256,7 @@ fn parse_var(name: &str, entry: Value, names: &[String]) -> Result<Var> {
         when,
         choices,
         constraints,
+        advice: None,
         validator,
     };
     if let Default::Value(value) = &var.default {
@@ -270,6 +273,9 @@ fn checks(schema: &toml::Table, prefix: &str) -> Vec<String> {
         .iter()
         .filter(|(key, _)| !shown_elsewhere.contains(&key.as_str()))
         .map(|(key, value)| match value {
+            Value::Integer(1) if key == "minLength" => format!("{prefix}not empty"),
+            Value::Integer(1) if key == "minItems" => format!("{prefix}at least one"),
+            Value::Boolean(true) if key == "uniqueItems" => format!("{prefix}none of them twice"),
             Value::String(s) => format!("{prefix}{key}: {s}"),
             other => format!("{prefix}{key}: {other}"),
         })
@@ -331,10 +337,11 @@ impl Var {
     ///
     /// # Errors
     ///
-    /// Returns the first message the schema gives.
+    /// Returns the variable's advice, or else the first message the schema gives.
     pub fn check(&self, value: &Value) -> Result<(), String> {
         let json = serde_json::to_value(value).map_err(|e| e.to_string())?;
-        self.validator.validate(&json).map_err(|e| e.to_string())
+        let checked = self.validator.validate(&json);
+        checked.map_err(|e| self.advice.clone().unwrap_or_else(|| e.to_string()))
     }
 
     /// Reads `raw` (what a person typed, or `--set` gave) as this variable's type and checks it.
@@ -380,6 +387,15 @@ pub(crate) fn text_of(value: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Array(items) => items.iter().map(text_of).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
+    }
+}
+
+/// A value as a person reads it. [`text_of`] is what they type.
+pub(crate) fn shown(value: &Value) -> String {
+    match value {
+        Value::Boolean(on) => if *on { "yes" } else { "no" }.to_owned(),
+        value if text_of(value).is_empty() => "(none)".to_owned(),
+        value => text_of(value),
     }
 }
 

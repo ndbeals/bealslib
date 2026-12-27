@@ -11,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 
+use super::look;
 use crate::engine::{AllDecisions, TemplateConflict};
 use crate::merge::{Choice, Note, NoteKind, What};
 
@@ -164,8 +165,20 @@ impl Resolver {
         );
         frame.render_widget(Paragraph::new(self.summary()), summary);
         frame.render_widget(
-            Paragraph::new("y: yours   t: template   o: both   l: leave markers   b: base   PgUp/PgDn: scroll   n/p: next/previous   Enter: finish   Esc: cancel")
-                .style(Style::new().fg(Color::DarkGray)),
+            look::keys(
+                &[
+                    ("Enter", "finish"),
+                    ("Esc", "cancel"),
+                    ("y", "yours"),
+                    ("t", "template"),
+                    ("o", "both"),
+                    ("l", "leave markers"),
+                    ("n/p", "next/previous"),
+                    ("b", "base"),
+                    ("PgUp/PgDn", "scroll"),
+                ],
+                footer.width,
+            ),
             footer,
         );
         let [left, right] =

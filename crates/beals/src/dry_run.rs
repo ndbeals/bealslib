@@ -7,6 +7,8 @@ use std::time::Duration;
 use beals_files::{Fs, Meta, OverlayFs, RealFs, Replaced};
 
 use crate::engine::ensure_writable;
+use crate::git;
+use crate::lock::LOCK_PATH;
 
 /// Reads fall through to the project folder; writes stay in memory, for [`DryRun::changes`].
 #[derive(Debug)]
@@ -16,12 +18,27 @@ pub struct DryRun {
 }
 
 /// A file the run would have written, and what it holds now (`None`: it is new).
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     /// Relative to the project folder, `/` separated.
     pub path: String,
     pub before: Option<Vec<u8>>,
     pub after: Vec<u8>,
+}
+
+/// What `changes` do to the project, as `git diff` text. Without the lock: it holds every template's text,
+/// so its diff would bury the others.
+///
+/// # Errors
+///
+/// Fails if a file cannot be hashed.
+pub fn diff(changes: &[Change]) -> anyhow::Result<String> {
+    let mut diff = String::new();
+    for c in changes.iter().filter(|c| c.path != LOCK_PATH) {
+        let sides = ("project", "updated");
+        diff += &git::diff(&c.path, sides, c.before.as_deref(), Some(&c.after))?;
+    }
+    Ok(diff)
 }
 
 impl DryRun {

@@ -14,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListState, Paragraph, Wrap};
 
+use super::look;
 use super::resolve::rows;
 
 /// The `delta` command in our style; `None` with `NO_COLOR` set, which it does not follow.
@@ -225,10 +226,15 @@ impl Viewer {
         self.render_list(frame, left);
         self.render_diff(frame, right);
         frame.render_widget(
-            Paragraph::new(
-                "n/p: file   Up/Down, PgUp/PgDn, Home/End: scroll   s: side by side (delta)   q: quit",
-            )
-            .style(Style::new().fg(Color::DarkGray)),
+            look::keys(
+                &[
+                    ("q", "close"),
+                    ("n/p", "file"),
+                    ("Up/Down PgUp/PgDn Home/End", "scroll"),
+                    ("s", "side by side (delta)"),
+                ],
+                footer.width,
+            ),
             footer,
         );
     }

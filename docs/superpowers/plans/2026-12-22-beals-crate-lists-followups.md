@@ -11,7 +11,8 @@ What [the plan](2026-12-22-beals-crate-lists.md) left open. Design:
 - **Run `beals update` here after the release.** This repo's own lock has no lists or pattern yet. No crate is touched.
 - **Look over the agent's own choices.** The approved design does not mention these:
   - Applying a second template later does not reuse the lists or pattern in the lock, only its own defaults. Templates
-    applied in one command do share them. This is an exception to the shared answers of piece 2.
+    applied in one command did share them; since 2026-12-27 they don't either, as `release` took `rust`'s names for programs.
+    This is an exception to the shared answers of piece 2.
   - Two ordinary files whose paths differ only in case are an error, on every OS.
   - The error for `update --set programs=…` names `cargo new`, although any template can use `[[repeat]]`.
 
@@ -30,7 +31,8 @@ What [the plan](2026-12-22-beals-crate-lists.md) left open. Design:
 
 - A program whose full name is `build` or `deps` is written, but Cargo then refuses the workspace. The default pattern can't
   give such a name, unless the project itself has it.
-- A bad pattern or full name shows only after the last form, so the answers are lost.
+- Done (2026-12-27): a bad pattern or full name shows only after the last form, but in the review, from where the user can go
+  back to it.
 - In a project with its own `members` list, the new crates must be added to it. `apply` prints a conflict note.
 - A write that fails halfway leaves a crate folder that a retry skips. Delete the folder first.
 - `update --set project_name=new` leaves the crates under their old names, by design.

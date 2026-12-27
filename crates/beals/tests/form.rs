@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use beals::flow::{Head, Questions, Typed};
 use beals::template::Template;
 use beals::tui::form::{Form, FormOutcome};
 use beals::tui::terminal::{burst_keys, paste_keys};
@@ -39,9 +41,32 @@ fn template(manifest: &str) -> Template {
 
 /// A form starting from the template's defaults overlaid by `set`, as `apply` does.
 fn form<'a>(t: &'a Template, set: &str) -> Form<'a> {
+    Form::new(questions(t, set)).unwrap()
+}
+
+fn questions<'a>(t: &'a Template, set: &str) -> Questions<'a> {
     let mut values = defaults(&t.vars, Path::new(".")).unwrap();
     values.extend(set.parse::<toml::Table>().unwrap());
-    Form::new("t", &t.vars, values, Path::new(".")).unwrap()
+    Questions {
+        head: Head {
+            command: "apply",
+            ..Head::default()
+        },
+        title: "t",
+        about: "",
+        vars: &t.vars,
+        hidden: Vec::new(),
+        values,
+        origins: BTreeMap::new(),
+        typed: Typed::new(),
+        refused: None,
+        dir: Path::new("."),
+    }
+}
+
+/// Ctrl-N, which finishes a form from any variable.
+fn finish(form: &mut Form) -> Option<FormOutcome> {
+    ctrl(form, 'n')
 }
 
 fn press(form: &mut Form, code: KeyCode) -> Option<FormOutcome> {
@@ -76,7 +101,11 @@ fn goto(form: &mut Form, name: &str) {
 }
 
 fn screen(form: &Form) -> String {
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    sized(form, 100, 30)
+}
+
+fn sized(form: &Form, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| form.render(frame)).unwrap();
     let buffer = terminal.backend().buffer();
     (0..buffer.area.height)
@@ -91,7 +120,7 @@ fn screen(form: &Form) -> String {
 
 fn done(outcome: Option<FormOutcome>) -> toml::Table {
     match outcome {
-        Some(FormOutcome::Done(values)) => values,
+        Some(FormOutcome::Done(values, _)) => values,
         _ => panic!("expected Done"),
     }
 }
@@ -108,17 +137,14 @@ fn text_edit_validates_live() {
         "{}",
         screen(&f)
     );
-    assert!(
-        press(&mut f, KeyCode::Enter).is_none(),
-        "an invalid form must not finish"
-    );
+    assert!(finish(&mut f).is_none(), "an invalid form must not finish");
     clear(&mut f);
     type_text(&mut f, "0");
     assert!(screen(&f).contains("minimum"), "{}", screen(&f));
     clear(&mut f);
     type_text(&mut f, "7");
     assert!(!screen(&f).contains("expected a whole number"));
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["count"], 7.into());
+    assert_eq!(done(finish(&mut f))["count"], 7.into());
 }
 
 #[test]
@@ -129,7 +155,7 @@ fn integer_edge_inputs_never_store() {
         goto(&mut f, "count");
         clear(&mut f);
         type_text(&mut f, input);
-        assert!(press(&mut f, KeyCode::Enter).is_none(), "{input:?}");
+        assert!(finish(&mut f).is_none(), "{input:?}");
         assert_eq!(f.selected(), Some("count"), "{input:?}");
     }
 }
@@ -140,40 +166,60 @@ fn bool_toggle_and_enter_done() {
     let mut f = form(&t, "");
     assert_eq!(f.selected(), Some("gui"));
     assert!(press(&mut f, KeyCode::Char(' ')).is_none());
-    let values = done(press(&mut f, KeyCode::Enter));
+    let values = done(finish(&mut f));
     assert_eq!(values["gui"], true.into());
     assert_eq!(values["count"], 3.into());
     assert_eq!(values["edition"], "2024".into());
 }
 
 #[test]
-fn enum_picker_selects() {
+fn a_choice_changes_with_space_and_the_arrows_beside_it() {
     let t = template(MANIFEST);
     let mut f = form(&t, "");
     goto(&mut f, "edition");
-    // Up and Down move the highlight inside a picker, not between variables.
-    press(&mut f, KeyCode::Up);
+    press(&mut f, KeyCode::Left);
+    assert!(screen(&f).contains("(x) 2021"), "{}", screen(&f));
     assert_eq!(f.selected(), Some("edition"));
-    // Highlighting is not choosing: Enter selects, a second Enter finishes.
-    assert!(press(&mut f, KeyCode::Enter).is_none());
-    assert_eq!(
-        done(press(&mut f, KeyCode::Enter))["edition"],
-        "2021".into()
-    );
+    press(&mut f, KeyCode::Char(' '));
+    press(&mut f, KeyCode::Right);
+    assert_eq!(done(finish(&mut f))["edition"], "2021".into());
 }
 
 #[test]
-fn when_hides_holder() {
+fn moving_past_a_choice_does_not_change_it() {
+    let t = template(MANIFEST);
+    let mut f = form(&t, "");
+    let codes = [KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Up];
+    for (code, on) in codes
+        .into_iter()
+        .zip(["count", "edition", "name", "edition"])
+    {
+        press(&mut f, code);
+        assert_eq!(f.selected(), Some(on));
+    }
+    press(&mut f, KeyCode::Tab);
+    assert_eq!(done(finish(&mut f))["edition"], "2024".into());
+}
+
+#[test]
+fn a_variable_that_does_not_apply_says_why_and_cannot_be_selected() {
     let t = template(
         "[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\ndefault = \"x\"\nwhen = \"license\"\n",
     );
     let mut f = form(&t, "");
-    assert!(!screen(&f).contains("holder"), "{}", screen(&f));
-    // Hidden: even an empty value would not stop the form, and it keeps its default.
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["holder"], "x".into());
-    let mut f = form(&t, "");
+    assert!(
+        screen(&f).contains("- holder   needs license"),
+        "{}",
+        screen(&f)
+    );
+    press(&mut f, KeyCode::Down);
+    assert_eq!(f.selected(), Some("license"));
+    // Even an empty value would not stop the form, and it keeps its default.
+    assert_eq!(done(finish(&mut f))["holder"], "x".into());
     press(&mut f, KeyCode::Char(' '));
-    assert!(screen(&f).contains("holder"), "{}", screen(&f));
+    assert!(!screen(&f).contains("needs license"), "{}", screen(&f));
+    press(&mut f, KeyCode::Down);
+    assert_eq!(f.selected(), Some("holder"));
 }
 
 #[test]
@@ -182,12 +228,9 @@ fn hidden_invalid_variable_does_not_block() {
         "[vars]\nlicense = false\n[vars.holder]\ntype = \"string\"\nminLength = 1\nwhen = \"license\"\n",
     );
     let mut f = form(&t, "");
-    assert!(matches!(
-        press(&mut f, KeyCode::Enter),
-        Some(FormOutcome::Done(_))
-    ));
+    assert!(matches!(finish(&mut f), Some(FormOutcome::Done(..))));
     let mut f = form(&t, "license = true");
-    assert!(press(&mut f, KeyCode::Enter).is_none());
+    assert!(finish(&mut f).is_none());
     assert_eq!(f.selected(), Some("holder"));
 }
 
@@ -197,25 +240,153 @@ fn ctrl_r_resets_to_default() {
     let mut f = form(&t, "");
     goto(&mut f, "name");
     type_text(&mut f, "1");
-    assert!(
-        press(&mut f, KeyCode::Enter).is_none(),
-        "digits break the pattern"
-    );
+    assert!(finish(&mut f).is_none(), "digits break the pattern");
     assert!(ctrl(&mut f, 'r').is_none());
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["name"], "abc".into());
+    assert_eq!(done(finish(&mut f))["name"], "abc".into());
 }
 
 #[test]
-fn esc_and_ctrl_c_cancel() {
+fn esc_asks_before_it_quits_and_ctrl_c_does_not() {
     let t = template(MANIFEST);
-    assert!(matches!(
-        press(&mut form(&t, ""), KeyCode::Esc),
-        Some(FormOutcome::Cancelled)
-    ));
-    assert!(matches!(
-        ctrl(&mut form(&t, ""), 'c'),
-        Some(FormOutcome::Cancelled)
-    ));
+    let mut f = form(&t, "");
+    assert!(press(&mut f, KeyCode::Esc).is_none());
+    assert!(screen(&f).contains("Quit?"), "{}", screen(&f));
+    // Any key but y stays, and does nothing else.
+    assert!(press(&mut f, KeyCode::Down).is_none());
+    assert!(!screen(&f).contains("Quit?"), "{}", screen(&f));
+    assert_eq!(f.selected(), Some("gui"));
+    press(&mut f, KeyCode::Esc);
+    let quit = press(&mut f, KeyCode::Char('y'));
+    assert!(matches!(quit, Some(FormOutcome::Cancelled)));
+    let quit = ctrl(&mut form(&t, ""), 'c');
+    assert!(matches!(quit, Some(FormOutcome::Cancelled)));
+}
+
+#[test]
+fn what_was_typed_is_there_again_after_going_back() {
+    let t = template(MANIFEST);
+    let mut q = questions(&t, "");
+    q.head.back = true;
+    let mut f = Form::new(q).unwrap();
+    goto(&mut f, "count");
+    clear(&mut f);
+    type_text(&mut f, "x");
+    goto(&mut f, "name");
+    type_text(&mut f, "d");
+    // Also what is not valid; only what was edited, so the rest can follow other answers.
+    let Some(FormOutcome::Back(typed)) = press(&mut f, KeyCode::Esc) else {
+        panic!("back")
+    };
+    let expected = [("count", "x"), ("name", "abcd")];
+    let expected = expected.map(|(name, text)| (name.to_owned(), text.to_owned()));
+    assert_eq!(typed, Typed::from(expected));
+
+    let mut q = questions(&t, "gui = true\nname = \"other\"");
+    q.typed = typed;
+    let mut f = Form::new(q).unwrap();
+    assert_eq!(f.selected(), Some("gui"));
+    assert!(finish(&mut f).is_none());
+    assert_eq!(f.selected(), Some("count"));
+    clear(&mut f);
+    type_text(&mut f, "5");
+    let values = done(finish(&mut f));
+    assert_eq!(values["name"], "abcd".into());
+    assert_eq!(values["gui"], true.into());
+}
+
+#[test]
+fn a_value_from_elsewhere_says_so_until_it_is_changed() {
+    let t = template(MANIFEST);
+    let mut q = questions(&t, "gui = true");
+    q.origins = BTreeMap::from([("gui".to_owned(), "rust".to_owned())]);
+    let mut f = Form::new(q).unwrap();
+    assert!(screen(&f).contains("yes, from rust"), "{}", screen(&f));
+    // The default is then a choice too, and stays one.
+    ctrl(&mut f, 'r');
+    assert!(!screen(&f).contains("from rust"), "{}", screen(&f));
+    let Some(FormOutcome::Done(values, typed)) = finish(&mut f) else {
+        panic!("done")
+    };
+    assert_eq!(values["gui"], false.into());
+    assert_eq!(typed["gui"], "false");
+}
+
+#[test]
+fn a_refused_value_blocks_until_it_is_edited() {
+    let t = template(MANIFEST);
+    let mut q = questions(&t, "");
+    q.refused = Some(("name".to_owned(), "is taken".to_owned()));
+    let mut f = Form::new(q).unwrap();
+    assert!(finish(&mut f).is_none());
+    assert_eq!(f.selected(), Some("name"));
+    assert!(screen(&f).contains("! name is taken"), "{}", screen(&f));
+    type_text(&mut f, "x");
+    assert_eq!(done(finish(&mut f))["name"], "abcx".into());
+}
+
+#[test]
+fn enter_goes_through_the_variables_and_stops_at_a_wrong_one() {
+    let t = template(MANIFEST);
+    let mut f = form(&t, "count = 0");
+    let enter = KeyCode::Enter;
+    assert!(press(&mut f, enter).is_none());
+    assert!(press(&mut f, enter).is_none());
+    assert_eq!(f.selected(), Some("count"));
+    clear(&mut f);
+    type_text(&mut f, "2");
+    for on in ["edition", "name"] {
+        assert!(press(&mut f, enter).is_none());
+        assert_eq!(f.selected(), Some(on));
+    }
+    assert_eq!(done(press(&mut f, enter))["count"], 2.into());
+}
+
+#[test]
+fn ctrl_w_deletes_a_word_and_ctrl_u_all_before_the_cursor() {
+    let t = template("[vars.t]\ntype = \"string\"\ndefault = \"one, two  \"\n");
+    let mut f = form(&t, "");
+    ctrl(&mut f, 'w');
+    type_text(&mut f, "x");
+    assert!(screen(&f).contains("> one, x"), "{}", screen(&f));
+    press(&mut f, KeyCode::Left);
+    ctrl(&mut f, 'u');
+    assert_eq!(done(finish(&mut f))["t"], "x".into());
+}
+
+#[test]
+fn the_end_of_a_long_text_shows_with_the_cursor_in_the_box() {
+    let t = template("[vars.t]\ntype = \"string\"\ndefault = \"\"\n");
+    let mut f = form(&t, "");
+    type_text(&mut f, &"a".repeat(90));
+    type_text(&mut f, "end");
+    assert!(screen(&f).contains("aend"), "{}", screen(&f));
+    assert!(cursor_x(&f) < 99, "{}", cursor_x(&f));
+    press(&mut f, KeyCode::Home);
+    assert!(screen(&f).contains("> aaa"), "{}", screen(&f));
+}
+
+#[test]
+fn a_tiny_terminal_shows_the_selected_value_and_what_is_wrong() {
+    let t = template(MANIFEST);
+    let mut f = form(&t, "");
+    goto(&mut f, "edition");
+    assert!(
+        sized(&f, 44, 8).contains("(x) 2024"),
+        "{}",
+        sized(&f, 44, 8)
+    );
+    goto(&mut f, "count");
+    clear(&mut f);
+    let shown = sized(&f, 44, 8);
+    assert!(shown.contains("! count expected a whole"), "{shown}");
+    assert!(
+        shown.contains("Enter next") && shown.contains("Esc quit"),
+        "{shown}"
+    );
+    // No size may panic.
+    for (width, height) in [(1, 1), (5, 3), (20, 5), (60, 14), (250, 80)] {
+        sized(&f, width, height);
+    }
 }
 
 #[test]
@@ -243,7 +414,7 @@ fn release_and_repeat_events_are_ignored() {
             kind,
         ));
     }
-    let values = done(press(&mut f, KeyCode::Enter));
+    let values = done(finish(&mut f));
     assert_eq!(values["name"], "abc".into());
     assert_eq!(values["gui"], false.into());
     // A press moves once.
@@ -257,11 +428,11 @@ fn enter_on_invalid_jumps_to_first_invalid() {
     let t = template(MANIFEST);
     let mut f = form(&t, "count = 0\nname = \"BAD\"");
     assert_eq!(f.selected(), Some("gui"));
-    assert!(press(&mut f, KeyCode::Enter).is_none());
+    assert!(finish(&mut f).is_none());
     assert_eq!(f.selected(), Some("count"));
     clear(&mut f);
     type_text(&mut f, "2");
-    assert!(press(&mut f, KeyCode::Enter).is_none());
+    assert!(finish(&mut f).is_none());
     assert_eq!(f.selected(), Some("name"));
 }
 
@@ -277,7 +448,7 @@ fn text_editing_moves_the_cursor() {
     press(&mut f, KeyCode::Delete);
     press(&mut f, KeyCode::Left);
     press(&mut f, KeyCode::Backspace);
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["name"], "ac".into());
+    assert_eq!(done(finish(&mut f))["name"], "ac".into());
 }
 
 #[test]
@@ -285,9 +456,9 @@ fn a_required_variable_without_a_value_blocks_and_shows_why() {
     let t = template("[vars.who]\ntype = \"string\"\nminLength = 1\n");
     let mut f = form(&t, "");
     assert!(screen(&f).contains("is required"), "{}", screen(&f));
-    assert!(press(&mut f, KeyCode::Enter).is_none());
+    assert!(finish(&mut f).is_none());
     type_text(&mut f, "me");
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["who"], "me".into());
+    assert_eq!(done(finish(&mut f))["who"], "me".into());
 }
 
 #[test]
@@ -299,26 +470,12 @@ fn altgr_characters_are_typed() {
         KeyCode::Char('@'),
         KeyModifiers::CONTROL | KeyModifiers::ALT,
     ));
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "x@".into());
+    assert_eq!(done(finish(&mut f))["t"], "x@".into());
     // Ctrl or Alt alone are shortcuts, not text.
     let mut f = form(&t, "");
     f.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
     f.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT));
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "x".into());
-}
-
-#[test]
-fn leaving_a_picker_chooses_the_highlight_and_the_screen_says_how() {
-    let t = template(MANIFEST);
-    let mut f = form(&t, "");
-    goto(&mut f, "edition");
-    assert!(screen(&f).contains("Enter: choose"), "{}", screen(&f));
-    press(&mut f, KeyCode::Up);
-    press(&mut f, KeyCode::Tab);
-    assert_eq!(
-        done(press(&mut f, KeyCode::Enter))["edition"],
-        "2021".into()
-    );
+    assert_eq!(done(finish(&mut f))["t"], "x".into());
 }
 
 #[test]
@@ -330,7 +487,7 @@ fn pasted_text_is_typed_and_its_newlines_never_confirm() {
     for key in keys {
         assert!(f.key(key).is_none());
     }
-    assert_eq!(done(press(&mut f, KeyCode::Enter))["t"], "abcd".into());
+    assert_eq!(done(finish(&mut f))["t"], "abcd".into());
 }
 
 #[test]
@@ -373,7 +530,7 @@ fn a_condition_that_fails_shows_the_variable_and_why() {
         "[vars.count]\ntype = \"integer\"\ndefault = 0\n[vars.extra]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"count + 1 > 2\"\n",
     );
     let mut f = form(&t, "");
-    assert!(!screen(&f).contains("extra"), "{}", screen(&f));
+    assert!(screen(&f).contains("- extra"), "{}", screen(&f));
     goto(&mut f, "count");
     clear(&mut f);
     goto(&mut f, "extra");
@@ -390,19 +547,25 @@ fn a_list_is_edited_as_text_and_shows_what_depends_on_it() {
         "[vars.names]\ntype = \"array\"\ndefault = []\nitems.pattern = \"^[a-z]+$\"\n[vars.how]\ntype = \"string\"\ndefault = \"d\"\nwhen = \"names\"\n",
     );
     let mut f = form(&t, "");
-    assert!(!screen(&f).contains("how = d"), "{}", screen(&f));
+    assert!(
+        screen(&f).contains("- how    needs names"),
+        "{}",
+        screen(&f)
+    );
     type_text(&mut f, "ab, c");
-    assert!(screen(&f).contains("names = ab, c"), "{}", screen(&f));
-    assert!(screen(&f).contains("how = d"), "{}", screen(&f));
-    let Some(FormOutcome::Done(values)) = press(&mut f, KeyCode::Enter) else {
+    assert!(screen(&f).contains("names  ab, c"), "{}", screen(&f));
+    assert!(screen(&f).contains("how    d"), "{}", screen(&f));
+    let Some(FormOutcome::Done(values, _)) = finish(&mut f) else {
         panic!("done")
     };
     assert_eq!(values["names"], toml::Value::from(vec!["ab", "c"]));
 
     // An invalid stored value that is left out neither shows nor blocks.
-    let mut f = form(&t, "names = [\"1\"]").without(vec!["names".into()]);
-    assert!(!screen(&f).contains("names"), "{}", screen(&f));
-    let Some(FormOutcome::Done(values)) = press(&mut f, KeyCode::Enter) else {
+    let mut q = questions(&t, "names = [\"1\"]");
+    q.hidden = vec!["names".into()];
+    let mut f = Form::new(q).unwrap();
+    assert!(!screen(&f).contains("names  "), "{}", screen(&f));
+    let Some(FormOutcome::Done(values, _)) = finish(&mut f) else {
         panic!("done")
     };
     assert_eq!(values["names"], toml::Value::from(vec!["1"]));
