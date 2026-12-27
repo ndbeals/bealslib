@@ -109,6 +109,14 @@ fn checks_a_tag_as_this_repo_does() {
     assert_eq!(ours, checks(&repo));
 }
 
+/// This repo's releases get their notes the way the template's do.
+#[test]
+fn writes_notes_as_this_repo_does() {
+    let ours = render("programs = ['a']").remove("cliff.toml").unwrap();
+    let repo = include_str!("../../../cliff.toml").replace("\r\n", "\n");
+    assert_eq!(ours, repo);
+}
+
 #[test]
 fn the_installer_is_on_with_the_msi_template() {
     let templates = builtin().unwrap();

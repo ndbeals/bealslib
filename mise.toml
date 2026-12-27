@@ -27,6 +27,8 @@ uv = "0.14.0"
 cargo-zigbuild = { version = "0.25.1", os = ["linux"] }
 "github:rust-cross/cargo-xwin" = { version = "0.25.0", os = ["linux"] }
 zig = { version = "0.17.1", os = ["linux"] }
+# Writes the notes of a release from the commits, as cliff.toml says.
+"aqua:orhun/git-cliff" = "2.14.2"
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -214,6 +216,10 @@ run = "beals semver release minor --push"
 [tasks.release-major]
 description = "Bump the workspace major version, commit, tag and push it"
 run = "beals semver release major --push"
+
+[tasks.release-notes]
+description = "Print what the notes of the next release would say"
+run = "git-cliff --unreleased"
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.
