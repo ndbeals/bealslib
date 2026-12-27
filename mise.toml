@@ -22,7 +22,7 @@ sccache = "0.22.0"
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.14.0"
-"pipx:graphifyy" = "0.9.132"
+"pipx:graphifyy" = "0.9.133"
 # Build the Windows and macOS tests on Linux (.github/cross/).
 cargo-zigbuild = { version = "0.25.1", os = ["linux"] }
 "github:rust-cross/cargo-xwin" = { version = "0.25.0", os = ["linux"] }
@@ -30,7 +30,7 @@ zig = { version = "0.17.1", os = ["linux"] }
 # Writes the notes of a release from the commits, as cliff.toml says.
 "aqua:orhun/git-cliff" = "2.14.2"
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.18.0"
+hk = "2.19.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run

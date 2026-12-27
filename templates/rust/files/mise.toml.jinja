@@ -20,7 +20,7 @@ sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
 "github:ndbeals/bealslib" = { version = "{{ beals_version }}", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.18.0"
+hk = "2.19.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
