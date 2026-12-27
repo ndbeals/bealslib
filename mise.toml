@@ -18,7 +18,7 @@ task.run_auto_install = false
 mr-boxington = "2.6.0"
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.13", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.4.3", minimum_release_age = "0s" }
 # Knowledge graph of the repo (the graph task). mise installs it with uv, which brings its own
 # Python.
 uv = "0.14.0"

@@ -2,7 +2,7 @@
 version = 1
 
 [template.ai-coding]
-beals = "0.3.13"
+beals = "0.4.3"
 skipped = []
 
 [template.ai-coding.vars]
@@ -31,6 +31,9 @@ Commit subjects read `type(scope): summary` (`feat`, `fix`, `docs`, `style`, `re
 
 hk runs the git hooks in `.config/hk/`; its `commit-msg` hook rejects other subjects. Turn them on once
 per clone with `mise run hooks`. A hook of the project's own goes in a new file there.
+
+No merge commits from `git pull` on `main`: the `pre-push` hook refuses them, and `mise run hooks` makes
+pulls rebase (`pull.rebase=merges`). Merging a branch into `main` is fine.
 """
 ".claude/rules/graphify.md" = """
 # graphify
@@ -48,9 +51,8 @@ Rules:
 ".claude/rules/plugins.md" = """
 # Plugins
 
-`.claude/settings.json` enables the plugins this project uses (superpowers, context7,
-claude-md-management, ponytail, i-have-adhd). Enabling does not install: each clone runs
-`bash scripts/install-ai-plugins.sh` once. Agents don't run it, because it installs software;
+`.claude/settings.json` enables the plugins this project uses. Enabling does not install: each clone
+runs `bash scripts/install-ai-plugins.sh` once. Agents don't run it, because it installs software;
 tell the user when a plugin shows as "enabled but not installed".
 """
 ".claude/rules/testing.md" = """
@@ -159,9 +161,38 @@ import "hk:/Builtins.pkl"
 // Commit subjects must be "type(scope): text".
 hooks = Map("commit-msg", Map("conventional-commit", Builtins.check_conventional_commit))
 """
+".config/hk/pull-merges.pkl" = """
+import "hk:/Config.pkl"
+
+// Keeps the merge commits of `git pull` out of main; merges of branches pass.
+hooks = Map("pre-push", Map("pull-merges", new Config.Step {
+  check = "sh .githooks/check-pull-merges.sh"
+  stdin = "{{hook_stdin}}"
+}))
+"""
 ".gitattributes" = """
 # A shell script with CRLF line ends doesn't run on Linux and macOS.
 *.sh text eol=lf
+"""
+".githooks/check-pull-merges.sh" = """
+#!/bin/sh
+# Refuses a push of main that would leave the remote's main on a side branch, as a `git pull` that merges
+# does (hk's pre-push hook, .config/hk/pull-merges.pkl). Merging a branch into main is fine: the
+# remote's main then stays on the first-parent line. stdin has git's "<local ref> <local sha> <remote
+# ref> <remote sha>" lines.
+status=0
+# The last line may come without its line end.
+while read -r _ local_sha remote_ref remote_sha || [ -n "$local_sha" ]; do
+    [ "$remote_ref" = refs/heads/main ] || continue
+    # A new main, a deleted one, or a forced push: nothing was merged into this one.
+    git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null || continue
+    git rev-list --first-parent "$local_sha" | grep -qx "$remote_sha" && continue
+    echo "A pull merged the remote's main into yours. Put your commits on top of it, then push again:" >&2
+    # Without rebase-cousins git leaves the commits, and the merge, where they are.
+    echo "  git rebase --rebase-merges=rebase-cousins $remote_sha" >&2
+    status=1
+done
+exit $status
 """
 ".gitignore" = """
 # Personal agent settings, agent worktrees and tool output
@@ -218,9 +249,10 @@ uv = "0.14.0"
 hk = "2.18.0"
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.
@@ -258,7 +290,7 @@ exit "$failed"
 '''
 
 [template.path-guard]
-beals = "0.3.13"
+beals = "0.4.3"
 skipped = []
 
 [template.path-guard.vars]
@@ -282,8 +314,10 @@ this machine's user name and commit emails that aren't noreply addresses.
 - On Windows, run all but the first from Git Bash: they need `sh`.
 - CI runs it on every push and pull request (`.github/workflows/path-guard.yml`).
 
-A deliberate path goes in `.githooks/allow-paths`, or on a line that carries `path-ok`. Never skip
-the hooks with `--no-verify`.
+The exception is a path that says nothing about a person or a PC, such as a made-up one in a test or
+`Program Files`. The guard can't tell, so put `path-ok` on its line, or list the file in
+`.githooks/allow-paths`. It checks only added lines, so older ones may lack the mark. Never skip the
+hooks with `--no-verify`.
 """
 ".config/hk/path-guard.pkl" = """
 import "hk:/Config.pkl"
@@ -627,11 +661,12 @@ hooks {
 hk = "2.18.0"
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 # The same: replaces the one from before hk, which an update would otherwise leave in place.
-run_windows = "hk install --mise"
+run_windows = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
@@ -643,7 +678,7 @@ run = "sh .githooks/test.sh"
 """
 
 [template.rust]
-beals = "0.3.13"
+beals = "0.4.3"
 skipped = []
 
 [template.rust.vars]
@@ -710,7 +745,8 @@ SCCACHE_CLIENT_SIDE = "1"
 The `pre-commit` hook (`.config/hk/rust-fmt.pkl`, turned on by `mise run hooks`) refuses
 unformatted code; `mise run fmt` fixes it.
 
-Keep task bodies as plain `cargo` commands, so they run the same in any shell on any OS.
+Keep shell syntax (pipes, `&&`, variables) out of task bodies, so they run the same in any shell on
+any OS. A task that needs it runs a script.
 Machine-specific tweaks (linkers, env) go in uncommitted local config.
 
 ## Testing
@@ -1076,7 +1112,7 @@ idiomatic_version_file_enable_tools = ["rust"]
 # Compiler cache; wired up in .cargo/config.toml.
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
-"github:ndbeals/bealslib" = { version = "0.3.13", minimum_release_age = "0s" }
+"github:ndbeals/bealslib" = { version = "0.4.3", minimum_release_age = "0s" }
 # Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
 hk = "2.18.0"
 
@@ -1110,9 +1146,10 @@ SCCACHE_CLIENT_SIDE = "1"
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
 
 [tasks.hooks]
-description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
 # --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-run = "hk install --mise"
+# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
+run = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.build]
 description = "Build the whole workspace"
@@ -1146,12 +1183,13 @@ profile = "default"
 """
 
 [template.rust-ci]
-beals = "0.3.13"
+beals = "0.4.3"
 skipped = []
 
 [template.rust-ci.vars]
 linux = true
 macos = true
+tools = []
 windows = true
 windows_cross = true
 
@@ -1313,7 +1351,8 @@ jobs:
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       # The runners have rustup and a stable Rust, but not the pinned one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rustup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
@@ -1332,6 +1371,14 @@ jobs:
       # The runner's clang has no llvm-ar; cargo-xwin takes Rust's.
       - if: contains(inputs.target, 'windows')
         run: rustup component add llvm-tools
+      # Now, not at the job's end, so that a failed build keeps the download.
+      - if: steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          key: ${{ steps.rustup-cache.outputs.cache-primary-key }}
       # The project's own sccache version, so that CI never runs two different ones.
       - id: sccache
         run: echo "version=$(mise current sccache)" >> "$GITHUB_OUTPUT"
@@ -1401,6 +1448,9 @@ jobs:
     if: inputs.runner
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
+    env:
+      # As in test.yml.
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1438,7 +1488,8 @@ on:
     branches: [main]
   pull_request:
 
-# A new push to a pull request cancels its older run. Runs on main all finish.
+# A new push to a pull request cancels its older run. A run on main that has started finishes, but GitHub
+# cancels one that still waits when a newer push queues.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -1462,6 +1513,8 @@ jobs:
       # Proc macros too (not on Windows, where sccache can't). Off by default because the key doesn't
       # cover the system libraries they link.
       SCCACHE_CACHE_PROC_MACROS: "1"
+      # A failed test then says where it panicked: often the log is all there is to go on.
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1471,7 +1524,8 @@ jobs:
         shell: bash
         run: echo "version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       # The runners have rustup and a stable Rust, but not the pinned one.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: rustup-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
@@ -1487,6 +1541,14 @@ jobs:
           cache_save: ${{ github.ref == 'refs/heads/main' }}
       # Installs the pinned toolchain unless the cache had it, before rust-cache reads its version.
       - run: rustup toolchain install
+      # Now, not at the job's end, so that a failed test keeps the download.
+      - if: steps.rustup-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.rustup/toolchains/${{ steps.rust.outputs.version }}-*
+            ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
+          key: ${{ steps.rustup-cache.outputs.cache-primary-key }}
       # The project's own sccache version, so that CI never runs two different ones.
       - id: sccache
         shell: bash
@@ -1501,12 +1563,15 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           # Built dependencies are still worth keeping when a test fails.
           cache-on-failure: true
+      # Fails if Cargo.lock doesn't fit the Cargo.toml files, which the next steps would only put right for themselves.
+      - run: cargo fetch --locked
       - run: mise run test
       # Clippy with warnings as errors, after the tests so a failed test shows first. Each OS lints its
       # own cfg code, so a warning only Linux has fails here. bash, so that PowerShell on
       # Windows can't change how the `--` arguments reach mise.
       - shell: bash
         run: mise run lint -- -- -D warnings
+      - run: cargo fmt --all -- --check
       # Before rust-cache saves: sccache has these already.
       - if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
         run: uv run --no-project .github/drop-sccache-libs.py target/debug
