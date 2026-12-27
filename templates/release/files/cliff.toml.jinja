@@ -37,6 +37,8 @@ commit_parsers = [
   { message = "^(chore|build|ci|test|style)(\\(.+\\))?!?:", skip = true },
   { message = "^feat(\\(.+\\))?!?:", group = "<!-- 1 -->Features" },
   { message = "^fix(\\(.+\\))?!?:", group = "<!-- 2 -->Fixes" },
+  # Notes for the project itself.
+  { message = "^docs\\(followups\\)!?:", skip = true },
   { message = "^docs(\\(.+\\))?!?:", group = "<!-- 3 -->Docs" },
   { message = "^refactor(\\(.+\\))?!?:", group = "<!-- 4 -->Refactoring" },
   { message = "^perf(\\(.+\\))?!?:", group = "<!-- 5 -->Performance" },
