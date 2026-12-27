@@ -141,6 +141,12 @@ A whole-workspace nextest run fails in `beals-daemon`'s `plan_fail`: `beals` tur
 `arbitrary_precision` for every crate in the same build, and trybuild then writes a `Cargo.toml`
 cargo can't read. `mise run test` runs `beals` apart; by hand, add `--exclude beals`.
 
+## Compiler cache
+
+Local builds here go through mbx, not sccache as `.claude/rules/rust.md` (a template's copy) says: `cargo` under
+mise runs it (`[wrappers.cargo]` in `mise.toml`), and builds that don't fit in memory wait for each other. Check it
+with `mise exec -- mbx stats`. CI and the templates still use sccache.
+
 ## Worktrees
 
 For a worktree you made with `git worktree add`, pass `path` to `EnterWorktree`. Sibling repos are
