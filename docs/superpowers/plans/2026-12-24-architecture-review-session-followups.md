@@ -19,22 +19,10 @@ known limits. What is open in one crate is in that crate's file: [template files
 - [x] **Tests close the window** with a typed name, a refused map key and a colour code that wasn't entered (`close-*`). The gallery of
   `beals-gui` asks first: "Save and close", "Discard and close" or "Cancel". The question takes the focus, so what was typed counts as left
   by then: with `SaveMode::Each` it is saved before the user answers. `closed()` in the driver also fails if the app ended with an error.
-- [ ] **On Wayland, an app panics when a window closes with a popup open** (a dropdown, a menu, a colour picker). Found by those tests, and
-  it happens each time. It is in `gpui-fast-linux` 0.1.24, the newest: `drop_window` borrows the client's state, and hiding the popup
-  borrows it again (`fast/composition/wayland.rs:181`). What is still to be saved then is lost. The gallery waits two frames after a click in its question;
-  closing it with a popup open and nothing unsaved still panics. A fix is under review as
-  longbridge/gpui-fast#307 (that repository takes no issues). Once a release has it: raise the version here, close with a popup open to see
-  that it holds, and take out the wait in the gallery and the limit in the `beals-gui` README.
-  - **The fix was tried on 2026-12-24 and holds**, as a local patch on 0.1.24: with a dropdown, a menu and a colour picker open, closing
-    panics 15 of 15 times each without it and 0 of 7 with it. `mise run gui test` passes with it and without the wait. The result is a
-    comment on #307, which was approved but not merged then. Only headless sway was tried, not KDE or GNOME.
-  - [ ] **The rest waits, uncommitted, in the worktree `.claude/worktrees/gpui-popup-close`** (branch `gpui-popup-close`, no commits of
-    its own, behind `main`): the gallery without the wait, and the drafts `tmp-dropdown`, `tmp-menu` and `tmp-picker` in
-    `scripts/linux-gui/tests/`. They need real names and the comment with their rule. `mise run lint` and `mise run test` were not run there.
-    First see that the release was made after #307 was merged.
-  - [ ] **The `close-*` tests don't guard the wait.** Without the fix and the wait they mostly pass. `close-discards-colour` failed 4 times and
-    `close-saves-colour` once in 6 runs of seven tests at once, then neither in 8 more such runs. The logs weren't kept, so the
-    cause isn't known: this panic, or a flaky test. If one fails again, read `app.log` in its folder in `target/linux-gui/` before the next run.
+- [x] **On Wayland, closing a window with a popup open no longer panics** (a dropdown, a menu, a colour picker). `gpui-fast-linux` 0.1.24
+  borrowed the client's state twice; 0.1.25 has the fix (longbridge/gpui-fast#307). The lockfile is there, the gallery closes without a wait,
+  and the `close-with-*` tests fail on 0.1.24. Only headless sway was tried, not KDE or GNOME. The worktree
+  `.claude/worktrees/gpui-popup-close`, its branch and its uncommitted files are no longer needed.
 - [ ] **CI doesn't run them.** They need Docker and take about a minute after the build.
 - [x] **The lost click was the driver's**, not the debug build's. It made its mouse at the start but sent that only with the first move, so
   to the app the mouse was plugged in at that moment, and the press came before the app listened to it: the log of the protocol has the
