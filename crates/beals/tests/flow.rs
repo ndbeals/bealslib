@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
-use beals::engine::{AllDecisions, DISK, Engine, Plan, TemplateConflict, execute};
+use beals::engine::{AllDecisions, Answers, DISK, Engine, Plan, TemplateConflict, execute};
 use beals::flow::{self, Applying, Ask, Filled, Head, Offer, Questions, Review, Typed, Verdict};
 use beals::lock::LOCK_PATH;
 use beals::merge::{Note, NoteKind};
@@ -19,7 +19,8 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// What the user does at one question.
 enum Act<'a> {
-    /// Finishes a form with these values over the ones it starts from.
+    /// Finishes a form with these values over the ones it starts from: `template.variable`, or only
+    /// `variable` in a form with one section.
     Fill(&'a str),
     /// Presses these keys in the resolver, then Enter.
     Keys(&'a str),
@@ -110,49 +111,72 @@ impl Ask for Script<'_> {
         }
     }
 
-    fn fill(&self, mut q: Questions) -> Result<Filled> {
-        for var in q.vars {
-            let typed = q.typed.get(&var.name);
-            if let Some(value) = typed.and_then(|text| var.parse(text).ok()) {
-                q.values.insert(var.name.clone(), value);
-            }
-        }
+    fn fill(&self, q: Questions) -> Result<Filled> {
         // As a form would return it.
-        let typed = |answers: &toml::Table| -> Typed {
-            let texts = answers.iter().map(|(name, value)| {
-                let text = value.as_str().map(str::to_owned);
-                (name.clone(), text.unwrap_or_else(|| value.to_string()))
-            });
-            q.typed.clone().into_iter().chain(texts).collect()
+        let typed = |answers: &str| -> Typed {
+            let mut answers = answers.parse::<toml::Table>().unwrap();
+            if let [only] = &q.sections[..] {
+                answers = toml::Table::from_iter([(only.title.to_owned(), answers.into())]);
+            }
+            let mut typed = q.typed.clone();
+            for (title, values) in answers {
+                let texts = values.as_table().unwrap().iter().map(|(name, value)| {
+                    let text = value.as_str().map(str::to_owned);
+                    (name.clone(), text.unwrap_or_else(|| value.to_string()))
+                });
+                typed.entry(title).or_default().extend(texts);
+            }
+            typed
         };
-        let shown: Vec<String> = q
-            .vars
+        let filled = |typed: &Typed| -> Answers {
+            let mut answers = Answers::new();
+            for (n, section) in q.sections.iter().enumerate() {
+                let mut values = (q.starts)(n, &answers).values;
+                for var in section.vars {
+                    let text = typed.get(section.title).and_then(|t| t.get(&var.name));
+                    if let Some(value) = text.and_then(|text| var.parse(text).ok()) {
+                        values.insert(var.name.clone(), value);
+                    }
+                }
+                answers.push((section.title.to_owned(), values));
+            }
+            answers
+        };
+        let now = filled(&q.typed);
+        let sections = q
+            .sections
             .iter()
-            .filter(|v| !q.hidden.contains(&v.name) && is_visible(v, &q.values, q.dir).unwrap())
-            .map(|v| match q.values.get(&v.name) {
-                Some(value) => format!("{}={value}", v.name),
-                None => format!("{}=?", v.name),
-            })
-            .collect();
+            .zip(&now)
+            .map(|(section, (title, values))| {
+                let shown = section.vars.iter().filter(|v| {
+                    !section.hidden.contains(&v.name) && is_visible(v, values, q.dir).unwrap()
+                });
+                let shown = shown.map(|v| match values.get(&v.name) {
+                    Some(value) => format!(" {}={value}", v.name),
+                    None => format!(" {}=?", v.name),
+                });
+                format!("{title}:{}", shown.collect::<String>())
+            });
+        let shown: Vec<String> = sections.collect();
         let refused = q
             .refused
             .as_ref()
             .map(|(name, why)| format!(" ({name} {why})"));
         let refused = refused.unwrap_or_default();
-        match self.next(format!("{}: {}{refused}", q.title, shown.join(" "))) {
+        match self.next(format!("{}{refused}", shown.join("; "))) {
             Fill(answers) => {
-                let answers = answers.parse::<toml::Table>().unwrap();
-                let typed = typed(&answers);
-                let mut values = q.values.clone();
-                values.extend(answers);
-                let mut wrong = problems(q.vars, &values, q.dir).unwrap();
-                wrong.retain(|p| !q.hidden.contains(&p.name));
-                assert!(wrong.is_empty(), "no form finishes with {wrong:?}");
-                Ok(Filled::Next(values, typed))
+                let typed = typed(answers);
+                let answers = filled(&typed);
+                for (section, (_, values)) in q.sections.iter().zip(&answers) {
+                    let mut wrong = problems(section.vars, values, q.dir).unwrap();
+                    wrong.retain(|p| !section.hidden.contains(&p.name));
+                    assert!(wrong.is_empty(), "no form finishes with {wrong:?}");
+                }
+                Ok(Filled::Next(answers, typed))
             }
             Back(answers) => {
                 assert!(q.head.back, "nothing to go back to");
-                Ok(Filled::Back(typed(&answers.parse().unwrap())))
+                Ok(Filled::Back(typed(answers)))
             }
             Cancel => bail!("cancelled"),
             _ => panic!("a form: {:?}", self.asked.borrow()),
@@ -265,7 +289,7 @@ fn conflicts(plan: &Plan) -> Vec<&str> {
 }
 
 #[test]
-fn apply_asks_for_the_name_and_then_each_template_in_order() {
+fn apply_asks_for_the_name_and_then_for_all_templates_at_once() {
     let p = Proj::new();
     let templates = [
         template(
@@ -278,18 +302,16 @@ fn apply_asks_for_the_name_and_then_each_template_in_order() {
     ];
     let script = Script::new([
         Fill("project_name = 'my-app'"),
-        Fill("v = 'one'"),
-        Fill("v = 'two'"),
+        Fill("b.v = 'one'\na.v = 'two'"),
     ]);
     let dir = p.path().join("app");
     let done = apply(&templates, "b,none,a", dir.clone(), &["w=2"], &script).unwrap();
-    // The folder's name is offered, `none` has nothing to ask, and `a` starts from `b`'s answer.
+    // The folder's name is offered, `none` has nothing to ask, and `a` starts from `b`'s value.
     assert_eq!(
         script.asked(),
         [
             "project: project_name=\"app\"",
-            "b: v=\"db\" w=2",
-            "a: v=\"one\"",
+            "b: v=\"db\" w=2; none:; a: v=\"db\"",
         ]
     );
     assert_eq!((&done.dir, done.new), (&dir, false));
@@ -308,12 +330,23 @@ fn a_form_starts_from_set_then_the_latest_answer_then_a_stored_one() {
     let p = applied(&templates[..1], &[&["project_name=x", "v=stored"]]);
     let dir = || p.path().to_owned();
 
-    let script = Script::new([Fill("v = 'first'"), Fill("v = 'latest'"), Fill("")]);
+    let script = Script::new([
+        Fill("b.v = 'first'"),
+        Look(Verdict::Back),
+        Fill("c.v = 'latest'"),
+    ]);
     let done = apply(&templates, "b,c,d", dir(), &[], &script).unwrap();
+    let asked = script.asked();
     assert_eq!(
-        script.asked(),
-        ["b: v=\"stored\"", "c: v=\"first\"", "d: v=\"latest\""]
+        asked[0],
+        "b: v=\"stored\"; c: v=\"stored\"; d: v=\"stored\""
     );
+    // Each names where the value was entered, not the template that passed it on.
+    assert!(
+        asked[1].starts_with("b.v=first c.v=first from b d.v=first from b of 3;"),
+        "{asked:?}"
+    );
+    assert_eq!(asked[2], "b: v=\"first\"; c: v=\"first\"; d: v=\"first\"");
     assert_eq!(text(&done.plan, "d", "v"), Some("latest"));
 
     // An invalid one is shown, to be edited.
@@ -727,12 +760,11 @@ fn going_back_changes_an_answer_and_keeps_the_others() {
     let p = Proj::new();
     let script = Script::new([
         Fill("project_name = 'app'"),
-        Fill("v = 'one'"),
-        Fill("u = 'mine'"),
+        Fill("a.v = 'one'\nc.u = 'mine'"),
         Look(Verdict::Back),
-        Back("u = 'more'"),
-        Fill("v = 'two'"),
+        Back("c.u = 'more'"),
         Fill(""),
+        Fill("a.v = 'two'"),
         Look(Verdict::Write),
     ]);
     let done = apply(&sharing(), "a,b,c", p.path().join("app"), &[], &script).unwrap();
@@ -740,13 +772,12 @@ fn going_back_changes_an_answer_and_keeps_the_others() {
         script.asked(),
         [
             "project: project_name=\"app\"",
-            "a: v=\"x\" w=\"w\"",
-            "c: v=\"one\" u=\"u\"",
+            "a: v=\"x\" w=\"w\"; b:; c: v=\"x\" u=\"u\"",
             "a.v=one c.v=one from a c.u=mine of 4; a.txt b.txt c.txt .config/beals.lock; free",
-            "c: v=\"one\" u=\"mine\"",
-            // Past `b`, which has no form. What `c` took from `a` follows it, what was typed stays.
-            "a: v=\"one\" w=\"w\"",
-            "c: v=\"two\" u=\"more\"",
+            "a: v=\"one\" w=\"w\"; b:; c: v=\"one\" u=\"mine\"",
+            "project: project_name=\"app\"",
+            // What was typed stays, and what `c` took from `a` follows it.
+            "a: v=\"one\" w=\"w\"; b:; c: v=\"one\" u=\"more\"",
             "a.v=two c.v=two from a c.u=more of 4; a.txt b.txt c.txt .config/beals.lock; free",
         ]
     );
@@ -829,8 +860,7 @@ fn without_a_list_the_templates_are_chosen_and_can_be_chosen_again() {
         Pick(&["a"]),
         Back("w = 'typed'"),
         Pick(&["c", "a"]),
-        Fill("v = 'c'"),
-        Fill(""),
+        Fill("c.v = 'c'"),
     ]);
     let e = engine(&templates);
     let done = flow::apply(&e, None, None, p.path(), &[], Some(&script), false).unwrap();
@@ -840,8 +870,7 @@ fn without_a_list_the_templates_are_chosen_and_can_be_chosen_again() {
             "a, b (applied), c chosen: []",
             "a: v=\"x\" w=\"w\"",
             "a, b (applied), c chosen: [\"a\"]",
-            "c: v=\"x\" u=\"u\"",
-            "a: v=\"c\" w=\"typed\"",
+            "c: v=\"x\" u=\"u\"; a: v=\"x\" w=\"typed\"",
         ]
     );
     assert_eq!(done.plan.writes["a.txt"], "c\n");

@@ -9,6 +9,9 @@ What was left out or not checked. Design: [apply screens](../specs/2026-12-27-be
 
 ## Limits
 
+- **The tree of templates doesn't fold**, and no key jumps to the next template.
+- In a narrow list (80 columns, long values) the words `from …` and `fills …` are left out; the signs `<` and `>` stay, and the
+  pane on the right names the template.
 - **`--set programs=foo` goes to every template that has the variable**, so with `apply rust,release` the release still
   builds `foo` while the crate is `app-foo`. In the forms each has its own answer.
 - **`release` doesn't suggest the crates `rust` is about to make.** It asks for their full names.

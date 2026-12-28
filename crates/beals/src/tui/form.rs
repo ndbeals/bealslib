@@ -1,7 +1,6 @@
-//! The form of `apply` and `update`: a template's variables on the left, the selected one's editor and
-//! details on the right. A state machine over key events; drawing reads it and changes nothing.
+//! The form of `apply` and `update`: the variables on the left, as a tree if they are of several
+//! templates, the selected one's editor and details on the right. A state machine over key events; drawing reads it and changes nothing.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -10,17 +9,18 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, HighlightSpacing, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, HighlightSpacing, List, ListState, Paragraph, Wrap};
 use toml::Value;
 
 use super::look::{self, ACCENT, BAD, CHANGED, QUIET, bold, fit, pad};
 use super::resolve::rows;
-use crate::flow::{Head, Questions, Typed};
+use crate::engine::{Answers, Proposed};
+use crate::flow::{Head, Questions, Section, Starts, Typed};
 use crate::vars::{self, Default, Var, VarType, text_of};
 
 pub enum FormOutcome {
     /// Every visible variable is valid; hidden ones keep their values.
-    Done(toml::Table, Typed),
+    Done(Answers, Typed),
     /// To the question before this one.
     Back(Typed),
     Cancelled,
@@ -28,20 +28,21 @@ pub enum FormOutcome {
 
 pub struct Form<'a> {
     head: Head,
-    title: String,
-    about: String,
-    vars: &'a [Var],
+    sections: Vec<Section<'a>>,
+    /// The variables of all sections, each with the index of its section.
+    vars: Vec<(usize, &'a Var)>,
     dir: PathBuf,
-    /// What Ctrl-R goes back to: fixed defaults and computed ones.
-    defaults: toml::Table,
-    /// Only valid values: a variable whose text does not parse or check is absent.
-    values: toml::Table,
-    /// Where a value that nobody edited here is from, if it is not the default.
-    origins: BTreeMap<String, String>,
+    starts: Starts<'a>,
+    /// What each section's values are, and where from, as long as nobody edits them.
+    start: Vec<Proposed>,
+    /// What Ctrl-R goes back to in each section: fixed defaults and computed ones.
+    defaults: Vec<toml::Table>,
+    /// Each section's values. Of the edited ones only the valid: a variable whose text does not parse or
+    /// check is absent.
+    values: Vec<toml::Table>,
     texts: Vec<String>,
-    /// What each text was before any edit.
-    started: Vec<String>,
-    /// Whether the user edited it: then it stays when they come back to this form.
+    /// Whether it is not what it starts from: then it no longer follows that, and stays when the user comes
+    /// back to this form.
     edited: Vec<bool>,
     /// Cursor of each text editor, in characters.
     cursors: Vec<usize>,
@@ -68,61 +69,53 @@ impl<'a> Form<'a> {
     pub fn new(questions: Questions<'a>) -> Result<Form<'a>> {
         let Questions {
             head,
-            title,
-            about,
-            vars,
-            hidden,
-            values,
-            origins,
+            sections,
+            starts,
             typed,
             refused,
             dir,
         } = questions;
-        let defaults = vars::defaults(vars, dir)?;
-        vars::problems(vars, &values, dir)?;
-        let texts: Vec<String> = vars
-            .iter()
-            .map(|v| values.get(&v.name).map(text_of).unwrap_or_default())
-            .collect();
-        let errors = vars
-            .iter()
-            .map(|v| match values.get(&v.name) {
-                None => Some(REQUIRED.to_owned()),
-                Some(value) => v.check(value).err(),
-            })
+        let defaults = sections.iter().map(|s| vars::defaults(s.vars, dir));
+        let numbered = sections.iter().enumerate();
+        let vars: Vec<(usize, &Var)> = numbered
+            .flat_map(|(s, section)| section.vars.iter().map(move |var| (s, var)))
             .collect();
         let mut form = Form {
             head,
-            title: title.to_owned(),
-            about: about.to_owned(),
-            vars,
             dir: dir.to_owned(),
-            defaults,
-            cursors: texts.iter().map(|t| t.chars().count()).collect(),
-            started: texts.clone(),
+            starts,
+            start: vec![Proposed::default(); sections.len()],
+            defaults: defaults.collect::<Result<_>>()?,
+            values: vec![toml::Table::new(); sections.len()],
+            texts: vec![String::new(); vars.len()],
             edited: vec![false; vars.len()],
-            texts,
-            values,
-            origins,
-            errors,
+            cursors: vec![0; vars.len()],
+            errors: vec![Some(REQUIRED.to_owned()); vars.len()],
             rows: (0..vars.len())
-                .filter(|&i| !hidden.contains(&vars[i].name))
+                .filter(|&i| !sections[vars[i].0].hidden.contains(&vars[i].1.name))
                 .collect(),
             visible: Vec::new(),
             at: 0,
             quitting: false,
+            sections,
+            vars,
         };
         form.refresh();
-        for (i, var) in vars.iter().enumerate() {
-            if let Some(text) = typed.get(&var.name) {
+        for (section, values) in form.sections.iter().zip(&form.values) {
+            vars::problems(section.vars, values, dir)?;
+        }
+        for i in 0..form.vars.len() {
+            let (s, var) = form.vars[i];
+            let typed = typed.get(form.sections[s].title);
+            if let Some(text) = typed.and_then(|typed| typed.get(&var.name)) {
                 form.set_text(i, text);
             }
-            if let Some((name, why)) = &refused
-                && *name == var.name
-            {
-                form.values.remove(name);
-                form.errors[i] = Some(why.clone());
-            }
+        }
+        if let Some((name, why)) = refused
+            && let Some(i) = form.vars.iter().position(|(_, var)| var.name == name)
+        {
+            form.values[form.vars[i].0].remove(&name);
+            form.errors[i] = Some(why);
         }
         form.at = 0;
         Ok(form)
@@ -131,11 +124,17 @@ impl<'a> Form<'a> {
     /// The name of the selected variable, if any is shown.
     #[must_use]
     pub fn selected(&self) -> Option<&str> {
-        self.current().map(|i| self.vars[i].name.as_str())
+        self.current().map(|i| self.vars[i].1.name.as_str())
     }
 
     fn current(&self) -> Option<usize> {
         self.visible.get(self.at).copied()
+    }
+
+    /// The value of variable `i`, if it has one.
+    fn value(&self, i: usize) -> Option<&Value> {
+        let (s, var) = self.vars[i];
+        self.values[s].get(&var.name)
     }
 
     /// Handles one key. Returns an outcome when the form is finished. Anything but a press is ignored.
@@ -176,17 +175,20 @@ impl<'a> Form<'a> {
         None
     }
 
-    /// What the user edited, valid or not.
+    /// What the user edited, valid or not. Every section is there, so that one with nothing says so.
     fn typed(&self) -> Typed {
-        let edited = (0..self.vars.len()).filter(|&i| self.edited[i]);
-        edited
-            .map(|i| (self.vars[i].name.clone(), self.texts[i].clone()))
-            .collect()
+        let sections = self.sections.iter().enumerate();
+        let typed = sections.map(|(s, section)| {
+            let edited = (0..self.vars.len()).filter(|&i| self.vars[i].0 == s && self.edited[i]);
+            let texts = edited.map(|i| (self.vars[i].1.name.clone(), self.texts[i].clone()));
+            (section.title.to_owned(), texts.collect())
+        });
+        typed.collect()
     }
 
     /// The values variable `i` is picked from, if it is not typed.
     fn picks(&self, i: usize) -> Option<Vec<Value>> {
-        let var = &self.vars[i];
+        let var = self.vars[i].1;
         match var.kind {
             VarType::Boolean => Some(vec![true.into(), false.into()]),
             VarType::String => var.choices.clone(),
@@ -208,7 +210,7 @@ impl<'a> Form<'a> {
             KeyCode::Left => -1,
             _ => return,
         };
-        let value = self.values.get(&self.vars[i].name);
+        let value = self.value(i);
         let now = picks.iter().position(|pick| Some(pick) == value);
         let next = now.map_or(0, |now| step(now, by, picks.len()));
         if let Some(pick) = picks.get(next) {
@@ -259,26 +261,66 @@ impl<'a> Form<'a> {
     /// Makes `text` the user's text of variable `i` and checks it: a valid value is stored, an invalid
     /// one is removed and its reason kept.
     fn set_text(&mut self, i: usize, text: &str) {
-        let var = &self.vars[i];
-        match var.parse(text) {
+        self.store(i, text, self.vars[i].1.parse(text));
+    }
+
+    fn store(&mut self, i: usize, text: &str, value: Result<Value, String>) {
+        let (s, var) = self.vars[i];
+        match value {
             Ok(value) => {
-                self.values.insert(var.name.clone(), value);
+                self.values[s].insert(var.name.clone(), value);
                 self.errors[i] = None;
             }
             Err(message) => {
-                self.values.remove(&var.name);
+                self.values[s].remove(&var.name);
                 self.errors[i] = Some(message);
             }
         }
         self.texts[i] = text.to_owned();
         self.cursors[i] = text.chars().count();
-        self.edited[i] = true;
+        // The text too: `a,` is the list `a` that the user is still typing.
+        let start = self.start[s].values.get(&var.name);
+        self.edited[i] = self.value(i) != start || text != start.map(text_of).unwrap_or_default();
         self.refresh();
     }
 
-    /// Recomputes which variables are shown, keeping the selection on the same one if it still is.
+    /// Gives variable `i` the value it starts from.
+    fn follow(&mut self, i: usize) {
+        let (s, var) = self.vars[i];
+        let start = self.start[s].values.get(&var.name).cloned();
+        if start.as_ref() == self.value(i) {
+            return;
+        }
+        self.texts[i] = start.as_ref().map(text_of).unwrap_or_default();
+        self.cursors[i] = self.texts[i].chars().count();
+        self.errors[i] = match &start {
+            None => Some(REQUIRED.to_owned()),
+            Some(value) => var.check(value).err(),
+        };
+        match start {
+            Some(value) => self.values[s].insert(var.name.clone(), value),
+            None => self.values[s].remove(&var.name),
+        };
+    }
+
+    /// The values of the first `count` sections.
+    fn answers(&self, count: usize) -> Answers {
+        let titles = self.sections[..count].iter().map(|s| s.title.to_owned());
+        titles.zip(self.values.iter().cloned()).collect()
+    }
+
+    /// Works out again the values nobody edited, as they can follow others, and which variables are shown,
+    /// keeping the selection on the same one if it still is.
     fn refresh(&mut self) {
         let keep = self.current();
+        for s in 0..self.sections.len() {
+            self.start[s] = (self.starts)(s, &self.answers(s));
+            for i in 0..self.vars.len() {
+                if self.vars[i].0 == s && !self.edited[i] {
+                    self.follow(i);
+                }
+            }
+        }
         // A `when` that fails on the values so far shows its variable; `details` says why.
         self.visible = self
             .rows
@@ -293,24 +335,18 @@ impl<'a> Form<'a> {
     }
 
     fn applies(&self, i: usize) -> bool {
-        vars::is_visible(&self.vars[i], &self.values, &self.dir).unwrap_or(true)
+        let (s, var) = self.vars[i];
+        vars::is_visible(var, &self.values[s], &self.dir).unwrap_or(true)
     }
 
     /// Ctrl-R: the selected variable back to its default (none: empty and required).
     fn reset(&mut self) {
         let Some(i) = self.current() else { return };
-        let default = self.defaults.get(&self.vars[i].name).map(text_of);
-        match &default {
-            Some(text) => self.set_text(i, text),
-            None => {
-                self.set_text(i, "");
-                self.values.remove(&self.vars[i].name);
-                self.errors[i] = Some(REQUIRED.to_owned());
-                self.refresh();
-            }
+        let (s, var) = self.vars[i];
+        match self.defaults[s].get(&var.name).map(text_of) {
+            Some(text) => self.set_text(i, &text),
+            None => self.store(i, "", Err(REQUIRED.to_owned())),
         }
-        // Over a value from elsewhere the default is the user's choice, to be kept as one.
-        self.edited[i] = default.unwrap_or_default() != self.started[i];
     }
 
     /// Enter: on to the next variable once this one is valid, and after the last one done.
@@ -332,14 +368,20 @@ impl<'a> Form<'a> {
                 self.at = first;
                 None
             }
-            None => Some(FormOutcome::Done(self.values.clone(), self.typed())),
+            None => {
+                let answers = self.answers(self.sections.len());
+                Some(FormOutcome::Done(answers, self.typed()))
+            }
         }
     }
 
     /// Draws the form.
     pub fn render(&self, frame: &mut Frame) {
         let small = look::is_small(frame.area());
-        let (body, footer) = look::page(frame, &self.head, &self.about);
+        let many = self.sections.len() > 1;
+        // Of several, `details` has it.
+        let about = if many { "" } else { self.sections[0].about };
+        let (body, footer) = look::page(frame, &self.head, about);
         frame.render_widget(self.keys(footer.width), footer);
         if small {
             // One pane: the list, and under it the editor with what is wrong.
@@ -350,14 +392,22 @@ impl<'a> Form<'a> {
             self.render_selected(frame, rest, true);
             return;
         }
-        let [left, right] =
-            Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
-                .areas(body);
+        // A tree needs room for its branches and for where values are from.
+        let share = if many { 55 } else { 45 };
+        let [left, right] = Layout::horizontal([
+            Constraint::Percentage(share),
+            Constraint::Percentage(100 - share),
+        ])
+        .areas(body);
         let settings = self.visible.len();
         let wrong = self.visible.iter().filter(|&&i| self.errors[i].is_some());
         let title = format!(
-            " {}: {settings} setting{}{} ",
-            self.title,
+            " {}{settings} setting{}{} ",
+            if many {
+                String::new()
+            } else {
+                format!("{}: ", self.sections[0].title)
+            },
             if settings == 1 { "" } else { "s" },
             match wrong.count() {
                 0 => String::new(),
@@ -365,8 +415,13 @@ impl<'a> Form<'a> {
             }
         );
         self.render_list(frame, left, Some(title));
-        let name = self.selected().unwrap_or_default();
-        let block = Block::bordered().title(Line::styled(format!(" {name} "), bold()));
+        let name = self.current().map(|i| {
+            let (s, var) = self.vars[i];
+            let template = if many { self.sections[s].title } else { "" };
+            let gap = if many { ": " } else { "" };
+            format!(" {template}{gap}{} ", var.name)
+        });
+        let block = Block::bordered().title(Line::styled(name.unwrap_or_default(), bold()));
         let inner = block.inner(right);
         frame.render_widget(block, right);
         self.render_selected(frame, inner, false);
@@ -397,33 +452,65 @@ impl<'a> Form<'a> {
         look::keys(&keys, width)
     }
 
-    /// The variables, in a box if there is a `title`.
+    /// The variables, in a box if there is a `title`; those of several templates each under its name.
     fn render_list(&self, frame: &mut Frame, area: Rect, title: Option<String>) {
-        // The highlight symbol, and the box.
-        let used = if title.is_some() { 4 } else { 2 };
+        let many = self.sections.len() > 1;
+        // The highlight symbol, the box and the branches of the tree.
+        let edges = if title.is_some() { 2 } else { 0 };
+        let used = 2 + edges + if many { 2 } else { 0 };
         let width = usize::from(area.width.saturating_sub(used));
-        let names = self.rows.iter().map(|&i| self.vars[i].name.chars().count());
+        let names = self.rows.iter();
+        let names = names.map(|&i| self.vars[i].1.name.chars().count());
         let names = names.max().unwrap_or(0).min(width / 2);
-        let items = self
-            .rows
-            .iter()
-            .map(|&i| ListItem::new(self.row(i, names, width)));
-        let mut list = List::new(items)
+        let mut lines = Vec::new();
+        // The lines of the selected variable and of its template.
+        let (mut at, mut top) = (None, 0);
+        for (s, section) in self.sections.iter().enumerate() {
+            let heading = lines.len();
+            let rows = self.rows.iter().copied();
+            let rows: Vec<usize> = rows.filter(|&i| self.vars[i].0 == s).collect();
+            if many {
+                let empty = if rows.is_empty() {
+                    "  nothing to set"
+                } else {
+                    ""
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(section.title.to_owned(), bold().fg(ACCENT)),
+                    Span::styled(empty, QUIET),
+                ]));
+            }
+            for (n, &i) in rows.iter().enumerate() {
+                if self.current() == Some(i) {
+                    (at, top) = (Some(lines.len()), heading);
+                }
+                let mut line = self.row(i, names, width);
+                if many {
+                    let last = n + 1 == rows.len();
+                    let branch = Span::styled(if last { "└ " } else { "├ " }, QUIET);
+                    line.spans.insert(0, branch);
+                }
+                lines.push(line);
+            }
+        }
+        // Scrolled so that the template's name shows if there is room, and always the next line.
+        let height = usize::from(area.height.saturating_sub(edges));
+        let next = at.map_or(0, |at| (at + 2).saturating_sub(height));
+        let offset = top.max(next).min(lines.len().saturating_sub(height));
+        let mut list = List::new(lines)
             .highlight_symbol("> ")
             .highlight_spacing(HighlightSpacing::Always)
             .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
         if let Some(title) = title {
             list = list.block(Block::bordered().title(Line::styled(title, bold())));
         }
-        let at = self
-            .current()
-            .and_then(|i| self.rows.iter().position(|&r| r == i));
-        frame.render_stateful_widget(list, area, &mut ListState::default().with_selected(at));
+        let mut state = ListState::default().with_offset(offset).with_selected(at);
+        frame.render_stateful_widget(list, area, &mut state);
     }
 
     /// One variable in the list: a sign, its name and value, and if there is room, the sign in words.
     fn row(&self, i: usize, names: usize, width: usize) -> Line<'static> {
-        let var = &self.vars[i];
+        let var = self.vars[i].1;
         let name = pad(&fit(&var.name, names), names);
         if !self.applies(i) {
             let when = var.when.as_deref().unwrap_or_default();
@@ -431,18 +518,29 @@ impl<'a> Form<'a> {
             return Line::styled(fit(&text, width), QUIET);
         }
         let value = self.shown(i);
+        let fills = match self.fills(i).as_slice() {
+            [] => None,
+            [one] => Some(format!("fills {one}")),
+            more => Some(format!("fills {} others", more.len())),
+        };
         let (sign, value, tag, colour) = if self.errors[i].is_some() {
             if self.texts[i].is_empty() {
                 ("!", "(needs a value)".to_owned(), String::new(), Some(BAD))
             } else {
                 ("!", value, "not valid".to_owned(), Some(BAD))
             }
-        } else if self.is_default(i) {
-            (" ", value, String::new(), None)
-        } else if let Some(origin) = self.origin(i) {
+        } else if let Some(origin) = self.origin(i).filter(|from| {
+            // A default of another template here is worth telling too, as it changes with that one.
+            !self.is_default(i) || self.sections.iter().any(|s| s.title == *from)
+        }) {
             ("<", value, format!("from {origin}"), Some(ACCENT))
+        } else if !self.is_default(i) {
+            let tag = fills.unwrap_or_else(|| "changed".to_owned());
+            ("*", value, tag, Some(CHANGED))
+        } else if let Some(fills) = fills {
+            (">", value, fills, Some(ACCENT))
         } else {
-            ("*", value, "changed".to_owned(), Some(CHANGED))
+            (" ", value, String::new(), None)
         };
         let style = colour.map_or(Style::new(), |colour| Style::new().fg(colour));
         let room = width.saturating_sub(names + 4);
@@ -461,19 +559,31 @@ impl<'a> Form<'a> {
     }
 
     fn is_default(&self, i: usize) -> bool {
-        let name = &self.vars[i].name;
-        self.values.get(name) == self.defaults.get(name)
+        let (s, var) = self.vars[i];
+        self.value(i) == self.defaults[s].get(&var.name)
     }
 
     /// Where the value of `i` is from, if the user did not enter it here.
-    fn origin(&self, i: usize) -> Option<&String> {
-        let origin = self.origins.get(&self.vars[i].name);
-        origin.filter(|_| !self.edited[i])
+    fn origin(&self, i: usize) -> Option<&str> {
+        let (s, var) = self.vars[i];
+        let origin = self.start[s].origins.get(&var.name);
+        origin.filter(|_| !self.edited[i]).map(String::as_str)
+    }
+
+    /// The templates whose variable of the same name has its value from `i`.
+    fn fills(&self, i: usize) -> Vec<&str> {
+        let (s, var) = self.vars[i];
+        let from = Some(self.sections[s].title);
+        let filled = self.visible.iter().filter(|&&other| {
+            other != i && self.vars[other].1.name == var.name && self.origin(other) == from
+        });
+        let titles = filled.map(|&other| self.sections[self.vars[other].0].title);
+        titles.collect()
     }
 
     /// The variable's value as the list shows it.
     fn shown(&self, i: usize) -> String {
-        match self.values.get(&self.vars[i].name) {
+        match self.value(i) {
             Some(value) => vars::shown(value),
             None => self.texts[i].clone(),
         }
@@ -483,7 +593,7 @@ impl<'a> Form<'a> {
     fn error(&self) -> Option<String> {
         let i = self.current()?;
         let message = self.errors[i].as_ref()?;
-        Some(format!("! {} {message}", self.vars[i].name))
+        Some(format!("! {} {message}", self.vars[i].1.name))
     }
 
     /// The rows [`Form::error`] takes.
@@ -522,7 +632,7 @@ impl<'a> Form<'a> {
     }
 
     fn render_picks(&self, frame: &mut Frame, i: usize, picks: &[Value], list: bool, area: Rect) {
-        let value = self.values.get(&self.vars[i].name);
+        let value = self.value(i);
         let spans = picks.iter().map(|pick| {
             if Some(pick) == value {
                 Span::styled(format!("(x) {}", vars::shown(pick)), bold().fg(ACCENT))
@@ -580,13 +690,13 @@ impl<'a> Form<'a> {
     }
 
     fn details(&self, i: usize) -> Vec<Line<'static>> {
-        let var = &self.vars[i];
+        let (s, var) = self.vars[i];
         let label = |name: &str| Span::styled(pad(name, 9), QUIET);
         let mut lines = Vec::new();
         if !var.description.is_empty() {
             lines.extend([Line::raw(var.description.clone()), Line::default()]);
         }
-        if let Err(e) = vars::is_visible(var, &self.values, &self.dir) {
+        if let Err(e) = vars::is_visible(var, &self.values[s], &self.dir) {
             lines.push(Line::styled(
                 format!("shown because its condition failed: {e:#}"),
                 BAD,
@@ -596,7 +706,12 @@ impl<'a> Form<'a> {
             let now = format!("{}, from {origin}", self.shown(i));
             lines.push(Line::from(vec![label("Now"), Span::raw(now)]));
         }
-        let default = match (&var.default, self.defaults.get(&var.name)) {
+        let fills = self.fills(i);
+        if !fills.is_empty() {
+            let fills = Span::raw(fills.join(", "));
+            lines.push(Line::from(vec![label("Fills"), fills]));
+        }
+        let default = match (&var.default, self.defaults[s].get(&var.name)) {
             (Default::Value(v), _) => vars::shown(v),
             (Default::Expr(e), Some(v)) => format!("{} (from {e})", vars::shown(v)),
             (Default::Expr(e), None) => format!("none worked out from {e}"),
@@ -604,15 +719,25 @@ impl<'a> Form<'a> {
         };
         lines.push(Line::from(vec![label("Default"), Span::raw(default)]));
         let kind = match var.kind {
-            VarType::Boolean => return lines,
-            VarType::String if var.choices.is_some() => return lines,
-            VarType::Integer => "a whole number",
-            VarType::String => "text",
-            VarType::List => "a list, with commas between the items",
+            VarType::Boolean => None,
+            VarType::String if var.choices.is_some() => None,
+            VarType::Integer => Some("a whole number"),
+            VarType::String => Some("text"),
+            VarType::List => Some("a list, with commas between the items"),
         };
-        lines.push(Line::from(vec![label("Takes"), Span::raw(kind)]));
-        let checks = var.constraints.iter();
-        lines.extend(checks.map(|c| Line::from(vec![label(""), Span::raw(c.clone())])));
+        if let Some(kind) = kind {
+            lines.push(Line::from(vec![label("Takes"), Span::raw(kind)]));
+            let checks = var.constraints.iter();
+            lines.extend(checks.map(|c| Line::from(vec![label(""), Span::raw(c.clone())])));
+        }
+        if self.sections.len() > 1 {
+            let Section { title, about, .. } = &self.sections[s];
+            let template = Span::raw(format!("{title}: {about}"));
+            lines.extend([
+                Line::default(),
+                Line::from(vec![label("Template"), template]),
+            ]);
+        }
         lines
     }
 }

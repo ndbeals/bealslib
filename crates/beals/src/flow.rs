@@ -15,8 +15,12 @@ use crate::project::{self, NAME_VAR, Place};
 use crate::template::Template;
 use crate::vars::{self, Var};
 
-/// What the user typed or picked, by variable, as text: it may be no valid value yet.
-pub type Typed = BTreeMap<String, String>;
+/// What the user typed or picked, by section and variable, as text: it may be no valid value yet.
+pub type Typed = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Gives the values that section `n` starts from, given the answers of the sections before it. A form asks
+/// again after each change, so that what nobody edited follows.
+pub type Starts<'a> = Box<dyn Fn(usize, &[(String, toml::Table)]) -> Proposed + 'a>;
 
 /// Where a question is in the run of a command: the top of every screen.
 #[derive(Debug, Clone, Default)]
@@ -35,22 +39,26 @@ pub struct Head {
     pub dry_run: bool,
 }
 
-/// Variables to ask for, as one form.
-pub struct Questions<'a> {
-    pub head: Head,
+/// The variables of one template, or the project's name.
+pub struct Section<'a> {
     pub title: &'a str,
     /// What the template is for.
     pub about: &'a str,
     pub vars: &'a [Var],
     /// The names of those that are not asked for. They keep their values, valid or not.
     pub hidden: Vec<String>,
+}
+
+/// Variables to ask for, as one form.
+pub struct Questions<'a> {
+    pub head: Head,
+    /// At least one.
+    pub sections: Vec<Section<'a>>,
     /// What the form starts from: some can be missing or invalid.
-    pub values: toml::Table,
-    /// Where a value is from, if not from its default: a template, `--set` or the project.
-    pub origins: BTreeMap<String, String>,
-    /// What the user typed here before, over `values`.
+    pub starts: Starts<'a>,
+    /// What the user typed here before, over what `starts` gives.
     pub typed: Typed,
-    /// A variable whose value was refused, and why.
+    /// A variable of the first section whose value was refused, and why.
     pub refused: Option<(String, String)>,
     /// The project, which `when` and `default_expr` look at.
     pub dir: &'a Path,
@@ -58,8 +66,8 @@ pub struct Questions<'a> {
 
 /// How a form ended. Either way with what was typed, for when the user comes back to it.
 pub enum Filled {
-    /// All of `Questions::values` with the answers over them, valid for each variable that is shown.
-    Next(toml::Table, Typed),
+    /// The values of every section, in order; valid for each variable that is shown.
+    Next(Answers, Typed),
     /// Only if [`Head::back`] allows it.
     Back(Typed),
 }
@@ -158,8 +166,8 @@ pub struct Applying {
 
 /// Plans applying the templates in `list` to `dir`, or without one to where [`project::place`] says for
 /// `current`. With `ask` it asks for the templates if there is no `list`, for the project's name unless the
-/// lock has one, for each template's variables, and then whether to go ahead; the user can go back to
-/// each. Without, `set` and the defaults have to do. `dry_run` is only to show.
+/// lock has one, for the variables of all templates in one form, and then whether to go ahead; the user can go
+/// back to each. Without, `set` and the defaults have to do. `dry_run` is only to show.
 ///
 /// # Errors
 ///
@@ -184,7 +192,7 @@ pub fn apply(
             place,
             set,
             ask,
-            typed: BTreeMap::new(),
+            typed: Typed::new(),
             dry_run,
         };
         return match list {
@@ -205,6 +213,7 @@ pub fn apply(
 }
 
 const PROJECT: &str = "project";
+const SETTINGS: &str = "settings";
 
 /// The questions of one `apply`.
 struct Run<'a> {
@@ -212,8 +221,8 @@ struct Run<'a> {
     place: Place,
     set: &'a [String],
     ask: &'a dyn Ask,
-    /// What was typed in each form so far, by the name of its step.
-    typed: BTreeMap<String, Typed>,
+    /// What was typed so far.
+    typed: Typed,
     dry_run: bool,
 }
 
@@ -265,13 +274,12 @@ impl Run<'_> {
     /// Asks everything for the templates in `list`. `None` if the user goes back to choosing them, which
     /// only happens if they were `picked`.
     ///
-    /// A form starts from the answers before it, so each is worked out again when the user comes to it,
-    /// with what they typed there over it.
+    /// The form is worked out again whenever the user comes to it, with what they typed there over it.
     fn walk(&mut self, list: &str, picked: bool) -> Result<Option<Applying>> {
         let engine = self.engine;
         let selected = engine.to_apply(self.folder(), list)?;
         // What would fail after the questions fails before them.
-        engine.proposed_vars(self.folder(), list, self.set, &Answers::new())?;
+        let mut starts = engine.proposed(self.folder(), list, self.set)?;
         let given = project::given_name(self.set);
         let stored = self.stored_name()?;
         let ask_name = stored.is_none();
@@ -281,26 +289,27 @@ impl Run<'_> {
         };
         let mut dir = self.folder().to_owned();
 
-        // The steps: choosing the templates, the name, each template, the review.
+        // The steps: choosing the templates, the name, the variables of all templates, the review.
         let first = usize::from(picked);
-        let forms = first + usize::from(ask_name);
-        let review = forms + selected.len();
+        let form = first + usize::from(ask_name);
+        let any_vars = selected.iter().any(|t| !t.vars.is_empty());
+        let review = form + usize::from(any_vars);
         let mut steps: Vec<String> = Vec::new();
         steps.extend(picked.then(|| "templates".to_owned()));
         steps.extend(ask_name.then(|| PROJECT.to_owned()));
-        steps.extend(selected.iter().map(|t| t.name.clone()));
+        steps.extend(any_vars.then(|| SETTINGS.to_owned()));
         steps.push("review".to_owned());
-        let asks = |at: usize| at < forms || at == review || !selected[at - forms].vars.is_empty();
 
-        let mut answers = Answers::new();
-        let mut proposals: Vec<Proposed> = Vec::new();
+        let unasked = selected
+            .iter()
+            .map(|t| (t.name.clone(), toml::Table::new()));
+        let mut answers: Answers = unasked.collect();
         let mut refused = None;
         let mut at = first;
         loop {
             if at < first {
                 return Ok(None);
             }
-            let before = (0..at).rev().find(|&step| asks(step));
             let shown = name.clone().or_else(|| self.stored_name().ok().flatten());
             let head = Head {
                 command: "apply",
@@ -308,13 +317,11 @@ impl Run<'_> {
                 folder: project::full_path(&dir),
                 steps: steps.clone(),
                 at,
-                back: before.is_some(),
+                back: at > 0,
                 dry_run: self.dry_run,
             };
-            let next = if at < forms {
-                let (filled, typed) = self.name(head, given, refused.take())?;
-                self.typed.insert(PROJECT.to_owned(), typed);
-                match filled {
+            let next = if at < form {
+                match self.name(head, given, refused.take())? {
                     None => false,
                     Some(filled) => {
                         if let Place::NewIn(parent) = &self.place {
@@ -331,44 +338,36 @@ impl Run<'_> {
                     }
                 }
             } else if at < review {
-                let t = selected[at - forms];
-                answers.truncate(at - forms);
-                proposals.truncate(at - forms);
-                let proposed = engine.proposed_vars(&dir, list, self.set, &answers)?;
-                let filled = if t.vars.is_empty() {
-                    Some(proposed.values.clone())
-                } else {
-                    let filled = self.ask.fill(Questions {
-                        head,
-                        title: &t.name,
-                        about: &t.description,
-                        vars: &t.vars,
-                        hidden: Vec::new(),
-                        values: proposed.values.clone(),
-                        origins: proposed.origins.clone(),
-                        typed: self.typed.get(&t.name).cloned().unwrap_or_default(),
-                        refused: None,
-                        dir: &dir,
-                    })?;
-                    let (values, typed) = match filled {
-                        Filled::Next(values, typed) => (Some(values), typed),
-                        Filled::Back(typed) => (None, typed),
-                    };
-                    self.typed.insert(t.name.clone(), typed);
-                    values
-                };
-                match filled {
-                    Some(values) => {
-                        answers.push((t.name.clone(), values));
-                        proposals.push(proposed);
+                starts = engine.proposed(&dir, list, self.set)?;
+                let sections = selected.iter().map(|t| Section {
+                    title: &t.name,
+                    about: &t.description,
+                    vars: &t.vars,
+                    hidden: Vec::new(),
+                });
+                let filled = self.ask.fill(Questions {
+                    head,
+                    sections: sections.collect(),
+                    starts: Box::new(|n, before| engine.follow(selected[n], &starts[n], before)),
+                    typed: self.typed.clone(),
+                    refused: None,
+                    dir: &dir,
+                })?;
+                match self.keep_typed(filled) {
+                    Some(filled) => {
+                        answers = filled;
                         true
                     }
                     None => false,
                 }
             } else {
+                let proposals = selected.iter().zip(&starts).enumerate();
+                let proposals: Vec<Proposed> = proposals
+                    .map(|(n, (t, start))| engine.follow(t, start, &answers[..n]))
+                    .collect();
                 let (settings, asked) = settings(&selected, &answers, &proposals, &dir)?;
                 let plan = engine.plan_apply_vars(&dir, name.clone(), answers.clone());
-                let review = reviewed(head, settings, asked, &plan, &dir)?;
+                let review = reviewed(head, &selected, settings, asked, &plan, &dir)?;
                 match self.ask.confirm(&review)? {
                     Verdict::Write => {
                         if let Some(why) = review.blocked {
@@ -388,18 +387,28 @@ impl Run<'_> {
             at = if next {
                 at + 1
             } else {
-                before.context("nothing to go back to")?
+                at.checked_sub(1).context("nothing to go back to")?
             };
         }
     }
 
+    /// The answers of a form, `None` if the user goes back. Either way what they typed is there next time.
+    fn keep_typed(&mut self, filled: Filled) -> Option<Answers> {
+        let (answers, typed) = match filled {
+            Filled::Next(answers, typed) => (Some(answers), typed),
+            Filled::Back(typed) => (None, typed),
+        };
+        self.typed.extend(typed);
+        answers
+    }
+
     /// Asks for the project's name; `None` if the user goes back.
     fn name(
-        &self,
+        &mut self,
         head: Head,
         given: Option<&str>,
         refused: Option<(String, String)>,
-    ) -> Result<(Option<String>, Typed)> {
+    ) -> Result<Option<String>> {
         let folder = project::full_path(self.folder());
         let (about, initial) = match &self.place {
             Place::Here(dir) => (
@@ -413,12 +422,9 @@ impl Run<'_> {
                 given.map(str::to_owned),
             ),
         };
-        let typed = self.typed.get(PROJECT).cloned().unwrap_or_default();
+        let typed = self.typed.clone();
         let filled = ask_name(self.ask, head, &about, initial.as_deref(), typed, refused)?;
-        Ok(match filled {
-            Filled::Next(values, typed) => (Some(name_in(&values)?), typed),
-            Filled::Back(typed) => (None, typed),
-        })
+        self.keep_typed(filled).map(name_in).transpose()
     }
 }
 
@@ -463,6 +469,7 @@ fn settings(
 /// What to show of `plan`, carried out in memory to find what is in its way.
 fn reviewed(
     head: Head,
+    selected: &[&Template],
     settings: Vec<Setting>,
     asked: usize,
     plan: &Result<Plan>,
@@ -489,7 +496,7 @@ fn reviewed(
     review.blocked = execute(&DryRun::new(dir), dir, plan)
         .err()
         .map(|e| format!("{e:#}"));
-    for name in &review.head.steps {
+    for name in selected.iter().map(|t| &t.name) {
         let files = plan.lock.templates.get(name).map(|applied| &applied.files);
         for path in files.into_iter().flat_map(BTreeMap::keys) {
             let writers = review.writers.entry(path.clone()).or_default();
@@ -508,25 +515,30 @@ fn ask_name(
     typed: Typed,
     refused: Option<(String, String)>,
 ) -> Result<Filled> {
+    let values = initial.map(|name| (NAME_VAR.to_owned(), name.into()));
+    let start = Proposed {
+        values: values.into_iter().collect(),
+        ..Proposed::default()
+    };
     ask.fill(Questions {
         head,
-        title: PROJECT,
-        about: "",
-        vars: &[project::name_var(about, initial)],
-        hidden: Vec::new(),
-        values: initial
-            .map(|name| (NAME_VAR.to_owned(), name.into()))
-            .into_iter()
-            .collect(),
-        origins: BTreeMap::new(),
+        sections: vec![Section {
+            title: PROJECT,
+            about: "",
+            vars: &[project::name_var(about, initial)],
+            hidden: Vec::new(),
+        }],
+        starts: Box::new(move |_, _| start.clone()),
         typed,
         refused,
         dir: Path::new("."),
     })
 }
 
-fn name_in(values: &toml::Table) -> Result<String> {
-    let name = values.get(NAME_VAR).and_then(toml::Value::as_str);
+/// The name in the answers of [`ask_name`].
+fn name_in(answers: Answers) -> Result<String> {
+    let name = answers.iter().find_map(|(_, values)| values.get(NAME_VAR));
+    let name = name.and_then(toml::Value::as_str);
     Ok(name.context("no name")?.to_owned())
 }
 
@@ -601,7 +613,7 @@ fn ask_needed(
         let folder = project::folder_name(dir);
         let about = format!("The project's name, which {} now uses", needs.template);
         let filled = ask_name(ask, head, &about, folder.as_deref(), Typed::new(), None)?;
-        let name = name_in(&no_way_back(filled)?)?;
+        let name = name_in(no_way_back(filled)?)?;
         return Ok(toml::Table::from_iter([(NAME_VAR.to_owned(), name.into())]));
     }
     check_clash(answered, needs)?;
@@ -616,18 +628,24 @@ fn ask_needed(
         };
         (name.clone(), origin.to_owned())
     });
-    let mut given = no_way_back(ask.fill(Questions {
-        head,
-        title: &t.name,
-        about: &t.description,
-        vars: &t.vars,
-        hidden: names.filter(|name| t.apply_only(name)).collect(),
+    let start = Proposed {
         values: needs.vars.clone(),
         origins: origins.collect(),
+    };
+    let answers = no_way_back(ask.fill(Questions {
+        head,
+        sections: vec![Section {
+            title: &t.name,
+            about: &t.description,
+            vars: &t.vars,
+            hidden: names.filter(|name| t.apply_only(name)).collect(),
+        }],
+        starts: Box::new(move |_, _| start.clone()),
         typed: Typed::new(),
         refused: None,
         dir,
     })?)?;
+    let mut given: toml::Table = answers.into_iter().flat_map(|(_, values)| values).collect();
     // One left as it was, or hidden in the end, is no answer for the other templates.
     let mut hidden = Vec::new();
     for var in &t.vars {
@@ -641,9 +659,9 @@ fn ask_needed(
 }
 
 /// The answers of a form that has nothing before it.
-fn no_way_back(filled: Filled) -> Result<toml::Table> {
+fn no_way_back(filled: Filled) -> Result<Answers> {
     match filled {
-        Filled::Next(values, _) => Ok(values),
+        Filled::Next(answers, _) => Ok(answers),
         Filled::Back(_) => bail!("cancelled"),
     }
 }

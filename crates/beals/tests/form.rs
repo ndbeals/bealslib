@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use beals::flow::{Head, Questions, Typed};
+use anyhow::{Result, bail};
+use beals::engine::{AllDecisions, Engine, Proposed, TemplateConflict};
+use beals::flow::{self, Ask, Filled, Head, Offer, Questions, Review, Section, Typed, Verdict};
+use beals::merge::Note;
 use beals::template::Template;
 use beals::tui::form::{Form, FormOutcome};
 use beals::tui::terminal::{burst_keys, paste_keys};
@@ -45,19 +48,26 @@ fn form<'a>(t: &'a Template, set: &str) -> Form<'a> {
 }
 
 fn questions<'a>(t: &'a Template, set: &str) -> Questions<'a> {
+    from(t, set, BTreeMap::new())
+}
+
+/// As [`questions`], with where values are from.
+fn from<'a>(t: &'a Template, set: &str, origins: BTreeMap<String, String>) -> Questions<'a> {
     let mut values = defaults(&t.vars, Path::new(".")).unwrap();
     values.extend(set.parse::<toml::Table>().unwrap());
+    let start = Proposed { values, origins };
     Questions {
         head: Head {
             command: "apply",
             ..Head::default()
         },
-        title: "t",
-        about: "",
-        vars: &t.vars,
-        hidden: Vec::new(),
-        values,
-        origins: BTreeMap::new(),
+        sections: vec![Section {
+            title: "t",
+            about: "",
+            vars: &t.vars,
+            hidden: Vec::new(),
+        }],
+        starts: Box::new(move |_, _| start.clone()),
         typed: Typed::new(),
         refused: None,
         dir: Path::new("."),
@@ -120,7 +130,7 @@ fn sized(form: &Form, width: u16, height: u16) -> String {
 
 fn done(outcome: Option<FormOutcome>) -> toml::Table {
     match outcome {
-        Some(FormOutcome::Done(values, _)) => values,
+        Some(FormOutcome::Done(mut answers, _)) => answers.remove(0).1,
         _ => panic!("expected Done"),
     }
 }
@@ -262,6 +272,10 @@ fn esc_asks_before_it_quits_and_ctrl_c_does_not() {
     assert!(matches!(quit, Some(FormOutcome::Cancelled)));
 }
 
+fn one_section<const N: usize>(typed: [(String, String); N]) -> Typed {
+    Typed::from([("t".to_owned(), BTreeMap::from(typed))])
+}
+
 #[test]
 fn what_was_typed_is_there_again_after_going_back() {
     let t = template(MANIFEST);
@@ -279,7 +293,7 @@ fn what_was_typed_is_there_again_after_going_back() {
     };
     let expected = [("count", "x"), ("name", "abcd")];
     let expected = expected.map(|(name, text)| (name.to_owned(), text.to_owned()));
-    assert_eq!(typed, Typed::from(expected));
+    assert_eq!(typed, one_section(expected));
 
     let mut q = questions(&t, "gui = true\nname = \"other\"");
     q.typed = typed;
@@ -297,18 +311,18 @@ fn what_was_typed_is_there_again_after_going_back() {
 #[test]
 fn a_value_from_elsewhere_says_so_until_it_is_changed() {
     let t = template(MANIFEST);
-    let mut q = questions(&t, "gui = true");
-    q.origins = BTreeMap::from([("gui".to_owned(), "rust".to_owned())]);
+    let origins = BTreeMap::from([("gui".to_owned(), "rust".to_owned())]);
+    let q = from(&t, "gui = true", origins);
     let mut f = Form::new(q).unwrap();
     assert!(screen(&f).contains("yes, from rust"), "{}", screen(&f));
     // The default is then a choice too, and stays one.
     ctrl(&mut f, 'r');
     assert!(!screen(&f).contains("from rust"), "{}", screen(&f));
-    let Some(FormOutcome::Done(values, typed)) = finish(&mut f) else {
+    let Some(FormOutcome::Done(answers, typed)) = finish(&mut f) else {
         panic!("done")
     };
-    assert_eq!(values["gui"], false.into());
-    assert_eq!(typed["gui"], "false");
+    assert_eq!(answers[0].1["gui"], false.into());
+    assert_eq!(typed["t"]["gui"], "false");
 }
 
 #[test]
@@ -555,20 +569,20 @@ fn a_list_is_edited_as_text_and_shows_what_depends_on_it() {
     type_text(&mut f, "ab, c");
     assert!(screen(&f).contains("names  ab, c"), "{}", screen(&f));
     assert!(screen(&f).contains("how    d"), "{}", screen(&f));
-    let Some(FormOutcome::Done(values, _)) = finish(&mut f) else {
+    let Some(FormOutcome::Done(answers, _)) = finish(&mut f) else {
         panic!("done")
     };
-    assert_eq!(values["names"], toml::Value::from(vec!["ab", "c"]));
+    assert_eq!(answers[0].1["names"], toml::Value::from(vec!["ab", "c"]));
 
     // An invalid stored value that is left out neither shows nor blocks.
     let mut q = questions(&t, "names = [\"1\"]");
-    q.hidden = vec!["names".into()];
+    q.sections[0].hidden = vec!["names".into()];
     let mut f = Form::new(q).unwrap();
     assert!(!screen(&f).contains("names  "), "{}", screen(&f));
-    let Some(FormOutcome::Done(values, _)) = finish(&mut f) else {
+    let Some(FormOutcome::Done(answers, _)) = finish(&mut f) else {
         panic!("done")
     };
-    assert_eq!(values["names"], toml::Value::from(vec!["1"]));
+    assert_eq!(answers[0].1["names"], toml::Value::from(vec!["1"]));
 }
 
 #[test]
@@ -578,4 +592,139 @@ fn a_screen_without_a_terminal_is_an_error_not_a_hang() {
     }
     let err = beals::tui::terminal::run(&mut (), |(), _| Some(()), |(), _| {}).unwrap_err();
     assert!(format!("{err:#}").contains("terminal"), "{err:#}");
+}
+
+/// Runs `apply` until the form for the variables, which it shows to the function.
+struct Watch<'a>(&'a dyn Fn(Form));
+
+impl Ask for Watch<'_> {
+    fn pick(&self, _: &Head, _: &[Offer], _: &[String]) -> Result<Vec<String>> {
+        bail!("not asked")
+    }
+
+    fn fill(&self, q: Questions) -> Result<Filled> {
+        let is_name = q.sections[0].title == "project";
+        let mut form = Form::new(q)?;
+        if is_name && let Some(FormOutcome::Done(answers, typed)) = finish(&mut form) {
+            return Ok(Filled::Next(answers, typed));
+        }
+        (self.0)(form);
+        bail!("seen")
+    }
+
+    fn confirm(&self, _: &Review) -> Result<Verdict> {
+        bail!("not asked")
+    }
+
+    fn decide(&self, _: &[TemplateConflict], _: &[Note], _: usize) -> Result<AllDecisions> {
+        bail!("not asked")
+    }
+}
+
+/// The form of `apply a,none,c,d`, whose templates share `v`.
+fn tree(watch: &dyn Fn(Form)) {
+    let template = |name, vars: &str| Template::new(name, &format!("[vars]\n{vars}"), &[]).unwrap();
+    let templates = [
+        template("a", "on = true\nv = \"x\"\n"),
+        template("none", ""),
+        template("c", "v = \"y\"\nu = \"u\"\n"),
+        template("d", "v = \"x\"\n"),
+    ];
+    let engine = Engine {
+        templates: &templates,
+        version: "0.1.0",
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("app");
+    let ask = Watch(watch);
+    let list = Some("a,none,c,d");
+    let done = flow::apply(
+        &engine,
+        list,
+        Some(dir),
+        temp.path(),
+        &[],
+        Some(&ask),
+        false,
+    );
+    assert_eq!(done.unwrap_err().to_string(), "seen");
+}
+
+/// The lines of the list on the left, without the box and the spaces between words.
+fn list(form: &Form) -> Vec<String> {
+    let shown = screen(form);
+    let lines = shown.lines().skip_while(|line| !line.starts_with('┌'));
+    let lines = lines.skip(1).take_while(|line| !line.starts_with('└'));
+    let words = lines.map(|line| {
+        let left = line.trim_start_matches('│').split('│').next().unwrap();
+        left.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    words.filter(|line| !line.is_empty()).collect()
+}
+
+#[test]
+fn several_templates_are_a_tree_that_shows_which_value_fills_which() {
+    tree(&|mut f| {
+        assert_eq!(
+            list(&f),
+            [
+                "a",
+                "> ├ on yes",
+                "└ > v x fills 2 others",
+                "none nothing to set",
+                "c",
+                "├ < v x from a",
+                "└ u u",
+                "d",
+                // Its default too, and not from `c`, which only passed it on.
+                "└ < v x from a",
+            ]
+        );
+        press(&mut f, KeyCode::Down);
+        type_text(&mut f, "z");
+        let shown = list(&f);
+        assert_eq!(shown[2], "> └ * v xz fills 2 others");
+        assert_eq!(
+            [&shown[5], &shown[8]],
+            ["├ < v xz from a", "└ < v xz from a"]
+        );
+        assert!(screen(&f).contains("Fills    c, d"), "{}", screen(&f));
+
+        // One changed on its own no longer follows, and fills those after it.
+        press(&mut f, KeyCode::Down);
+        type_text(&mut f, "1");
+        let shown = list(&f);
+        assert_eq!(shown[2], "└ * v xz changed");
+        assert_eq!(shown[5], "> ├ * v xz1 fills d");
+        assert_eq!(shown[8], "└ < v xz1 from c");
+        // Back to what it was, it follows again.
+        press(&mut f, KeyCode::Backspace);
+        assert_eq!(list(&f)[8], "└ < v xz from a");
+        assert!(screen(&f).contains("Now      xz, from a"), "{}", screen(&f));
+
+        let Some(FormOutcome::Done(answers, typed)) = finish(&mut f) else {
+            panic!("done")
+        };
+        let v = answers.iter().filter_map(|(_, values)| values.get("v"));
+        assert_eq!(v.collect::<Vec<_>>(), [&"xz".into(); 3]);
+        assert_eq!(typed["a"]["v"], "xz");
+        assert!(typed["c"].is_empty() && typed["d"].is_empty());
+    });
+}
+
+#[test]
+fn a_tree_that_does_not_fit_shows_the_template_of_the_selected_variable() {
+    tree(&|mut f| {
+        for _ in 0..4 {
+            press(&mut f, KeyCode::Down);
+        }
+        let shown = sized(&f, 44, 5);
+        assert!(
+            shown.contains("  d ") && shown.contains("> └ < v"),
+            "{shown}"
+        );
+        for (width, height) in [(1, 1), (5, 3), (20, 5), (60, 14), (250, 80)] {
+            sized(&f, width, height);
+        }
+    });
 }

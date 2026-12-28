@@ -145,11 +145,15 @@ struct Render<'a> {
 /// Templates to apply, by name and in order, with the values for each.
 pub type Answers = Vec<(String, toml::Table)>;
 
+/// Where a value given on the command line is from.
+const SET: &str = "--set";
+
 /// The values a form starts from.
-#[derive(Debug, Default)]
-pub(crate) struct Proposed {
+#[derive(Debug, Clone, Default)]
+pub struct Proposed {
     pub values: toml::Table,
-    /// Variable to where its value is from, if that is not its default: a template's name or `--set`.
+    /// Variable to where its value is from, if not from its own default: a template's name, `--set` or the
+    /// project.
     pub origins: BTreeMap<String, String>,
 }
 
@@ -284,8 +288,9 @@ impl Engine<'_> {
     /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, list: &str, set: &[String]) -> Result<Plan> {
         let mut answers = Answers::new();
-        for t in self.to_apply(dir, list)? {
-            let vars = self.proposed_vars(dir, list, set, &answers)?.values;
+        let starts = self.proposed(dir, list, set)?;
+        for (t, start) in self.to_apply(dir, list)?.into_iter().zip(&starts) {
+            let vars = self.follow(t, start, &answers).values;
             answers.push((t.name.clone(), vars));
         }
         let name = match project::given_name(set) {
@@ -316,47 +321,52 @@ impl Engine<'_> {
         Ok(lock.templates.into_keys().collect())
     }
 
-    /// The values an apply form starts from, for the first template in `list` that `answered` does not
-    /// have: `set`, else what another template answered, else the default. Those in `set` are not
-    /// validated, so a form can show what is wrong. What only `apply` uses is not shared: `rust` makes a
-    /// crate `app-foo` of its program `foo`, so `foo` is no program for another template.
+    /// The values each template of `list` starts from in `apply`, before any of them is answered: `set`,
+    /// else those of an applied template, else the default. Those in `set` are not validated, so a form can
+    /// show what is wrong.
     ///
     /// # Errors
     ///
     /// Fails as [`Engine::plan_apply`] does before planning, or if a `set` pair is malformed, not of
     /// its variable's type, or for a variable that no template in `list` declares.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `answered` has every template.
-    pub(crate) fn proposed_vars(
-        &self,
-        dir: &Path,
-        list: &str,
-        set: &[String],
-        answered: &Answers,
-    ) -> Result<Proposed> {
+    pub(crate) fn proposed(&self, dir: &Path, list: &str, set: &[String]) -> Result<Vec<Proposed>> {
         let selected = self.to_apply(dir, list)?;
         let (lock, _) = self.start_apply(dir, &selected)?;
-        let t = selected[answered.len()];
-        let mut own = toml::Table::new();
-        for pair in set_pairs(set, &selected, |_, _| true)? {
-            // Also read for the others: a value of the wrong type for a later template fails now, not
-            // after the first forms.
-            for &(other, var) in &pair.vars {
-                let value = pair.value(var.read(pair.raw))?;
-                if other.name == t.name {
-                    own.insert(var.name.clone(), value);
+        let pairs = set_pairs(set, &selected, |_, _| true)?;
+        let start = |t: &&Template| {
+            let mut own = toml::Table::new();
+            for pair in &pairs {
+                for (_, var) in pair.vars.iter().filter(|(other, _)| other.name == t.name) {
+                    own.insert(var.name.clone(), pair.value(var.read(pair.raw))?);
                 }
             }
-        }
-        let run = answered.iter().rev();
-        let run = self.shared(t, run.map(|(name, vars)| (name.as_str(), vars)));
-        let given = own.keys().map(|name| (name.clone(), "--set".to_owned()));
-        let origins: Vec<_> = run.origins.into_iter().chain(given).collect();
-        let mut proposed = self.starting_vars(t, dir, &lock, run.values, own)?;
-        proposed.origins.extend(origins);
-        Ok(proposed)
+            let given: Vec<String> = own.keys().cloned().collect();
+            let mut start = self.starting_vars(t, dir, &lock, toml::Table::new(), own)?;
+            let given = given.into_iter().map(|name| (name, SET.to_owned()));
+            start.origins.extend(given);
+            Ok(start)
+        };
+        selected.iter().map(start).collect()
+    }
+
+    /// `start`, the values of `t` from [`Engine::proposed`], with those `answered` for the templates
+    /// before it over all but `--set`. What only `apply` uses is not shared: `rust` makes a crate
+    /// `app-foo` of its program `foo`, so `foo` is no program for another template.
+    pub(crate) fn follow(
+        &self,
+        t: &Template,
+        start: &Proposed,
+        answered: &[(String, toml::Table)],
+    ) -> Proposed {
+        let nearest = answered.iter().rev();
+        let mut run = self.shared(t, nearest.map(|(name, vars)| (name.as_str(), vars)));
+        let is_free = |name: &str| start.origins.get(name).is_none_or(|from| from != SET);
+        run.values.retain(|name, _| is_free(name));
+        run.origins.retain(|name, _| is_free(name));
+        let mut all = start.clone();
+        all.values.extend(run.values);
+        all.origins.extend(run.origins);
+        all
     }
 
     /// Plans applying the templates in `answers` to `dir`, in that order and with exactly these
@@ -859,7 +869,8 @@ impl Engine<'_> {
     }
 
     /// For each variable of `t` the first of `answers`, each under its template's name, that has its name
-    /// and a value valid for it. Not one that only `apply` uses in the template that has it.
+    /// and a value valid for it. Not one that only `apply` uses in the template that has it. If those after it
+    /// have the same value, the origin is the last of them: the others got it from there.
     fn shared<'a>(
         &self,
         t: &Template,
@@ -870,14 +881,16 @@ impl Engine<'_> {
             .collect();
         let mut shared = Proposed::default();
         for var in &t.vars {
-            let found = answers.iter().find_map(|(from, name, vars)| {
+            let mut found = answers.iter().filter_map(|(from, name, vars)| {
                 let value = vars.get(&var.name)?;
                 let own = from.is_some_and(|from| from.apply_only(&var.name));
                 (!own && var.check(value).is_ok()).then_some((*name, value))
             });
-            if let Some((name, value)) = found {
+            if let Some((nearest, value)) = found.next() {
+                let same = found.take_while(|(_, other)| *other == value).last();
+                let origin = same.map_or(nearest, |(name, _)| name);
                 shared.values.insert(var.name.clone(), value.clone());
-                shared.origins.insert(var.name.clone(), name.to_owned());
+                shared.origins.insert(var.name.clone(), origin.to_owned());
             }
         }
         shared
