@@ -127,8 +127,8 @@ fn the_review_lists_settings_and_files_and_only_y_writes() {
         "not the default: 1 of 6",
         "gui = yes   < from other",
         "Files: 1 new, 1 changed",
-        "+ new      a.toml  rust",
-        "~ changed  b.toml",
+        "+ new      ├ a.toml  rust",
+        "~ changed  └ b.toml",
         "= skipped  c.toml: it exists",
         "y write 2 files",
     ] {
@@ -200,5 +200,37 @@ fn a_long_review_scrolls_to_its_end_and_says_there_is_more() {
     assert!(
         shown.contains("c.toml") && !shown.contains("more below"),
         "{shown}"
+    );
+}
+
+#[test]
+fn the_files_of_the_review_are_a_tree_of_their_folders() {
+    let mut review = review();
+    let file = review.changes[0].clone();
+    // The lock comes last in a plan, and `a-b` sorts between `a` and `a/`.
+    let paths = ["a/b/c.md", "a/d.md", "a-b", "z.toml", ".config/beals.lock"];
+    review.changes = paths
+        .map(|path| Change {
+            path: path.to_owned(),
+            ..file.clone()
+        })
+        .to_vec();
+    let r = Reviewer::new(&review);
+    let shown = screen(80, 30, |frame| r.render(frame));
+    let lines = shown.lines().map(|line| line.trim_matches(['│', ' ']));
+    let files = lines.skip_while(|line| !line.starts_with("Files:")).skip(1);
+    let files: Vec<&str> = files.take(8).collect();
+    assert_eq!(
+        files,
+        [
+            "├ .config/",
+            "+ new      │ └ beals.lock",
+            "├ a/",
+            "├ b/",
+            "+ new      │ │ └ c.md",
+            "+ new      │ └ d.md",
+            "+ new      ├ a-b",
+            "+ new      └ z.toml",
+        ]
     );
 }

@@ -26,8 +26,9 @@ templates, a review. `flow::apply` walks these steps and can go back; every scre
 - **A value that is not the default says where it is from**: another template, `--set`, the project, or the user.
 - **What only `apply` uses is never shared** between templates: `rust` makes the crate `app-foo` of the program `foo`, so
   `release` must not build `foo`.
-- **The review** has the settings that are not the default, the files, the notes, and what is in the way of writing, found by
-  carrying the plan out in memory. An error there can be fixed by going back, or outside and then `r`.
+- **The review** has the settings that are not the default, the files as a tree of their folders, the notes, and what is
+  in the way of writing, found by carrying the plan out in memory. An error there can be fixed by going back, or outside
+  and then `r`.
 - **Only `y` writes**, never Enter, so one press too many can't. `-n` shows the same review and ends with Enter.
 
 ## Look

@@ -12,6 +12,7 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 
 use super::look::{self, ACCENT, BAD, CHANGED, GOOD, QUIET, bold, pad};
 use super::resolve::rows;
+use crate::dry_run::Change;
 use crate::flow::{Review, Verdict};
 use crate::merge::{Note, NoteKind};
 
@@ -197,9 +198,20 @@ impl<'a> Reviewer<'a> {
         );
 
         let new = review.changes.iter().filter(|c| c.before.is_none()).count();
-        let width = review.changes.iter().map(|c| c.path.len()).max();
+        let mut paths: Vec<(Vec<&str>, &Change)> = review
+            .changes
+            .iter()
+            .map(|change| (change.path.split('/').collect(), change))
+            .collect();
+        paths.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut rows = Vec::new();
+        tree(&paths, 0, "", &mut rows);
+        let width = rows.iter().map(|(name, _)| Span::raw(name).width()).max();
         let width = width.unwrap_or(0).min(50);
-        let files = review.changes.iter().map(|change| {
+        let files = rows.into_iter().map(|(name, change)| {
+            let Some(change) = change else {
+                return Line::from(format!("{}{name}", " ".repeat(11)));
+            };
             let (sign, colour) = match change.before {
                 None => ("+ new    ", GOOD),
                 Some(_) => ("~ changed", CHANGED),
@@ -207,7 +219,7 @@ impl<'a> Reviewer<'a> {
             let writers = review.writers.get(&change.path);
             Line::from(vec![
                 Span::styled(format!("{sign}  "), colour),
-                Span::raw(format!("{}  ", pad(&change.path, width))),
+                Span::raw(format!("{}  ", pad(&name, width))),
                 Span::styled(writers.map(|w| w.join(", ")).unwrap_or_default(), QUIET),
             ])
         });
@@ -224,6 +236,34 @@ impl<'a> Reviewer<'a> {
                 .collect(),
         );
         lines
+    }
+}
+
+/// Adds a row for each folder and file of `files`, which are sorted and in the same folder up to part `depth`
+/// of their paths: its name after the branches of the tree, and of a file what happens to it.
+fn tree<'c>(
+    files: &[(Vec<&str>, &'c Change)],
+    depth: usize,
+    indent: &str,
+    rows: &mut Vec<(String, Option<&'c Change>)>,
+) {
+    let is_file = |parts: &[&str]| parts.len() == depth + 1;
+    let mut groups = files
+        .chunk_by(|(a, _), (b, _)| a[depth] == b[depth] && !is_file(a) && !is_file(b))
+        .peekable();
+    while let Some(group) = groups.next() {
+        let (branch, below) = match groups.peek() {
+            Some(_) => ("├ ", "│ "),
+            None => ("└ ", "  "),
+        };
+        let (parts, change) = &group[0];
+        let name = format!("{indent}{branch}{}", parts[depth]);
+        if is_file(parts) {
+            rows.push((name, Some(change)));
+        } else {
+            rows.push((format!("{name}/"), None));
+            tree(group, depth + 1, &format!("{indent}{below}"), rows);
+        }
     }
 }
 
