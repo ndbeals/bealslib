@@ -1,6 +1,7 @@
 //! Manifests written in Pkl: `template.pkl` on `src/Template.pkl`.
 
 use beals::deps::Target;
+use beals::once::Extent;
 use beals::template::{Template, from_dir};
 use beals::vars::Default;
 
@@ -79,6 +80,16 @@ fn variables_keep_their_order_and_start_values() {
     assert_eq!(defaults[2], &Default::Value(false.into()));
     assert_eq!(defaults[3], &Default::Expr("git_user_name()".into()));
     assert_eq!(defaults[4], &Default::None);
+}
+
+#[test]
+fn needs_and_claims_are_read() {
+    let t = load("needs { \"hk\" }\nclaims { [\"mise.toml\"] { \"tasks.\\\"a:b\\\"\" } }").unwrap();
+    assert_eq!(t.needs, ["hk"]);
+    let key = ["tasks", "a:b"].map(str::to_owned).to_vec();
+    assert_eq!(t.claims["mise.toml"], Extent::Keys(vec![key]));
+    let e = error("claims { [\"gone.toml\"] = true }");
+    assert!(e.contains("[claims]: gone.toml"), "{e}");
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod claims;
 pub mod deps;
 pub mod dry_run;
 pub mod engine;

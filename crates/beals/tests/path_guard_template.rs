@@ -53,7 +53,8 @@ fn applies_cleanly_and_stays_up_to_date() {
     };
     let p = Proj::new();
     let plan = engine.plan_apply(p.path(), "path-guard", &[]).unwrap();
-    assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+    let notes: Vec<&str> = plan.notes.iter().map(|note| note.path.as_str()).collect();
+    assert_eq!(notes, ["hk"], "only that it is added");
     assert!(plan.writes.contains_key(".githooks/check-paths.sh"));
     p.put(&plan);
     p.git_init();

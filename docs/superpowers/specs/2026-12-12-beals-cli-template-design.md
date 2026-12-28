@@ -57,7 +57,7 @@ Templates are built into the binary, so a template edit takes effect after reins
 |---|---|
 | `beals apply [TEMPLATE] [DIR] [--set name=value]... [--no-tui]` | With no TEMPLATE, or `list`, prints the table of templates. Otherwise creates DIR if needed, resolves the variables (a form on a terminal, else `--set` then the defaults), adds what is missing and never changes what exists (see Merge rules). Records the result in the lock file. Errors if that template is already applied (use update), or on an unknown template (listing the known ones) or a variable that is unknown, missing or invalid. |
 | `beals diff [DIR] [--template NAME] [--mine] [--no-tui]` | Prints what `beals update` would change (`project/` to `updated/`), with conflicts and other notes on stderr. It asks nothing, and works on uncommitted files and outside git. With `--mine`, prints how the project differs from each applied template instead (the template's name to `project/`). On a terminal, opens a viewer (the list of files and one file's diff; `tui/diff.rs`; `s` puts old and new side by side, which needs `delta`), or with `--no-tui` prints it. Both go through `delta` if it is installed, else are coloured, under a line that names the two sides (`- yours now   + after the update`). `NO_COLOR` turns the colours off. Piped, it is always a plain patch. |
-| `beals update [DIR] [--template NAME] [--set name=value]... [--no-tui]` | Merges template changes since the saved base. All applied templates unless one is named. On a terminal, asks for variables it needs and shows a resolver for conflicts. `--set` supplies variables the update needs. |
+| `beals update [DIR] [--template NAME] [--set name=value]... [--no-tui] [--yes]` | Merges template changes since the saved base. Asks before it adds a template that an applied one now needs; where it can't ask, it stops unless `--yes` is given. All applied templates unless one is named. On a terminal, asks for variables it needs and shows a resolver for conflicts. `--set` supplies variables the update needs. |
 
 ## State in the project (committed)
 
@@ -113,6 +113,8 @@ Arrays and arrays of tables count as one value (TOML; JSON arrays merge item by 
 | Removed from template | Left alone, reported |
 
 **What `[once]` in `template.toml` names** (whole files, or keys of TOML and JSON files) is only for a project that never had it; after that it is the project's own, and neither `update` nor `diff --mine` mentions it. See `2026-12-22-beals-template-once-design.md`.
+
+**Templates can need others, and claim files or keys that no other template may write.** `apply` and `update` add the needed ones. See `2026-12-28-template-needs-and-hk-design.md`.
 
 In all cases:
 

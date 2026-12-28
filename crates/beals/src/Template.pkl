@@ -20,6 +20,12 @@ repeats: Listing<Repeat> = new {}
 /// What a project gets once and then owns: `true` for a whole file, or keys of a TOML or JSON file.
 once: Mapping<String, Boolean|*Listing<String>> = new {}
 
+/// Templates it can't do without. `beals apply` and `beals update` add them to the project.
+needs: Listing<String> = new {}
+
+/// What no other template may write: `true` for a whole file, or keys of a TOML or JSON file.
+claims: Mapping<String, Boolean|*Listing<String>> = new {}
+
 /// How items of arrays in JSON files are told apart.
 json: Json?
 
@@ -106,6 +112,8 @@ output {
     ))
     `repeat` = module.repeats
     once = module.once
+    needs = module.needs
+    claims = module.claims
     json = module.json
   }
 }

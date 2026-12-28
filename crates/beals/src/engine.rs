@@ -9,6 +9,7 @@ use semver::Version;
 
 use beals_files::{Fs, RealFs, Replaced, refuse_read_only};
 
+use crate::claims;
 use crate::deps::locate;
 use crate::dry_run::Change;
 use crate::git;
@@ -152,6 +153,9 @@ pub(crate) struct Proposed {
     pub origins: BTreeMap<String, String>,
 }
 
+/// Templates that others need and the project lacks, by name, each with those that need it.
+pub type Needed = Vec<(String, Vec<String>)>;
+
 /// Template name to its decisions.
 pub type AllDecisions = BTreeMap<String, Decisions>;
 
@@ -178,6 +182,97 @@ impl Engine<'_> {
         Ok(selected)
     }
 
+    /// The templates to apply to `dir` for `list`: those it names, each after the ones it needs that the
+    /// project does not have.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `list` is invalid, a needed template is unknown, templates need each other, or the lock is
+    /// unreadable or from a newer beals.
+    pub(crate) fn to_apply(&self, dir: &Path, list: &str) -> Result<Vec<&Template>> {
+        let named: Vec<&str> = self.selected(list)?.iter().map(|t| &*t.name).collect();
+        let applied = self.applied_names(dir)?;
+        let mut all = self.with_needed(named.iter().copied())?;
+        all.retain(|t| named.contains(&&*t.name) || !applied.contains(&t.name));
+        Ok(all)
+    }
+
+    /// The templates `names` and all they need, once each and after those they need themselves.
+    fn with_needed<'n>(&self, names: impl Iterator<Item = &'n str>) -> Result<Vec<&Template>> {
+        let mut found = Vec::new();
+        for name in names {
+            self.add_needed(name, &mut Vec::new(), &mut found)?;
+        }
+        Ok(found)
+    }
+
+    /// Adds the template `name` to `found`, after what it needs. `path` leads to it: each needs the next.
+    fn add_needed<'s>(
+        &'s self,
+        name: &str,
+        path: &mut Vec<&'s str>,
+        found: &mut Vec<&'s Template>,
+    ) -> Result<()> {
+        if found.iter().any(|t| t.name == name) {
+            return Ok(());
+        }
+        ensure!(
+            !path.contains(&name),
+            "templates need each other: {} -> {name}",
+            path.join(" -> ")
+        );
+        let t = match path.last() {
+            Some(by) => self
+                .find(name)
+                .with_context(|| format!("{by} needs {name}"))?,
+            None => self.find(name)?,
+        };
+        path.push(&t.name);
+        for needed in &t.needs {
+            self.add_needed(needed, path, found)?;
+        }
+        path.pop();
+        found.push(t);
+        Ok(())
+    }
+
+    /// Those of `all` that need the template `name`, sorted.
+    fn needing<'n>(&self, name: &str, all: impl Iterator<Item = &'n String>) -> Vec<String> {
+        let needing = all.filter(|by| {
+            let t = self.templates.iter().find(|t| t.name == **by);
+            t.is_some_and(|t| t.needs.iter().any(|needed| needed == name))
+        });
+        let sorted: BTreeSet<&String> = needing.collect();
+        sorted.into_iter().cloned().collect()
+    }
+
+    /// The templates that an update of `dir` (or of just `only`) adds, since the applied ones need them.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `dir` has no lock, `only` is unknown or not applied, or it needs a template that the project
+    /// does not have: only an update of all of them can add one.
+    pub fn needed_by_update(&self, dir: &Path, only: Option<&str>) -> Result<Needed> {
+        let (lock, names) = self.applied(self.load(dir)?, dir, only)?;
+        self.missing(&lock, &names, only)
+    }
+
+    fn missing(&self, lock: &Lock, names: &[String], only: Option<&str>) -> Result<Needed> {
+        let mut all = self.with_needed(names.iter().map(String::as_str))?;
+        let everyone: Vec<String> = all.iter().map(|t| t.name.clone()).collect();
+        all.retain(|t| !lock.templates.contains_key(&t.name));
+        let missing: Needed = all
+            .iter()
+            .map(|t| (t.name.clone(), self.needing(&t.name, everyone.iter())))
+            .collect();
+        if let (Some(only), Some((name, _))) = (only, missing.first()) {
+            bail!(
+                "{only} now needs the {name} template; run `beals update` without --template to add it"
+            );
+        }
+        Ok(missing)
+    }
+
     /// Plans applying the templates in `list`, their names separated by commas, to `dir`, with the
     /// `name=value` pairs in `set` over the starting values. The project's name is the one in `set`,
     /// in the lock or else the folder's, if that is a valid one.
@@ -189,7 +284,7 @@ impl Engine<'_> {
     /// or an invalid one ([`NeedsVars`]), or a file cannot be rendered, read or merged.
     pub fn plan_apply(&self, dir: &Path, list: &str, set: &[String]) -> Result<Plan> {
         let mut answers = Answers::new();
-        for t in self.selected(list)? {
+        for t in self.to_apply(dir, list)? {
             let vars = self.proposed_vars(dir, list, set, &answers)?.values;
             answers.push((t.name.clone(), vars));
         }
@@ -241,7 +336,7 @@ impl Engine<'_> {
         set: &[String],
         answered: &Answers,
     ) -> Result<Proposed> {
-        let selected = self.selected(list)?;
+        let selected = self.to_apply(dir, list)?;
         let (lock, _) = self.start_apply(dir, &selected)?;
         let t = selected[answered.len()];
         let mut own = toml::Table::new();
@@ -286,6 +381,11 @@ impl Engine<'_> {
         }
         let mut plan = Draft::new(files, lock);
         self.raise_pin(&mut plan)?;
+        for t in &templates {
+            let applied = plan.lock.templates.keys();
+            let by = self.needing(&t.name, applied.chain(answers.iter().map(|(name, _)| name)));
+            plan.notes.extend(added(&t.name, &by));
+        }
         let none = Decisions::new();
         // Each template sees the writes planned by those before it.
         for (t, (_, vars)) in templates.into_iter().zip(answers) {
@@ -324,6 +424,7 @@ impl Engine<'_> {
                 bail!("{} is already applied; use update", t.name);
             }
         }
+        ensure_let_go(&lock, templates)?;
         Ok((lock, files))
     }
 
@@ -375,13 +476,31 @@ impl Engine<'_> {
         decisions: &AllDecisions,
     ) -> Result<Plan> {
         let (files, lock) = self.open(dir)?;
-        let (mut lock, names) = self.applied(lock, dir, only)?;
+        let (mut lock, applied) = self.applied(lock, dir, only)?;
+        let missing = self.missing(&lock, &applied, only)?;
+        if let Some(only) = only {
+            ensure_let_go(&lock, &[self.find(only)?])?;
+        }
+        let added_names = missing.iter().map(|(name, _)| name.clone());
+        let names: Vec<String> = added_names.chain(applied).collect();
         if let Some(name) = set.get(NAME_VAR).and_then(toml::Value::as_str) {
             lock.project = Some(Project {
                 name: name.to_owned(),
             });
         }
+        for (name, _) in &missing {
+            let new = Applied {
+                beals: self.version.to_owned(),
+                skipped: Vec::new(),
+                vars: toml::Table::new(),
+                files: BTreeMap::new(),
+            };
+            lock.templates.insert(name.clone(), new);
+        }
         let mut plan = Draft::new(files, lock);
+        for (name, by) in &missing {
+            plan.notes.extend(added(name, by));
+        }
         self.raise_pin(&mut plan)?;
         // Each template sees the writes planned by those before it.
         let (renders, between) = self.renders(dir, &names, set, &mut plan.lock)?;
@@ -407,7 +526,9 @@ impl Engine<'_> {
         dir: &Path,
         pairs: &[String],
     ) -> Result<toml::Table> {
-        let (_, names) = self.applied(self.load(dir)?, dir, only)?;
+        let (lock, mut names) = self.applied(self.load(dir)?, dir, only)?;
+        let missing = self.missing(&lock, &names, only)?;
+        names.extend(missing.into_iter().map(|(name, _)| name));
         let templates = names
             .iter()
             .map(|name| self.find(name))
@@ -577,6 +698,7 @@ impl Engine<'_> {
         last: &BTreeMap<String, String>,
     ) -> Result<Render<'t>> {
         let files = t.render(&self.with_builtins(t, vars, lock, t.reads_name()?)?)?;
+        self.ensure_unclaimed(t, &files)?;
         let gone = last.keys().filter(|path| !files.contains_key(*path));
         Ok(Render {
             t,
@@ -584,6 +706,21 @@ impl Engine<'_> {
             gone: gone.cloned().collect(),
             files,
         })
+    }
+
+    /// Fails if `files`, a render of `t`, have something that another template claims, whether or not the
+    /// project has that one.
+    fn ensure_unclaimed(&self, t: &Template, files: &BTreeMap<String, String>) -> Result<()> {
+        for owner in self.templates.iter().filter(|owner| owner.name != t.name) {
+            if let Some(what) = claims::first_in(&owner.claims, files) {
+                bail!(
+                    "{} writes {what}, which only the {owner} template may write: leave it out, and put \"{owner}\" in its needs instead",
+                    t.name,
+                    owner = owner.name
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Renders the applied templates `names`, in that order: each with its stored values, `set` and
@@ -604,6 +741,7 @@ impl Engine<'_> {
             let mut old = lock.templates.remove(name).expect("listed above");
             let vars = self.stored_vars(t, std::mem::take(&mut old.vars), set, dir, lock)?;
             let render = self.render(dir, t, &vars, lock, &old.files)?;
+            between.before(t, &old.files);
             let last = std::mem::take(&mut old.files).into_iter();
             let (kept, gone) = last.partition(|(path, _)| render.files.contains_key(path));
             old.files = kept;
@@ -628,7 +766,11 @@ impl Engine<'_> {
             items.is_some_and(|items| !items.is_empty())
         };
         let any = t.repeats.iter().flat_map(|r| &r.lists).any(filled);
-        t.render_repeated(&self.with_builtins(t, vars, lock, any)?)
+        let folders = t.render_repeated(&self.with_builtins(t, vars, lock, any)?)?;
+        for files in folders.values() {
+            self.ensure_unclaimed(t, files)?;
+        }
+        Ok(folders)
     }
 
     /// `vars`, this beals's version and the project's name; [`NeedsVars`] if it is `needed` and there is none.
@@ -764,6 +906,9 @@ impl Engine<'_> {
         for path in paths {
             check_path(path)?;
             let Some(new) = rendered.get(path) else {
+                if plan.between.claimed(path) {
+                    continue;
+                }
                 plan.notes.push(Note {
                     kind: NoteKind::Removed,
                     path: path.clone(),
@@ -808,6 +953,34 @@ impl Engine<'_> {
         );
         Ok(())
     }
+}
+
+/// The note that the project gets the template `name`, unless nobody needs it.
+fn added(name: &str, by: &[String]) -> Option<Note> {
+    (!by.is_empty()).then(|| Note {
+        kind: NoteKind::Added,
+        path: name.to_owned(),
+        detail: format!("needed by {}", by.join(", ")),
+    })
+}
+
+/// Fails if the last render of an applied template that is not one of `taking` has something that one of them claims:
+/// only an update of all templates hands it over.
+fn ensure_let_go(lock: &Lock, taking: &[&Template]) -> Result<()> {
+    for (name, applied) in &lock.templates {
+        if taking.iter().any(|t| t.name == *name) {
+            continue;
+        }
+        for t in taking {
+            if let Some(what) = claims::first_in(&t.claims, &applied.files) {
+                bail!(
+                    "{name} still has {what} in this project, which is now the {} template's; run `beals update` first, for all templates",
+                    t.name
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The values of `vars` that the lock keeps. It is committed, so it holds no value that nobody was

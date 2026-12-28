@@ -75,7 +75,9 @@ fn an_unknown_top_level_key_is_an_error() {
     ] {
         assert_eq!(
             load_error(manifest),
-            format!("t: unknown key {key} (known: description, vars, upgrade, repeat, once, json)")
+            format!(
+                "t: unknown key {key} (known: description, vars, upgrade, repeat, once, needs, claims, json)"
+            )
         );
     }
 }

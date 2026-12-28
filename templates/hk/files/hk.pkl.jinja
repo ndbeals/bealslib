@@ -1,0 +1,37 @@
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more. After the first file for another git hook, run `mise run hooks` again.
+
+// Two files can't have the same step in one git hook. With true, those steps get their file's name in front.
+local prefix_clashes = false
+
+// Those that hk knows. It takes any other name without a word, and git never runs it.
+local git_hooks = Set(
+  "commit-msg", "post-checkout", "post-commit", "post-merge", "post-rewrite",
+  "pre-commit", "pre-push", "pre-rebase", "prepare-commit-msg"
+)
+
+local parts = import*(".config/hk/*.pkl").toMap()
+local used = parts.values.flatMap((part) -> part.hooks.keys.toList()).toSet()
+
+local function steps(part, hook) = part.hooks.getOrNull(hook) ?? Map()
+local function files(hook, step) = parts.filter((_, part) -> steps(part, hook).containsKey(step)).keys
+local function named(hook, path, step) =
+  if (files(hook, step).length == 1) step
+  else if (prefix_clashes) path.split("/").last.replaceAll(".pkl", "") + "-" + step
+  else throw("two hook files define the \(hook) step \(step): \(files(hook, step).join(", ")). Rename one, or set prefix_clashes = true in hk.pkl")
+
+hooks {
+  for (hook in used) {
+    [if (git_hooks.contains(hook)) hook else throw("a file in .config/hk/ has hooks for \(hook), which is no git hook that hk runs")] {
+      steps {
+        for (path, part in parts) {
+          for (step, value in steps(part, hook)) {
+            [named(hook, path, step)] = value
+          }
+        }
+      }
+    }
+  }
+}

@@ -441,6 +441,22 @@ fn failed_commit_restores_the_tree() {
     assert_eq!(snapshot(&p), before);
 }
 
+/// hk's hooks are in git's config, where `core.hooksPath` does not reach them.
+#[test]
+fn no_hook_in_gits_config_stops_the_restoring() {
+    let p = repo();
+    refuse_commits(&p);
+    p.git(&["config", "hook.hk.event", "post-checkout"]);
+    p.git(&["config", "hook.hk.command", "test \"$HK\" = 0 || false"]);
+    let before = snapshot(&p);
+    let err = format!("{:#}", release(p.path(), Part::Patch).unwrap_err());
+    assert!(
+        err.contains("git commit") && !err.contains("restoring"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&p), before);
+}
+
 #[test]
 fn failed_tag_removes_a_lockfile_release_created() {
     let p = repo();

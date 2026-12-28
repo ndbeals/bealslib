@@ -443,8 +443,6 @@ fn upgrades_the_tools_it_shares() {
         )
     };
     assert_eq!(pin("rust-ci", "uv").0, pin("ai-coding", "uv").0);
-    assert_eq!(pin("rust", "hk").0, pin("ai-coding", "hk").0);
-    assert_eq!(pin("rust", "hk").0, pin("path-guard", "hk").0);
 
     let repo_mise = include_str!("../../../mise.toml").replace("\r\n", "\n");
     for tool in CROSS_TOOLS {
@@ -452,11 +450,6 @@ fn upgrades_the_tools_it_shares() {
         let (_, repo_ver) = locate(&repo_mise, &find_pat, tool).unwrap();
         assert_eq!(tpl_ver, repo_ver, "{tool}");
     }
-
-    // Each template with hooks ships the same loader, so any of them works alone.
-    let loader = |template| &find(&templates, template).files["hk.pkl"];
-    assert_eq!(loader("rust"), loader("ai-coding"));
-    assert_eq!(loader("rust"), loader("path-guard"));
 }
 
 #[test]

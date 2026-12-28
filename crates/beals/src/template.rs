@@ -10,7 +10,7 @@ use minijinja::{AutoEscape, Environment, UndefinedBehavior};
 use toml::Value;
 
 use crate::deps::{Dep, parse_deps};
-use crate::once::{Once, parse_once};
+use crate::once::{Extent, parse_extents};
 use crate::project::{BEALS_VAR, NAME_VAR};
 use crate::repeat::{Repeat, parse_repeats};
 use crate::vars::{Var, check_keys, parse_vars};
@@ -34,7 +34,11 @@ pub struct Template {
     /// The folders that `apply` renders once for each name in a list, from `[[repeat]]`.
     pub repeats: Vec<Repeat>,
     /// What a project gets once and then owns, by output path, from `[once]`.
-    pub once: BTreeMap<String, Once>,
+    pub once: BTreeMap<String, Extent>,
+    /// The templates it cannot do without, from `needs`.
+    pub needs: Vec<String>,
+    /// What no other template may write, by output path, from `[claims]`.
+    pub claims: BTreeMap<String, Extent>,
 }
 
 impl Template {
@@ -44,7 +48,7 @@ impl Template {
     ///
     /// Fails if the manifest is not valid TOML, has an unknown key, no `[vars]` table or an invalid variable, or the
     /// template is named `list` (reserved by `apply list`), a source path does not end in `.jinja`, or
-    /// an `[[upgrade]]`, `[[repeat]]` or `[once]` entry is invalid.
+    /// an `[[upgrade]]`, `[[repeat]]`, `needs`, `[once]` or `[claims]` entry is invalid.
     pub fn new(name: &str, manifest: &str, sources: &[(&str, &str)]) -> Result<Template> {
         let mut manifest: toml::Table = manifest
             .parse()
@@ -53,7 +57,16 @@ impl Template {
             name != "list",
             "{name}: this name is reserved by `apply list`"
         );
-        let known = ["description", "vars", "upgrade", "repeat", "once", "json"];
+        let known = [
+            "description",
+            "vars",
+            "upgrade",
+            "repeat",
+            "once",
+            "needs",
+            "claims",
+            "json",
+        ];
         check_keys(&manifest, "", &known).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
         let description = match manifest.remove("description") {
             None => String::new(),
@@ -91,9 +104,14 @@ impl Template {
                 repeat.folder
             );
         }
-        let once = parse_once(name, manifest.remove("once"), |path| {
+        let updated = |path: &str| {
             files.contains_key(path) && !repeats.iter().any(|r| below(path, &r.folder))
-        })?;
+        };
+        let once = parse_extents(name, "once", manifest.remove("once"), updated)?;
+        let claims = parse_extents(name, "claims", manifest.remove("claims"), updated)?;
+        let needs = manifest.remove("needs").map(Value::try_into).transpose();
+        let needs =
+            needs.with_context(|| format!("{name}: needs must be a list of template names"))?;
         Ok(Template {
             name: name.to_owned(),
             description,
@@ -104,6 +122,8 @@ impl Template {
             deps,
             repeats,
             once,
+            needs: needs.unwrap_or_default(),
+            claims,
         })
     }
 

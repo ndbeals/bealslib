@@ -2,6 +2,9 @@ amends "beals:/Template.pkl"
 
 description = "Rust workspace: toolchain, lints, mise tasks, nextest"
 
+// Runs the git hooks in .config/hk/.
+needs { "hk" }
+
 local crateName = "^[A-Za-z][A-Za-z0-9_-]*$"
 
 vars {
@@ -84,5 +87,4 @@ tools {
       """
   }
   ["rust"] { file = "rust-toolchain.toml"; find = "channel = \"{{ version }}\"" }
-  ["hk"] {}
 }

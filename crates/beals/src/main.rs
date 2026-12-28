@@ -210,6 +210,9 @@ struct UpdateArgs {
     /// Never ask questions on a terminal; list conflicts as markers and notes
     #[usage(long)]
     no_tui: bool,
+    /// Add the templates that the applied ones now need, without asking
+    #[usage(long)]
+    yes: bool,
 }
 
 #[derive(Args)]
@@ -435,6 +438,20 @@ fn update(a: UpdateArgs, mode: Mode) -> Result<ExitCode> {
     let dir = a.dir.unwrap_or_else(here);
     let only = a.template.as_deref();
     let dry_run = mode == Mode::DryRun;
+    let needed = engine.needed_by_update(&dir, only)?;
+    if !needed.is_empty() && !dry_run && !a.yes {
+        for (name, by) in &needed {
+            eprintln!(
+                "warning: this project gets the {name} template too, needed by {}",
+                by.join(", ")
+            );
+        }
+        ensure!(
+            asker(a.no_tui).is_some(),
+            "the update adds a template and cannot ask; nothing written. Pass --yes to agree"
+        );
+        approve("Add it and update?")?;
+    }
     let plan = flow::update(&engine, &dir, only, &a.set, asker(a.no_tui), dry_run)?;
     carry_out(&dir, &plan, mode, false)?;
     if plan.notes.iter().any(|n| n.kind == NoteKind::Conflict) {

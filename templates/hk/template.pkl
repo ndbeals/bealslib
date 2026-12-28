@@ -1,0 +1,12 @@
+amends "beals:/Template.pkl"
+
+description = "Git hooks, run by hk: loads those of the other templates and the project's own"
+
+// Others put a hook file in .config/hk/ and list this template in their `needs`.
+claims {
+  ["hk.pkl"] = true
+  ["mise.toml"] { "tools.hk"; "tasks.hooks"; "tasks.\"hooks:install\"" }
+}
+
+// What `beals template upgrade-deps` moves. After a move, compare the git hooks in hk.pkl with `hk run --help`.
+tools { ["hk"] {} }

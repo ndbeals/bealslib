@@ -562,6 +562,22 @@ What was wrong and why: [2026-12-24-architecture-review-2.md](2026-12-24-archite
 - **A `Picker` lights one row,** the one that Enter takes: the last that the pointer or the keys lit. The first match of a search is lit, so "down"
   goes to the second.
 
+## Past v0.4.3: projects that use the templates
+
+The git hooks' loader, pin and task moved to a template of their own, `hk`
+([design](../specs/2026-12-28-template-needs-and-hk-design.md)).
+
+- **`beals update` asks whether to add `hk`.** Without a terminal it stops: pass `--yes`. `--template` doesn't work for this one.
+- **Rename the project's own tasks called `hooks:…` first,** if they aren't about git hooks: `mise run hooks` now runs every one.
+  cad-toolkit and solidcraft-scad have `hooks:install` and `hooks:check` for Claude hooks. Left as they are, `hooks:install` is
+  a conflict, and with the project's own kept, hk is never installed.
+- **An unedited `tasks.hooks` is replaced as a whole,** an edited one is a conflict. What the project deleted stays deleted
+  (cad-toolkit uses prek), but `ai-coding` still adds `hooks:pull-rebase`: delete it once, and it stays away.
+- **Run `mise run hooks` again in each clone** that has not run it since hk came (v0.3.6), and after the first hook file for a
+  git hook that had none.
+- **`.config/hk/` can have files for all nine git hooks that hk runs.** Others are an error, and so are two files with the same
+  step, unless `prefix_clashes` in `hk.pkl` is true.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

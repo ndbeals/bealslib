@@ -27,6 +27,7 @@ claims {
   can't ask (no terminal, `--no-tui`), it stops and writes nothing, unless `--yes` is given. With `--template`, it asks for
   a plain `beals update`: the other templates must let go of their copies in the same run.
 - **`diff` and `--dry-run`** show the added template and never ask.
+- **`diff --mine`** compares with the applied templates only.
 - **`template upgrade-deps`** counts a missing needed template as "behind its own templates".
 
 ## Handover of a claimed key

@@ -15,7 +15,7 @@ use crate::git;
 use crate::lock::{LOCK_PATH, Lock};
 use crate::merge::{NoteKind, Text};
 use crate::project_files::exists;
-use crate::semver::{NO_HOOKS, Worktree, checked, ensure_clean, output, run};
+use crate::semver::{Worktree, checked, ensure_clean, output, run, run_unhooked};
 use crate::template::{Template, from_dir};
 
 /// Upgrades made in a throwaway worktree. Their commit is in the repository, but on no branch, so git
@@ -183,7 +183,7 @@ pub fn land(dir: &Path, prepared: &Prepared) -> Result<()> {
     );
     // Its commit hooks ran when it was made.
     let merge = ["merge", "-q", "--ff-only", commit];
-    run(dir, "git", &[&NO_HOOKS[..], &merge].concat()).map(drop)
+    run_unhooked(dir, &merge).map(drop)
 }
 
 /// Fails if an update would change the project before any upgrade: the commit would hold that too.
@@ -200,12 +200,14 @@ fn ensure_current(tree: &Path, templates: &[Template], lock: &Lock, beals: &str)
         version: &wrote,
     };
     let plan = engine.plan_update(tree, None)?;
-    let behind: Vec<&str> = lock
+    // Also a template that the applied ones need and the project lacks.
+    let behind: Vec<&str> = plan
+        .lock
         .templates
         .iter()
-        .filter(|(name, old)| {
-            let new = plan.lock.templates.get(*name);
-            new.is_none_or(|new| new.files != old.files)
+        .filter(|(name, new)| {
+            let old = lock.templates.get(*name);
+            old.is_none_or(|old| new.files != old.files)
         })
         .map(|(name, _)| name.as_str())
         .collect();

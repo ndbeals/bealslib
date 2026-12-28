@@ -269,7 +269,7 @@ impl Run<'_> {
     /// with what they typed there over it.
     fn walk(&mut self, list: &str, picked: bool) -> Result<Option<Applying>> {
         let engine = self.engine;
-        let selected = engine.selected(list)?;
+        let selected = engine.to_apply(self.folder(), list)?;
         // What would fail after the questions fails before them.
         engine.proposed_vars(self.folder(), list, self.set, &Answers::new())?;
         let given = project::given_name(self.set);

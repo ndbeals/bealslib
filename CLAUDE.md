@@ -64,6 +64,11 @@ since each tool inherits what it doesn't set. In Pkl, `[[upgrade]]` is `tools`, 
 variable's `default` is `initial`, and `when` needs backticks. A new manifest key goes in the schema too, and in the
 code that refuses unknown keys: `template.rs`, `vars.rs`, `deps.rs` (`tools`) or `repeat.rs` in `crates/beals/src/`.
 
+What several templates would share goes in a template of its own, which the others list in `needs` and which lists it in
+`claims`: beals then refuses any other template that writes it. `hk` is one: a template with git hooks needs it and brings
+a file in `.config/hk/`, and a step for `mise run hooks` as a task called `hooks:<name>`. See
+`docs/adr/0002-templates-need-templates.md`.
+
 The templates are built into the binary: after an edit in `templates/`, the `beals` on `PATH` still has the old ones. Use
 `cargo run -p beals -- <command>`.
 

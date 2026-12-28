@@ -1,0 +1,13 @@
+[tools]
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.19.0"
+
+[tasks.hooks]
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# Every task called hooks:<name> is a step of this one, also those of other templates and the project.
+depends = ["hooks:*"]
+
+[tasks."hooks:install"]
+description = "The step of the hooks task that registers hk with git"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"

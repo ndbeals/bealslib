@@ -193,7 +193,7 @@ fn at<'a>(value: &'a mut Value, path: &KeyPath) -> Option<&'a mut Value> {
 
 /// Whether `new`, one side's text, has a whole-line comment that `base` and the `merged` text both lack. Comments at
 /// the end of a line are not looked at.
-fn comments_lost(base: &str, new: &str, merged: &str) -> bool {
+pub(crate) fn comments_lost(base: &str, new: &str, merged: &str) -> bool {
     let known: HashSet<&str> = [base, merged].into_iter().flat_map(comment_lines).collect();
     comment_lines(new).any(|line| !known.contains(line))
 }

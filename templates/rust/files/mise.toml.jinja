@@ -19,8 +19,6 @@ cmake = "4.5.2"
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
 "github:ndbeals/bealslib" = { version = "{{ beals_version }}", minimum_release_age = "0s" }
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.19.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
@@ -50,12 +48,6 @@ RUSTC_WRAPPER = "sccache"
 SCCACHE_CLIENT_SIDE = "1"
 
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
-
-[tasks.hooks]
-description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
-run = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.build]
 description = "Build the whole workspace"

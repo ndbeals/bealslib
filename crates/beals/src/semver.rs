@@ -198,7 +198,7 @@ fn restore(dir: &Path, start: &str) -> Result<()> {
     if git::is_tracked(dir, LOCK)? {
         checkout.push(LOCK);
     }
-    run(dir, "git", &checkout)?;
+    run_unhooked(dir, &checkout)?;
     // An untracked lockfile that is not ignored can only be the one `cargo update` just made.
     run(dir, "git", &["clean", "-fq", "--", LOCK])?;
     Ok(())
@@ -306,8 +306,20 @@ fn utf8(path: &Path) -> Result<&str> {
         .with_context(|| format!("{} is not valid Unicode", path.display()))
 }
 
-/// For git commands whose hooks a release does not run otherwise.
-pub(crate) const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
+/// Git, for commands whose hooks a release does not run otherwise. hk's hooks are in git's config, where
+/// `core.hooksPath` does not reach them.
+fn unhooked() -> Command {
+    let mut git = Command::new("git");
+    git.args(["-c", "core.hooksPath=/dev/null"]).env("HK", "0");
+    git
+}
+
+/// Runs `git args` in `dir` without hooks, as [`run`] does.
+pub(crate) fn run_unhooked(dir: &Path, args: &[&str]) -> Result<String> {
+    let shown = format!("git {}", args.join(" "));
+    let out = checked(unhooked().args(args).current_dir(dir), &shown)?;
+    Ok(out.trim().to_owned())
+}
 
 /// A release made in a throwaway worktree. Its commit is in the repository, but on no branch and
 /// without a tag, so git drops it in time unless [`land`] uses it.
@@ -333,9 +345,8 @@ impl Worktree<'_> {
         let temp = tempfile::tempdir().context("making a temporary folder")?;
         // Made first, so a half-made worktree is removed too.
         let tree = Worktree { dir, temp };
-        let add = ["worktree", "add", "-q", "--detach"];
         let path = utf8(tree.temp.path())?;
-        run(dir, "git", &[&NO_HOOKS[..], &add, &[path, "HEAD"]].concat())?;
+        run_unhooked(dir, &["worktree", "add", "-q", "--detach", path, "HEAD"])?;
         Ok(tree)
     }
 
@@ -389,8 +400,7 @@ pub fn rehearse(dir: &Path, part: Part) -> Result<Rehearsal> {
 /// Checks that the release tag can be made, by preparing it and then calling it off. Worktrees share
 /// their tags, so really making it, even for a moment, would show in the project.
 fn try_tag(dir: &Path, version: &Version, commit: &str) -> Result<()> {
-    let mut update = ignore_git_env(&mut Command::new("git"))
-        .args(NO_HOOKS)
+    let mut update = ignore_git_env(&mut unhooked())
         .args(["update-ref", "--stdin"])
         .current_dir(dir)
         .stdin(Stdio::piped())
@@ -432,7 +442,7 @@ pub fn land(dir: &Path, rehearsal: &Rehearsal) -> Result<()> {
     );
     // Its commit hooks ran in the rehearsal.
     let merge = ["merge", "-q", "--ff-only", commit];
-    run(dir, "git", &[&NO_HOOKS[..], &merge].concat())?;
+    run_unhooked(dir, &merge)?;
     run(dir, "git", &["tag", &format!("v{version}")])
         .map(drop)
         .map_err(|e| restored(dir, start, e))

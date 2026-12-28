@@ -10,6 +10,7 @@ use beals_config::keep_endings;
 
 pub use json::merge_json;
 pub use text::{merge_lines, merge_text};
+pub(crate) use toml::comments_lost;
 pub use toml::merge_toml;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,11 +20,14 @@ pub enum NoteKind {
     Deleted,
     Removed,
     Skipped,
+    /// A template that the project got because others need it.
+    Added,
 }
 
 #[derive(Debug, Clone)]
 pub struct Note {
     pub kind: NoteKind,
+    /// The file, or the template for [`NoteKind::Added`].
     pub path: String,
     pub detail: String,
 }

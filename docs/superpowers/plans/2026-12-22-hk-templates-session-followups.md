@@ -3,8 +3,9 @@
 What was left on 2026-12-22, after all git hooks moved to hk (`c2d74c1`, released in v0.3.6). There is no plan or
 design doc: the reasons are in the commits `814f32d`, `673cbad`, `9769f79` and `e488c22`.
 
-How it works: `ai-coding`, `rust` and `path-guard` each ship the same `hk.pkl`, which loads `.config/hk/*.pkl`, and a
-file of their own there. `mise run hooks` turns the hooks on, once per clone.
+How it works since 2026-12-28: the `hk` template has the `hk.pkl` that loads `.config/hk/*.pkl`, the pin and the `hooks` task.
+`ai-coding`, `rust` and `path-guard` need it and ship a file of their own there. See
+[the design](../specs/2026-12-28-template-needs-and-hk-design.md). `mise run hooks` turns the hooks on, once per clone.
 
 ## Before using it in the apps
 
@@ -34,10 +35,5 @@ file of their own there. `mise run hooks` turns the hooks on, once per clone.
 
 ## Shortcuts
 
-- **`NO_HOOKS` in `crates/beals/src/semver.rs` doesn't turn off hk's hooks.** It clears `core.hooksPath`, and hk's
-  are in the git config. No harm now: hk.pkl has only `pre-commit`, `commit-msg` and `pre-push`, which those git
-  commands don't run. It matters once a `post-checkout` or `post-merge` hook is added.
-- **`hk.pkl` names the three hooks it loads.** A hook file for any other git hook is ignored without a word: add the
-  hook's name to the list in all three templates (`upgrades_the_tools_it_shares` checks that they match).
 - **`.githooks/` holds scripts, not git hooks,** since CI and each project's `allow-paths` use that path.
 - **The `rust` hook only checks formatting.** clippy and tests are left to CI, because they are slow.

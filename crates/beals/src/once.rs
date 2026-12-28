@@ -1,4 +1,5 @@
-//! What a template gives a project once: from then on it is the project's own.
+//! Parts of a template's files that its manifest names: what it gives a project once, which is the project's own from
+//! then on, and what it claims.
 
 use std::collections::BTreeMap;
 
@@ -10,43 +11,44 @@ use crate::merge::Kind;
 
 type Json = serde_json::Map<String, serde_json::Value>;
 
-/// One entry of `[once]` in a manifest.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Once {
+/// What an entry of `[once]` or `[claims]` in a manifest is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Extent {
     /// The whole file.
     File,
     /// These keys of a TOML or JSON file, each with everything below it.
     Keys(Vec<Vec<String>>),
 }
 
-/// Reads `[once]` of `template`: a file's path to `true` or a list of dotted keys. `updated` says
+/// Reads `section` (`once` or `claims`) of `template`: a file's path to `true` or a list of dotted keys. `updated` says
 /// whether the template has a file at a path that `update` looks at.
 ///
 /// # Errors
 ///
 /// Fails if an entry is neither, names no such file, or has a key that is invalid or in a file that is
 /// not merged by key.
-pub fn parse_once(
+pub fn parse_extents(
     template: &str,
-    once: Option<Value>,
+    section: &str,
+    value: Option<Value>,
     updated: impl Fn(&str) -> bool,
-) -> Result<BTreeMap<String, Once>> {
-    let entries = match once {
+) -> Result<BTreeMap<String, Extent>> {
+    let entries = match value {
         None => return Ok(BTreeMap::new()),
         Some(Value::Table(entries)) => entries,
-        Some(_) => bail!("{template}: [once] must be a table"),
+        Some(_) => bail!("{template}: [{section}] must be a table"),
     };
     entries
         .into_iter()
         .map(|(path, value)| {
-            let once = parse(&path, value, &updated)
-                .with_context(|| format!("{template}: [once]: {path}"))?;
-            Ok((path, once))
+            let extent = parse(&path, value, &updated)
+                .with_context(|| format!("{template}: [{section}]: {path}"))?;
+            Ok((path, extent))
         })
         .collect()
 }
 
-fn parse(path: &str, value: Value, updated: &impl Fn(&str) -> bool) -> Result<Once> {
+fn parse(path: &str, value: Value, updated: &impl Fn(&str) -> bool) -> Result<Extent> {
     // Entries are looked up by the rendered path.
     ensure!(!path.contains("{{"), "the path must not hold variables");
     ensure!(
@@ -54,7 +56,7 @@ fn parse(path: &str, value: Value, updated: &impl Fn(&str) -> bool) -> Result<On
         "no such file in the template, or it is in a [[repeat]] folder, which is only ever given once"
     );
     let keys = match value {
-        Value::Boolean(true) => return Ok(Once::File),
+        Value::Boolean(true) => return Ok(Extent::File),
         Value::Array(keys) if !keys.is_empty() => keys,
         _ => bail!("must be true (the whole file) or a non-empty list of keys"),
     };
@@ -67,7 +69,7 @@ fn parse(path: &str, value: Value, updated: &impl Fn(&str) -> bool) -> Result<On
         let parts = toml_edit::Key::parse(key).map_err(|e| anyhow!("key {key:?}: {e}"))?;
         Ok(parts.iter().map(|part| part.get().to_owned()).collect())
     });
-    Ok(Once::Keys(keys.collect::<Result<_>>()?))
+    Ok(Extent::Keys(keys.collect::<Result<_>>()?))
 }
 
 /// `base` and `new` without those of `keys` that `base` or the project's file `ours` has, so that a
@@ -98,7 +100,7 @@ fn strip_toml(keys: &[Vec<String>], base: &str, ours: &str, new: &str) -> Option
     Some((base.to_string(), new.to_string()))
 }
 
-fn remove_toml(doc: &mut DocumentMut, key: &[String]) -> bool {
+pub(crate) fn remove_toml(doc: &mut DocumentMut, key: &[String]) -> bool {
     let Some((last, parents)) = key.split_last() else {
         return false;
     };

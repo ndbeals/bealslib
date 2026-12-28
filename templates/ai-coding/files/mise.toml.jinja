@@ -5,14 +5,13 @@ min_version = "2026.12.8"
 # Python.
 uv = "0.14.0"
 "pipx:graphifyy" = "0.9.133"
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.19.0"
 
-[tasks.hooks]
-description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
-run = ["hk install --mise", "git config pull.rebase merges"]
+[tasks."hooks:pull-rebase"]
+description = "The step of the hooks task that makes pulls rebase"
+# A pull then puts your commits on top, and keeps your merges of branches.
+# After the install: both write git's config.
+depends = ["hooks:install"]
+run = "git config pull.rebase merges"
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.

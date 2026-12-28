@@ -7,12 +7,13 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result};
 
+use crate::claims::{hand_over, has, has_empty_table};
 use crate::lock::Lock;
 use crate::merge::{
-    Choice, Decisions, Kind, Merged, Note, NoteKind, Text, merge_json, merge_lines, merge_text,
-    merge_toml,
+    Choice, Decisions, Kind, Merged, Note, NoteKind, Text, comments_lost, merge_json, merge_lines,
+    merge_text, merge_toml,
 };
-use crate::once::{Once, without_given};
+use crate::once::{Extent, remove_toml, without_given};
 use crate::template::Template;
 
 /// What passes between the templates of one update, besides what the lock has of each.
@@ -22,9 +23,35 @@ pub(crate) struct Between {
     released: BTreeMap<String, String>,
     /// The new renders of each JSON file, with the template of each.
     coming: BTreeMap<String, Vec<(String, String)>>,
+    /// The last renders of each TOML file, with the template of each.
+    last: BTreeMap<String, Vec<(String, String)>>,
+    /// The claims of the project's templates, each with its template and path.
+    claims: Vec<(String, String, Extent)>,
 }
 
 impl Between {
+    /// Takes in what `template`, which the project has, claims and what its last render had.
+    pub(crate) fn before(&mut self, template: &Template, last: &BTreeMap<String, String>) {
+        let name = &template.name;
+        for (path, extent) in &template.claims {
+            self.claims
+                .push((name.clone(), path.clone(), extent.clone()));
+        }
+        for (path, text) in last {
+            if Kind::of(path) == Kind::Toml {
+                let renders = self.last.entry(path.clone()).or_default();
+                renders.push((name.clone(), text.clone()));
+            }
+        }
+    }
+
+    /// Whether a template of the project claims the whole file at `path`.
+    pub(crate) fn claimed(&self, path: &str) -> bool {
+        self.claims
+            .iter()
+            .any(|(_, claimed, extent)| claimed == path && *extent == Extent::File)
+    }
+
     /// Takes in the new render of `template`, and what its last one had of the files it lets go of.
     pub(crate) fn add(
         &mut self,
@@ -48,7 +75,13 @@ pub(crate) struct TemplateFile<'a> {
     path: &'a str,
     kind: Kind,
     tag: &'a str,
-    once: Option<&'a Once>,
+    once: Option<&'a Extent>,
+    /// The keys of the file that the template claims.
+    claims: &'a [Vec<String>],
+    /// The keys of the file that other templates of the project claim.
+    foreign: Vec<&'a Vec<String>>,
+    /// The last renders of the file, a TOML one, that other templates had.
+    given: Vec<&'a str>,
     /// The file's last render: the template's own, else that of a template that lets go of the
     /// file in this update.
     old: Option<&'a str>,
@@ -91,11 +124,27 @@ impl<'a> TemplateFile<'a> {
     ) -> Self {
         let others = lock.templates.iter().filter(|(name, _)| **name != t.name);
         let coming = between.coming.get(path).into_iter().flatten();
+        let last = between.last.get(path).into_iter().flatten();
+        let foreign = between.claims.iter().filter_map(|(name, claimed, extent)| {
+            let Extent::Keys(keys) = extent else {
+                return None;
+            };
+            (*name != t.name && claimed == path).then_some(keys)
+        });
         TemplateFile {
             path,
             kind: Kind::of(path),
             tag: t.tag_key(path),
             once: t.once.get(path),
+            claims: match t.claims.get(path) {
+                Some(Extent::Keys(keys)) => keys,
+                _ => &[],
+            },
+            foreign: foreign.flatten().collect(),
+            given: last
+                .filter(|(name, _)| *name != t.name)
+                .map(|(_, text)| text.as_str())
+                .collect(),
             old: base
                 .get(path)
                 .or(between.released.get(path))
@@ -144,7 +193,7 @@ impl<'a> TemplateFile<'a> {
         if let Some(note) = self.skipped() {
             return Ok(Update::Skip(note));
         }
-        let given = self.once == Some(&Once::File);
+        let given = self.once == Some(&Extent::File);
         if self.old == Some(self.new) || self.shared() || (given && self.old.is_some()) {
             return Ok(Update::Leave(None));
         }
@@ -153,8 +202,8 @@ impl<'a> TemplateFile<'a> {
                 // A skip that outlived its owner has no render to go by. The owner wrote the file,
                 // so one that is missing was deleted.
                 None if self.was_skipped => Update::Leave(None),
-                None => Update::Write,
-                Some(_) => Update::Leave(Some(
+                None if !self.takes_over() => Update::Write,
+                _ => Update::Leave(Some(
                     self.note(NoteKind::Deleted, "the template changed it; stays deleted"),
                 )),
             });
@@ -171,7 +220,11 @@ impl<'a> TemplateFile<'a> {
         let text =
             text.with_context(|| format!("{path}: not UTF-8 text, so it cannot be merged"))?;
         let (old, new) = self.sides(&text.body);
-        let merged = self.merge(&old, &text.body, &new, decisions)?;
+        let merged = if self.takes_over() {
+            self.merge_claimed(&old, &text.body, &new, decisions)?
+        } else {
+            self.merge(&old, &text.body, &new, decisions)?
+        };
         let out = (merged.content != text.body).then(|| text.encode(&merged.content));
         Ok(Update::Merge(merged, out))
     }
@@ -180,7 +233,7 @@ impl<'a> TemplateFile<'a> {
     /// winning, and the project's file as it is compared. `None` if they are the same or the file was
     /// given once. Not for a file that is [skipped](Self::skipped).
     pub(crate) fn difference(&self, ours: Option<Vec<u8>>) -> Option<(String, Option<Vec<u8>>)> {
-        if self.once == Some(&Once::File) && (ours.is_some() || self.old.is_some()) {
+        if self.once == Some(&Extent::File) && (ours.is_some() || self.old.is_some()) {
             return None;
         }
         // Compared as update compares: without BOM or CRLF.
@@ -204,10 +257,84 @@ impl<'a> TemplateFile<'a> {
     /// last render or the project's file `ours` has.
     fn sides(&self, ours: &str) -> (String, String) {
         let old = self.old.unwrap_or_default();
-        match self.once {
-            Some(Once::Keys(keys)) => without_given(self.path, keys, old, ours, self.new),
+        let (old, new) = match self.once {
+            Some(Extent::Keys(keys)) => without_given(self.path, keys, old, ours, self.new),
             _ => (old.to_owned(), self.new.to_owned()),
+        };
+        (self.without_foreign(old, &new), new)
+    }
+
+    /// `old` without the keys that another template claims now, so that a merge does not report them as left behind.
+    fn without_foreign(&self, old: String, new: &str) -> String {
+        if self.kind != Kind::Toml || !self.foreign.iter().any(|key| has(self.path, &old, key)) {
+            return old;
         }
+        let Ok(mut doc) = old.parse::<toml_edit::DocumentMut>() else {
+            return old;
+        };
+        for key in &self.foreign {
+            // With the tables that this empties, which the new render may not have.
+            for end in (1..=key.len()).rev() {
+                let empty = |doc: &str| has_empty_table(doc, &key[..end]);
+                if end == key.len() || empty(&doc.to_string()) {
+                    remove_toml(&mut doc, &key[..end]);
+                }
+            }
+        }
+        let mut stripped = doc.to_string();
+        // The comments above a key went with it, but can be about what follows. They are still no news.
+        for line in old.lines().filter(|line| line.trim().starts_with('#')) {
+            if !stripped.contains(line) {
+                stripped += &format!("{line}\n");
+            }
+        }
+        // Where only those went, the layout around them is no change to report either.
+        let same = toml::from_str::<toml::Table>(&stripped).ok() == toml::from_str(new).ok();
+        if same { new.to_owned() } else { stripped }
+    }
+
+    /// Whether the template now claims a key that others had and it did not.
+    fn takes_over(&self) -> bool {
+        let had = self.own_last();
+        self.claims.iter().any(|key| {
+            !has(self.path, had, key) && self.given.iter().any(|text| has(self.path, text, key))
+        })
+    }
+
+    /// The template's own last render, if it had the file.
+    fn own_last(&self) -> &str {
+        self.old.filter(|_| self.had).unwrap_or_default()
+    }
+
+    /// A merge that first hands over the claimed keys that other templates had.
+    fn merge_claimed(
+        &self,
+        old: &str,
+        ours: &str,
+        new: &str,
+        decisions: &Decisions,
+    ) -> Result<Merged> {
+        let had = self.own_last();
+        let sides = hand_over(
+            self.path,
+            self.claims,
+            &self.given,
+            had,
+            old,
+            ours,
+            new,
+            decisions,
+        )?;
+        let mut merged = self.merge(&sides.base, &sides.ours, &sides.new, decisions)?;
+        if comments_lost(&self.given.concat(), ours, &merged.content) {
+            merged.notes.push(self.note(
+                NoteKind::Kept,
+                "a comment of yours went with a value the template replaced",
+            ));
+        }
+        merged.notes.splice(..0, sides.notes);
+        merged.conflicts.splice(..0, sides.conflicts);
+        Ok(merged)
     }
 
     fn merge(&self, old: &str, ours: &str, new: &str, decisions: &Decisions) -> Result<Merged> {

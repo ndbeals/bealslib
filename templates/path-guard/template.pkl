@@ -2,5 +2,5 @@ amends "beals:/Template.pkl"
 
 description = "Git hooks and CI that keep machine paths and personal emails out of commits"
 
-// What `beals template upgrade-deps` moves.
-tools { ["hk"] {} }
+// Runs the git hooks in .config/hk/.
+needs { "hk" }
