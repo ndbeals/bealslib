@@ -261,6 +261,34 @@ fn renders_both_ways() {
     }
 }
 
+// mise evaluates its own expressions, so ours must leave them alone.
+#[test]
+fn mise_picks_the_compiler_cache() {
+    let templates = builtin().unwrap();
+    let p = Proj::new();
+    p.git_init();
+    put(
+        &p,
+        &engine(&templates, env!("CARGO_PKG_VERSION"))
+            .plan_apply(p.path(), "rust", &[])
+            .unwrap(),
+    );
+    let mise: toml::Table = p.read("mise.toml").parse().unwrap();
+    for tool in ["mr-boxington", "sccache"] {
+        assert!(mise["tools"][tool].is_str(), "{tool}");
+    }
+    assert_eq!(
+        mise["env"]["RUSTC_WRAPPER"].as_str(),
+        Some("{% if env.CI is defined %}sccache{% endif %}")
+    );
+    let cargo = &mise["wrappers"]["cargo"];
+    assert_eq!(
+        cargo["command"].as_str(),
+        Some("{% if env.CI is defined %}cargo{% else %}mbx{% endif %}")
+    );
+    assert_eq!(cargo["env"]["MBX_CARGO_SHIM_MODE"].as_str(), Some("1"));
+}
+
 #[test]
 fn listed_crates_build() {
     let p = common::Proj::new();

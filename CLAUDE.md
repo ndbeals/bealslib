@@ -149,9 +149,9 @@ cargo can't read. `mise run test` runs `beals` apart; by hand, add `--exclude be
 
 ## Compiler cache
 
-Local builds here go through mbx, not sccache as `.claude/rules/rust.md` (a template's copy) says: `cargo` under
-mise runs it (`[wrappers.cargo]` in `mise.toml`), and builds that don't fit in memory wait for each other. Check it
-with `mise exec -- mbx stats`. CI and the templates still use sccache.
+Local builds go through mbx: `cargo` under mise runs it (`[wrappers.cargo]` in `mise.toml`), and builds that don't
+fit in memory wait for each other. Check it with `mise exec -- mbx stats`. CI uses sccache. More in
+`.claude/rules/rust.md`.
 
 ## Worktrees
 

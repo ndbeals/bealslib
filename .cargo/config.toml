@@ -1,3 +1,5 @@
+# sccache is for CI, and for cargo run outside mise. Under mise, local builds go through mbx instead:
+# mise.toml sets RUSTC_WRAPPER to nothing there, which turns off the rustc-wrapper below.
 # sccache (pinned in mise.toml) caches compiled crates in one machine-wide cache (sccache's
 # default directory), shared by every checkout and worktree. Each worktree keeps its own target/,
 # so cargo's build-directory lock never makes parallel builds wait on each other; don't point

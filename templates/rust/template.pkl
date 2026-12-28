@@ -76,6 +76,7 @@ once {
 // Not beals: its pin is the version that applies or updates the template. Nor the icon task's ImageMagick: a project
 // has that task only once.
 tools {
+  ["mr-boxington"] {}
   ["sccache"] {}
   ["cmake"] {}
   ["aqua:nextest-rs/nextest/cargo-nextest"] {}

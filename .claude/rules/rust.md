@@ -11,11 +11,16 @@
 - **Every other Rust development tool** the project uses is pinned in `mise.toml`, even if it's
   installed globally. After a fresh clone, the only other requirements are `mise trust`,
   `mise install` and, on Windows, the Visual Studio C++ build tools (MSVC + a Windows SDK).
-- **sccache** (pinned in `mise.toml`, wired up in `.cargo/config.toml`) shares one machine-wide
-  compile cache across all checkouts and worktrees. Each worktree keeps its own `target/` so
-  parallel builds never wait on cargo's build lock; never share a `CARGO_TARGET_DIR` between
-  worktrees. `SCCACHE_CLIENT_SIDE` is set in both files, which must match; comments there explain
-  the choice. Check hits with `mise exec -- sccache --show-stats`.
+- **mbx** (`mr-boxington` in `mise.toml`) caches local builds: under mise, `cargo` runs it
+  (`[wrappers.cargo]`). All builds on a machine share its cache and one CPU and memory limit, so
+  parallel builds queue instead of running out of memory. It moves `target/` to `~/.cache/mbx` and
+  leaves a link. Each checkout still has its own, so parallel builds never wait on cargo's build
+  lock; never share a `CARGO_TARGET_DIR` between worktrees. Check it with `mise exec -- mbx stats`
+  or `mise exec -- mbx explain --last`.
+- **sccache** (pinned in `mise.toml`, wired up in `.cargo/config.toml`) is the compile cache in CI,
+  and for cargo run outside mise. Under mise, `RUSTC_WRAPPER` is set but empty outside CI: with any
+  wrapper set, mbx caches nothing. `SCCACHE_CLIENT_SIDE` is set in both files, which must match;
+  comments there explain the choice.
 - Workspace-wide settings (edition 2024, resolver 3, lints) live in the root `Cargo.toml`. Crates
   live in `crates/` and inherit them with `*.workspace = true`. **Each crate needs
   `[lints] workspace = true`** in its `Cargo.toml`, or the lints don't apply to it. Put shared

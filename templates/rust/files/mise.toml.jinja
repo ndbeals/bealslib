@@ -15,7 +15,8 @@ idiomatic_version_file_enable_tools = ["rust"]
 # gpui-kit's build needs CMake on PATH (https://gpui-kit.com/docs/installation).
 cmake = "4.5.2"
 {% endif %}
-# Compiler cache; wired up in .cargo/config.toml.
+# Compiler caches: mbx for local builds ([wrappers.cargo] below), sccache for CI.
+mr-boxington = "2.6.0"
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
 "github:ndbeals/bealslib" = { version = "{{ beals_version }}", minimum_release_age = "0s" }
@@ -36,7 +37,10 @@ windows-x64 = { bin_path = "x86_64-pc-windows-gnu" }
 # sccache settings, mirrored from .cargo/config.toml so they're set for anything run under mise,
 # not only cargo. A variable set here overrides cargo's [env], so keep the two in sync.
 [env]
-RUSTC_WRAPPER = "sccache"
+{% raw %}
+# Only in CI. Set but empty elsewhere: that also turns off .cargo/config.toml's rustc-wrapper, which would keep
+# mbx from caching.
+RUSTC_WRAPPER = "{% if env.CI is defined %}sccache{% endif %}"
 # Where sccache runs the compiles it can cache:
 # - 0 (server-side, sccache's default): through the shared sccache server. Its CPU-count job limit
 #   covers all builds using that server, so parallel builds can queue behind each other.
@@ -46,6 +50,13 @@ RUSTC_WRAPPER = "sccache"
 # In both modes, compiles it can't cache (such as incremental ones, cargo's dev default for our
 # own crates) skip the server's limit, and cargo's own job limit still applies to each build.
 SCCACHE_CLIENT_SIDE = "1"
+
+# Local builds go through mbx: all of a machine's builds then share one CPU and memory limit, so parallel
+# sessions queue instead of running out of memory. CI keeps plain cargo, with sccache in GitHub's cache.
+[wrappers.cargo]
+command = "{% if env.CI is defined %}cargo{% else %}mbx{% endif %}"
+env = { MBX_CARGO_SHIM_MODE = "1" }
+{% endraw %}
 
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
 
