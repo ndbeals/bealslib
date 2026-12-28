@@ -17,7 +17,8 @@ templates, a review. `flow::apply` walks these steps and can go back; every scre
 
 - **One form, a tree** (2026-12-28; before, each template had a page): the variables of each template are under its name, in the
   order the templates are applied. The name of the project stays a step of its own, as the folder can depend on it and
-  defaults on the folder. A form of one template, as `update` has, is a plain list.
+  defaults on the folder. A template folds to its name and how many settings it has; one with a value to fill in unfolds when
+  the user tries to go on. A form of one template, as `update` has, is a plain list.
 - **A value another template fills changes with it**, as the user types, until it is edited itself; edited back to what it was,
   it follows again. The list says `< from rust-ci` on the one and `> fills release` on the other, also for defaults. If
   a value passes through several templates, all name the first.
@@ -38,5 +39,6 @@ those that don't fit are left out. Under 60 columns or 14 rows there is one pane
 ## Keys of the form
 
 Enter next, also into the next template, and after the last variable the next step. Esc back, on the first step quit after a
-question. Ctrl-C quit. Up, Down and Tab move. Space, Left and Right change a choice. Ctrl-N accepts the rest, of all templates. Ctrl-R default, Ctrl-U
-and Ctrl-W delete to the start and a word.
+question. Ctrl-C quit. Up, Down and Tab move. PageUp and PageDown go to the name of the template before and after, where
+Space, Left and Right fold and unfold it; Enter passes what is folded. On a variable Space, Left and Right change a choice.
+Ctrl-N accepts the rest, of all templates. Ctrl-R default, Ctrl-U and Ctrl-W delete to the start and a word.

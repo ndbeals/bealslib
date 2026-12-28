@@ -628,7 +628,7 @@ fn tree(watch: &dyn Fn(Form)) {
         template("a", "on = true\nv = \"x\"\n"),
         template("none", ""),
         template("c", "v = \"y\"\nu = \"u\"\n"),
-        template("d", "v = \"x\"\n"),
+        template("d", "v = \"x\"\nn = 1\n"),
     ];
     let engine = Engine {
         templates: &templates,
@@ -668,16 +668,17 @@ fn several_templates_are_a_tree_that_shows_which_value_fills_which() {
         assert_eq!(
             list(&f),
             [
-                "a",
+                "▾ a",
                 "> ├ on yes",
                 "└ > v x fills 2 others",
                 "none nothing to set",
-                "c",
+                "▾ c",
                 "├ < v x from a",
                 "└ u u",
-                "d",
+                "▾ d",
                 // Its default too, and not from `c`, which only passed it on.
-                "└ < v x from a",
+                "├ < v x from a",
+                "└ n 1",
             ]
         );
         press(&mut f, KeyCode::Down);
@@ -686,20 +687,20 @@ fn several_templates_are_a_tree_that_shows_which_value_fills_which() {
         assert_eq!(shown[2], "> └ * v xz fills 2 others");
         assert_eq!(
             [&shown[5], &shown[8]],
-            ["├ < v xz from a", "└ < v xz from a"]
+            ["├ < v xz from a", "├ < v xz from a"]
         );
         assert!(screen(&f).contains("Fills    c, d"), "{}", screen(&f));
 
         // One changed on its own no longer follows, and fills those after it.
-        press(&mut f, KeyCode::Down);
+        press(&mut f, KeyCode::Enter);
         type_text(&mut f, "1");
         let shown = list(&f);
         assert_eq!(shown[2], "└ * v xz changed");
         assert_eq!(shown[5], "> ├ * v xz1 fills d");
-        assert_eq!(shown[8], "└ < v xz1 from c");
+        assert_eq!(shown[8], "├ < v xz1 from c");
         // Back to what it was, it follows again.
         press(&mut f, KeyCode::Backspace);
-        assert_eq!(list(&f)[8], "└ < v xz from a");
+        assert_eq!(list(&f)[8], "├ < v xz from a");
         assert!(screen(&f).contains("Now      xz, from a"), "{}", screen(&f));
 
         let Some(FormOutcome::Done(answers, typed)) = finish(&mut f) else {
@@ -716,15 +717,68 @@ fn several_templates_are_a_tree_that_shows_which_value_fills_which() {
 fn a_tree_that_does_not_fit_shows_the_template_of_the_selected_variable() {
     tree(&|mut f| {
         for _ in 0..4 {
-            press(&mut f, KeyCode::Down);
+            press(&mut f, KeyCode::Enter);
         }
-        let shown = sized(&f, 44, 5);
+        let shown = sized(&f, 44, 6);
         assert!(
-            shown.contains("  d ") && shown.contains("> └ < v"),
+            shown.contains("  ▾ d ") && shown.contains("> ├ < v"),
             "{shown}"
         );
         for (width, height) in [(1, 1), (5, 3), (20, 5), (60, 14), (250, 80)] {
             sized(&f, width, height);
         }
+    });
+}
+
+#[test]
+fn a_template_folds_and_page_keys_go_from_one_to_the_next() {
+    tree(&|mut f| {
+        // To its own name first; `none` has nothing to select.
+        press(&mut f, KeyCode::PageUp);
+        assert_eq!((f.selected(), &*list(&f)[0]), (None, "> ▾ a"));
+        press(&mut f, KeyCode::PageUp);
+        assert_eq!(list(&f)[0], "> ▾ a");
+        press(&mut f, KeyCode::PageDown);
+        assert_eq!(list(&f)[4], "> ▾ c");
+        assert!(screen(&f).contains("Space fold"), "{}", screen(&f));
+
+        press(&mut f, KeyCode::Char(' '));
+        let shown = list(&f);
+        assert_eq!(shown[4..6], ["> ▸ c 2 settings", "▾ d"]);
+        assert!(screen(&f).contains("Space unfold"), "{}", screen(&f));
+        // What is folded still counts, and Enter passes it.
+        assert!(screen(&f).contains("6 settings"), "{}", screen(&f));
+        press(&mut f, KeyCode::Enter);
+        assert_eq!(list(&f)[6], "> ├ < v x from a");
+
+        press(&mut f, KeyCode::PageUp);
+        press(&mut f, KeyCode::Left);
+        assert_eq!(list(&f)[5], "> ▸ d 2 settings");
+        press(&mut f, KeyCode::PageUp);
+        press(&mut f, KeyCode::Right);
+        assert_eq!(list(&f)[4..6], ["> ▾ c", "├ < v x from a"]);
+        for (width, height) in [(1, 1), (5, 3), (20, 5), (60, 14), (250, 80)] {
+            sized(&f, width, height);
+        }
+        assert!(finish(&mut f).is_some());
+    });
+}
+
+#[test]
+fn a_folded_template_with_a_wrong_value_unfolds_to_show_it() {
+    tree(&|mut f| {
+        press(&mut f, KeyCode::PageDown);
+        press(&mut f, KeyCode::PageDown);
+        press(&mut f, KeyCode::Enter);
+        press(&mut f, KeyCode::Down);
+        assert_eq!(f.selected(), Some("n"));
+        clear(&mut f);
+        press(&mut f, KeyCode::PageUp);
+        press(&mut f, KeyCode::Char(' '));
+        assert_eq!(list(&f).last().unwrap(), "> ▸ d 2 settings, 1 to fill in");
+        // Nothing after it to go to, so this would finish.
+        assert!(press(&mut f, KeyCode::Enter).is_none());
+        assert_eq!(f.selected(), Some("n"));
+        assert_eq!(list(&f).last().unwrap(), "> └ ! n (needs a value)");
     });
 }

@@ -50,12 +50,25 @@ pub struct Form<'a> {
     errors: Vec<Option<String>>,
     /// Indexes into `vars` of the rows: those whose `when` is false are only listed.
     rows: Vec<usize>,
-    /// Indexes into `vars` of the variables that can be selected.
+    /// Indexes into `vars` of the variables that apply.
     visible: Vec<usize>,
-    /// Position of the selected variable in `visible`.
+    /// By section: whether only its name shows.
+    folded: Vec<bool>,
+    /// What can be selected, from top to bottom.
+    stops: Vec<Stop>,
+    /// Position of the selected one in `stops`.
     at: usize,
     /// Whether it asks if the user wants to quit.
     quitting: bool,
+}
+
+/// A line of the list that can be selected.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The name of a section, of several.
+    Section(usize),
+    /// An index into `Form::vars`.
+    Var(usize),
 }
 
 const REQUIRED: &str = "is required";
@@ -95,6 +108,8 @@ impl<'a> Form<'a> {
                 .filter(|&i| !sections[vars[i].0].hidden.contains(&vars[i].1.name))
                 .collect(),
             visible: Vec::new(),
+            folded: vec![false; sections.len()],
+            stops: Vec::new(),
             at: 0,
             quitting: false,
             sections,
@@ -117,7 +132,7 @@ impl<'a> Form<'a> {
             form.values[form.vars[i].0].remove(&name);
             form.errors[i] = Some(why);
         }
-        form.at = 0;
+        form.at = form.next_var(0).unwrap_or(0);
         Ok(form)
     }
 
@@ -128,7 +143,17 @@ impl<'a> Form<'a> {
     }
 
     fn current(&self) -> Option<usize> {
-        self.visible.get(self.at).copied()
+        match self.stops.get(self.at) {
+            Some(&Stop::Var(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The position of the first variable in `stops` that is not before `from`.
+    fn next_var(&self, from: usize) -> Option<usize> {
+        let stops = self.stops.iter().skip(from);
+        let next = stops.take_while(|stop| matches!(stop, Stop::Section(_)));
+        Some(from + next.count()).filter(|&at| at < self.stops.len())
     }
 
     /// The value of variable `i`, if it has one.
@@ -165,14 +190,34 @@ impl<'a> Form<'a> {
             KeyCode::Tab if shift => self.wrap(-1),
             KeyCode::Tab => self.wrap(1),
             KeyCode::Up => self.at = self.at.saturating_sub(1),
-            KeyCode::Down => self.at = (self.at + 1).min(self.visible.len().saturating_sub(1)),
-            code => {
-                if let Some(i) = self.current() {
-                    self.edit(i, code, ctrl, shortcut);
-                }
-            }
+            KeyCode::Down => self.at = (self.at + 1).min(self.stops.len().saturating_sub(1)),
+            KeyCode::PageUp => self.jump((0..self.at).rev()),
+            KeyCode::PageDown => self.jump(self.at + 1..self.stops.len()),
+            code => match self.stops.get(self.at) {
+                Some(&Stop::Var(i)) => self.edit(i, code, ctrl, shortcut),
+                Some(&Stop::Section(s)) => self.fold(s, code),
+                None => {}
+            },
         }
         None
+    }
+
+    /// Selects the first name of a section at `places`, if there is one.
+    fn jump(&mut self, mut places: impl Iterator<Item = usize>) {
+        if let Some(at) = places.find(|&at| matches!(self.stops[at], Stop::Section(_))) {
+            self.at = at;
+        }
+    }
+
+    /// Folds or unfolds section `s`, whose name is selected.
+    fn fold(&mut self, s: usize, code: KeyCode) {
+        self.folded[s] = match code {
+            KeyCode::Char(' ') => !self.folded[s],
+            KeyCode::Left => true,
+            KeyCode::Right => false,
+            _ => return,
+        };
+        self.restop();
     }
 
     /// What the user edited, valid or not. Every section is there, so that one with nothing says so.
@@ -196,9 +241,9 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// Moves the selection one variable, going round at the ends.
+    /// Moves the selection one line, going round at the ends.
     fn wrap(&mut self, by: isize) {
-        self.at = step(self.at, by, self.visible.len());
+        self.at = step(self.at, by, self.stops.len());
     }
 
     fn edit(&mut self, i: usize, code: KeyCode, ctrl: bool, modified: bool) {
@@ -312,7 +357,6 @@ impl<'a> Form<'a> {
     /// Works out again the values nobody edited, as they can follow others, and which variables are shown,
     /// keeping the selection on the same one if it still is.
     fn refresh(&mut self) {
-        let keep = self.current();
         for s in 0..self.sections.len() {
             self.start[s] = (self.starts)(s, &self.answers(s));
             for i in 0..self.vars.len() {
@@ -328,10 +372,28 @@ impl<'a> Form<'a> {
             .copied()
             .filter(|&i| self.applies(i))
             .collect();
+        self.restop();
+    }
+
+    /// Works out again what can be selected, keeping the selection on the same line if it is still there.
+    fn restop(&mut self) {
+        let keep = self.stops.get(self.at).copied();
+        self.stops.clear();
+        for s in 0..self.sections.len() {
+            let is_own = |i: &usize| self.vars[*i].0 == s;
+            // A name with nothing under it is only listed.
+            if self.sections.len() > 1 && self.rows.iter().any(is_own) {
+                self.stops.push(Stop::Section(s));
+            }
+            if !self.folded[s] {
+                let own = self.visible.iter().copied().filter(is_own);
+                self.stops.extend(own.map(Stop::Var));
+            }
+        }
         self.at = keep
-            .and_then(|k| self.visible.iter().position(|&v| v == k))
+            .and_then(|k| self.stops.iter().position(|&stop| stop == k))
             .unwrap_or(self.at)
-            .min(self.visible.len().saturating_sub(1));
+            .min(self.stops.len().saturating_sub(1));
     }
 
     fn applies(&self, i: usize) -> bool {
@@ -349,23 +411,30 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// Enter: on to the next variable once this one is valid, and after the last one done.
+    /// Enter: on to the next variable that is not folded away once this one is valid, and after the last one
+    /// done.
     fn enter(&mut self) -> Option<FormOutcome> {
         if self.current().is_some_and(|i| self.errors[i].is_some()) {
             return None;
         }
-        if self.at + 1 < self.visible.len() {
-            self.at += 1;
-            return None;
+        match self.next_var(self.at + 1) {
+            Some(next) => {
+                self.at = next;
+                None
+            }
+            None => self.finish(),
         }
-        self.finish()
     }
 
-    /// Done if every shown variable is valid; if not, to the first one that is not.
+    /// Done if every variable that applies is valid; if not, to the first one that is not, unfolded.
     fn finish(&mut self) -> Option<FormOutcome> {
-        match self.visible.iter().position(|&i| self.errors[i].is_some()) {
+        let mut visible = self.visible.iter().copied();
+        match visible.find(|&i| self.errors[i].is_some()) {
             Some(first) => {
-                self.at = first;
+                self.folded[self.vars[first].0] = false;
+                self.restop();
+                let at = self.stops.iter().position(|&s| s == Stop::Var(first));
+                self.at = at.unwrap_or(self.at);
                 None
             }
             None => {
@@ -399,27 +468,21 @@ impl<'a> Form<'a> {
             Constraint::Percentage(100 - share),
         ])
         .areas(body);
-        let settings = self.visible.len();
-        let wrong = self.visible.iter().filter(|&&i| self.errors[i].is_some());
-        let title = format!(
-            " {}{settings} setting{}{} ",
-            if many {
-                String::new()
-            } else {
-                format!("{}: ", self.sections[0].title)
-            },
-            if settings == 1 { "" } else { "s" },
-            match wrong.count() {
-                0 => String::new(),
-                n => format!(", {n} to fill in"),
-            }
-        );
+        let count = self.count(|_| true);
+        let title = if many {
+            format!(" {count} ")
+        } else {
+            format!(" {}: {count} ", self.sections[0].title)
+        };
         self.render_list(frame, left, Some(title));
-        let name = self.current().map(|i| {
-            let (s, var) = self.vars[i];
-            let template = if many { self.sections[s].title } else { "" };
-            let gap = if many { ": " } else { "" };
-            format!(" {template}{gap}{} ", var.name)
+        let name = self.stops.get(self.at).map(|stop| match *stop {
+            Stop::Section(s) => format!(" {} ", self.sections[s].title),
+            Stop::Var(i) => {
+                let (s, var) = self.vars[i];
+                let template = if many { self.sections[s].title } else { "" };
+                let gap = if many { ": " } else { "" };
+                format!(" {template}{gap}{} ", var.name)
+            }
         });
         let block = Block::bordered().title(Line::styled(name.unwrap_or_default(), bold()));
         let inner = block.inner(right);
@@ -427,25 +490,49 @@ impl<'a> Form<'a> {
         self.render_selected(frame, inner, false);
     }
 
+    /// How many variables of the sections `of` picks apply, and how many of them have no valid value.
+    fn count(&self, of: impl Fn(usize) -> bool) -> String {
+        let own = self.visible.iter().filter(|&&i| of(self.vars[i].0));
+        let wrong = own.clone().filter(|&&i| self.errors[i].is_some()).count();
+        let settings = own.count();
+        let s = if settings == 1 { "" } else { "s" };
+        match wrong {
+            0 => format!("{settings} setting{s}"),
+            n => format!("{settings} setting{s}, {n} to fill in"),
+        }
+    }
+
     fn keys(&self, width: u16) -> Line<'static> {
         if self.quitting {
             return look::quit_question();
         }
-        let last = self.at + 1 >= self.visible.len();
+        let last = self.next_var(self.at + 1).is_none();
         let mut keys = vec![
             ("Enter", if last { "next step" } else { "next" }),
             ("Esc", if self.head.back { "back" } else { "quit" }),
         ];
-        if self.current().is_some_and(|i| self.picks(i).is_some()) {
-            keys.push(("Space", "change"));
+        match self.stops.get(self.at) {
+            Some(&Stop::Section(s)) if self.folded[s] => keys.push(("Space", "unfold")),
+            Some(Stop::Section(_)) => keys.push(("Space", "fold")),
+            Some(&Stop::Var(i)) if self.picks(i).is_some() => keys.push(("Space", "change")),
+            _ => {}
         }
-        if self.visible.len() > 1 {
-            keys.push(("Up/Down", "move"));
+        let several = self.sections.len() > 1;
+        let arrows = (self.stops.len() > 1).then_some(("Up/Down", "move"));
+        if several {
+            keys.push(("PgDn", "template"));
+        } else {
+            keys.extend(arrows);
         }
         if !last {
             keys.push(("Ctrl-N", "accept the rest"));
         }
-        keys.push(("Ctrl-R", "default"));
+        if self.current().is_some() {
+            keys.push(("Ctrl-R", "default"));
+        }
+        if several {
+            keys.extend(arrows);
+        }
         if self.head.back {
             keys.push(("Ctrl-C", "quit"));
         }
@@ -463,25 +550,32 @@ impl<'a> Form<'a> {
         let names = names.map(|&i| self.vars[i].1.name.chars().count());
         let names = names.max().unwrap_or(0).min(width / 2);
         let mut lines = Vec::new();
-        // The lines of the selected variable and of its template.
+        let selected = self.stops.get(self.at).copied();
+        // The lines of the selected one and of its template.
         let (mut at, mut top) = (None, 0);
         for (s, section) in self.sections.iter().enumerate() {
             let heading = lines.len();
             let rows = self.rows.iter().copied();
-            let rows: Vec<usize> = rows.filter(|&i| self.vars[i].0 == s).collect();
+            let mut rows: Vec<usize> = rows.filter(|&i| self.vars[i].0 == s).collect();
             if many {
-                let empty = if rows.is_empty() {
-                    "  nothing to set"
-                } else {
-                    ""
+                if selected == Some(Stop::Section(s)) {
+                    (at, top) = (Some(heading), heading);
+                }
+                let (sign, more) = match (rows.is_empty(), self.folded[s]) {
+                    (true, _) => ("  ", "nothing to set".to_owned()),
+                    (false, true) => ("▸ ", self.count(|of| of == s)),
+                    (false, false) => ("▾ ", String::new()),
                 };
                 lines.push(Line::from(vec![
-                    Span::styled(section.title.to_owned(), bold().fg(ACCENT)),
-                    Span::styled(empty, QUIET),
+                    Span::styled(format!("{sign}{}  ", section.title), bold().fg(ACCENT)),
+                    Span::styled(more, QUIET),
                 ]));
+                if self.folded[s] {
+                    rows.clear();
+                }
             }
             for (n, &i) in rows.iter().enumerate() {
-                if self.current() == Some(i) {
+                if selected == Some(Stop::Var(i)) {
                     (at, top) = (Some(lines.len()), heading);
                 }
                 let mut line = self.row(i, names, width);
@@ -602,9 +696,21 @@ impl<'a> Form<'a> {
         u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
-    /// The selected variable: its editor, under it what is wrong, and then the rest there is to know.
+    /// The selected variable: its editor, under it what is wrong, and then the rest there is to know. Of a
+    /// section what it is for.
     fn render_selected(&self, frame: &mut Frame, area: Rect, small: bool) {
-        let Some(i) = self.current() else { return };
+        let i = match self.stops.get(self.at) {
+            Some(&Stop::Var(i)) => i,
+            Some(&Stop::Section(s)) => {
+                let text = vec![
+                    Line::raw(self.sections[s].about.to_owned()),
+                    Line::default(),
+                    Line::raw(self.count(|of| of == s)),
+                ];
+                return frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), area);
+            }
+            None => return,
+        };
         let picks = self.picks(i);
         // One row for a switch, and for any list where there is little room.
         let list = picks
