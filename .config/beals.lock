@@ -218,25 +218,6 @@ rules for agents (git, testing, worktrees and docs, safety, graphify, plugins) a
 
 (Add what this project can do to the PC it runs on, and which commands agents may run.)
 """
-"hk.pkl" = """
-amends "hk:/Config.pkl"
-
-// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
-// a project's own hooks go in one more.
-local parts = import*(".config/hk/*.pkl")
-
-hooks {
-  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
-    [hook] {
-      steps {
-        for (_, part in parts) {
-          ...part.hooks.getOrNull(hook) ?? Map()
-        }
-      }
-    }
-  }
-}
-"""
 "mise.toml" = """
 min_version = "2026.12.8"
 
@@ -245,14 +226,13 @@ min_version = "2026.12.8"
 # Python.
 uv = "0.14.0"
 "pipx:graphifyy" = "0.9.133"
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.19.0"
 
-[tasks.hooks]
-description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
-run = ["hk install --mise", "git config pull.rebase merges"]
+[tasks."hooks:pull-rebase"]
+description = "The step of the hooks task that makes pulls rebase"
+# A pull then puts your commits on top, and keeps your merges of branches.
+# After the install: both write git's config.
+depends = ["hooks:install"]
+run = "git config pull.rebase merges"
 
 # The graph task redoes only the code layer, with no LLM. The doc layer needs `/graphify .` in
 # Claude Code.
@@ -288,6 +268,68 @@ for plugin in \
 done
 exit "$failed"
 '''
+
+[template.hk]
+beals = "0.4.3"
+skipped = []
+
+[template.hk.vars]
+
+[template.hk.files]
+"hk.pkl" = '''
+amends "hk:/Config.pkl"
+
+// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
+// a project's own hooks go in one more. After the first file for another git hook, run `mise run hooks` again.
+
+// Two files can't have the same step in one git hook. With true, those steps get their file's name in front.
+local prefix_clashes = false
+
+// Those that hk knows. It takes any other name without a word, and git never runs it.
+local git_hooks = Set(
+  "commit-msg", "post-checkout", "post-commit", "post-merge", "post-rewrite",
+  "pre-commit", "pre-push", "pre-rebase", "prepare-commit-msg"
+)
+
+local parts = import*(".config/hk/*.pkl").toMap()
+local used = parts.values.flatMap((part) -> part.hooks.keys.toList()).toSet()
+
+local function steps(part, hook) = part.hooks.getOrNull(hook) ?? Map()
+local function files(hook, step) = parts.filter((_, part) -> steps(part, hook).containsKey(step)).keys
+local function named(hook, path, step) =
+  if (files(hook, step).length == 1) step
+  else if (prefix_clashes) path.split("/").last.replaceAll(".pkl", "") + "-" + step
+  else throw("two hook files define the \(hook) step \(step): \(files(hook, step).join(", ")). Rename one, or set prefix_clashes = true in hk.pkl")
+
+hooks {
+  for (hook in used) {
+    [if (git_hooks.contains(hook)) hook else throw("a file in .config/hk/ has hooks for \(hook), which is no git hook that hk runs")] {
+      steps {
+        for (path, part in parts) {
+          for (step, value in steps(part, hook)) {
+            [named(hook, path, step)] = value
+          }
+        }
+      }
+    }
+  }
+}
+'''
+"mise.toml" = """
+[tools]
+# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
+hk = "2.19.0"
+
+[tasks.hooks]
+description = "Turn on the git hooks (.config/hk/) in this clone and all its worktrees"
+# Every task called hooks:<name> is a step of this one, also those of other templates and the project.
+depends = ["hooks:*"]
+
+[tasks."hooks:install"]
+description = "The step of the hooks task that registers hk with git"
+# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
+run = "hk install --mise"
+"""
 
 [template.path-guard]
 beals = "0.4.3"
@@ -636,38 +678,7 @@ jobs:
             sh .githooks/check-paths.sh commits "$SHA"  # a new branch, or a rewritten one: everything
           fi
 """
-"hk.pkl" = """
-amends "hk:/Config.pkl"
-
-// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
-// a project's own hooks go in one more.
-local parts = import*(".config/hk/*.pkl")
-
-hooks {
-  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
-    [hook] {
-      steps {
-        for (_, part in parts) {
-          ...part.hooks.getOrNull(hook) ?? Map()
-        }
-      }
-    }
-  }
-}
-"""
 "mise.toml" = """
-[tools]
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.19.0"
-
-[tasks.hooks]
-description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
-run = ["hk install --mise", "git config pull.rebase merges"]
-# The same: replaces the one from before hk, which an update would otherwise leave in place.
-run_windows = ["hk install --mise", "git config pull.rebase merges"]
-
 [tasks.check-paths]
 description = "Check the commits not yet on origin/main for machine paths and personal emails"
 run = "sh .githooks/check-paths.sh commits origin/main..HEAD"
@@ -1076,25 +1087,6 @@ debug = false
 "crates/.gitkeep" = """
 Keeps crates/ in git, so that `cargo new --lib crates/x` finds a repository and does not start a nested one. Delete it once a crate is here.
 """
-"hk.pkl" = """
-amends "hk:/Config.pkl"
-
-// Loads every hook file in .config/hk/. Each beals template that has hooks adds its own file there;
-// a project's own hooks go in one more.
-local parts = import*(".config/hk/*.pkl")
-
-hooks {
-  for (hook in List("pre-commit", "commit-msg", "pre-push")) {
-    [hook] {
-      steps {
-        for (_, part in parts) {
-          ...part.hooks.getOrNull(hook) ?? Map()
-        }
-      }
-    }
-  }
-}
-"""
 "mise.toml" = """
 min_version = "2026.12.8"
 
@@ -1113,8 +1105,6 @@ idiomatic_version_file_enable_tools = ["rust"]
 sccache = "0.22.0"
 # beals runs the PowerShell PATH hook in .claude/settings.json. Its releases are our own: no waiting period.
 "github:ndbeals/bealslib" = { version = "0.4.3", minimum_release_age = "0s" }
-# Git hooks: hk.pkl loads those in .config/hk/. Once per clone: mise run hooks
-hk = "2.19.0"
 
 # bacon isn't in the mise registry, and its release zip holds one directory per target.
 # Without a per-platform bin_path, mise puts every directory on PATH and Linux/macOS can run
@@ -1144,12 +1134,6 @@ RUSTC_WRAPPER = "sccache"
 SCCACHE_CLIENT_SIDE = "1"
 
 # Task bodies are plain cargo commands so they run the same in any shell on any OS.
-
-[tasks.hooks]
-description = "Turn on the git hooks (.config/hk/), and pulls that rebase, in this clone and all its worktrees"
-# --mise: the hooks then also find hk in shells and editors that don't have mise activated.
-# pull.rebase: a pull then puts your commits on top, and keeps your merges of branches.
-run = ["hk install --mise", "git config pull.rebase merges"]
 
 [tasks.build]
 description = "Build the whole workspace"
