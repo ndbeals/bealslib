@@ -271,8 +271,8 @@ let controls = Controls::new().at("break", |field, window, cx| {
   together.
 - Renaming an item of a list doesn't change a field elsewhere that names it by its id.
 - The texts are English only.
-- On Wayland, `gpui-fast-linux` 0.1.24 panics when a window closes while a popup is open, such as a dropdown. After a click in a
-  question about closing, wait two frames before `remove_window`, as the gallery does.
+- On Wayland, `gpui-fast-linux` before 0.1.25 panics when a window closes while a popup is open, such as a dropdown. An app
+  whose lockfile has an older one runs `cargo update -p gpui-fast -p gpui-fast-linux`.
 - All rows of a page are drawn at once. For many hundreds, use a layout with pages.
 - A colour picker writes at each step of its sliders, also with `SaveMode::Each`.
 - An app's own input that uses neither `text_input` nor `pending` and writes when it loses the focus is saved by Ctrl+S and the

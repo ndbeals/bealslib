@@ -106,7 +106,7 @@ mod window {
                 .label("Discard and close")
                 .on_click(move |_, window, cx| {
                     discarded.update(cx, Form::discard);
-                    close(window);
+                    window.remove_window();
                 });
             let save = Button::new("save and close")
                 .primary()
@@ -134,17 +134,10 @@ mod window {
             .spawn(cx, async move |cx| {
                 // Else the window stays, and the bar at its bottom says why.
                 if saved.await.is_ok() {
-                    let _ = cx.update(|window, _| close(window));
+                    let _ = cx.update(|window, _| window.remove_window());
                 }
             })
             .detach();
-    }
-
-    /// Once a popup that the click closed is off the screen: on Wayland, GPUI panics if a window closes with one.
-    fn close(window: &Window) {
-        window.on_next_frame(|window, _| {
-            window.on_next_frame(|window, _| window.remove_window());
-        });
     }
 
     fn name(layout: &Layout) -> &'static str {
