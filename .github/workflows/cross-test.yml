@@ -42,7 +42,7 @@ jobs:
             ~/.rustup/update-hashes/${{ steps.rust.outputs.version }}-*
           # The file's components are part of what the cache holds.
           key: rustup-${{ inputs.target }}-${{ steps.rust.outputs.version }}-${{ hashFiles('rust-toolchain.toml') }}
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           # mise.toml pins the tool versions.
           cache_key: "{{cache_key_prefix}}-{{platform}}-${{ hashFiles('mise.toml') }}"
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           # mise.toml pins the tool versions.
           cache_key: "{{cache_key_prefix}}-{{platform}}-{{install_args_hash}}-${{ hashFiles('mise.toml') }}"
