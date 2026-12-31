@@ -81,7 +81,7 @@ in `tools`, `["name"] {}`, which sets only what's unusual about its place or rul
 `apply` and `update` pin at the version that runs them (a release needs no `beals update` here: the pin goes up with the
 next upgrade; run that only once the release is published, as CI installs what is pinned), mise's `min_version`,
 `rust-version` and the GitHub actions pinned in the path-guard, release and rust-ci templates. Dependabot moves only this repo's
-own actions and no test compares them, so copy the new versions into the templates by hand.
+own actions, so copy the new versions into the templates by hand: `crates/beals/tests/action_pins.rs` fails until you do.
 
 ## What a template gives only once
 
