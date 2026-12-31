@@ -578,6 +578,16 @@ The git hooks' loader, pin and task moved to a template of their own, `hk`
 - **`.config/hk/` can have files for all nine git hooks that hk runs.** Others are an error, and so are two files with the same
   step, unless `prefix_clashes` in `hk.pkl` is true.
 
+## Past v0.4.4: Pkl files
+
+pklr goes from 7.1 to 9.0, which is closer to Apple's Pkl. The templates of this repo evaluate to the same; a `template.pkl` or a
+config of your own can now fail:
+
+- **An inherited name in an object's body needs `module.`:** `["uv"] { find = module.tomlKey("x") }`.
+- **A property that holds a function is called with `.apply()`:** `f.apply(1)`, or make it a `function`.
+
+The rest is in [pklr's release notes](https://github.com/jdx/pklr/releases), 8.0.0 to 9.0.1.
+
 ## tavo
 
 Read against its `main` at `713ebaf`. Telemetry, the CLI, Unix-only code and `Cargo.lock` were not looked

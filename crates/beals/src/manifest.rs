@@ -40,8 +40,7 @@ fn evaluate(path: &Path) -> Result<String, String> {
     toml::to_string(&toml).map_err(|e| e.to_string())
 }
 
-/// Where the syntax error in the file itself is, not one in a file it imports. pklr gives no place
-/// for other errors.
+/// Where the syntax error in the file itself is, not one in a file it imports.
 fn syntax_error_line(path: &Path) -> Option<usize> {
     let source = fs::read_to_string(path).ok()?;
     let parsed = pklr::lexer::lex(&source).and_then(|tokens| pklr::parser::parse(&tokens));
