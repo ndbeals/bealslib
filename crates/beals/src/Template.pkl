@@ -11,7 +11,7 @@ vars: Mapping<String, Var> = new {}
 /// The versions `beals template upgrade-deps` moves. A tool starts from `default` and sets only what
 /// differs. `default` can be amended too, for all of a template's tools.
 tools: Mapping<String, Tool> = new {
-  default { name -> find = "\(tomlKey(name)) = \"{{ version }}\"" }
+  default { name -> find = "\(module.tomlKey(name)) = \"{{ version }}\"" }
 }
 
 /// Folders `beals apply` renders once for each name in a list.
