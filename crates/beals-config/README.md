@@ -583,7 +583,7 @@ inherits, imports or works out is done by then: the type sees plain values.
   file, so there may be no one place to change. An app's settings window has to say so: `OpenFile::read_only`
   tells it before a save.
 - **Only a syntax error has a line.** Go by the `path` of any other diagnostic.
-- **Never name a key `default` in a Pkl class.** pklr 7.1 takes it for Pkl's own `default` and drops it
+- **Never name a key `default` in a Pkl class.** pklr 9.0 takes it for Pkl's own `default` and drops it
   without an error.
 - A failed evaluation's message can hold what the file passes to `throw`.
 
