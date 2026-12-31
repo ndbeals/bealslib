@@ -580,11 +580,13 @@ The git hooks' loader, pin and task moved to a template of their own, `hk`
 
 ## Past v0.4.4: Pkl files
 
-pklr goes from 7.1 to 9.0, which is closer to Apple's Pkl. The templates of this repo evaluate to the same; a `template.pkl` or a
-config of your own can now fail:
+pklr goes from 7.1 to 9.0, which is closer to Apple's Pkl. The templates of this repo evaluate to the same, but look through a
+`template.pkl` or a config of your own:
 
-- **An inherited name in an object's body needs `module.`:** `["uv"] { find = module.tomlKey("x") }`.
-- **A property that holds a function is called with `.apply()`:** `f.apply(1)`, or make it a `function`.
+- **A name the file only inherits needs `module.` inside an object:** `module.tomlKey(name)`. Without it, most places give an
+  error, but in `tools { default { name -> … } }` the line can be dropped without one, and the schema's value stays.
+- **`default` no longer reaches `["uv"] = new Tool { … }`,** also without an error. Write `["uv"] { … }`.
+- **A property that holds a function is called with `.apply()`:** `f.apply(1)`. Or make it a `local function`.
 
 The rest is in [pklr's release notes](https://github.com/jdx/pklr/releases), 8.0.0 to 9.0.1.
 
